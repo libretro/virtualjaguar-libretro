@@ -797,6 +797,7 @@ static int runGl(bool presentOnly = false) {
     // renderer (hosted macOS) 640x480 did not finish the ~30 presets in 10 minutes.
     const int BW = 384, BH = 288;
     ShaderFrame fb = f;
+    fb.srcTex = srcTex;
     fb.outW = BW;
     fb.outH = BH;
 #ifdef VJ_SLANG_DIR
@@ -820,7 +821,6 @@ static int runGl(bool presentOnly = false) {
             bool used = ex.usePreset(root + rel, e2);
             unsigned t = 0;
             for (int i = 1; used && i <= 4; i++) {
-                fb.srcTex = srcTex;
                 fb.frameCount = (uint64_t)i;
                 t = ex.render(fb);
             }
@@ -846,7 +846,6 @@ static int runGl(bool presentOnly = false) {
 
     // ---- any other preset on request (a slang-shaders checkout): VJ_TEST_PRESETS="a.slangp;b.slangp" ----
     if (const char* extra = std::getenv("VJ_TEST_PRESETS")) {
-        f.srcTex = srcTex;
         std::string list = extra;
         size_t a0 = 0;
         while (a0 < list.size()) {
