@@ -40,6 +40,8 @@
  * read path and the JERRY register windows behave exactly as before
  * (reads of $F16002 fall into the EEPROM catch-all and return 0, which
  * reproduces the stock-console "GD absent" hang in GD-locked titles). */
+extern uint8_t  jgdPendingCall;
+void JGDResumeCall(void);
 extern uint8_t  jgdActive;
 extern uint8_t  jgdWriteEnabled;
 extern uint8_t  jgdPage[6];

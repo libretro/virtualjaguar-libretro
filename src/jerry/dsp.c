@@ -458,7 +458,7 @@ static uint32_t dspFlagsRetireDelay = 0;
 /* hardware hazard checks (virtualjaguar_hw_hazards): the delay slot being
  * run, and the places already logged */
 static uint32_t dsp_slot_pc;
-static uint32_t dspHazardSeen[64];   /* pc << 1 | kind */
+static uint64_t dspHazardSeen[64];   /* pc << 1 | kind */
 static unsigned dspHazardSeenCount;
 
 /* ------------------------------------------------------------------ *
@@ -2955,7 +2955,7 @@ INLINE static void dsp_executeOpcode(uint32_t index)
 static void dsp_hazard(uint32_t pc, unsigned kind, const char *what)
 {
 	unsigned i;
-	uint32_t key = (pc << 1) | (kind & 1);
+	uint64_t key = ((uint64_t)pc << 1) | (kind & 1);
 	for (i = 0; i < dspHazardSeenCount && i < 64; i++)
 		if (dspHazardSeen[i] == key)
 			return;

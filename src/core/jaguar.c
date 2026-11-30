@@ -1757,6 +1757,12 @@ static void M68KExecuteWithStalls(uint32_t cycles)
 {
    uint32_t stall;
    m68kSliceStall = 0;
+   if (jgdPendingCall)
+   {
+      if (hwHazards == HAZARDS_STRICT)
+         return;
+      JGDResumeCall();
+   }
    /* The drain is deliberately NOT gated on busArbiter.enabled: the
     * pending-stall channel is shared by the dram_timing model (whose
     * charge sites gate on the option) and blitter bus-time charges
