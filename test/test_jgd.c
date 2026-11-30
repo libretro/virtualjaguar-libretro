@@ -928,7 +928,7 @@ int main(int argc, char **argv)
      * Phase C: forced enable + 2 MB image (the "GD-locked homebrew
      * smaller than the cart window" / ForceJGD path).
      * ============================================================ */
-    if (!run_phase(&cfg, argc, argv, rom2_path, "enabled", 0))
+    if (!run_phase(&cfg, argc, argv, rom2_path, "enabled", 30))
     {
         fprintf(stderr, "Phase C: harness init/load failed\n");
         rc = 2;
