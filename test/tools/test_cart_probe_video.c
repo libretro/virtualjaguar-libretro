@@ -4,6 +4,59 @@
 #undef main
 #include <assert.h>
 
+/* Inspect host masking and verify the guest word survives conversion. */
+static void expect_pixel(void (*scan)(uint8_t *, bool), uint8_t *line, bool visible)
+{
+    uint8_t *pixel = line + 64 * 2;
+    uint8_t hi = pixel[0], lo = pixel[1];
+    assert(hi || lo);
+    scan(line, false);
+    assert(pixel[0] == (visible ? hi : 0) && pixel[1] == (visible ? lo : 0));
+    scan(line, true);
+    assert(pixel[0] == hi && pixel[1] == lo);
+}
+
+static void test_blends_and_guest_writes(harness_config *cfg, uint8_t *ram,
+        uint8_t *tom, void (*capture)(const uint8_t *, uint32_t, uint32_t,
+                                      uint32_t, uint32_t))
+{
+    const unsigned data = 0x60000, offset = 0x1800 + 64 * 2;
+    const uint64_t stale = (uint64_t)data << 40;
+    const uint64_t fresh = (uint64_t)(data + 8) << 40;
+    const uint64_t bitmap = 0x1000c040, blend = bitmap | ((uint64_t)1 << 46);
+    uint8_t *line = tom + 0x1800;
+    void (*draw)(uint64_t, uint64_t, bool) = harness_dlsym(cfg, "OPProcessFixedBitmap");
+    void (*scan)(uint8_t *, bool) = harness_dlsym(cfg, "OPBootVideoScanout");
+    void (*byte)(uint32_t, uint8_t, uint32_t) = harness_dlsym(cfg, "TOMWriteByte");
+    void (*word)(uint32_t, uint16_t, uint32_t) = harness_dlsym(cfg, "TOMWriteWord");
+    assert(draw && scan && byte && word);
+    memset(ram + data, 0x11, 8);
+    memset(ram + data + 8, 0, 8);
+    capture(ram, 8, 2 * 1024 * 1024, 0, 0);
+
+    draw(stale, bitmap, true);
+    draw(fresh, blend, true); /* zero contributes nothing */
+    expect_pixel(scan, line, false);
+    draw(stale, blend, true);
+    expect_pixel(scan, line, false);
+    memset(ram + data + 8, 1, 8);
+    draw(fresh, blend, true);
+    expect_pixel(scan, line, true);
+    draw(fresh, bitmap, true);
+    draw(stale, blend, true);
+    expect_pixel(scan, line, true);
+
+    draw(stale, bitmap, true);
+    byte(0xf00000 + offset + 1, tom[offset + 1], 0);
+    expect_pixel(scan, line, true);
+    draw(stale, bitmap, true);
+    word(0xf00000 + offset, (tom[offset] << 8) | tom[offset + 1], 0);
+    expect_pixel(scan, line, true);
+    scan(line, false);
+    assert(!tom[offset + 2] && !tom[offset + 3]); /* untouched neighbour */
+    scan(line, true);
+}
+
 /* Drive an actual bitmap through TOM twice with identical CPU-visible
  * pixels: once as startup RAM, once as a RAM-loaded asset. A guest write
  * after the capture must also become visible. */
@@ -79,6 +132,7 @@ static void test_reset_picture(int argc, char **argv)
         } else
             assert(lit == 2 * one_phrase_lit);
     }
+    test_blends_and_guest_writes(&cfg, ram, tom, capture);
     *ref = NULL;
     harness_shutdown(&cfg);
 }

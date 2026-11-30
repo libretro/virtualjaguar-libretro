@@ -114,9 +114,10 @@ static void OPAdvanceScaledSource(uint16_t *horizontalRemainder, uint16_t hscale
  * before the loader installs vectors/stubs. Exclude RAM-loaded content. */
 uint8_t *vjtrace_boot_video_reference;
 bool opBootVideoNonzero;
-/* Only the probe uses these tags. Track the colour actually written so
- * a later direct line-buffer write can invalidate an old tag. */
-static uint8_t bootMask[720];
+/* A background word may be neutral black before the first bitmap store.
+ * A deliberately drawn black word is still a guest contribution to a blend. */
+enum { BOOT_BACKGROUND, BOOT_RESET_RAM, BOOT_DRAWN };
+static uint8_t bootOrigin[720];
 static uint16_t bootColour[720];
 
 void OPBootVideoCapture(const uint8_t *ram, uint32_t start, uint32_t end,
@@ -126,7 +127,7 @@ void OPBootVideoCapture(const uint8_t *ram, uint32_t start, uint32_t end,
    opBootVideoNonzero = false;
    if (!vjtrace_boot_video_reference)
       return;
-   memset(bootMask, 0, sizeof(bootMask));
+   memset(bootOrigin, 0, sizeof(bootOrigin));
    memset(vjtrace_boot_video_reference, 0, start);
    memcpy(vjtrace_boot_video_reference + start, ram + start, end - start);
    if (loadedStart < loadedEnd && loadedEnd <= end)
@@ -139,11 +140,22 @@ void OPBootVideoCapture(const uint8_t *ram, uint32_t start, uint32_t end,
       }
 }
 
+/* RMW needs the destination before blending. Capture it only in the
+ * instrumented probe and only for a word inside the physical line buffer. */
+static INLINE uint16_t OPBootVideoPrior(const uint8_t *tom, const uint8_t *dst, bool blend)
+{
+   uint16_t colour = 0;
+   if (opBootVideoNonzero && blend && dst >= tom + 0x1800 &&
+         dst + 2 <= tom + 0x1800 + sizeof(bootColour))
+      memcpy(&colour, dst, sizeof(colour));
+   return colour;
+}
+
 /* Tag only actual bitmap stores: transparent pixels leave the previous
  * writer's tag intact, and a later opaque object replaces it. Match a
  * whole source phrase, not a colour that might recur elsewhere. */
 static INLINE void OPBootVideoStore(const uint8_t *tom, uint8_t *dst,
-      uint32_t addr, unsigned words, bool blend)
+      uint32_t addr, unsigned words, bool blend, uint16_t prior)
 {
    uint32_t offset = addr & 0x1ffff8;
    unsigned pos, i;
@@ -160,15 +172,36 @@ static INLINE void OPBootVideoStore(const uint8_t *tom, uint8_t *dst,
    pos = (unsigned)(dst - (tom + 0x1800)) / 2;
    for (i = 0; i < words; i++)
    {
-      bootMask[pos + i] = stale || (blend && bootMask[pos + i]);
-      if (bootMask[pos + i])
-         memcpy(bootColour + pos + i, dst + 2 * i, 2);
+      unsigned slot = pos + i;
+      uint16_t result;
+      uint8_t origin = stale ? BOOT_RESET_RAM : BOOT_DRAWN;
+      memcpy(&result, dst + 2 * i, sizeof(result));
+      if (blend)
+      {
+         uint8_t previous = bootOrigin[slot];
+         if (previous == BOOT_RESET_RAM && bootColour[slot] != prior)
+            previous = BOOT_DRAWN;
+         if (result == prior)
+            origin = previous;
+         else if (previous == BOOT_DRAWN || (previous == BOOT_BACKGROUND && prior))
+            origin = BOOT_DRAWN;
+      }
+      bootOrigin[slot] = origin;
+      if (origin == BOOT_RESET_RAM)
+         bootColour[slot] = result;
    }
+}
+
+/* Word writes use TOMWriteByte for each lane, including unaligned words. */
+void OPBootVideoGuestWrite(uint32_t offset)
+{
+   if (offset >= 0x1800 && offset < 0x1800 + sizeof(bootColour))
+      bootOrigin[(offset - 0x1800) / 2] = BOOT_DRAWN;
 }
 
 void OPBootVideoClear(void)
 {
-   memset(bootMask, 0, sizeof(bootMask));
+   memset(bootOrigin, 0, sizeof(bootOrigin));
 }
 
 /* Mask only during host colour conversion. Restore before any emulated
@@ -176,20 +209,21 @@ void OPBootVideoClear(void)
 void OPBootVideoScanout(uint8_t *line, bool restore)
 {
    unsigned i;
-   for (i = 0; i < sizeof(bootMask); i++)
+   for (i = 0; i < sizeof(bootOrigin); i++)
    {
-      if (!bootMask[i])
+      if (bootOrigin[i] != BOOT_RESET_RAM)
          continue;
       if (restore)
          memcpy(line + i * 2, bootColour + i, 2);
       else if (!memcmp(line + i * 2, bootColour + i, 2))
          memset(line + i * 2, 0, 2);
       else
-         bootMask[i] = 0;
+         bootOrigin[i] = BOOT_DRAWN;
    }
 }
 #else
-#define OPBootVideoStore(tom, dst, addr, words, blend) ((void)0)
+#define OPBootVideoPrior(tom, dst, blend) 0
+#define OPBootVideoStore(tom, dst, addr, words, blend, prior) ((void)(prior))
 #endif
 
 static void OPSkipScaledDestinationPixels(uint32_t destPixels, uint16_t hscale,
@@ -1224,6 +1258,7 @@ void OPProcessFixedBitmap(uint64_t p0, uint64_t p1, bool render)
          while (i++ < 64)
          {
             uint8_t bit = pixels >> 63;
+            uint16_t prior = OPBootVideoPrior(tomRam8, currentLineBuffer, flagRMW);
 #ifndef OP_USES_PALETTE_ZERO
             if (flagTRANS && bit == 0)
 #else
@@ -1243,7 +1278,7 @@ void OPProcessFixedBitmap(uint64_t p0, uint64_t p1, bool render)
                         BLEND_CR(*currentLineBuffer, paletteRAM[(index | bit) << 1]),
                         *(currentLineBuffer + 1) =
                            BLEND_Y(*(currentLineBuffer + 1), paletteRAM[((index | bit) << 1) + 1]);
-                  OPBootVideoStore(tomRam8, currentLineBuffer, data, 1, flagRMW);
+                  OPBootVideoStore(tomRam8, currentLineBuffer, data, 1, flagRMW, prior);
                }
 
             currentLineBuffer += lbufDelta;
@@ -1277,6 +1312,7 @@ void OPProcessFixedBitmap(uint64_t p0, uint64_t p1, bool render)
          while (i++ < 32)
          {
             uint8_t bits = pixels >> 62;
+            uint16_t prior = OPBootVideoPrior(tomRam8, currentLineBuffer, flagRMW);
             // Seems to me that both of these are in the same endian, so we could cast it as
             // uint16_t * and do straight across copies (what about 24 bpp? Treat it differently...)
             // This only works for the palettized modes (1 - 8 BPP), since we actually have to
@@ -1297,7 +1333,7 @@ void OPProcessFixedBitmap(uint64_t p0, uint64_t p1, bool render)
                         BLEND_CR(*currentLineBuffer, paletteRAM[(index | bits) << 1]),
                         *(currentLineBuffer + 1) =
                            BLEND_Y(*(currentLineBuffer + 1), paletteRAM[((index | bits) << 1) + 1]);
-                  OPBootVideoStore(tomRam8, currentLineBuffer, data - pitch, 1, flagRMW);
+                  OPBootVideoStore(tomRam8, currentLineBuffer, data - pitch, 1, flagRMW, prior);
                }
 
             currentLineBuffer += lbufDelta;
@@ -1329,6 +1365,7 @@ void OPProcessFixedBitmap(uint64_t p0, uint64_t p1, bool render)
          while (i++ < 16)
          {
             uint8_t bits = pixels >> 60;
+            uint16_t prior = OPBootVideoPrior(tomRam8, currentLineBuffer, flagRMW);
             // Seems to me that both of these are in the same endian, so we could cast it as
             // uint16_t * and do straight across copies (what about 24 bpp? Treat it differently...)
             // This only works for the palettized modes (1 - 8 BPP), since we actually have to
@@ -1349,7 +1386,7 @@ void OPProcessFixedBitmap(uint64_t p0, uint64_t p1, bool render)
                         BLEND_CR(*currentLineBuffer, paletteRAM[(index | bits) << 1]),
                         *(currentLineBuffer + 1) =
                            BLEND_Y(*(currentLineBuffer + 1), paletteRAM[((index | bits) << 1) + 1]);
-                  OPBootVideoStore(tomRam8, currentLineBuffer, data - pitch, 1, flagRMW);
+                  OPBootVideoStore(tomRam8, currentLineBuffer, data - pitch, 1, flagRMW, prior);
                }
 
             currentLineBuffer += lbufDelta;
@@ -1379,6 +1416,7 @@ void OPProcessFixedBitmap(uint64_t p0, uint64_t p1, bool render)
          while (i++ < 8)
          {
             uint8_t bits = pixels >> 56;
+            uint16_t prior = OPBootVideoPrior(tomRam8, currentLineBuffer, flagRMW);
             // Seems to me that both of these are in the same endian, so we could cast it as
             // uint16_t * and do straight across copies (what about 24 bpp? Treat it differently...)
             // This only works for the palettized modes (1 - 8 BPP), since we actually have to
@@ -1402,7 +1440,7 @@ void OPProcessFixedBitmap(uint64_t p0, uint64_t p1, bool render)
                         BLEND_CR(*currentLineBuffer, paletteRAM[bits << 1]),
                         *(currentLineBuffer + 1) =
                            BLEND_Y(*(currentLineBuffer + 1), paletteRAM[(bits << 1) + 1]);
-                  OPBootVideoStore(tomRam8, currentLineBuffer, data, 1, flagRMW);
+                  OPBootVideoStore(tomRam8, currentLineBuffer, data, 1, flagRMW, prior);
                }
 
             currentLineBuffer += lbufDelta;
@@ -1466,6 +1504,7 @@ void OPProcessFixedBitmap(uint64_t p0, uint64_t p1, bool render)
          while (i++ < 4)
          {
             uint8_t bitsHi = pixels >> 56, bitsLo = pixels >> 48;
+            uint16_t prior = OPBootVideoPrior(tomRam8, currentLineBuffer, flagRMW);
             // Seems to me that both of these are in the same endian, so we could cast it as
             // uint16_t * and do straight across copies (what about 24 bpp? Treat it differently...)
             // This only works for the palettized modes (1 - 8 BPP), since we actually have to
@@ -1504,7 +1543,7 @@ void OPProcessFixedBitmap(uint64_t p0, uint64_t p1, bool render)
                      BLEND_CR(*currentLineBuffer, bitsHi),
                      *(currentLineBuffer + 1) =
                         BLEND_Y(*(currentLineBuffer + 1), bitsLo);
-               OPBootVideoStore(tomRam8, currentLineBuffer, sfbPhrase, 1, flagRMW);
+               OPBootVideoStore(tomRam8, currentLineBuffer, sfbPhrase, 1, flagRMW, prior);
             }
 
             currentLineBuffer += lbufDelta;
@@ -1576,7 +1615,7 @@ void OPProcessFixedBitmap(uint64_t p0, uint64_t p1, bool render)
                   *(currentLineBuffer + 1) = bits2,
                   *(currentLineBuffer + 2) = bits1,
                   *(currentLineBuffer + 3) = bits0;
-               OPBootVideoStore(tomRam8, currentLineBuffer, data - pitch, 2, false);
+               OPBootVideoStore(tomRam8, currentLineBuffer, data - pitch, 2, false, 0);
             }
 
             currentLineBuffer += lbufDelta;
@@ -1811,6 +1850,7 @@ void OPProcessScaledBitmap(uint64_t p0, uint64_t p1, uint64_t p2, bool render)
       while ((int32_t)iwidth > 0 && visibleDestPixels > 0)
       {
          uint8_t bits = pixels >> 63;
+         uint16_t prior = OPBootVideoPrior(tomRam8, currentLineBuffer, flagRMW);
 
 #ifndef OP_USES_PALETTE_ZERO
          if (flagTRANS && bits == 0)
@@ -1829,7 +1869,7 @@ void OPProcessScaledBitmap(uint64_t p0, uint64_t p1, uint64_t p2, bool render)
                      BLEND_CR(*currentLineBuffer, paletteRAM[(index | bits) << 1]),
                      *(currentLineBuffer + 1) =
                         BLEND_Y(*(currentLineBuffer + 1), paletteRAM[((index | bits) << 1) + 1]);
-               OPBootVideoStore(tomRam8, currentLineBuffer, data, 1, flagRMW);
+               OPBootVideoStore(tomRam8, currentLineBuffer, data, 1, flagRMW, prior);
             }
 
          currentLineBuffer += lbufDelta;
@@ -1867,6 +1907,7 @@ void OPProcessScaledBitmap(uint64_t p0, uint64_t p1, uint64_t p2, bool render)
       while ((int32_t)iwidth > 0 && visibleDestPixels > 0)
       {
          uint8_t bits = pixels >> 62;
+         uint16_t prior = OPBootVideoPrior(tomRam8, currentLineBuffer, flagRMW);
 
 #ifndef OP_USES_PALETTE_ZERO
          if (flagTRANS && bits == 0)
@@ -1885,7 +1926,7 @@ void OPProcessScaledBitmap(uint64_t p0, uint64_t p1, uint64_t p2, bool render)
                      BLEND_CR(*currentLineBuffer, paletteRAM[(index | bits) << 1]),
                      *(currentLineBuffer + 1) =
                         BLEND_Y(*(currentLineBuffer + 1), paletteRAM[((index | bits) << 1) + 1]);
-               OPBootVideoStore(tomRam8, currentLineBuffer, data, 1, flagRMW);
+               OPBootVideoStore(tomRam8, currentLineBuffer, data, 1, flagRMW, prior);
             }
 
          currentLineBuffer += lbufDelta;
@@ -1923,6 +1964,7 @@ void OPProcessScaledBitmap(uint64_t p0, uint64_t p1, uint64_t p2, bool render)
       while ((int32_t)iwidth > 0 && visibleDestPixels > 0)
       {
          uint8_t bits = pixels >> 60;
+         uint16_t prior = OPBootVideoPrior(tomRam8, currentLineBuffer, flagRMW);
 
 #ifndef OP_USES_PALETTE_ZERO
          if (flagTRANS && bits == 0)
@@ -1941,7 +1983,7 @@ void OPProcessScaledBitmap(uint64_t p0, uint64_t p1, uint64_t p2, bool render)
                      BLEND_CR(*currentLineBuffer, paletteRAM[(index | bits) << 1]),
                      *(currentLineBuffer + 1) =
                         BLEND_Y(*(currentLineBuffer + 1), paletteRAM[((index | bits) << 1) + 1]);
-               OPBootVideoStore(tomRam8, currentLineBuffer, data, 1, flagRMW);
+               OPBootVideoStore(tomRam8, currentLineBuffer, data, 1, flagRMW, prior);
             }
 
          currentLineBuffer += lbufDelta;
@@ -1976,6 +2018,7 @@ void OPProcessScaledBitmap(uint64_t p0, uint64_t p1, uint64_t p2, bool render)
       while ((int32_t)iwidth > 0 && visibleDestPixels > 0)
       {
          uint8_t bits = pixels >> 56;
+         uint16_t prior = OPBootVideoPrior(tomRam8, currentLineBuffer, flagRMW);
 
 #ifndef OP_USES_PALETTE_ZERO
          if (flagTRANS && bits == 0)
@@ -2068,7 +2111,7 @@ void OPProcessScaledBitmap(uint64_t p0, uint64_t p1, uint64_t p2, bool render)
                      *(currentLineBuffer + 1) =
                         BLEND_Y(*(currentLineBuffer + 1), paletteRAM[(bits << 1) + 1]);
                }
-               OPBootVideoStore(tomRam8, currentLineBuffer, data, 1, flagRMW);
+               OPBootVideoStore(tomRam8, currentLineBuffer, data, 1, flagRMW, prior);
             }
 
          currentLineBuffer += lbufDelta;
@@ -2103,6 +2146,7 @@ void OPProcessScaledBitmap(uint64_t p0, uint64_t p1, uint64_t p2, bool render)
       while ((int32_t)iwidth > 0 && visibleDestPixels > 0)
       {
          uint8_t bitsHi = pixels >> 56, bitsLo = pixels >> 48;
+         uint16_t prior = OPBootVideoPrior(tomRam8, currentLineBuffer, flagRMW);
 
          //This doesn't seem right... Let's try the encoded black value ($8800):
          //Apparently, CRY 0 maps to $8800...
@@ -2215,7 +2259,7 @@ void OPProcessScaledBitmap(uint64_t p0, uint64_t p1, uint64_t p2, bool render)
                   BLEND_CR(*currentLineBuffer, bitsHi),
                   *(currentLineBuffer + 1) =
                      BLEND_Y(*(currentLineBuffer + 1), bitsLo);
-            OPBootVideoStore(tomRam8, currentLineBuffer, data, 1, flagRMW);
+            OPBootVideoStore(tomRam8, currentLineBuffer, data, 1, flagRMW, prior);
          }
 
          currentLineBuffer += lbufDelta;
@@ -2271,7 +2315,7 @@ void OPProcessScaledBitmap(uint64_t p0, uint64_t p1, uint64_t p2, bool render)
                   *(currentLineBuffer + 1) = bits2,
                   *(currentLineBuffer + 2) = bits1,
                   *(currentLineBuffer + 3) = bits0;
-               OPBootVideoStore(tomRam8, currentLineBuffer, data - (pitch << 3), 2, false);
+               OPBootVideoStore(tomRam8, currentLineBuffer, data - (pitch << 3), 2, false, 0);
             }
 
             currentLineBuffer += lbufDelta;

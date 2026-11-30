@@ -29,7 +29,9 @@ using its own width and height. For bitmap objects backed by main RAM, the
 test core also records the reset fill before the BIOS or HLE installs its
 workspace. Pixels sourced from an unchanged, nonzero eight-byte phrase in that
 fill are masked during host colour conversion. An opaque draw from a new
-source replaces the mask, and transparent pixels retain the previous source. Loaded
+source replaces the mask, and transparent pixels retain the previous source.
+A blend that adds newly drawn colour is visible. A direct guest write also
+makes the addressed word visible, even when it writes the same colour. Loaded
 program data is eligible from the first frame. The production renderer and
 the guest-visible line buffer retain their ordinary contents.
 
