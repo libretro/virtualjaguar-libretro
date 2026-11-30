@@ -43,8 +43,8 @@ flight deck. The cartridge includes its own code and artwork.
 
 Run `make review-package` to create `build/jaguar-native-c/orbital-qa-review.zip`
 with the ROM and the reviewer instructions at the root of the archive.
-Run `make review-smoke` to check the expected frame hash and exercise a
-save-state round trip in the desktop app. Use the same `CROSS` and `VJ`
+Run `make review-smoke` to run Virtual Jaguar headless for 120 frames,
+check the expected frame hash, and exercise a save-state round trip. Use the same `CROSS` and `VJ`
 overrides as for the badge sample.
 
 Use the directional pad to move, **A** to boost, **B** to cycle the accent
