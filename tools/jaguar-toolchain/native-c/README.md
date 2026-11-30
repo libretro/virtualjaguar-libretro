@@ -41,6 +41,12 @@ Virtual Jaguar with the default cartridge boot mode. It uses the emulator's
 high-level cartridge boot and comes up directly on an original animated
 flight deck. The cartridge includes its own code and artwork.
 
+Run `make review-package` to create `build/jaguar-native-c/orbital-qa-review.zip`
+with the ROM and the reviewer instructions at the root of the archive.
+Run `make review-smoke` to check the expected frame hash and exercise a
+save-state round trip in the desktop app. Use the same `CROSS` and `VJ`
+overrides as for the badge sample.
+
 Use the directional pad to move, **A** to boost, **B** to cycle the accent
 color, and **C** to return to center. **Pause** freezes or resumes the scene,
 and **Option** switches starfield speeds. The control tiles light up while

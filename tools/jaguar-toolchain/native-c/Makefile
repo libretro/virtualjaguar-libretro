@@ -6,7 +6,7 @@ CFLAGS_68K := -m68000 -std=c89 -pedantic -Wall -Wextra -Os -ffreestanding \
 	-fno-pic -fno-pie -fno-stack-protector -fno-asynchronous-unwind-tables
 
 .DEFAULT_GOAL := all
-.PHONY: all run smoke review
+.PHONY: all run smoke review review-package review-smoke
 .DELETE_ON_ERROR:
 
 all: $(BUILD)/badge.abs
@@ -39,6 +39,16 @@ $(BUILD)/orbital-qa.elf: $(BUILD)/start.o $(BUILD)/orbital-qa.o cartridge.ld Mak
 
 $(BUILD)/orbital-qa.j64: $(BUILD)/orbital-qa.elf
 	$(CROSS)objcopy -O binary -j .image "$<" "$@"
+
+review-package: $(BUILD)/orbital-qa-review.zip
+
+$(BUILD)/orbital-qa-review.zip: $(BUILD)/orbital-qa.j64 reviewer-readme.txt Makefile
+	$(PYTHON) -m zipfile -c "$@" "$<" reviewer-readme.txt
+
+review-smoke: review
+	"$(VJ)" --headless --emu-thread off --frames 120 --state-roundtrip \
+		--data-dir "$(abspath $(BUILD))/review-smoke-data" --expect-hash 0c9c62d1 \
+		"$(BUILD)/orbital-qa.j64"
 
 run: all
 	"$(VJ)" "$(BUILD)/badge.abs"
