@@ -46,9 +46,13 @@ $(BUILD)/orbital-qa-review.zip: $(BUILD)/orbital-qa.j64 reviewer-readme.txt Make
 	$(PYTHON) -m zipfile -c "$@" "$<" reviewer-readme.txt
 
 review-smoke: review
+	data=$$(mktemp -d "$(abspath $(BUILD))/review-smoke.XXXXXX") || exit 1; \
+	trap 'command rm -rf "$$data"' EXIT; \
 	"$(VJ)" --headless --emu-thread off --frames 120 --state-roundtrip \
-		--data-dir "$(abspath $(BUILD))/review-smoke-data" --expect-hash 0c9c62d1 \
-		"$(BUILD)/orbital-qa.j64"
+		--data-dir "$$data" --expect-hash 0c9c62d1 "$(BUILD)/orbital-qa.j64" \
+		> "$$data/run.log" 2>&1 || { cat "$$data/run.log"; exit 1; }; \
+	cat "$$data/run.log"; \
+	grep -Fxq 'STATE roundtrip df6ea931 df6ea931' "$$data/run.log"
 
 run: all
 	"$(VJ)" "$(BUILD)/badge.abs"
