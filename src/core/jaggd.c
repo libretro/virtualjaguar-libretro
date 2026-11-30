@@ -41,6 +41,7 @@
 #include "jaguar.h"
 #include "vjag_memory.h"
 #include "m68kinterface.h"
+#include "settings.h"
 
 /* ------------------------------------------------------------------ */
 /* State                                                              */
@@ -48,6 +49,10 @@
 
 uint8_t  jgdActive = 0;
 uint8_t  jgdWriteEnabled = 0;
+/* hardware hazard checks (virtualjaguar_hw_hazards, see JGDHazard) */
+uint8_t jgdPendingCall;           /* strict-mode call waiting for completion */
+static uint8_t jgdHazardSeen;     /* one bit per kind, logged once */
+static uint8_t jgdDebugSeen;
 uint8_t  jgdPage[6] = { 0, 1, 2, 3, 4, 5 };
 uint8_t *jgdROM = NULL;
 
@@ -254,6 +259,9 @@ void JGDReset(void)
    for (i = 0; i < 6; i++)
       jgdPage[i] = (uint8_t)i;
    jgdWriteEnabled = 0;
+   jgdPendingCall = 0;
+   jgdHazardSeen = 0;
+   jgdDebugSeen = 0;
    JGDSpiReset();
    /* The program that opened them is gone. */
    JGDFSCloseAll();
@@ -552,6 +560,30 @@ static int32_t JGDHostWrite(uint32_t handle, uint32_t addr, uint32_t len)
    return 0;
 }
 
+/* ---- hardware hazard checks (virtualjaguar_hw_hazards) ----
+ *
+ * Calls a real GameDrive hangs on -- no error back, no crash to catch, and no
+ * uploads taken until the console is power-cycled -- that the folder-backed
+ * stand-in otherwise answers.  Found on a console (NTSC, GameDrive with
+ * GDBIOS 1.x): each is logged once (warn); strict also hangs the 68K until the mode changes or the console resets. */
+
+static int JGDHazard(unsigned fn, unsigned kind, const char *what)
+{
+   if (hwHazards == HAZARDS_OFF)
+      return 0;
+   if (!(jgdHazardSeen & (1u << kind)))
+   {
+      jgdHazardSeen |= (uint8_t)(1u << kind);
+      LOG_WRN("[hazard] JGD: %s%s\n", what,
+              hwHazards == HAZARDS_STRICT ? " -- halted here, as the GameDrive hangs" : "");
+   }
+   if (hwHazards != HAZARDS_STRICT)
+      return 0;
+   jgdPendingCall = (uint8_t)fn;
+   m68k_end_timeslice();
+   return 1;
+}
+
 static void JGDHostCall(unsigned fn)
 {
    uint32_t d0 = m68k_get_reg(NULL, M68K_REG_D0);
@@ -564,6 +596,23 @@ static void JGDHostCall(unsigned fn)
    uint8_t info[JGDFS_INFO_LONG_SIZE];
    int32_t res = -1;
    int lng;
+   uint32_t at, size;
+
+   if (hwHazards != HAZARDS_OFF)
+   {
+      if (fn == 13 && d1 && !flags && JGDRangeOK(a0, d1) && JGDFSReadable(h))
+      {
+         if ((a0 & 3)
+             && JGDHazard(fn, 1, "GD_FileRead into a buffer not on a 4-byte boundary"))
+            return;
+         at = JGDFSTell(h);
+         size = JGDFSSize(h);
+         if (d1 && at != 0xFFFFFFFFu && size != 0xFFFFFFFFu
+             && (at >= size || d1 > size - at)
+             && JGDHazard(fn, 2, "GD_FileRead past the end of the file (seen hanging with a 32 KB read)"))
+            return;
+      }
+   }
 
    switch (fn)
    {
@@ -572,7 +621,15 @@ static void JGDHostCall(unsigned fn)
          break;
       case 10:  /* GD_FileOpen: a0 path, d0 mode */
          if (JGDReadCString(a0, path, sizeof(path)))
-            res = JGDFSOpen(path, d0 & 0xFFFF);
+         {
+            res = JGDFSOpenLimited(path, h, hwHazards == HAZARDS_OFF ? 0 : 5);
+            if (res == JGDFS_OPEN_LIMIT)
+            {
+               if (JGDHazard(fn, 0, "GD_FileOpen with five files open (the GameDrive hangs on a sixth)"))
+                  return;
+               res = JGDFSOpen(path, h);
+            }
+         }
          break;
       case 11:  /* GD_FileClose */
          res = JGDFSClose(h);
@@ -627,7 +684,12 @@ static void JGDHostCall(unsigned fn)
          break;
       case 26:  /* GD_DebugString: a0 C string -> the log */
          if (JGDReadCString(a0, path, sizeof(path)))
+         {
+            if (jgdDebugSeen && JGDHazard(fn, 3, "a repeated GD_DebugString with nothing reading the GameDrive's USB port"))
+               return;
+            jgdDebugSeen = 1;
             LOG_INF("[JGD] debug: %s\n", path);
+         }
          res = 0;
          break;
       default:
@@ -713,6 +775,14 @@ uint8_t JGDControlReadByte(uint32_t offset)
 }
 
 
+/* Finish the blocked call before releasing the CPU at its next instruction. */
+void JGDResumeCall(void)
+{
+   unsigned fn = jgdPendingCall;
+   jgdPendingCall = 0;
+   JGDHostCall(fn);
+}
+
 void JGDControlWriteWord(uint32_t offset, uint16_t data, uint32_t who)
 {
    switch (offset & 0xFFFFFFFE)
@@ -752,7 +822,6 @@ void JGDControlWriteByte(uint32_t offset, uint8_t data, uint32_t who)
 size_t JGDStateSave(uint8_t *buf)
 {
    uint8_t *start = buf;
-   uint8_t zero8 = 0;
    uint16_t zero16 = 0;
    unsigned i;
 
@@ -779,9 +848,9 @@ size_t JGDStateSave(uint8_t *buf)
    STATE_SAVE_VAR(buf, spiLatchFull);
    STATE_SAVE_VAR(buf, spiRxLatch);
    STATE_SAVE_VAR(buf, spiHdrCount);
-   STATE_SAVE_VAR(buf, zero8);                   /* pad */
-   STATE_SAVE_VAR(buf, zero8);                   /* pad */
-   STATE_SAVE_VAR(buf, zero8);                   /* pad */
+   STATE_SAVE_VAR(buf, jgdPendingCall);
+   STATE_SAVE_VAR(buf, jgdHazardSeen);
+   STATE_SAVE_VAR(buf, jgdDebugSeen);
    STATE_SAVE_VAR(buf, pagesLatch);
    STATE_SAVE_VAR(buf, spiCmd);
    STATE_SAVE_VAR(buf, spiParamLen);
@@ -797,7 +866,7 @@ size_t JGDStateSave(uint8_t *buf)
 size_t JGDStateLoad(const uint8_t *buf)
 {
    const uint8_t *start = buf;
-   uint8_t active, pad;
+   uint8_t active;
    unsigned i;
 
    STATE_LOAD_VAR(buf, active);
@@ -808,9 +877,9 @@ size_t JGDStateLoad(const uint8_t *buf)
    STATE_LOAD_VAR(buf, spiLatchFull);
    STATE_LOAD_VAR(buf, spiRxLatch);
    STATE_LOAD_VAR(buf, spiHdrCount);
-   STATE_LOAD_VAR(buf, pad);
-   STATE_LOAD_VAR(buf, pad);
-   STATE_LOAD_VAR(buf, pad);
+   STATE_LOAD_VAR(buf, jgdPendingCall);
+   STATE_LOAD_VAR(buf, jgdHazardSeen);
+   STATE_LOAD_VAR(buf, jgdDebugSeen);
    STATE_LOAD_VAR(buf, pagesLatch);
    STATE_LOAD_VAR(buf, spiCmd);
    STATE_LOAD_VAR(buf, spiParamLen);
@@ -832,6 +901,8 @@ size_t JGDStateLoad(const uint8_t *buf)
       for (i = 0; i < 6; i++)
          jgdPage[i] &= 0xF;
       jgdWriteEnabled &= 1;
+      if (jgdPendingCall != 10 && jgdPendingCall != 13 && jgdPendingCall != 26)
+         jgdPendingCall = 0;
       if (spiState > JGD_SPI_RESP)
          spiState = JGD_SPI_IDLE;
       if (spiFifoLen > JGD_FIFO_SIZE)

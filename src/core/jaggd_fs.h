@@ -66,6 +66,9 @@ int      JGDFSGetAccess(void);
 /* GD_CardIn: 1 when a usable root exists (or could be created). */
 int      JGDFSCardIn(void);
 
+#define JGDFS_OPEN_LIMIT (-2)
+int32_t JGDFSOpenLimited(const char *gdpath, uint32_t mode, unsigned limit);
+int JGDFSReadable(uint32_t handle);
 int32_t  JGDFSOpen(const char *gdpath, uint32_t mode);
 int32_t  JGDFSClose(uint32_t handle);
 int32_t  JGDFSSeek(uint32_t handle, uint32_t whence, int32_t offset);
@@ -88,6 +91,8 @@ int32_t  JGDFSDirClose(uint32_t handle);
 
 /* Close every handle (reset / unload / older savestate). */
 void     JGDFSCloseAll(void);
+/* Files open now (not directories). */
+int      JGDFSOpenCount(void);
 /* Power-on: close all, forget root and access (iOS no-dlclose rule). */
 void     JGDFSDone(void);
 
