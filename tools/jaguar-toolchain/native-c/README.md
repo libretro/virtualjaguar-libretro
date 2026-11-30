@@ -47,6 +47,12 @@ Run `make review-smoke` to run Virtual Jaguar headless for 120 frames,
 check the expected frame hash, and exercise a save-state round trip. Use the same `CROSS` and `VJ`
 overrides as for the badge sample.
 
+If the cartridge picture changes intentionally, inspect the new scene in
+Virtual Jaguar, then run the smoke command without `--expect-hash` in a
+fresh data directory. Use the printed `HASH` value for frame 120 and the
+matching pair on the `STATE roundtrip` line for the replay check in the
+Makefile. A mismatch between the two replay hashes needs investigation.
+
 Use the directional pad to move, **A** to boost, **B** to cycle the accent
 color, and **C** to return to center. **Pause** freezes or resumes the scene,
 and **Option** switches starfield speeds. The control tiles light up while
