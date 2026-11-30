@@ -6,7 +6,7 @@ CFLAGS_68K := -m68000 -std=c89 -pedantic -Wall -Wextra -Os -ffreestanding \
 	-fno-pic -fno-pie -fno-stack-protector -fno-asynchronous-unwind-tables
 
 .DEFAULT_GOAL := all
-.PHONY: all run smoke review
+.PHONY: all run smoke review review-package review-smoke
 .DELETE_ON_ERROR:
 
 all: $(BUILD)/badge.abs
@@ -39,6 +39,20 @@ $(BUILD)/orbital-qa.elf: $(BUILD)/start.o $(BUILD)/orbital-qa.o cartridge.ld Mak
 
 $(BUILD)/orbital-qa.j64: $(BUILD)/orbital-qa.elf
 	$(CROSS)objcopy -O binary -j .image "$<" "$@"
+
+review-package: $(BUILD)/orbital-qa-review.zip
+
+$(BUILD)/orbital-qa-review.zip: $(BUILD)/orbital-qa.j64 reviewer-readme.txt pack-review.py Makefile
+	$(PYTHON) pack-review.py "$@" "$<" reviewer-readme.txt
+
+review-smoke: $(BUILD)/orbital-qa.j64
+	data=$$(mktemp -d "$(abspath $(BUILD))/review-smoke.XXXXXX") || exit 1; \
+	trap 'command rm -rf "$$data"' EXIT; \
+	"$(VJ)" --headless --emu-thread off --frames 120 --state-roundtrip \
+		--data-dir "$$data" --expect-hash 0c9c62d1 "$(BUILD)/orbital-qa.j64" \
+		> "$$data/run.log" 2>&1 || { cat "$$data/run.log"; exit 1; }; \
+	cat "$$data/run.log"; \
+	grep -Fxq 'STATE roundtrip df6ea931 df6ea931' "$$data/run.log"
 
 run: all
 	"$(VJ)" "$(BUILD)/badge.abs"
