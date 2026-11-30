@@ -42,10 +42,10 @@ $(BUILD)/orbital-qa.j64: $(BUILD)/orbital-qa.elf
 
 review-package: $(BUILD)/orbital-qa-review.zip
 
-$(BUILD)/orbital-qa-review.zip: $(BUILD)/orbital-qa.j64 reviewer-readme.txt Makefile
-	$(PYTHON) -m zipfile -c "$@" "$<" reviewer-readme.txt
+$(BUILD)/orbital-qa-review.zip: $(BUILD)/orbital-qa.j64 reviewer-readme.txt pack-review.py Makefile
+	$(PYTHON) pack-review.py "$@" "$<" reviewer-readme.txt
 
-review-smoke: review
+review-smoke: $(BUILD)/orbital-qa.j64
 	data=$$(mktemp -d "$(abspath $(BUILD))/review-smoke.XXXXXX") || exit 1; \
 	trap 'command rm -rf "$$data"' EXIT; \
 	"$(VJ)" --headless --emu-thread off --frames 120 --state-roundtrip \
