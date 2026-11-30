@@ -43,6 +43,9 @@
 #include "settings.h"
 #include "tom.h"
 #include "vjtrace.h"
+#ifdef VJ_TRACE
+#include "op.h"
+#endif
 #include "gdbstub.h"
 
 static bool frameDone;
@@ -1491,6 +1494,10 @@ void JaguarReset(void)
       else
          memset(jaguarMainRAM + clearStart, 0, clearEnd - clearStart);
    }
+
+#ifdef VJ_TRACE
+   OPBootVideoCapture(jaguarMainRAM, clearStart, clearEnd, preserveStart, preserveEnd);
+#endif
 
    // New timer base code stuffola...
    InitializeEventList();

@@ -24,20 +24,25 @@ Series K (`*_K`) because the embedded cart boot ROM is Series K.
 Remaining `[FAIL …]` rows in `BASELINE.txt` are accuracy gaps, not
 "HLE never started".
 
-Three rows flipped PASS -> FAIL in v3.8.0 when BIOS-mode power-on RAM became a
-zero fill (#856, #868); see the release PR #875, #876 (RAM model) and #877
-(probe sampling):
+The probe inspects every visible pixel. A frame meets the configured threshold
+using its own width and height. For bitmap objects backed by main RAM, the
+test core also records the reset fill before the BIOS or HLE installs its
+workspace. Pixels sourced from an unchanged, nonzero eight-byte phrase in that
+fill are masked during host colour conversion. An opaque draw from a new
+source replaces the mask, and transparent pixels retain the previous source.
+A blend that adds newly drawn colour is visible. A direct guest write also
+makes the addressed word visible, even when it writes the same colour. Loaded
+program data is eligible from the first frame. The production renderer and
+the guest-visible line buffer retain their ordinary contents.
 
-- `256/Outline2023/JaGol` seeds its Game of Life from power-on RAM, so zeroed
-  RAM leaves an almost empty field.  Real RAM is not blank, but no uniform
-  fill suits everything (random breaks Fight For Your Life, `$FF` breaks
-  homebrew that expects zeroed BSS).
-- `256/algorip` renders the same picture under every fill; the probe samples
-  every 4th pixel of every 4th row and misses its pattern.
-- `512/solidWaves` draws nothing under any fill.
-- The old PASS for all three came from random power-on RAM shown before the
-  intro drew (`nonblack_max_pct` is a peak over the run).  Smoke never rewrites `BASELINE.txt`; use
-`make jaguar-demos-baseline` (full sweep) when the PASS/FAIL set changes.
+Under the pinned corpus's 300-frame PAL/Series K run, `256/algorip` draws a
+sparse picture and `512/solidWaves` records zero lit frames. The older sampling
+grid missed the former, and exposing random power-on RAM used to qualify the
+latter (#875, #877). JaGol uses the power-on RAM as a Game of Life seed, so its
+output also depends on the emulated RAM model (#876).
+
+Smoke leaves the baseline intact. To regenerate it, run the full corpus with
+`make jaguar-demos-baseline` and inspect the changed rows.
 
 ## Targets
 

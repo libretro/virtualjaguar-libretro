@@ -1543,7 +1543,7 @@ test: test/test_dram_timing test/test_cheat test/test_event_queue test/test_jlin
 	@# Also the gate on probe balance: a VJP_ENTER region that gains an
 	@# early return silently wedges its slot off for the rest of a session.
 	./test/tools/perf_iface_witness ./$(TARGET) || test $$? -eq 77
-	./test/tools/test_cart_probe_video
+	./test/tools/test_cart_probe_video ./$(TARGET)
 	@# Ultra Vortek Voice Modem (#481) end to end, the only retail JVM
 	@# title: two core instances drive the real ROM through 911 -> the
 	@# ANSWER/DIAL choreography -> the in-game lockstep data phase, gating
