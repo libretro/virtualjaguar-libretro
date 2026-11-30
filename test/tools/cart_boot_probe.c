@@ -64,7 +64,9 @@
  * signatures reach the script through this probe's stderr because the
  * harness forwards core WARN/ERR log lines by default.
  *
- * Needs the wide test ABI (make TEST_EXPORTS=1) for m68k_get_reg.
+ * The wide test ABI (make TEST_EXPORTS=1) exposes m68k_get_reg and the
+ * reset-fill observer. The latter masks host pixels sourced from
+ * undrawn nonzero RAM before either video counter sees the frame.
  *
  * Build:
  *   cc -O2 -Wall -std=c99 -I. -I./src -I./libretro-common/include \
@@ -429,6 +431,8 @@ int main(int argc, char **argv)
     unsigned long final_pc = 0;
     int pc_valid = 0;
     unsigned i;
+    static uint8_t reset_ram[2 * 1024 * 1024];
+    uint8_t **reference;
     harness_result res;
 
     memset(&vpair, 0, sizeof(vpair));
@@ -462,6 +466,13 @@ int main(int argc, char **argv)
     }
     cfg.video_callback = probe_video_cb;
     cfg.video_callback_data = &vpair;
+
+    reference = (uint8_t **)harness_dlsym(&cfg, "vjtrace_boot_video_reference");
+    if (!reference) {
+        fprintf(stderr, "cart_boot_probe requires a current TEST_EXPORTS=1 core for video scoring\n");
+        return 2;
+    }
+    *reference = reset_ram;
 
     if (!harness_load_rom(&cfg)) {
         printf("CARTPROBE rom=\"%s\" load_fail=1\n",

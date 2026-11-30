@@ -1819,6 +1819,10 @@ void TOMExecHalfline(uint16_t halfline, bool render)
             uint16_t * VJ_RESTRICT current_line_buffer16 = (uint16_t *)current_line_buffer;
             uint16_t bgPixel;
 
+#ifdef VJ_TRACE
+            if (OP_BOOT_VIDEO_ACTIVE)
+               OPBootVideoClear();
+#endif
             current_line_buffer[0] = bgHI;
             current_line_buffer[1] = bgLO;
             bgPixel = current_line_buffer16[0];
@@ -1903,11 +1907,19 @@ void TOMExecHalfline(uint16_t halfline, bool render)
       {
          if (inActiveDisplayArea)
          {
+#ifdef VJ_TRACE
+            if (OP_BOOT_VIDEO_ACTIVE)
+               OPBootVideoScanout(tomRam8 + 0x1800, false);
+#endif
             if (shadowHiresActive)
                tom_render_scanline_hires(TOMCurrentLine);
             else
                scanline_render[TOMGetVideoMode()](TOMCurrentLine);
             TOMFillPastHDE(TOMCurrentLine, hiresRowScale);
+#ifdef VJ_TRACE
+            if (OP_BOOT_VIDEO_ACTIVE)
+               OPBootVideoScanout(tomRam8 + 0x1800, true);
+#endif
          }
          else
          {

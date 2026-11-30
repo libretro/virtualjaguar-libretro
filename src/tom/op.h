@@ -13,6 +13,18 @@
 extern "C" {
 #endif
 
+#ifdef VJ_TRACE
+extern uint8_t *vjtrace_boot_video_reference;
+extern bool opBootVideoNonzero;
+#define OP_BOOT_VIDEO_ACTIVE opBootVideoNonzero
+void OPBootVideoClear(void);
+void OPBootVideoScanout(uint8_t *line, bool restore);
+void OPBootVideoCapture(const uint8_t *ram, uint32_t start, uint32_t end,
+      uint32_t loadedStart, uint32_t loadedEnd);
+#else
+#define OP_BOOT_VIDEO_ACTIVE false
+#endif
+
 void OPInit(void);
 void OPReset(void);
 void OPDone(void);
