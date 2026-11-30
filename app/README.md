@@ -395,10 +395,10 @@ a failure.
   4.60 elsewhere). macOS's OpenGL 4.1 cannot build presets with arrays of arrays (CRT-Geom,
   CRT-Hyllian and 13 others in the bundle); the list greys them out and says why. Details:
   [packaging/README.md](packaging/README.md#macos-notes).
-- **On by default.** A config that never chose a preset starts on the build default, the
-  first-party `vj-scanlines` (a mild CRT: one soft scanline per source line, brightness
-  compensated, RGB mask off; its sliders are under Preset parameters). `-DVJ_SHADER_DEFAULT=<file
-  in app/shaders/ | off>` picks it per build. Like the TV mode default, nothing is written to
+- **Off by default.** With no shader selected, the game uses nearest-neighbor
+  sampling unless Smooth (bilinear) filter is enabled and integer scaling is off.
+  An active shader preset controls its own filtering. `-DVJ_SHADER_DEFAULT=<file
+  in app/shaders/ | off>` sets the initial preset per build. Like the TV mode default, nothing is written to
   `config.ini` until you change it (turn it off, pick another preset, or None), so a later build can
   move the default for people who never chose; a stored choice always wins, and Settings > Reset of
   the Video group returns to the build default. A config from 3.11 or earlier that never picked a

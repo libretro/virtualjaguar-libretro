@@ -48,7 +48,7 @@
 // app/CMakeLists.txt's VJ_SHADER_DEFAULT (#1154): the preset a config that never chose one starts on, a file in the
 // bundled shaders/ folder or "off".  Stored only once the user moves away from it (ShaderChain::usingBuildDefault).
 #ifndef VJ_SHADER_DEFAULT_PRESET
-#define VJ_SHADER_DEFAULT_PRESET "vj-scanlines.slangp"
+#define VJ_SHADER_DEFAULT_PRESET "off"
 #endif
 
 namespace vj {

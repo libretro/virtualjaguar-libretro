@@ -79,12 +79,12 @@ try {
         '--screenshot-frame', '20', '--screenshot-emu-frames', '60', "`"$rom`"")
     if (!(Test-Path $defaultShot)) { throw 'Default windowed launch produced no screenshot' }
     $defaultLog = Get-Content (Join-Path $out "run-$script:invocationIndex.stderr.log") -Raw
-    if ($defaultLog -notmatch '\[shader\].*vj-scanlines\.slangp built:') {
-        throw 'The fresh-install default shader did not render'
+    if ($defaultLog -match '\[shader\].* built:') {
+        throw 'Fresh-install windowed launch unexpectedly rendered a shader'
     }
     # Reuse the image decoder and plain-vs-filtered comparison, with no tolerated hangs/skips.
     $shaders = Join-Path $installed.InstallLocation 'shaders'
-    if (!(Test-Path (Join-Path $shaders 'vj-scanlines.slangp'))) { throw 'Default preset missing from MSIX' }
+    if (!(Test-Path (Join-Path $shaders 'vj-scanlines.slangp'))) { throw 'Scanline preset missing from MSIX' }
     & python "$PSScriptRoot/../../../test/gl-qualification/gl_qualify.py" `
         --exe $exe --shaders $shaders --out (Join-Path $out 'gl') --os windows `
         --content $rom --frame 20 --emu-frames 60 --timeout 90 --only vj-scanlines.slangp
