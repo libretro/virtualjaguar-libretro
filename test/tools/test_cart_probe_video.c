@@ -55,6 +55,31 @@ static void test_blends_and_guest_writes(harness_config *cfg, uint8_t *ram,
     scan(line, false);
     assert(!tom[offset + 2] && !tom[offset + 3]); /* untouched neighbour */
     scan(line, true);
+
+    /* A single 24-bpp phrase at X=719 straddles the 720-word BG fill.
+     * Background generation clears tags only where it overwrites TOM RAM. */
+    {
+        void (*clear_background)(void) = harness_dlsym(cfg, "OPBootVideoClear");
+        const unsigned edge = 719 * 2;
+        const uint8_t black[8] = {0};
+        assert(clear_background);
+        draw(stale, 0x1000d000u | 719u, true);
+        assert(!memcmp(line + edge, ram + data, 8));
+        scan(line, false);
+        assert(!memcmp(line + edge, black, 8));
+        scan(line, true);
+        assert(!memcmp(line + edge, ram + data, 8));
+        clear_background();
+        scan(line, false);
+        assert(!memcmp(line + edge, ram + data, 2));
+        assert(!memcmp(line + edge + 2, black, 6));
+        scan(line, true);
+        word(0xf01800 + edge + 4, 0x1111, 0);
+        scan(line, false);
+        assert(line[edge + 4] == 0x11 && line[edge + 5] == 0x11);
+        assert(!line[edge + 6] && !line[edge + 7]);
+        scan(line, true);
+    }
 }
 
 /* Drive an actual bitmap through TOM twice with identical CPU-visible

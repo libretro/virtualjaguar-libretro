@@ -117,8 +117,13 @@ bool opBootVideoNonzero;
 /* A background word may be neutral black before the first bitmap store.
  * A deliberately drawn black word is still a guest contribution to a blend. */
 enum { BOOT_BACKGROUND, BOOT_RESET_RAM, BOOT_DRAWN };
-static uint8_t bootOrigin[720];
-static uint16_t bootColour[720];
+/* Wide scanout is clamped at the end of tomRam8. Background generation
+ * overwrites only the first 720 words of that presentation range. */
+#define BOOT_LBUF_BASE 0x1800
+#define BOOT_LBUF_WORDS ((TOM_RAM_BYTES - BOOT_LBUF_BASE) / 2)
+#define BOOT_BG_WORDS 720
+static uint8_t bootOrigin[BOOT_LBUF_WORDS];
+static uint16_t bootColour[BOOT_LBUF_WORDS];
 
 void OPBootVideoCapture(const uint8_t *ram, uint32_t start, uint32_t end,
       uint32_t loadedStart, uint32_t loadedEnd)
@@ -145,8 +150,8 @@ void OPBootVideoCapture(const uint8_t *ram, uint32_t start, uint32_t end,
 static INLINE uint16_t OPBootVideoPrior(const uint8_t *tom, const uint8_t *dst, bool blend)
 {
    uint16_t colour = 0;
-   if (opBootVideoNonzero && blend && dst >= tom + 0x1800 &&
-         dst + 2 <= tom + 0x1800 + sizeof(bootColour))
+   if (opBootVideoNonzero && blend && dst >= tom + BOOT_LBUF_BASE &&
+         dst + 2 <= tom + TOM_RAM_BYTES)
       memcpy(&colour, dst, sizeof(colour));
    return colour;
 }
@@ -161,15 +166,15 @@ static INLINE void OPBootVideoStore(const uint8_t *tom, uint8_t *dst,
    unsigned pos, i;
    bool stale = false;
    uint64_t initial;
-   if (!opBootVideoNonzero || dst < tom + 0x1800 ||
-         dst + 2 * words > tom + 0x1800 + sizeof(bootColour))
+   if (!opBootVideoNonzero || dst < tom + BOOT_LBUF_BASE ||
+         dst + 2 * words > tom + TOM_RAM_BYTES)
       return;
    if ((addr & 0xffffff) < 0x800000)
    {
       memcpy(&initial, vjtrace_boot_video_reference + offset, sizeof(initial));
       stale = initial && !memcmp(jaguarMainRAM + offset, &initial, sizeof(initial));
    }
-   pos = (unsigned)(dst - (tom + 0x1800)) / 2;
+   pos = (unsigned)(dst - (tom + BOOT_LBUF_BASE)) / 2;
    for (i = 0; i < words; i++)
    {
       unsigned slot = pos + i;
@@ -195,13 +200,13 @@ static INLINE void OPBootVideoStore(const uint8_t *tom, uint8_t *dst,
 /* Word writes use TOMWriteByte for each lane, including unaligned words. */
 void OPBootVideoGuestWrite(uint32_t offset)
 {
-   if (offset >= 0x1800 && offset < 0x1800 + sizeof(bootColour))
-      bootOrigin[(offset - 0x1800) / 2] = BOOT_DRAWN;
+   if (offset >= BOOT_LBUF_BASE && offset < TOM_RAM_BYTES)
+      bootOrigin[(offset - BOOT_LBUF_BASE) / 2] = BOOT_DRAWN;
 }
 
 void OPBootVideoClear(void)
 {
-   memset(bootOrigin, 0, sizeof(bootOrigin));
+   memset(bootOrigin, BOOT_BACKGROUND, BOOT_BG_WORDS * sizeof(bootOrigin[0]));
 }
 
 /* Mask only during host colour conversion. Restore before any emulated
@@ -209,7 +214,7 @@ void OPBootVideoClear(void)
 void OPBootVideoScanout(uint8_t *line, bool restore)
 {
    unsigned i;
-   for (i = 0; i < sizeof(bootOrigin); i++)
+   for (i = 0; i < BOOT_LBUF_WORDS; i++)
    {
       if (bootOrigin[i] != BOOT_RESET_RAM)
          continue;
