@@ -144,8 +144,8 @@ ImVec4 VideoOut::draw(ImDrawList* dl, ImVec2 pos, ImVec2 size, float coreAspect,
         // fall through: plain picture
     }
 
-    // ImGui's sampler overrides the texture's filters. Select nearest for this
-    // image and restore the UI sampler before any later draw commands.
+    // Dear ImGui 1.92.8's OpenGL backend binds a linear sampler by default,
+    // overriding the texture filters. Scope the nearest callback to this image.
     const bool wantNearest = opt.integerScale || !opt.linearFilter;
     const ImGuiPlatformIO& renderer = ImGui::GetPlatformIO();
     if (wantNearest) dl->AddCallback(renderer.DrawCallback_SetSamplerNearest, nullptr);
