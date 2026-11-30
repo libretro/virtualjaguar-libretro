@@ -600,10 +600,7 @@ static void JGDHostCall(unsigned fn)
 
    if (hwHazards != HAZARDS_OFF)
    {
-      if (fn == 10 && JGDFSOpenCount() >= 5
-          && JGDHazard(fn, 0, "GD_FileOpen with five files open (the GameDrive hangs on a sixth)"))
-         return;
-      if (fn == 13)
+      if (fn == 13 && d1 && !flags && JGDRangeOK(a0, d1) && JGDFSReadable(h))
       {
          if ((a0 & 3)
              && JGDHazard(fn, 1, "GD_FileRead into a buffer not on a 4-byte boundary"))
@@ -615,12 +612,7 @@ static void JGDHostCall(unsigned fn)
              && JGDHazard(fn, 2, "GD_FileRead past the end of the file (seen hanging with a 32 KB read)"))
             return;
       }
-      if (fn == 26 && jgdDebugSeen
-          && JGDHazard(fn, 3, "a repeated GD_DebugString with nothing reading the GameDrive's USB port"))
-         return;
    }
-   if (fn == 26)
-      jgdDebugSeen = 1;
 
    switch (fn)
    {
@@ -629,7 +621,15 @@ static void JGDHostCall(unsigned fn)
          break;
       case 10:  /* GD_FileOpen: a0 path, d0 mode */
          if (JGDReadCString(a0, path, sizeof(path)))
-            res = JGDFSOpen(path, d0 & 0xFFFF);
+         {
+            res = JGDFSOpenLimited(path, h, hwHazards == HAZARDS_OFF ? 0 : 5);
+            if (res == JGDFS_OPEN_LIMIT)
+            {
+               if (JGDHazard(fn, 0, "GD_FileOpen with five files open (the GameDrive hangs on a sixth)"))
+                  return;
+               res = JGDFSOpen(path, h);
+            }
+         }
          break;
       case 11:  /* GD_FileClose */
          res = JGDFSClose(h);
@@ -684,7 +684,12 @@ static void JGDHostCall(unsigned fn)
          break;
       case 26:  /* GD_DebugString: a0 C string -> the log */
          if (JGDReadCString(a0, path, sizeof(path)))
+         {
+            if (jgdDebugSeen && JGDHazard(fn, 3, "a repeated GD_DebugString with nothing reading the GameDrive's USB port"))
+               return;
+            jgdDebugSeen = 1;
             LOG_INF("[JGD] debug: %s\n", path);
+         }
          res = 0;
          break;
       default:

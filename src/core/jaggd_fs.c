@@ -470,7 +470,7 @@ int JGDFSCardIn(void)
 /* Files                                                              */
 /* ------------------------------------------------------------------ */
 
-int32_t JGDFSOpen(const char *gdpath, uint32_t mode)
+int32_t JGDFSOpenLimited(const char *gdpath, uint32_t mode, unsigned limit)
 {
    char rel[JGDFS_PATH_MAX];
    char host[JGDFS_HOST_MAX];
@@ -505,22 +505,21 @@ int32_t JGDFSOpen(const char *gdpath, uint32_t mode)
          return -1;
       break;
    case JGDFS_FOPEN_CREATE_NEW:
-      if (r == 1 || !jgdfs_create_host(host))
+      if (r == 1)
          return -1;
       break;
    case JGDFS_FOPEN_CREATE_ALWAYS:
-      if (!jgdfs_create_host(host))
-         return -1;
-      break;
    case JGDFS_FOPEN_OPEN_ALWAYS:
    case JGDFS_FOPEN_OPEN_APPEND:
-      if (r == 0 && !jgdfs_create_host(host))
-         return -1;
       break;
    default:
       return -1;
    }
 
+   if (limit && JGDFSOpenCount() >= limit)
+      return JGDFS_OPEN_LIMIT;
+   if ((disp == JGDFS_FOPEN_CREATE_ALWAYS || r == 0) && !jgdfs_create_host(host))
+      return -1;
    fp = jgdfs_open_host(host, rd, wr);
    if (!fp)
       return -1;
@@ -533,6 +532,17 @@ int32_t JGDFSOpen(const char *gdpath, uint32_t mode)
    fs_files[slot].writable = (uint8_t)wr;
    strlcpy(fs_files[slot].rel, rel, sizeof(fs_files[slot].rel));
    return slot;
+}
+
+int32_t JGDFSOpen(const char *gdpath, uint32_t mode)
+{
+   return JGDFSOpenLimited(gdpath, mode, 0);
+}
+
+int JGDFSReadable(uint32_t handle)
+{
+   jgdfs_file *f = jgdfs_get_file(handle);
+   return f && f->readable;
 }
 
 int32_t JGDFSClose(uint32_t handle)

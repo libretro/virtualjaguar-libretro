@@ -1760,7 +1760,10 @@ static void M68KExecuteWithStalls(uint32_t cycles)
    if (jgdPendingCall)
    {
       if (hwHazards == HAZARDS_STRICT)
+      {
+         busArbiter.m68k_pending_stall = 0;
          return;
+      }
       JGDResumeCall();
    }
    /* The drain is deliberately NOT gated on busArbiter.enabled: the
