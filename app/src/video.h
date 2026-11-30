@@ -64,7 +64,6 @@ private:
     unsigned tex_ = 0;
     unsigned w_ = 0, h_ = 0;
     uint64_t serial_ = 0;
-    bool linear_ = false;
     float fps_ = 0.0f;
     uint64_t emuFrames_ = 0;   // distinct core frames seen (the shaders' FrameCount)
 };

@@ -186,7 +186,7 @@ void drawVideoTab(App& app) {
     PresentOptions& p = app.present;
     ImGui::Checkbox("Integer scaling", &p.integerScale);
     ImGui::Checkbox("Smooth (bilinear) filter", &p.linearFilter);
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Has no effect while integer scaling is on.");
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Smooths the game image when integer scaling is off.\nAn active shader controls its own filtering.");
     ImGui::Checkbox("Stretch to window (ignore aspect ratio)", &p.stretch);
     int sel = 0;
     for (int i = 0; i < kAspectChoiceCount; i++)

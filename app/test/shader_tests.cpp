@@ -2,6 +2,7 @@
 //   vj_shader_tests unit      pure logic + the library-missing fallbacks (no GL, no library)
 //   vj_shader_tests library   real librashader parses the bundled presets   (exit 77 = skipped)
 //   vj_shader_tests gl        renders pixels through the bundled presets      (exit 77 = skipped)
+//   vj_shader_tests present   checks the plain presenter via ImGui and OpenGL (exit 77 = skipped)
 // Exit code 77 is CTest's SKIP_RETURN_CODE: the machine lacks the library or a
 // display, which is not a failure and must not be reported as a pass.
 #ifdef _WIN32
@@ -19,6 +20,7 @@
 #include <string>
 #include <vector>
 
+#include "imgui_impl_opengl3.h"
 #include "imgui_impl_opengl3_loader.h"
 #include "config.h"
 #include "gl_context.h"
@@ -26,6 +28,7 @@
 #include "present_util.h"
 #include "shaders.h"
 #include "software_gl.h"
+#include "video.h"
 
 #ifndef VJ_SHADER_DIR
 #error VJ_SHADER_DIR must point at app/shaders
@@ -591,14 +594,62 @@ static unsigned makeTexture(int w, int h, const std::vector<unsigned char>& rgba
     return t;
 }
 
-static int runGl() {
-    if (!ShaderChain::builtWithHeaders()) {
+static void testPresent() {
+    ImGui::CreateContext();
+    ImGuiIO& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.DisplaySize = ImVec2(64, 64);
+    const bool initialized = ImGui_ImplOpenGL3_Init("#version 330 core");
+    CHECK(initialized, "ImGui GL renderer initialization");
+    if (initialized) {
+        VideoOut video;
+        CHECK(video.init(), "game texture initialization");
+        Frame f;
+        f.width = 2;
+        f.height = 1;
+        f.serial = 1;
+        f.pixels = {0x00ff0000u, 0x000000ffu};
+        video.upload(f);
+
+        auto checkFilter = [&](bool smooth, bool integer, bool expectBlend) {
+            PresentOptions opt;
+            opt.linearFilter = smooth;
+            opt.integerScale = integer;
+            ImGui_ImplOpenGL3_NewFrame();
+            ImGui::NewFrame();
+            ImDrawList* dl = ImGui::GetBackgroundDrawList();
+            video.draw(dl, ImVec2(0, 0), ImVec2(64, 32), 2.0f, opt);
+            // A later UI image still uses ImGui's regular linear sampler.
+            dl->AddImage(ImTextureRef((ImTextureID)(intptr_t)video.texture()), ImVec2(0, 32), ImVec2(64, 64));
+            ImGui::Render();
+            ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+            unsigned char game[4] = {}, ui[4] = {};
+            glReadPixels(31, 48, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, game);
+            glReadPixels(31, 16, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, ui);
+            CHECK(expectBlend ? (game[0] > 100 && game[0] < 155 && game[2] > 100 && game[2] < 155)
+                              : (game[0] == 255 && game[2] == 0),
+                  "smooth=%d integer=%d game RGB=%u,%u,%u", smooth, integer, game[0], game[1], game[2]);
+            CHECK(ui[0] > 100 && ui[0] < 155 && ui[2] > 100 && ui[2] < 155,
+                  "UI image should stay linear, got RGB=%u,%u,%u", ui[0], ui[1], ui[2]);
+        };
+        checkFilter(false, false, false);
+        checkFilter(true, false, true);
+        checkFilter(false, false, false);
+        checkFilter(true, true, false);
+        checkFilter(false, true, false);
+    }
+    if (initialized) ImGui_ImplOpenGL3_Shutdown();
+    ImGui::DestroyContext();
+}
+
+static int runGl(bool presentOnly = false) {
+    if (!presentOnly && !ShaderChain::builtWithHeaders()) {
         std::printf("shader_tests gl: SKIP (built without librashader headers)\n");
         return 77;
     }
     ShaderChain sc;
     sc.setLibrarySearchDirs({});
-    if (!sc.probeLibrary()) {
+    if (!presentOnly && !sc.probeLibrary()) {
         // The GL mode needs a display too, so a missing runtime stays a skip even under
         // VJ_REQUIRE_LIBRASHADER; the library mode is where that fails.
         explainNoLibrary("gl", sc, false);
@@ -629,6 +680,16 @@ static int runGl() {
         return 1;
     }
     std::printf("GL: %s / %s\n", (const char*)glGetString(GL_VERSION), (const char*)glGetString(GL_RENDERER));
+
+    if (presentOnly) {
+        testPresent();
+        std::printf("shader_tests present: %s\n", g_fail ? "FAIL" : "OK");
+        if (vj::usingBundledSoftwareGL()) vj::exitWithoutUnloadingGL(g_fail ? 1 : 0);
+        SDL_GL_DestroyContext(ctx);
+        SDL_DestroyWindow(win);
+        SDL_Quit();
+        return g_fail ? 1 : 0;
+    }
 
     // Source picture, uploaded the way the app does: row 0 is the TOP of the image.
     // Top half red, bottom half blue.
@@ -727,7 +788,6 @@ static int runGl() {
         CHECK(mx - mn <= 2, "strength 0 should be flat: min %d max %d", mn, mx);
     }
 
-#ifdef VJ_SLANG_DIR
     // ---- the bundled slang-shaders presets that must work on this GL ----
     // At a size the presets are written for: the 128x64 picture the pixel checks above use is
     // below what some need (crt-royale's mask passes scale by 0.0625 of the viewport and its preset
@@ -739,6 +799,7 @@ static int runGl() {
     ShaderFrame fb = f;
     fb.outW = BW;
     fb.outH = BH;
+#ifdef VJ_SLANG_DIR
     {
         std::string root = VJ_SLANG_DIR;
         if (!root.empty() && root.back() != '/') root += '/';
@@ -856,6 +917,7 @@ static int runGl() {
 
     sc.destroyGL();
     bad.destroyGL();
+    testPresent();
     std::printf("shader_tests gl: %s\n", g_fail ? "FAIL" : "OK");
     // Windows, the bundled Mesa (#1179): SDL_DestroyWindow / SDL_Quit would FreeLibrary it, and the x64 build's DllMain
     // never returns (the app's #1167 hang).  The verdict is out; end the process without unloading it.  Real drivers
@@ -910,6 +972,7 @@ int main(int argc, char** argv) {
     if (mode == "bundled") return runBundled();
     if (mode == "library") return runLibrary();
     if (mode == "gl") return runGl();
-    std::fprintf(stderr, "usage: %s unit|bundled|library|gl|probe <dir>\n", argv[0]);
+    if (mode == "present") return runGl(true);
+    std::fprintf(stderr, "usage: %s unit|bundled|library|gl|present|probe <dir>\n", argv[0]);
     return 2;
 }
