@@ -112,6 +112,7 @@ void HalflineCallback(void);
  * plus a GetCallbackTime() remainder places a bus access inside the
  * slice -- what a free-running counter such as HC needs. */
 double JaguarSliceElapsedUs(void);
+double JaguarClockUs(void);
 
 /* Clock-scale enhancement levers (issue #314), in percent of the stock
  * rate (100 = stock).  Config, not state: set from the core options in
