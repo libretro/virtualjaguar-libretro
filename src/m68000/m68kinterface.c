@@ -481,6 +481,10 @@ void m68k_pulse_reset(void)
 }
 
 
+/* Set with the measured bus timing (libretro.c, check_variables). */
+int m68kChargeJumps = 0;
+extern unsigned int m68k_fetch_16(unsigned int address);
+
 int m68k_execute(int num_cycles)
 {
 	if (regs.stopped)
@@ -544,6 +548,20 @@ int m68k_execute(int num_cycles)
 #endif
 		if (regs.spcflags & SPCFLAG_PREFETCH)
 			cycles = M68KPrefetchDispatch();	/* see the queue model above */
+		else if (m68kChargeJumps)
+		{
+			/* Measured bus timing: a taken branch, jump, call or return
+			 * refills both prefetch words, one bus cycle more than the
+			 * words the instruction itself is charged for.  Charged as a
+			 * fetch at where it went (a read with no side effect: code is
+			 * in RAM or ROM). */
+			uint32_t pc0 = m68k_getpc(), pc1;
+			opcode = get_iword(0);
+			cycles = (int32_t)(*cpuFunctionTable[opcode])(opcode);
+			pc1 = m68k_getpc();
+			if ((pc1 < pc0 || pc1 > pc0 + 10) && (pc1 < 0x200000 || (pc1 >= 0x800000 && pc1 < 0xE40000)))
+				(void)m68k_fetch_16(pc1);
+		}
 		else
 		{
 			opcode = get_iword(0);

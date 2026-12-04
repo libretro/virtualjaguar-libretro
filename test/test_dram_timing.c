@@ -234,5 +234,46 @@ int main(void)
           "DSP: contention_scale (VJ_DRAM_SCALE) does not scale the DSP");
     busArbiter.contention_scale = 1;
 
+    /* Measured mode: the 68K's wait is by where the cycle goes.  100
+     * accesses a call, the carry cleared before each, in 68K cycles. */
+    {
+        uint32_t rom0, rom1, rom2, ram_new, ram_same, off;
+
+        busArbiter.enabled = 1;
+        bus_arbiter_set_measured(1);
+        busArbiter.m68k_kind = BUS_K_FETCH;
+        bus_arbiter_update_memcon(0x1865);            /* ROMSPEED 0: 10 clocks */
+        busArbiter.m68k_sysclk_carry = 0;
+        rom0 = bus_arbiter_m68k_access(0x00802000, 100, 100);
+        bus_arbiter_update_memcon(0x186D);            /* ROMSPEED 1: 8 clocks */
+        busArbiter.m68k_sysclk_carry = 0;
+        rom1 = bus_arbiter_m68k_access(0x00802000, 100, 100);
+        bus_arbiter_update_memcon(0x1875);            /* ROMSPEED 2: 6 clocks */
+        busArbiter.m68k_sysclk_carry = 0;
+        rom2 = bus_arbiter_m68k_access(0x00802000, 100, 100);
+        bus_arbiter_update_memcon(0x1865);
+        busArbiter.m68k_sysclk_carry = 0;
+        ram_new = bus_arbiter_m68k_access(0x00004000, 100, 100);
+        busArbiter.m68k_sysclk_carry = 0;
+        ram_same = bus_arbiter_m68k_access(0x00004800, 100, 100);
+        check(rom0 > ram_same * 3,
+              "measured: code in ROM at ROMSPEED 0 waits several times a DRAM fetch");
+        check(rom0 - rom1 == 100 && rom1 - rom2 == 100,
+              "measured: each ROMSPEED step takes 2 sysclks (1 68K cycle) off a ROM cycle");
+        check(ram_new > ram_same && ram_new - ram_same <= 3,
+              "measured: a DRAM row change costs once, not per access");
+        busArbiter.m68k_kind = BUS_K_WRITE;
+        busArbiter.m68k_sysclk_carry = 0;
+        check(bus_arbiter_m68k_access(0x00004800, 100, 100) > ram_same,
+              "measured: a DRAM write waits longer than a fetch");
+        busArbiter.m68k_kind = BUS_K_READ;
+
+        bus_arbiter_set_measured(0);
+        busArbiter.m68k_sysclk_carry = 0;
+        off = bus_arbiter_m68k_access(0x00802000, 100, 100);
+        check(off == 100, "measured off: ROM back to the table's 10 clocks (2 over the 68K's 8)");
+        busArbiter.enabled = 0;
+    }
+
     return fails ? 1 : 0;
 }
