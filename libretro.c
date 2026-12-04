@@ -3665,6 +3665,12 @@ static void check_variables(void)
    else
       vjs.riscIdleSkip = false;
 
+   var.key = "virtualjaguar_jgd_sd_timing";
+   var.value = NULL;
+   jgdSdTiming = 0;
+   if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
+      jgdSdTiming = (strcmp(var.value, "enabled") == 0);
+
    var.key = "virtualjaguar_hw_hazards";
    var.value = NULL;
    hwHazards = HAZARDS_OFF;

@@ -51,6 +51,21 @@ uint8_t  jgdActive = 0;
 uint8_t  jgdWriteEnabled = 0;
 /* hardware hazard checks (virtualjaguar_hw_hazards, see JGDHazard) */
 uint8_t jgdPendingCall;           /* strict-mode call waiting for completion */
+
+/* virtualjaguar_jgd_sd_timing: an SD call takes the time a console's
+ * GameDrive takes (NTSC console, GDBIOS CPU reads, measured with the
+ * frame and line counters):
+ *   GD_FileRead/Write  1.03 ms a call + 3.274 us a byte (305 KB/s)
+ *   GD_FileSeek        3.72 ms
+ *   GD_FileOpen        7.25 ms (with its GD_FileClose)
+ * The call's work is done at once; the served stub then waits on
+ * $F16006 reading non-zero, so interrupts run meanwhile, as they do
+ * on the console (its GDBIOS is 68K code). */
+static double jgdBusyUntilUs;
+#define JGD_US_READ_CALL   1030.0
+#define JGD_US_READ_BYTE   3.274
+#define JGD_US_SEEK        3720.0
+#define JGD_US_OPEN        7250.0
 static uint8_t jgdHazardSeen;     /* one bit per kind, logged once */
 static uint8_t jgdDebugSeen;
 uint8_t  jgdPage[6] = { 0, 1, 2, 3, 4, 5 };
@@ -365,6 +380,33 @@ static void JGDProcessCommand(void)
          break;
 
       case 0x80: /* Fetch GDBIOS: u16 size, then the blob */
+         if (jgdSdTiming)
+         {
+            /* The timed blob: the SD stubs that take time end in a
+             * branch to a wait appended after the blob, not an rts:
+             *    wait: tst.w $F16006 / bne.s wait / rts */
+            static const uint8_t wait[] = { 0x4A, 0x79, 0x00, 0xF1, 0x60, 0x06, 0x66, 0xF8, 0x4E, 0x75 };
+            static const uint16_t rts_at[] = { 0x0E2, 0x0F6, 0x100, 0x10A };   /* open, seek, read, write */
+            uint16_t size = (uint16_t)(JGD_BLOB_SIZE + sizeof(wait));
+            unsigned k;
+            JGDFifoPush((uint8_t)(size >> 8));
+            JGDFifoPush((uint8_t)(size & 0xFF));
+            for (i = 0; i < JGD_BLOB_SIZE; i++)
+            {
+               uint8_t b = jgdBlob[i];
+               for (k = 0; k < sizeof(rts_at) / sizeof(rts_at[0]); k++)
+               {
+                  if (i == rts_at[k])
+                     b = 0x60;                                   /* bra.s wait */
+                  else if (i == (uint32_t)rts_at[k] + 1)
+                     b = (uint8_t)(JGD_BLOB_SIZE - (rts_at[k] + 2));
+               }
+               JGDFifoPush(b);
+            }
+            for (k = 0; k < sizeof(wait); k++)
+               JGDFifoPush(wait[k]);
+            break;
+         }
          JGDFifoPush((uint8_t)(JGD_BLOB_SIZE >> 8));
          JGDFifoPush((uint8_t)(JGD_BLOB_SIZE & 0xFF));
          for (i = 0; i < JGD_BLOB_SIZE; i++)
@@ -516,10 +558,12 @@ static void JGDPutBytes(uint32_t addr, const uint8_t *src, uint32_t len)
 }
 
 static int32_t JGDHostRead(uint32_t handle, uint32_t flags, uint32_t addr,
-                           uint32_t len)
+                           uint32_t len, uint32_t *moved)
 {
    uint8_t buf[JGD_IO_CHUNK];
    uint32_t done = 0;
+
+   *moved = 0;
 
    /* GD_FREAD_GPU / _ASYNC need the GPU read handler: not emulated. */
    if (flags != 0 || !JGDRangeOK(addr, len))
@@ -536,6 +580,7 @@ static int32_t JGDHostRead(uint32_t handle, uint32_t flags, uint32_t addr,
       if (got < want)
          break;               /* end of file: success, as FatFs */
    }
+   *moved = done;
    return 0;
 }
 
@@ -584,6 +629,22 @@ static int JGDHazard(unsigned fn, unsigned kind, const char *what)
    return 1;
 }
 
+/* The call just answered keeps the card busy for us more microseconds. */
+static void JGDBusy(double us)
+{
+   double from;
+
+   if (!jgdSdTiming)
+      return;
+   /* A call made from an interrupt while another waits comes after it:
+    * the card does one thing at a time, and the first call's wait must
+    * not end early. */
+   from = JaguarClockUs();
+   if (jgdBusyUntilUs > from)
+      from = jgdBusyUntilUs;
+   jgdBusyUntilUs = from + us;
+}
+
 static void JGDHostCall(unsigned fn)
 {
    uint32_t d0 = m68k_get_reg(NULL, M68K_REG_D0);
@@ -630,18 +691,26 @@ static void JGDHostCall(unsigned fn)
                res = JGDFSOpen(path, h);
             }
          }
+         JGDBusy(JGD_US_OPEN);
          break;
       case 11:  /* GD_FileClose */
          res = JGDFSClose(h);
          break;
       case 12:  /* GD_FileSeek: d0 whence<<16|handle, d1 offset */
          res = JGDFSSeek(h, flags, (int32_t)d1);
+         JGDBusy(JGD_US_SEEK);
          break;
       case 13:  /* GD_FileRead: d0 flags<<16|handle, a0 buffer, d1 size */
-         res = JGDHostRead(h, flags, a0, d1);
+      {
+         uint32_t moved;
+         res = JGDHostRead(h, flags, a0, d1, &moved);
+         /* by the bytes moved: a read past the file's end is a short one */
+         JGDBusy(JGD_US_READ_CALL + JGD_US_READ_BYTE * (double)moved);
+      }
          break;
       case 14:  /* GD_FileWrite: d0 handle, a0 buffer, d1 size */
          res = JGDHostWrite(h, a0, d1);
+         JGDBusy(JGD_US_READ_CALL + JGD_US_READ_BYTE * (res >= 0 ? (double)d1 : 0.0));
          break;
       case 15:  /* GD_FileTell */
          res = (int32_t)JGDFSTell(h);
@@ -753,6 +822,9 @@ uint16_t JGDControlReadWord(uint32_t offset)
           * FIFO DMA termination" drain loop in GD_Install). */
          spiLatchFull = 0;
          return spiRxLatch;
+      case JGD_BACKDOOR:
+         /* The timed blob's wait: non-zero while an SD call's time runs. */
+         return (uint16_t)(jgdSdTiming && JaguarClockUs() < jgdBusyUntilUs);
       default:
          return 0;
    }
@@ -868,6 +940,10 @@ size_t JGDStateLoad(const uint8_t *buf)
    const uint8_t *start = buf;
    uint8_t active;
    unsigned i;
+
+   /* A state taken inside a timed SD call resumes with the call done:
+    * the wait is not in the state (its chunk stays as it was). */
+   jgdBusyUntilUs = 0;
 
    STATE_LOAD_VAR(buf, active);
    STATE_LOAD_VAR(buf, jgdWriteEnabled);

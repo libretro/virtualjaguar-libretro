@@ -92,6 +92,9 @@ extern struct VJSettings vjs;
  * src/jerry/dsp.c, dsp_flags_redirect).  Kept out of VJSettings so the
  * harnesses that redeclare its leading fields can set it by name. */
 extern uint32_t hwHazards;
+/* virtualjaguar_jgd_sd_timing: the GameDrive's SD calls take the time
+ * measured on a console (0 off: they complete at once). */
+extern uint32_t jgdSdTiming;
 
 #ifdef __cplusplus
 }

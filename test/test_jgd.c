@@ -282,9 +282,11 @@ static void e_dbra_to(int dn, uint32_t target)
  */
 /* virtualjaguar_hw_hazards cases: 0 the normal probe; else, after
  * GD_CardIn, the one call a real GameDrive hangs on, then MAGIC_DONE. */
-enum { HZ_NONE, HZ_UNALIGNED, HZ_PAST_EOF, HZ_SIXTH_OPEN, HZ_DEBUG_TWICE, HZ_SEEK_PAST_EOF, HZ_DIRECT_DEBUG, HZ_COUNT };
+enum { HZ_NONE, HZ_UNALIGNED, HZ_PAST_EOF, HZ_SIXTH_OPEN, HZ_DEBUG_TWICE, HZ_SEEK_PAST_EOF, HZ_DIRECT_DEBUG, HZ_COUNT,
+       HZ_TIMED_SEEKS, HZ_SHORT_READ };   /* (not a hazard: virtualjaguar_jgd_sd_timing's probe, an open and 16 seeks) */
 static int g_hazard_case;
 static const char *g_hazard_mode;   /* option value for run_phase, or NULL */
+static const char *g_sd_timing;     /* virtualjaguar_jgd_sd_timing for run_phase, or NULL */
 
 static void build_probe_rom(uint8_t *rom, uint32_t size)
 {
@@ -502,6 +504,26 @@ static void build_probe_rom(uint8_t *rom, uint32_t size)
                 e_movel_imm_dn(1, g_hazard_case == HZ_UNALIGNED ? 7 : 64);
                 e_jsr_a6(13 * 4);
                 break;
+            case HZ_TIMED_SEEKS:        /* an open, then 16 seeks to 0 */
+                e_movea_imm(0, 0x800000 + ROM_SD_HELLO);
+                e_moveq(0, 1);
+                e_jsr_a6(10 * 4);
+                e_movel_dn_abs(0, R_SD_OPEN);
+                for (k = 0; k < 16; k++)
+                {
+                    e_movel_abs_dn(R_SD_OPEN, 0);
+                    e_moveq(1, 0);
+                    e_jsr_a6(12 * 4);
+                }
+                break;
+            case HZ_SHORT_READ:         /* an open, then 256 KB asked of a file a few bytes long */
+                e_movea_imm(0, 0x800000 + ROM_SD_HELLO);
+                e_moveq(0, 1);
+                e_jsr_a6(10 * 4);
+                e_movea_imm(0, 0x100000);
+                e_movel_imm_dn(1, 0x40000);
+                e_jsr_a6(13 * 4);
+                break;
             case HZ_SIXTH_OPEN:         /* the same file six times */
                 for (k = 0; k < 6; k++)
                 {
@@ -620,6 +642,8 @@ static int run_phase(harness_config *cfg, int argc, char **argv,
     harness_set_option(cfg, "virtualjaguar_jgd", jgd_value);
     if (g_hazard_mode)
         harness_set_option(cfg, "virtualjaguar_hw_hazards", g_hazard_mode);
+    if (g_sd_timing)
+        harness_set_option(cfg, "virtualjaguar_jgd_sd_timing", g_sd_timing);
     if (!harness_load_rom(cfg))
         return 0;
     set_root = (void (*)(const char *))harness_dlsym(cfg, "JGDFSSetRoot");
@@ -967,6 +991,55 @@ int main(int argc, char **argv)
     check(ram32(ram, R_WREN) == 0x1234u, "forced_write_enable",
           "write-enabled write into a missing bank reads back $%04X",
           ram32(ram, R_WREN));
+
+    /* ============================================================
+     * Phase I: virtualjaguar_jgd_sd_timing.  An open and 16 seeks take
+     * 7.25 + 16 x 3.72 = 66.8 ms on a console's GameDrive, four NTSC
+     * frames; off, they complete at once.  The frames to the probe's
+     * end are counted both ways.
+     * ============================================================ */
+    {
+        int which, timed, frames_to_done[2][2] = { { -1, -1 }, { -1, -1 } };
+        for (which = 0; which < 2; which++)
+        for (timed = 0; timed < 2; timed++)
+        {
+            uint8_t **rp;
+            int f;
+            harness_shutdown(&cfg);
+            g_hazard_case = which ? HZ_SHORT_READ : HZ_TIMED_SEEKS;
+            g_sd_timing = timed ? "enabled" : "disabled";
+            build_probe_rom(rom2, 2u << 20);
+            g_hazard_case = HZ_NONE;
+            if (!write_rom_file(rom2_path, rom2, 2u << 20)
+                || !run_phase(&cfg, argc, argv, rom2_path, "enabled", 0))
+            {
+                fprintf(stderr, "Phase I: harness init/load failed\n");
+                g_sd_timing = NULL;
+                rc = 2;
+                goto cleanup_files;
+            }
+            g_sd_timing = NULL;
+            rp = (uint8_t **)harness_dlsym(&cfg, "jaguarMainRAM");
+            for (f = 1; f <= 30 && frames_to_done[which][timed] < 0; f++)
+            {
+                cfg.frames = 1;
+                harness_run(&cfg);
+                if (rp && ram32(*rp, R_FLAG) == MAGIC_DONE)
+                    frames_to_done[which][timed] = f;
+            }
+        }
+        check(frames_to_done[0][0] > 0, "sd_timing_off_completes",
+              "frames to done = %d", frames_to_done[0][0]);
+        check(frames_to_done[0][1] - frames_to_done[0][0] >= 3 && frames_to_done[0][1] - frames_to_done[0][0] <= 5,
+              "sd_timing_on_takes_four_frames_more",
+              "frames to done: off %d, on %d (expect 4 more, 66.8 ms)", frames_to_done[0][0], frames_to_done[0][1]);
+        /* 256 KB asked of a short file: charged by the bytes moved (an
+         * open and one call, 8.3 ms), not the 838 ms the size asked is */
+        check(frames_to_done[1][0] > 0 && frames_to_done[1][1] > 0
+              && frames_to_done[1][1] - frames_to_done[1][0] <= 2,
+              "sd_timing_short_read_charged_by_bytes_moved",
+              "frames to done: off %d, on %d", frames_to_done[1][0], frames_to_done[1][1]);
+    }
 
     /* ============================================================
      * Phase H: virtualjaguar_hw_hazards.  Each call a real GameDrive
