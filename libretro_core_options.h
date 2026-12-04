@@ -234,7 +234,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
       "virtualjaguar_jgd_sd_timing",
       "GameDrive SD Card Timing (Developers)",
       NULL,
-      "For homebrew developers: make the GameDrive's SD card calls take as long as they do on a console (measured on an NTSC Jaguar: a read costs about 1 ms a call plus 3.3 us a byte, some 300 KB a second; a seek 3.7 ms; an open 7 ms). Off, they complete at once, so a program that reads the card while it runs looks faster here than it is. Interrupts run during a call, as on the console.",
+      "For homebrew developers: make the GameDrive's SD card calls take as long as they do on a console (measured on an NTSC Jaguar: a read costs about 1 ms a call plus 3.3 us a byte, some 300 KB a second; a seek 3.7 ms; an open 7 ms). Off, they complete at once, so a program that reads the card while it runs looks faster here than it is. Interrupts run during a call, as on the console. Takes effect when the program next installs the GameDrive BIOS, normally at its start.",
       NULL,
       "diagnostics",
       {
