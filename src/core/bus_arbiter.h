@@ -143,11 +143,86 @@ struct BusArbiter {
      * the lowest-priority bus master (JTRM: refresh pri 2, OP pri 6,
      * CPU pri 11).  Savestate field. */
     uint32_t m68k_pending_stall;
+
+    /* Everything below is the measured mode's; it comes last so the
+     * fields above keep their offsets (test_dsp_unit reads them by byte). */
+
+    /* "measured" mode (DRAM Timing = measured): costs calibrated against
+     * a real NTSC Jaguar with the jaguar-hw-probe cart rather than derived
+     * from the JTRM tables.  On hardware every 68K bus cycle goes through
+     * TOM's arbitration and DTACK synchronisation, so it costs the memory
+     * time PLUS a fixed handshake overhead, not max(memory time, 8): a
+     * 68K loop running from DRAM measures ~1.48x its datasheet cycles.
+     * Set from the option, NOT serialized. */
+    uint8_t measured;
+
+    /* measured mode: TOM's handshake overhead per 68K bus cycle, in
+     * hundredths of a system clock, added to the memory time
+     * (bus_arbiter_dram_cost()); anything above the 68K's own 8-sysclk
+     * bus cycle is charged as wait states.  NOT serialized. */
+    uint16_t m68k_overhead_x100;
+
+    /* measured mode: OP bus occupancy charged to the 68K, in percent of
+     * the model's phrase/row-change clocks.  NOT serialized. */
+    uint16_t op_scale_pct;
+
+    /* measured mode: blitter memory-op cost in sysclk-hundredths, for a
+     * write-only sweep and for one with a second port enabled.  NOT
+     * serialized. */
+    uint16_t blit_w_x100;
+    uint16_t blit_rw_x100;
+
+    /* measured mode: the 68K's wait per DRAM bus cycle by kind --
+     * instruction fetch, data read, data write -- in sysclk-hundredths
+     * beyond the 68K's own 8-sysclk cycle, when the cycle stays in the
+     * DRAM row of its last one (see w_miss_x100 and w_rom_x100 below
+     * for a row change and for ROM), and the 68K bus time each GPU
+     * access to ROM or DRAM takes from the 68K (risc_x100).  m68k_kind
+     * is the kind of the access being charged (BUS_K_*).  NOT
+     * serialized. */
+    uint16_t w_fetch_x100;
+    uint16_t w_read_x100;
+    uint16_t w_write_x100;
+    uint16_t risc_x100;
+    uint16_t risc_cap;                   /* of that, at most this many sysclks a halfline */
+    /* measured mode, blitter by port (bus probe: a fill 2.2 sysclks a
+     * phrase, a copy 11.4, a copy that reads its destination too 13.7):
+     * sysclk-hundredths per unit for a source read and a destination
+     * read, on top of blit_w_x100 for the write.  gpu_pct scales the
+     * GPU's own ROM/DRAM access cost.  NOT serialized. */
+    uint16_t blit_rs_x100;
+    uint16_t blit_rd_x100;
+    uint16_t gpu_pct;
+    /* measured mode, the bus probe (NTSC console, 2026-12-03): the 68K's
+     * wait per bus cycle is by where the cycle goes, not only by its
+     * kind.  ROM: w_rom_x100 at ROMSPEED 0 (10 clocks), 2 sysclks less
+     * for each clock rom_clocks is below 10.  DRAM: w_fetch/w_read/
+     * w_write_x100 when the cycle stays in the DRAM row of the 68K's
+     * last one, plus w_miss_x100 when it changes row (m68k_row, a row
+     * 4096 bytes).  risc_dsp_x100 is the 68K bus time a DSP word access
+     * takes (risc_x100: a GPU access); dsp_pct scales the DSP's own
+     * ROM/DRAM access cost as gpu_pct does the GPU's.  Only m68k_row is
+     * state, and it is NOT serialized (a wrong row costs one miss). */
+    uint16_t w_rom_x100;
+    uint16_t w_miss_x100;
+    uint16_t risc_dsp_x100;
+    uint16_t dsp_pct;
+    uint32_t m68k_row;
+    uint32_t risc_accum_x100;
+    uint8_t m68k_kind;
 };
 
 extern struct BusArbiter busArbiter;
 
+enum { BUS_K_READ, BUS_K_FETCH, BUS_K_WRITE };
+
 void bus_arbiter_init(void);
+
+/* Switch measured mode on or off: loads the calibrated constants, which
+ * the VJ_M68K_OVERHEAD (hundredths of a sysclk), VJ_OP_SCALE (percent),
+ * VJ_BLIT_W and VJ_BLIT_RW (hundredths of a sysclk per blitter memory op)
+ * environment variables override for calibration runs. */
+void bus_arbiter_set_measured(int on);
 
 /* Called when MEMCON1 is written to recompute DRAM timing. */
 void bus_arbiter_update_memcon(uint16_t memcon1);
