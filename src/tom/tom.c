@@ -2123,7 +2123,8 @@ void TOMPITCallback(void);
  * The count is the elapsed fraction of the current half-line: the time to
  * the next half-line event at slice start, less how far into the slice
  * the reading processor has got (JaguarSliceElapsedUs), scaled to HP+1
- * ticks.  Each processor is placed at its own position in the slice.
+ * ticks.  In measured DRAM timing a GPU or DSP reader is placed at its
+ * own position in the slice; otherwise every reader gets the 68K's.
  * Derived from serialized event time and the cycles the reader has run,
  * so savestates and run-ahead see the same value. */
 static uint16_t TOMReadHC(uint32_t who)

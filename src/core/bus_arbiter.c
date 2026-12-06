@@ -401,7 +401,6 @@ uint32_t bus_arbiter_op_take(void)
     if (busArbiter.measured)
     {
         clks = clks * busArbiter.op_scale_pct / 100u;
-        /* GPU/DSP bus traffic since the last halfline (timing cart) */
         /* GPU/DSP bus traffic since the last halfline: on hardware a
          * RISC loading back to back still leaves the 68K about a
          * quarter of the bus (timing cart), so at most risc_cap */
