@@ -492,7 +492,9 @@ extern unsigned int m68k_fetch_16(unsigned int address);
  * TRAP) falls back to "the PC moved further than one instruction". */
 static int m68k_took_jump(uint16_t opcode, uint32_t pc0, uint32_t pc1)
 {
-	if ((opcode & 0xF000) == 0x6000)		/* Bcc, BRA, BSR */
+	if ((opcode & 0xFE00) == 0x6000)		/* BRA, BSR: always taken */
+		return 1;
+	if ((opcode & 0xF000) == 0x6000)		/* Bcc */
 		return pc1 != pc0 + (((opcode & 0x00FF) == 0) ? 4u : 2u);
 	if ((opcode & 0xF0F8) == 0x50C8)		/* DBcc */
 		return pc1 != pc0 + 4u;

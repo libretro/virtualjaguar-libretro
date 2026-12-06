@@ -180,12 +180,21 @@ void BlitterTimingSetBusy(uint32_t clks)
 static void BlitterTimingChargeAccess(uint32_t who)
 {
    uint32_t remaining;
-   if (!vjs.blitterTiming || blitterBusyClks == 0)
+   if (blitterBusyClks == 0)
       return;
-   /* m68k-only mode: the GPU neither waits for the blitter nor closes
-    * the window the 68000 will pay (see blitterBusyClks' kick site). */
-   if (who == GPU && !vjs.blitterTimingGpu)
-      return;
+   /* Measured DRAM timing: the GPU always waits out a running blit, as
+    * on hardware, whatever the Blitter Timing options say -- otherwise
+    * it fires blits back to back faster than they can run and the 68K
+    * (charged each one in full) starves. */
+   if (!busArbiter.measured)
+   {
+      if (!vjs.blitterTiming)
+         return;
+      /* m68k-only mode: the GPU neither waits for the blitter nor closes
+       * the window the 68000 will pay (see blitterBusyClks' kick site). */
+      if (who == GPU && !vjs.blitterTimingGpu)
+         return;
+   }
    /* Measured mode already charged the whole blit to the 68K when it
     * started (BlitterWriteWord), whoever started it: the 68K waiting out
     * the window here again would pay it twice.  The window is left open
@@ -725,7 +734,7 @@ void BlitterWriteWord(uint32_t offset, uint16_t data, uint32_t who/*=UNKNOWN*/)
        * blit chains (Doom's menu erase/draw sequences) serialize at
        * the real bus rate, while a master that fires one blit and
        * walks away pays nothing further. */
-      if (who != GPU || vjs.blitterTimingGpu)
+      if (who != GPU || vjs.blitterTimingGpu || busArbiter.measured)
          blitterBusyClks = busClks;
 
       /* Measured mode: the blitter owns the bus while it runs and the

@@ -85,9 +85,12 @@ static INLINE void m68k_do_jsr(uint32_t oldpc, uint32_t dest)
 unsigned int m68k_fetch_8(unsigned int address);
 unsigned int m68k_fetch_16(unsigned int address);
 unsigned int m68k_fetch_32(unsigned int address);
-#define get_ibyte(o)	m68k_fetch_8(regs.pc + (o) + 1)
-#define get_iword(o)	m68k_fetch_16(regs.pc + (o))
-#define get_ilong(o)	m68k_fetch_32(regs.pc + (o))
+/* Only measured mode reads the access kind, so the other modes keep
+ * the direct read on this hot path. */
+extern int m68kChargeJumps;
+#define get_ibyte(o)	(m68kChargeJumps ? m68k_fetch_8(regs.pc + (o) + 1) : m68k_read_memory_8(regs.pc + (o) + 1))
+#define get_iword(o)	(m68kChargeJumps ? m68k_fetch_16(regs.pc + (o)) : m68k_read_memory_16(regs.pc + (o)))
+#define get_ilong(o)	(m68kChargeJumps ? m68k_fetch_32(regs.pc + (o)) : m68k_read_memory_32(regs.pc + (o)))
 
 // We don't use this crap, so let's comment out for now...
 static INLINE void refill_prefetch(uint32_t currpc, uint32_t offs)
