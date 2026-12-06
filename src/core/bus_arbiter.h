@@ -195,8 +195,8 @@ struct BusArbiter {
     uint16_t gpu_pct;
     /* measured mode, the bus probe (NTSC console, 2026-12-03): the 68K's
      * wait per bus cycle is by where the cycle goes, not only by its
-     * kind.  ROM: w_rom_x100 at ROMSPEED 0 (10 clocks), 2 sysclks less
-     * for each clock rom_clocks is below 10.  DRAM: w_fetch/w_read/
+     * kind.  ROM: w_rom_x100 at ROMSPEED 0 (10 clocks), 1 sysclk less
+     * for each sysclk rom_clocks is below 10 (so 2 a ROMSPEED step).  DRAM: w_fetch/w_read/
      * w_write_x100 when the cycle stays in the DRAM row of the 68K's
      * last one, plus w_miss_x100 when it changes row (m68k_row, a row
      * 4096 bytes).  risc_dsp_x100 is the 68K bus time a DSP word access

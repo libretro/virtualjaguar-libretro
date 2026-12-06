@@ -229,7 +229,7 @@ uint32_t bus_arbiter_charge_access(int master, uint32_t addr)
         cost *= busArbiter.contention_scale;
     if (busArbiter.measured && master == BM_GPU)
         cost = (cost * busArbiter.gpu_pct + 50u) / 100u;
-    if (busArbiter.measured && master != BM_CPU && (addr & 0xFFFFFF) < 0xE00000
+    if (busArbiter.measured && master != BM_CPU && (addr & 0xFFFFFF) < 0xE40000
         && ((addr & 0xFFFFFF) < 0x200000 || (addr & 0xFFFFFF) >= 0x800000))
         busArbiter.risc_accum_x100 += busArbiter.risc_x100;
     return cost;
@@ -254,7 +254,8 @@ uint32_t bus_arbiter_m68k_access(uint32_t addr, uint32_t naccesses,
         {
             /* Cartridge and bootstrap ROM ($800000-$E3FFFF, the same
              * banks bus_arbiter_dram_cost() prices as ROM): by its
-             * speed (2 sysclks a clock of ROMSPEED) */
+             * speed (1 sysclk per sysclk of rom_clocks below 10, so
+             * 2 a ROMSPEED step) */
             uint32_t off = (10u - (busArbiter.rom_clocks < 10 ? busArbiter.rom_clocks : 10u)) * 100u;
             x100 = busArbiter.w_rom_x100 > off ? busArbiter.w_rom_x100 - off : 0u;
             x100 *= naccesses;
@@ -358,7 +359,7 @@ uint32_t bus_arbiter_dsp_access(uint32_t addr, int is_long)
     first = bus_arbiter_dram_cost(addr);
     if (first == 0)
         first = IO_BUS_CLOCKS_ESTIMATE;   /* GPU local RAM: TOM I/O for JERRY */
-    if (busArbiter.measured && addr < 0xE00000
+    if (busArbiter.measured && addr < 0xE40000
         && (addr < 0x200000 || addr >= 0x800000))
         busArbiter.risc_accum_x100 += busArbiter.risc_dsp_x100 * (is_long ? 2u : 1u);
     cost = first;
@@ -371,7 +372,7 @@ uint32_t bus_arbiter_dsp_access(uint32_t addr, int is_long)
         second = (addr < 0x800000) ? DRAM_PAGE_CYCLE : first;
         cost += DSP_SPLIT_PAUSE_CLKS + second;
     }
-    if (busArbiter.measured && addr < 0xE00000)
+    if (busArbiter.measured && addr < 0xE40000)
         cost = (cost * busArbiter.dsp_pct + 50u) / 100u;
     /* Deliberately NOT multiplied by contention_scale (maintainer
      * decision on #892).  VJ_DRAM_SCALE is the #406 stress knob for the

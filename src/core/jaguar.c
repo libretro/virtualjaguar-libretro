@@ -1438,6 +1438,13 @@ void HalflineCallback(void)
        * bus_arbiter_refresh_clocks(), is unaffected). */
       if (charge > halfclks)
          charge = halfclks;
+      /* Measured mode keeps no slice floor for the 68K (a blit holds it
+       * off the bus), so the halfline charge must leave it some bus or
+       * the debt could never shrink and the 68K would starve for good.
+       * A quarter, as with RISC traffic (the timing cart: a RISC loading
+       * back to back still leaves the 68K about that). */
+      if (busArbiter.measured && charge > halfclks - (halfclks >> 2))
+         charge = halfclks - (halfclks >> 2);
       busArbiter.m68k_pending_stall += charge;
    }
    VJT_BUS_HALFLINE((uint32_t)vc);
@@ -1740,8 +1747,13 @@ void JaguarApplyHLEBIOSState(void)
 }
 
 
+static void pcprof_dump(void);
+
 void JaguarDone(void)
 {
+   /* Written here, not from atexit(): a frontend that unloads the core
+    * before it exits would call into unmapped code. */
+   pcprof_dump();
    CDROMDone();
    DSPDone();
    TOMDone();
@@ -1831,6 +1843,9 @@ static uint32_t pcprof_rng[16][2];
 static int pcprof_nrng;
 static uint32_t pcprof_cpc[PCPROF_N];
 static uint64_t pcprof_cw[PCPROF_N];
+/* A table that has filled stops taking new keys: it keeps what it has
+ * for the dump, and no slice pays a full-table probe again. */
+static int pcprof_full, pcprof_cfull;
 static int pcprof_inrng(uint32_t a)
 {
    int i;
@@ -1864,8 +1879,11 @@ static uint64_t pcprof_t, pcprof_skip;
 static void pcprof_dump(void)
 {
    const char *fn = getenv("VJ_PCPROF");
-   FILE *f = fn ? fopen(fn, "w") : NULL;
+   FILE *f;
    int i;
+   if (pcprof_on <= 0)
+      return;
+   f = fn ? fopen(fn, "w") : NULL;
    if (!f)
       return;
    for (i = 0; i < PCPROF_N; i++)
@@ -1896,8 +1914,6 @@ static void pcprof_charge(uint32_t cycles)
          cr = *e == ',' ? e + 1 : e;
       }
       pcprof_skip = sk ? strtoull(sk, NULL, 10) * 1000000ull : 0;
-      if (pcprof_on)
-         atexit(pcprof_dump);
    }
    if (!pcprof_on)
       return;
@@ -1905,11 +1921,12 @@ static void pcprof_charge(uint32_t cycles)
    if (pcprof_t < pcprof_skip)
       return;
    pc = (uint32_t)m68k_get_reg(NULL, M68K_REG_PC) & 0xFFFFFF;
-   h = pcprof_slot(pcprof_pc, pcprof_w, pc);
+   h = pcprof_full ? -1 : pcprof_slot(pcprof_pc, pcprof_w, pc);
    if (h >= 0) {
       pcprof_pc[h] = pc;
       pcprof_w[h] += cycles;
-   }
+   } else
+      pcprof_full = 1;
    if (pcprof_nrng && pcprof_inrng(pc)) {
       uint32_t sp = (uint32_t)m68k_get_reg(NULL, M68K_REG_A7), k, c = 0;
       for (k = 0; k < 64; k += 2) {
@@ -1923,11 +1940,13 @@ static void pcprof_charge(uint32_t cycles)
             break;
          }
       }
-      h = pcprof_slot(pcprof_cpc, pcprof_cw, c);
+      /* c == 0: the scan found no return address; no caller sample. */
+      h = (c == 0 || pcprof_cfull) ? -1 : pcprof_slot(pcprof_cpc, pcprof_cw, c);
       if (h >= 0) {
          pcprof_cpc[h] = c;
          pcprof_cw[h] += cycles;
-      }
+      } else if (c != 0)
+         pcprof_cfull = 1;
    }
 }
 
