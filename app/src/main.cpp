@@ -36,6 +36,7 @@ static void usage(const char* argv0) {
         "  --data-dir DIR        keep config, saves and states in DIR\n"
         "                        (a portable.txt next to the binary does this too)\n"
         "  --verbose             log the core's INFO messages\n"
+        "  --alpine              accepted for older launchers (JagStudio's build.bat); has no effect\n"
 #ifdef VJ_HAVE_NEURO
         "  --neuro URL           let Neuro-sama (or any Neuro API server) play, this run: ws://HOST:PORT (docs/neuro.md)\n"
 #endif
@@ -156,6 +157,9 @@ int main(int argc, char** argv) {
             a.expectBios.push_back(v);
         }
         else if (!std::strcmp(s, "--verbose")) a.verbose = true;
+        // The original Virtual Jaguar's Alpine-board mode.  JagStudio 1.11's build.bat passes it
+        // after the image (#1228).  The app loads the image the same way without it, so the flag is inert.
+        else if (!std::strcmp(s, "--alpine")) std::fprintf(stderr, "--alpine: accepted for older launchers; it has no effect\n");
         else if (!std::strcmp(s, "--dump-native-menu")) a.dumpNativeMenu = true;
         else if (!std::strcmp(s, "--ra-mock")) a.raMock = need(s);
         else if (!std::strcmp(s, "--ra-hardcore")) a.raHardcore = true;
