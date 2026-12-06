@@ -73,11 +73,11 @@ add_test(NAME smoke_state
     COMMAND virtualjaguar --headless --frames 240 --state-roundtrip
             "${VJ_ROMS}/jagniccc.j64")
 
-# JagStudio 1.11's build.bat launches `virtualjaguar <image> --alpine` (#1228).  The flag is
-# accepted and changes nothing: the image must end on the same frame as smoke_yarc.
+# JagStudio 1.11's build.bat launches `virtualjaguar <image> --alpine` (#1228).  The flag boots
+# without the BIOS even when the real boot ROM is chosen: the image must end on smoke_yarc's frame.
 add_test(NAME smoke_alpine_legacy
     COMMAND virtualjaguar --headless --frames ${VJ_SMOKE_FRAMES} ${_yarc_hash_args}
-            "${VJ_ROMS}/yarc.j64" --alpine)
+            --option virtualjaguar_bios=enabled "${VJ_ROMS}/yarc.j64" --alpine)
 
 add_test(NAME smoke_bad_option
     COMMAND virtualjaguar --headless --frames 5
