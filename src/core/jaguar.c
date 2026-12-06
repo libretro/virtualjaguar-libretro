@@ -1732,6 +1732,15 @@ static bool     m68kSliceActive = false;
 static uint32_t m68kSliceStall  = 0;	/* 68K cycles stalled before executing */
 static uint32_t m68kSliceBudget = 0;	/* cycles handed to m68k_execute() */
 static double   sliceDoneUs     = 0.0;
+static double   jaguarRunUs     = 0.0;   /* emulated time in finished slices */
+double JaguarSliceElapsedUs(void);
+
+/* Emulated time since power-on, in microseconds, at the 68K's place in
+ * the running slice.  For devices that take time (the GameDrive's SD). */
+double JaguarClockUs(void)
+{
+   return jaguarRunUs + JaguarSliceElapsedUs();
+}
 
 double JaguarSliceElapsedUs(void)
 {
@@ -1894,6 +1903,7 @@ void JaguarExecuteNew(void)
          GPUExec(GPUSliceRemaining());
          DSPExec(DSPSliceRemaining());
          sliceDoneUs = 0.0;
+         jaguarRunUs += timeDelta;
          SubtractEventTimes(timeDelta, EVENT_MAIN);
          HandleDueEvent(timeDelta, EVENT_JERRY);
       }
@@ -1916,6 +1926,7 @@ void JaguarExecuteNew(void)
          GPUExec(GPUSliceRemaining());
          DSPExec(DSPSliceRemaining());
          sliceDoneUs = 0.0;
+         jaguarRunUs += timeDelta;
          SubtractEventTimes(timeDelta, EVENT_JERRY);
          HandleDueEvent(timeDelta, EVENT_MAIN);
       }
