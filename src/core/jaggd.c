@@ -278,6 +278,8 @@ void JGDReset(void)
    jgdPendingCall = 0;
    jgdHazardSeen = 0;
    jgdDebugSeen = 0;
+   /* A call cut short by the reset must not delay the next one. */
+   jgdBusyUntilUs = 0;
    JGDSpiReset();
    /* The program that opened them is gone. */
    JGDFSCloseAll();
