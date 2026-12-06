@@ -825,6 +825,33 @@ jobs:
         path: virtualjaguar_libretro_libnx.a
         if-no-files-found: error
 
+  switch2-build:
+    needs: [core-plan]
+    if: needs.core-plan.outputs.reuse != 'true'
+    name: build-Nintendo Switch 2
+    runs-on: ${{ github.event_name != 'pull_request_target' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && contains(fromJSON(vars.VJ_TEMP_RUNNERS || '{"refs":[]}').refs, github.ref) && fromJSON(vars.VJ_TEMP_RUNNERS)['ubuntu-latest'] || 'ubuntu-latest' }}
+    container:
+      image: reallibretroretroarch/libretro-build-libounce-devkitpro:latest
+      options: --user root
+    steps:
+    - uses: actions/checkout@v7
+
+    - name: Build
+      shell: bash
+      run: |
+        export OUNCE_SHARED=1
+        source $DEVKITPRO/switch2vars.sh
+        make -j4 platform=libounce
+      env:
+        RELEASE_DEBUG_INFO: '1'
+
+    - name: Upload artifact
+      uses: actions/upload-artifact@v7
+      with:
+        name: Nintendo Switch 2
+        path: virtualjaguar_libretro_libounce.nro
+        if-no-files-found: error
+
   coverage:
     name: Code coverage (gcov + codecov)
     runs-on: ${{ github.event_name != 'pull_request_target' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && contains(fromJSON(vars.VJ_TEMP_RUNNERS || '{"refs":[]}').refs, github.ref) && fromJSON(vars.VJ_TEMP_RUNNERS)['ubuntu-latest'] || 'ubuntu-latest' }}
