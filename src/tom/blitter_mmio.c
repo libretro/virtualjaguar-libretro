@@ -199,8 +199,8 @@ static void BlitterTimingChargeAccess(uint32_t who)
     * started (BlitterWriteWord), whoever started it: the 68K waiting out
     * the window here again would pay it twice.  The window is left open
     * for a GPU that touches the blitter while it still runs. */
-   if (busArbiter.measured && who != GPU && who != DSP)
-      return;
+   if (busArbiter.measured && who != GPU)
+      return;   /* nor does a DSP touch close the window on the GPU */
    remaining = BlitterTimingConsumeWait();
    if (who == GPU)
       GPUChargeBusStall(remaining);
