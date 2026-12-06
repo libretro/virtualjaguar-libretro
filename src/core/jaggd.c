@@ -51,6 +51,12 @@ uint8_t  jgdActive = 0;
 uint8_t  jgdWriteEnabled = 0;
 /* hardware hazard checks (virtualjaguar_hw_hazards, see JGDHazard) */
 uint8_t jgdPendingCall;           /* strict-mode call waiting for completion */
+static uint8_t jgdHazardSeen;     /* one bit per kind, logged once */
+static uint8_t jgdDebugSeen;
+uint8_t  jgdPage[6] = { 0, 1, 2, 3, 4, 5 };
+uint8_t *jgdROM = NULL;
+
+static int jgdMode = JGD_MODE_AUTO;
 
 /* virtualjaguar_jgd_sd_timing: an SD call takes the time a console's
  * GameDrive takes (NTSC console, GDBIOS CPU reads, measured with the
@@ -61,17 +67,12 @@ uint8_t jgdPendingCall;           /* strict-mode call waiting for completion */
  * The call's work is done at once; the served stub then waits on
  * $F16006 reading non-zero, so interrupts run meanwhile, as they do
  * on the console (its GDBIOS is 68K code). */
-static double jgdBusyUntilUs;
 #define JGD_US_READ_CALL   1030.0
 #define JGD_US_READ_BYTE   3.274
 #define JGD_US_SEEK        3720.0
 #define JGD_US_OPEN        7250.0
-static uint8_t jgdHazardSeen;     /* one bit per kind, logged once */
-static uint8_t jgdDebugSeen;
-uint8_t  jgdPage[6] = { 0, 1, 2, 3, 4, 5 };
-uint8_t *jgdROM = NULL;
 
-static int jgdMode = JGD_MODE_AUTO;
+static double jgdBusyUntilUs;
 
 /* SPI engine.  Transactions complete instantly, so the busy bit (15)
  * always reads clear; HAVE_DATA (bit 3) and LATCH_FULL (bit 5) are the
