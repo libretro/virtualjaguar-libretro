@@ -64,7 +64,9 @@
  * signatures reach the script through this probe's stderr because the
  * harness forwards core WARN/ERR log lines by default.
  *
- * Needs the wide test ABI (make TEST_EXPORTS=1) for m68k_get_reg.
+ * The wide test ABI (make TEST_EXPORTS=1) exposes m68k_get_reg and the
+ * reset-fill observer. The latter masks host pixels sourced from
+ * undrawn nonzero RAM before either video counter sees the frame.
  *
  * Build:
  *   cc -O2 -Wall -std=c99 -I. -I./src -I./libretro-common/include \
@@ -105,9 +107,7 @@
 #define PROBE_VEC_LAST  11u
 
 typedef struct {
-    unsigned last_nonblack;      /* non-black pixels in most recent frame */
-    unsigned max_nonblack;       /* peak across the run — a title mid-fade
-                                    on the final frame still counts */
+    double max_nonblack_pct;     /* peak percentage at each frame's own resolution */
     unsigned lit_frames;         /* frames with >~1%% non-black pixels */
     unsigned last_w, last_h;
     unsigned frames;             /* frames with a non-duped video callback */
@@ -131,11 +131,10 @@ static void probe_video_track(probe_video_state *st, unsigned width,
                               unsigned height, unsigned nonblack,
                               uint32_t hash)
 {
-    st->last_nonblack = nonblack;
-    if (st->last_nonblack > st->max_nonblack)
-        st->max_nonblack = st->last_nonblack;
-    if (nonblack && (double)nonblack * 100.0 >=
-        (double)width * height * probe_lit_percent)
+    double pct = 100.0 * nonblack / ((double)width * height);
+    if (pct > st->max_nonblack_pct)
+        st->max_nonblack_pct = pct;
+    if (nonblack && pct >= probe_lit_percent)
         st->lit_frames++;
     st->frames++;
     st->last_w = width;
@@ -431,8 +430,9 @@ int main(int argc, char **argv)
     unsigned int (*get_reg)(void *, int) = NULL;
     unsigned long final_pc = 0;
     int pc_valid = 0;
-    unsigned total_px, i;
-    double nonblack_pct = 0.0;
+    unsigned i;
+    static uint8_t reset_ram[2 * 1024 * 1024];
+    uint8_t **reference;
     harness_result res;
 
     memset(&vpair, 0, sizeof(vpair));
@@ -467,6 +467,13 @@ int main(int argc, char **argv)
     cfg.video_callback = probe_video_cb;
     cfg.video_callback_data = &vpair;
 
+    reference = (uint8_t **)harness_dlsym(&cfg, "vjtrace_boot_video_reference");
+    if (!reference) {
+        fprintf(stderr, "cart_boot_probe requires a current TEST_EXPORTS=1 core for video scoring\n");
+        return 2;
+    }
+    *reference = reset_ram;
+
     if (!harness_load_rom(&cfg)) {
         printf("CARTPROBE rom=\"%s\" load_fail=1\n",
                cfg.rom_path ? cfg.rom_path : "?");
@@ -499,12 +506,6 @@ int main(int argc, char **argv)
         pc_valid = 1;
     }
 
-    total_px = vstate->last_w * vstate->last_h;
-    if (total_px)
-        nonblack_pct = 100.0 * (double)vstate->max_nonblack / (double)total_px;
-    if (nonblack_pct > 100.0)
-        nonblack_pct = 100.0;
-
     printf("CARTPROBE rom=\"%s\" frames=%u w=%u h=%u pc_valid=%d pc=$%06lX "
            "nonblack_max_pct=%.1f lit_frames=%u motion=%u "
            "audio_nonsilent=%u audio_onset=%d "
@@ -514,7 +515,7 @@ int main(int argc, char **argv)
            "trap_frames=%u trap_pc=$%06lX trap_handler=$%06lX",
            cfg.rom_path, cfg.video.total_frames_rendered,
            vstate->last_w, vstate->last_h, pc_valid, final_pc,
-           nonblack_pct, vstate->lit_frames, vstate->distinct_hashes,
+           vstate->max_nonblack_pct, vstate->lit_frames, vstate->distinct_hashes,
            cfg.audio.total_nonsilent, cfg.audio.first_audio_frame,
            boot.bios_ran, boot.handoff, boot.final_op, boot.halt_frames,
            boot.scored_from, sstate->frames, sstate->lit_frames,

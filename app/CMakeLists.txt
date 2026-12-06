@@ -79,7 +79,7 @@ endif()
 # Shaders (#1154): the preset a config that never chose one starts on.  A file in app/shaders/ (the first-party presets,
 # shipped by every package whether or not the slang-shaders subset was bundled) or off.  Like VJ_TV_DEFAULT it is written
 # to config.ini only once the user changes it, so it can move between builds; the app target alone sees it.
-set(VJ_SHADER_DEFAULT "vj-scanlines.slangp" CACHE STRING "Shader preset for a fresh config: a file in app/shaders/ | off")
+set(VJ_SHADER_DEFAULT "off" CACHE STRING "Shader preset for a fresh config: a file in app/shaders/ | off")
 if(NOT VJ_SHADER_DEFAULT STREQUAL "off" AND NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${VJ_SHADER_DEFAULT}")
     message(FATAL_ERROR "VJ_SHADER_DEFAULT must be off or a preset file in app/shaders/ (got '${VJ_SHADER_DEFAULT}')")
 endif()

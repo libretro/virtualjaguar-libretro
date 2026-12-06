@@ -43,6 +43,9 @@
 #include "settings.h"
 #include "tom.h"
 #include "vjtrace.h"
+#ifdef VJ_TRACE
+#include "op.h"
+#endif
 #include "gdbstub.h"
 
 static bool frameDone;
@@ -1492,6 +1495,10 @@ void JaguarReset(void)
          memset(jaguarMainRAM + clearStart, 0, clearEnd - clearStart);
    }
 
+#ifdef VJ_TRACE
+   OPBootVideoCapture(jaguarMainRAM, clearStart, clearEnd, preserveStart, preserveEnd);
+#endif
+
    // New timer base code stuffola...
    InitializeEventList();
    //Need to change this so it uses the single RAM space and load the BIOS
@@ -1725,6 +1732,15 @@ static bool     m68kSliceActive = false;
 static uint32_t m68kSliceStall  = 0;	/* 68K cycles stalled before executing */
 static uint32_t m68kSliceBudget = 0;	/* cycles handed to m68k_execute() */
 static double   sliceDoneUs     = 0.0;
+static double   jaguarRunUs     = 0.0;   /* emulated time in finished slices */
+double JaguarSliceElapsedUs(void);
+
+/* Emulated time since power-on, in microseconds, at the 68K's place in
+ * the running slice.  For devices that take time (the GameDrive's SD). */
+double JaguarClockUs(void)
+{
+   return jaguarRunUs + JaguarSliceElapsedUs();
+}
 
 double JaguarSliceElapsedUs(void)
 {
@@ -1757,6 +1773,15 @@ static void M68KExecuteWithStalls(uint32_t cycles)
 {
    uint32_t stall;
    m68kSliceStall = 0;
+   if (jgdPendingCall)
+   {
+      if (hwHazards == HAZARDS_STRICT)
+      {
+         busArbiter.m68k_pending_stall = 0;
+         return;
+      }
+      JGDResumeCall();
+   }
    /* The drain is deliberately NOT gated on busArbiter.enabled: the
     * pending-stall channel is shared by the dram_timing model (whose
     * charge sites gate on the option) and blitter bus-time charges
@@ -1878,8 +1903,9 @@ void JaguarExecuteNew(void)
          GPUExec(GPUSliceRemaining());
          DSPExec(DSPSliceRemaining());
          sliceDoneUs = 0.0;
+         jaguarRunUs += timeDelta;
          SubtractEventTimes(timeDelta, EVENT_MAIN);
-         HandleNextEvent(EVENT_JERRY);
+         HandleDueEvent(timeDelta, EVENT_JERRY);
       }
       else
       {
@@ -1900,8 +1926,9 @@ void JaguarExecuteNew(void)
          GPUExec(GPUSliceRemaining());
          DSPExec(DSPSliceRemaining());
          sliceDoneUs = 0.0;
+         jaguarRunUs += timeDelta;
          SubtractEventTimes(timeDelta, EVENT_JERRY);
-         HandleNextEvent(EVENT_MAIN);
+         HandleDueEvent(timeDelta, EVENT_MAIN);
       }
       PERF_ADD(timing_m68k_cycles, (unsigned long long)SCALE_M68K_CYCLES(USEC_TO_M68K_CYCLES(timeDelta)));
       PERF_ADD(timing_risc_cycles, (unsigned long long)SCALE_RISC_CYCLES(USEC_TO_RISC_CYCLES(timeDelta)));

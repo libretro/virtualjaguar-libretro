@@ -346,6 +346,7 @@ if(VJ_APP_BUILD_TESTS)
     set_tests_properties(gl_context_integration PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77)
     add_executable(vj_shader_tests
         test/shader_tests.cpp
+        src/video.cpp
         src/gl_context.cpp
         src/shaders.cpp
         src/present_util.cpp
@@ -369,11 +370,12 @@ if(VJ_APP_BUILD_TESTS)
     add_test(NAME shaders_unit COMMAND vj_shader_tests unit)
     add_test(NAME shaders_library COMMAND vj_shader_tests library)
     add_test(NAME shaders_gl COMMAND vj_shader_tests gl)
+    add_test(NAME shaders_gl_present COMMAND vj_shader_tests present)
     if(VJ_SLANG_SRC)
         target_compile_definitions(vj_shader_tests PRIVATE VJ_SLANG_DIR="${VJ_SLANG_SRC}")
     endif()
     add_test(NAME shaders_bundled COMMAND vj_shader_tests bundled)
-    set_tests_properties(shaders_unit shaders_library shaders_gl shaders_bundled PROPERTIES
+    set_tests_properties(shaders_unit shaders_library shaders_gl shaders_bundled shaders_gl_present PROPERTIES
         TIMEOUT 120
         SKIP_RETURN_CODE 77
         FAIL_REGULAR_EXPRESSION "shader_tests: FAIL")

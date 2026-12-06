@@ -616,3 +616,23 @@ correctly refused to store a single pixel.)
   palette-change re-blit that must not mint a new hash). The committed
   golden list (`test/expected/texdump_yarc.txt`, 28 hashes) freezes
   the ROM tiles and the battery together.
+
+## Indexed Object Processor test ROM
+
+The acid suite includes a source-built cartridge for the indexed presentation
+test in #583. It installs a fixed 8-bpp bitmap object, fills its source phrase
+with palette indices, and checks the first four palette colours in TOM's line
+buffer. An incorrect lookup fails even when the screen still contains colour.
+The fixture covers the fixed 8-bpp path. Scaled objects and other indexed
+depths need their own cases when adding replacement hooks.
+
+From the repository root, with vasm and a built core, run the single fixture
+as follows (use the built core's filename on your platform).
+
+```sh
+make -C test/acid regs acid_run tests/op/op_palette_8bpp.jag
+test/acid/acid_run ./virtualjaguar_libretro.dylib test/acid/tests/op/op_palette_8bpp.jag
+```
+
+The expected result is PASS. The acid CI baseline already gates this ROM.
+Its assembly source is [op_palette_8bpp.s](../test/acid/tests/op/op_palette_8bpp.s).

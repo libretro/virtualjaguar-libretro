@@ -17,6 +17,8 @@
 #include "log.h"
 
 struct VJSettings vjs;
+uint32_t hwHazards = 0;    /* HAZARDS_OFF */
+uint32_t jgdSdTiming = 0;
 struct BootConfig bootConfig;
 
 void ResolveBootConfig(struct BootConfig *cfg,

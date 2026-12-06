@@ -103,15 +103,6 @@ ImVec4 VideoOut::draw(ImDrawList* dl, ImVec2 pos, ImVec2 size, float coreAspect,
     pos = ImVec2(pos.x * ps, pos.y * ps);
     size = ImVec2(size.x * ps, size.y * ps);
 
-    bool wantLinear = opt.linearFilter && !opt.integerScale;
-    if (wantLinear != linear_) {
-        glBindTexture(GL_TEXTURE_2D, tex_);
-        GLint f = wantLinear ? GL_LINEAR : GL_NEAREST;
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, f);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, f);
-        linear_ = wantLinear;
-    }
-
     PresentRect r = computePresentRect(pos.x, pos.y, size.x, size.y, w_, h_, coreAspect, opt);
 
     if (shader.enabled) {
@@ -153,8 +144,14 @@ ImVec4 VideoOut::draw(ImDrawList* dl, ImVec2 pos, ImVec2 size, float coreAspect,
         // fall through: plain picture
     }
 
+    // Dear ImGui 1.92.8's OpenGL backend binds a linear sampler by default,
+    // overriding the texture filters. Scope the nearest callback to this image.
+    const bool wantNearest = opt.integerScale || !opt.linearFilter;
+    const ImGuiPlatformIO& renderer = ImGui::GetPlatformIO();
+    if (wantNearest) dl->AddCallback(renderer.DrawCallback_SetSamplerNearest, nullptr);
     dl->AddImage(ImTextureRef((ImTextureID)(intptr_t)tex_), ImVec2(r.x / ps, r.y / ps),
                  ImVec2((r.x + r.w) / ps, (r.y + r.h) / ps), ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE);
+    if (wantNearest) dl->AddCallback(renderer.DrawCallback_SetSamplerLinear, nullptr);
     return ImVec4(r.x / ps, r.y / ps, r.w / ps, r.h / ps);
 }
 
