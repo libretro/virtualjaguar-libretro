@@ -72,6 +72,7 @@
 #define BUS_ARBITER_H
 
 #include <stdint.h>
+#include <stddef.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -166,11 +167,10 @@ struct BusArbiter {
      * the model's phrase/row-change clocks.  NOT serialized. */
     uint16_t op_scale_pct;
 
-    /* measured mode: blitter memory-op cost in sysclk-hundredths, for a
-     * write-only sweep and for one with a second port enabled.  NOT
+    /* measured mode: blitter write cost in sysclk-hundredths per unit
+     * (see blit_rs_x100/blit_rd_x100 for the read ports).  NOT
      * serialized. */
     uint16_t blit_w_x100;
-    uint16_t blit_rw_x100;
 
     /* measured mode: the 68K's wait per DRAM bus cycle by kind --
      * instruction fetch, data read, data write -- in sysclk-hundredths
@@ -201,8 +201,10 @@ struct BusArbiter {
      * last one, plus w_miss_x100 when it changes row (m68k_row, a row
      * 4096 bytes).  risc_dsp_x100 is the 68K bus time a DSP word access
      * takes (risc_x100: a GPU access); dsp_pct scales the DSP's own
-     * ROM/DRAM access cost as gpu_pct does the GPU's.  Only m68k_row is
-     * state, and it is NOT serialized (a wrong row costs one miss). */
+     * ROM/DRAM access cost as gpu_pct does the GPU's.  m68k_row and
+     * risc_accum_x100 are state: savestate chunk "BAM1"
+     * (bus_arbiter_measured_state_save), so run-ahead and netplay replay
+     * the same 68K timing. */
     uint16_t w_rom_x100;
     uint16_t w_miss_x100;
     uint16_t risc_dsp_x100;
@@ -219,10 +221,21 @@ enum { BUS_K_READ, BUS_K_FETCH, BUS_K_WRITE };
 void bus_arbiter_init(void);
 
 /* Switch measured mode on or off: loads the calibrated constants, which
- * the VJ_M68K_OVERHEAD (hundredths of a sysclk), VJ_OP_SCALE (percent),
- * VJ_BLIT_W and VJ_BLIT_RW (hundredths of a sysclk per blitter memory op)
- * environment variables override for calibration runs. */
+ * these environment variables override for calibration runs (measured
+ * mode only; hundredths of a sysclk unless noted): VJ_W_ROM, VJ_W_MISS,
+ * VJ_W_FETCH, VJ_W_READ, VJ_W_WRITE, VJ_RISC_68K, VJ_RISC_DSP,
+ * VJ_RISC_CAP (sysclks a halfline), VJ_GPU_PCT and VJ_DSP_PCT (percent),
+ * VJ_BLIT_W, VJ_BLIT_RS, VJ_BLIT_RD, VJ_M68K_OVERHEAD, VJ_OP_SCALE
+ * (percent).  The row and RISC-traffic state is cleared only when the
+ * mode actually changes, so an unrelated option update keeps it. */
 void bus_arbiter_set_measured(int on);
+
+/* Measured-mode state (m68k_row, risc_accum_x100) as a trailing
+ * savestate chunk behind the magic "BAM1".  Load with a missing or wrong
+ * magic (an older state) resets both to idle. */
+size_t bus_arbiter_measured_state_size(void);
+size_t bus_arbiter_measured_state_save(uint8_t *buf);
+size_t bus_arbiter_measured_state_load(const uint8_t *buf);
 
 /* Called when MEMCON1 is written to recompute DRAM timing. */
 void bus_arbiter_update_memcon(uint16_t memcon1);

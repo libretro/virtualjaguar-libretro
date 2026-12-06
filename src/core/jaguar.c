@@ -1784,9 +1784,11 @@ double JaguarSliceElapsedUs(uint32_t who)
 
    /* A GPU or DSP read is placed at that processor's own position in
     * the slice -- in its main-loop run, or one pulled ahead by a 68K
-    * access (GPU/DSPSyncToM68K).  Between slices (event callbacks, the
+    * access (GPU/DSPSyncToM68K).  Measured DRAM timing only: the other
+    * modes keep the 68K's position for every reader, as before.  Between slices (event callbacks, the
     * OP's inline GPU run) there is no slice to be inside. */
-   if ((who == GPU || who == DSP) && (m68kSliceActive || sliceDoneUs > 0.0))
+   if (busArbiter.measured && (who == GPU || who == DSP)
+       && (m68kSliceActive || sliceDoneUs > 0.0))
    {
       double us = (who == GPU) ? GPUSliceElapsedUs() : DSPSliceElapsedUs();
       if (us >= 0.0)
@@ -1837,15 +1839,26 @@ static int pcprof_inrng(uint32_t a)
          return 1;
    return 0;
 }
-static uint32_t pcprof_rd32(uint32_t a)
-{
-   a &= 0x1FFFFF;
-   return GET32(jaguarMainRAM, a);
-}
+/* Every byte is wrapped into the 2 MiB of main RAM on its own, so a
+ * read at the end of RAM cannot run past it. */
 static uint16_t pcprof_rd16(uint32_t a)
 {
-   a &= 0x1FFFFF;
-   return (uint16_t)((jaguarMainRAM[a] << 8) | jaguarMainRAM[a + 1]);
+   return (uint16_t)((jaguarMainRAM[a & 0x1FFFFF] << 8)
+                     | jaguarMainRAM[(a + 1) & 0x1FFFFF]);
+}
+static uint32_t pcprof_rd32(uint32_t a)
+{
+   return ((uint32_t)pcprof_rd16(a) << 16) | pcprof_rd16(a + 2);
+}
+/* Slot for key in an open-addressed table, or -1 when the table is full
+ * (the sample is dropped rather than probing forever). */
+static int pcprof_slot(const uint32_t *keys, const uint64_t *w, uint32_t key)
+{
+   uint32_t h = (key * 2654435761u) >> 16, n;
+   for (n = 0; n < PCPROF_N; n++, h = (h + 1) & (PCPROF_N - 1))
+      if (!w[h] || keys[h] == key)
+         return (int)h;
+   return -1;
 }
 static uint64_t pcprof_t, pcprof_skip;
 static void pcprof_dump(void)
@@ -1867,7 +1880,8 @@ static void pcprof_dump(void)
 }
 static void pcprof_charge(uint32_t cycles)
 {
-   uint32_t pc, h;
+   uint32_t pc;
+   int h;
    if (pcprof_on < 0) {
       const char *sk = getenv("VJ_PCPROF_SKIP");
       const char *cr = getenv("VJ_PCPROF_CALLERS");
@@ -1891,11 +1905,11 @@ static void pcprof_charge(uint32_t cycles)
    if (pcprof_t < pcprof_skip)
       return;
    pc = (uint32_t)m68k_get_reg(NULL, M68K_REG_PC) & 0xFFFFFF;
-   h = (pc * 2654435761u) >> 16;
-   while (pcprof_w[h] && pcprof_pc[h] != pc)
-      h = (h + 1) & (PCPROF_N - 1);
-   pcprof_pc[h] = pc;
-   pcprof_w[h] += cycles;
+   h = pcprof_slot(pcprof_pc, pcprof_w, pc);
+   if (h >= 0) {
+      pcprof_pc[h] = pc;
+      pcprof_w[h] += cycles;
+   }
    if (pcprof_nrng && pcprof_inrng(pc)) {
       uint32_t sp = (uint32_t)m68k_get_reg(NULL, M68K_REG_A7), k, c = 0;
       for (k = 0; k < 64; k += 2) {
@@ -1909,11 +1923,11 @@ static void pcprof_charge(uint32_t cycles)
             break;
          }
       }
-      h = (c * 2654435761u) >> 16;
-      while (pcprof_cw[h] && pcprof_cpc[h] != c)
-         h = (h + 1) & (PCPROF_N - 1);
-      pcprof_cpc[h] = c;
-      pcprof_cw[h] += cycles;
+      h = pcprof_slot(pcprof_cpc, pcprof_cw, c);
+      if (h >= 0) {
+         pcprof_cpc[h] = c;
+         pcprof_cw[h] += cycles;
+      }
    }
 }
 

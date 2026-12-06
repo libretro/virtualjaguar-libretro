@@ -58,7 +58,6 @@ static const uint8_t dram_refresh_table[4] = { 5, 4, 4, 3 };
 #define MEASURED_M68K_OVERHEAD_X100 930
 #define MEASURED_OP_SCALE_PCT       160
 #define MEASURED_BLIT_W_X100        220
-#define MEASURED_BLIT_RW_X100       547
 #define MEASURED_W_FETCH_X100       283
 #define MEASURED_W_READ_X100        283
 #define MEASURED_W_WRITE_X100       492
@@ -92,12 +91,12 @@ void bus_arbiter_init(void)
 void bus_arbiter_set_measured(int on)
 {
     const char *e;
+    uint8_t was = busArbiter.measured;
 
     busArbiter.measured = on ? 1 : 0;
     busArbiter.m68k_overhead_x100 = MEASURED_M68K_OVERHEAD_X100;
     busArbiter.op_scale_pct = MEASURED_OP_SCALE_PCT;
     busArbiter.blit_w_x100 = MEASURED_BLIT_W_X100;
-    busArbiter.blit_rw_x100 = MEASURED_BLIT_RW_X100;
     busArbiter.w_fetch_x100 = MEASURED_W_FETCH_X100;
     busArbiter.w_read_x100 = MEASURED_W_READ_X100;
     busArbiter.w_write_x100 = MEASURED_W_WRITE_X100;
@@ -110,8 +109,11 @@ void bus_arbiter_set_measured(int on)
     busArbiter.w_miss_x100 = MEASURED_W_MISS_X100;
     busArbiter.risc_dsp_x100 = MEASURED_RISC_DSP_X100;
     busArbiter.dsp_pct = MEASURED_DSP_PCT;
-    busArbiter.m68k_row = 0xFFFFFFFFu;
-    busArbiter.risc_accum_x100 = 0;
+    if (busArbiter.measured != was)
+    {
+        busArbiter.m68k_row = 0xFFFFFFFFu;
+        busArbiter.risc_accum_x100 = 0;
+    }
     if (!on)
         return;
     e = getenv("VJ_W_ROM");
@@ -153,9 +155,6 @@ void bus_arbiter_set_measured(int on)
     e = getenv("VJ_BLIT_W");
     if (e && e[0])
         busArbiter.blit_w_x100 = (uint16_t)atoi(e);
-    e = getenv("VJ_BLIT_RW");
-    if (e && e[0])
-        busArbiter.blit_rw_x100 = (uint16_t)atoi(e);
     e = getenv("VJ_M68K_OVERHEAD");
     if (e && e[0])
         busArbiter.m68k_overhead_x100 = (uint16_t)atoi(e);
@@ -251,16 +250,19 @@ uint32_t bus_arbiter_m68k_access(uint32_t addr, uint32_t naccesses,
          * bus: memory time plus TOM's handshake, in sysclk-hundredths,
          * the part beyond the 68K's own bus cycle being wait states. */
         uint32_t x100;
-        if ((addr & 0xFFFFFF) >= 0x800000 && (addr & 0xFFFFFF) < 0xF00000)
+        if ((addr & 0xFFFFFF) >= 0x800000 && (addr & 0xFFFFFF) < 0xE40000)
         {
-            /* ROM: by its speed (2 sysclks a clock of ROMSPEED) */
+            /* Cartridge and bootstrap ROM ($800000-$E3FFFF, the same
+             * banks bus_arbiter_dram_cost() prices as ROM): by its
+             * speed (2 sysclks a clock of ROMSPEED) */
             uint32_t off = (10u - (busArbiter.rom_clocks < 10 ? busArbiter.rom_clocks : 10u)) * 100u;
             x100 = busArbiter.w_rom_x100 > off ? busArbiter.w_rom_x100 - off : 0u;
             x100 *= naccesses;
         }
         else if (addr < 0xF00000)
         {
-            /* DRAM: by kind, and a row change before the first cycle */
+            /* DRAM (and the DRAM-equivalent gaps of the map): by kind,
+             * and a row change before the first cycle */
             uint32_t row = (addr & 0xFFFFFF) >> 12;
             x100 = busArbiter.m68k_kind == BUS_K_FETCH ? busArbiter.w_fetch_x100
                  : busArbiter.m68k_kind == BUS_K_WRITE ? busArbiter.w_write_x100
@@ -426,4 +428,41 @@ uint32_t bus_arbiter_refresh_clocks(uint32_t elapsed_sysclks)
     if (busArbiter.contention_scale > 1)
         clks *= busArbiter.contention_scale;
     return clks;
+}
+
+/* Measured-mode savestate chunk ("BAM1"): the DRAM row the 68K last
+ * used and the GPU/DSP bus time gathered since the last halfline.  Both
+ * change the 68K's timing on the next halfline, so a rollback that left
+ * them out replayed different timing (run-ahead, netplay).  Trailing and
+ * magic-guarded like the other post-v16 chunks: an older state ends in
+ * the zero-filled tail, so its load sees no magic and goes idle. */
+#define BUS_ARBITER_MEASURED_MAGIC 0x314D4142u   /* "BAM1" */
+
+size_t bus_arbiter_measured_state_size(void)
+{
+    return 4u + 4u + 4u;
+}
+
+size_t bus_arbiter_measured_state_save(uint8_t *buf)
+{
+    uint32_t magic = BUS_ARBITER_MEASURED_MAGIC;
+    memcpy(buf, &magic, 4);
+    memcpy(buf + 4, &busArbiter.m68k_row, 4);
+    memcpy(buf + 8, &busArbiter.risc_accum_x100, 4);
+    return 12u;
+}
+
+size_t bus_arbiter_measured_state_load(const uint8_t *buf)
+{
+    uint32_t magic;
+    memcpy(&magic, buf, 4);
+    if (magic != BUS_ARBITER_MEASURED_MAGIC)
+    {
+        busArbiter.m68k_row = 0xFFFFFFFFu;
+        busArbiter.risc_accum_x100 = 0;
+        return 4u;
+    }
+    memcpy(&busArbiter.m68k_row, buf + 4, 4);
+    memcpy(&busArbiter.risc_accum_x100, buf + 8, 4);
+    return 12u;
 }

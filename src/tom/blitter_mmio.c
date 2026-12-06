@@ -111,12 +111,17 @@ static uint32_t BlitDurationSysclks(void)
 
    clks = units * ops * per_op;
    if (busArbiter.measured)
+   {
+      /* Source reads as the engine does them (blitter.c): source data
+       * under SRCEN or SRCENX, and source Z only on that path. */
+      int src = (cmd & 0x0005) != 0;            /* SRCEN | SRCENX */
       clks = units * (busArbiter.blit_w_x100
-                      + ((cmd & 0x0001) ? busArbiter.blit_rs_x100 : 0u)
-                      + ((cmd & 0x0002) ? busArbiter.blit_rs_x100 : 0u)
+                      + (src ? busArbiter.blit_rs_x100 : 0u)
+                      + ((src && (cmd & 0x0002)) ? busArbiter.blit_rs_x100 : 0u)
                       + ((cmd & 0x0008) ? busArbiter.blit_rd_x100 : 0u)
                       + ((cmd & 0x0010) ? busArbiter.blit_rd_x100 : 0u)
                       + ((cmd & 0x0020) ? busArbiter.blit_w_x100 : 0u)) / 100u;
+   }
 
    /* Garbage counts (uninitialised B_COUNT) must not freeze a master
     * for seconds: cap at two fields' worth of bus time (a real
@@ -177,6 +182,12 @@ static void BlitterTimingChargeAccess(uint32_t who)
    /* m68k-only mode: the GPU neither waits for the blitter nor closes
     * the window the 68000 will pay (see blitterBusyClks' kick site). */
    if (who == GPU && !vjs.blitterTimingGpu)
+      return;
+   /* Measured mode already charged the whole blit to the 68K when it
+    * started (BlitterWriteWord), whoever started it: the 68K waiting out
+    * the window here again would pay it twice.  The window is left open
+    * for a GPU that touches the blitter while it still runs. */
+   if (busArbiter.measured && who != GPU && who != DSP)
       return;
    remaining = BlitterTimingConsumeWait();
    if (who == GPU)
@@ -646,7 +657,9 @@ void BlitterWriteWord(uint32_t offset, uint16_t data, uint32_t who/*=UNKNOWN*/)
 
       neverEnds = BlitterNeverEnds(hbCount, hbFlags, hbX);
 
-      if (vjs.blitterTiming)
+      /* Measured DRAM timing stalls the 68K for every blit (below), so
+       * it needs the duration whatever the Blitter Timing option says. */
+      if (vjs.blitterTiming || busArbiter.measured)
          busClks = BlitDurationSysclks();
 
       /* Texture dump (issue #369): capture the register-described

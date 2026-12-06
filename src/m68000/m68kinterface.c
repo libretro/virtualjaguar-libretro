@@ -485,6 +485,23 @@ void m68k_pulse_reset(void)
 int m68kChargeJumps = 0;
 extern unsigned int m68k_fetch_16(unsigned int address);
 
+/* Did the instruction at pc0 (opcode) transfer control, leaving the PC
+ * at pc1?  Branches and DBcc are told taken from not-taken by where a
+ * not-taken one ends, so a short forward branch counts too; JMP, JSR
+ * and the returns always transfer.  Anything else (an exception, a
+ * TRAP) falls back to "the PC moved further than one instruction". */
+static int m68k_took_jump(uint16_t opcode, uint32_t pc0, uint32_t pc1)
+{
+	if ((opcode & 0xF000) == 0x6000)		/* Bcc, BRA, BSR */
+		return pc1 != pc0 + (((opcode & 0x00FF) == 0) ? 4u : 2u);
+	if ((opcode & 0xF0F8) == 0x50C8)		/* DBcc */
+		return pc1 != pc0 + 4u;
+	if ((opcode & 0xFF80) == 0x4E80		/* JSR, JMP <ea> */
+	    || opcode == 0x4E73 || opcode == 0x4E75 || opcode == 0x4E77)	/* RTE, RTS, RTR */
+		return 1;
+	return pc1 < pc0 || pc1 > pc0 + 10;
+}
+
 int m68k_execute(int num_cycles)
 {
 	if (regs.stopped)
@@ -559,7 +576,8 @@ int m68k_execute(int num_cycles)
 			opcode = get_iword(0);
 			cycles = (int32_t)(*cpuFunctionTable[opcode])(opcode);
 			pc1 = m68k_getpc();
-			if ((pc1 < pc0 || pc1 > pc0 + 10) && (pc1 < 0x200000 || (pc1 >= 0x800000 && pc1 < 0xE40000)))
+			if (m68k_took_jump(opcode, pc0, pc1)
+			    && (pc1 < 0x200000 || (pc1 >= 0x800000 && pc1 < 0xE40000)))
 				(void)m68k_fetch_16(pc1);
 		}
 		else
