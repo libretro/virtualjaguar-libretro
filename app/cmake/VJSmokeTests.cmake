@@ -73,6 +73,21 @@ add_test(NAME smoke_state
     COMMAND virtualjaguar --headless --frames 240 --state-roundtrip
             "${VJ_ROMS}/jagniccc.j64")
 
+# JagStudio 1.11's build.bat launches `virtualjaguar <image> --alpine` (#1228).  The flag boots
+# without the BIOS even when the real boot ROM is chosen: the image must end on smoke_yarc's frame.
+add_test(NAME smoke_alpine_legacy
+    COMMAND virtualjaguar --headless --frames ${VJ_SMOKE_FRAMES} ${_yarc_hash_args}
+            --option virtualjaguar_bios=enabled "${VJ_ROMS}/yarc.j64" --alpine)
+# Control: the same run without --alpine boots the real ROM and must end on another frame, or
+# smoke_alpine_legacy would pass with the flag ignored.
+if(VJ_SMOKE_YARC_HASH)
+    add_test(NAME smoke_alpine_control
+        COMMAND virtualjaguar --headless --frames ${VJ_SMOKE_FRAMES} ${_yarc_hash_args}
+                --option virtualjaguar_bios=enabled "${VJ_ROMS}/yarc.j64")
+    set_tests_properties(smoke_alpine_control PROPERTIES TIMEOUT 300
+        PASS_REGULAR_EXPRESSION "headless: FAIL frame hash")
+endif()
+
 add_test(NAME smoke_bad_option
     COMMAND virtualjaguar --headless --frames 5
             --option virtualjaguar_no_such_option=1 "${VJ_ROMS}/yarc.j64")
@@ -136,7 +151,7 @@ add_test(NAME smoke_disc_insert_cart_hidden
 set_tests_properties(smoke_disc_insert_cart_hidden PROPERTIES TIMEOUT 120
     PASS_REGULAR_EXPRESSION "headless: FAIL --disc-insert: the disc menu is hidden")
 
-set_tests_properties(smoke_yarc smoke_reload smoke_state smoke_cd smoke_boot_cd_bios smoke_boot_cart_rom PROPERTIES
+set_tests_properties(smoke_yarc smoke_alpine_legacy smoke_reload smoke_state smoke_cd smoke_boot_cd_bios smoke_boot_cart_rom PROPERTIES
     TIMEOUT 300
     FAIL_REGULAR_EXPRESSION "headless: FAIL")
 
