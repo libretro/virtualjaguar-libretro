@@ -12,6 +12,9 @@ hazard checks and GameDrive SD card timing measured on a real console.
   install without a saved shader choice starts with shaders off, so the
   default picture is unfiltered. A preset you selected keeps its own filtering
   (#1236, #1237).
+- `--alpine` is accepted, so JagStudio's `build.bat` launches the app instead
+  of it exiting with an unknown-option error. Like the original Virtual
+  Jaguar's Alpine mode, it boots without the BIOS for that run (#1228, #1245).
 
 ## Emulation
 
@@ -36,7 +39,9 @@ hazard checks and GameDrive SD card timing measured on a real console.
   `GD_FileOpen`, `GD_FileSeek`, `GD_FileRead` and `GD_FileWrite` take the time
   measured on an NTSC console's GameDrive (about 305 KB/s for reads), with
   interrupts running during the call. Off, they complete at once as before
-  (#1242).
+  (#1242). A pending wait is not kept in savestates, so loading a state
+  (including run-ahead and rewind) finishes the current call at once, and a
+  reset no longer carries a pending wait into the next call.
 - A native 68000 C debugger sample in `tools/jaguar-toolchain/native-c/` builds with GNU m68k
   cross-tools and has a `make smoke` breakpoint check (#1230). The README and
   website link to JagStudio (#1229).
@@ -52,9 +57,10 @@ Core options and v17 savestates carry over from 3.13.1. Both new options are
 off by default; with them off the emulated machine is unchanged apart from the
 JERRY timer readback.
 
-<!-- TODO before tagging: regenerate the cart and CD boot matrices on the
-corpus machine and diff them against v3.13.1 (docs/release-process.md,
-"Boot matrices"). Replace this comment with the result. -->
+The cart and CD boot matrices were not regenerated for this release, and the
+hand-run audio checks against the private ROM set were not run. The public
+regression set (jagniccc, yarc: pixels, determinism, frameskip, savestate and
+rewind) passes on Linux x86_64, Linux aarch64 and macOS arm64.
 
 Sparkle and WinSparkle self-update support remains opt-in; the downloads of
 this release do not include an updater.

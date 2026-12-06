@@ -7,15 +7,17 @@ Full notes: docs/RELEASE_NOTES_v3.14.0.md
 
 * The app honours the scaling filter: nearest-neighbour when smoothing is off
   or integer scaling is on; new installs start with shaders off (#1237).
+* --alpine is accepted (JagStudio's build.bat); it boots without the BIOS for
+  that run (#1245).
 * JERRY PIT reads at $F10036-$F1003D return the live counts, not the reload
   values (#1226).
 * virtualjaguar_hw_hazards (off/warn/strict): GPU/DSP delay-slot bank-switch
   hazards (JTRM v8 p.140) and GameDrive calls the real cart hangs on (#1233, #1235).
 * virtualjaguar_jgd_sd_timing: GameDrive SD open/seek/read/write take the time
-  measured on an NTSC console (#1242).
+  measured on an NTSC console; a state load ends a pending wait (#1242).
 * Native 68000 C debugger sample with a breakpoint smoke test (#1230).
 * Windows ARM64 core links with explicit PE exports and packages only the DLL
-  and symbols (#1225).
+  and symbols (#1225). Switch 2 (libounce) core in CI (#1241).
 
 Virtual Jaguar v3.13.1 libretro
 ------------------------------
