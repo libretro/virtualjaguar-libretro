@@ -78,6 +78,15 @@ add_test(NAME smoke_state
 add_test(NAME smoke_alpine_legacy
     COMMAND virtualjaguar --headless --frames ${VJ_SMOKE_FRAMES} ${_yarc_hash_args}
             --option virtualjaguar_bios=enabled "${VJ_ROMS}/yarc.j64" --alpine)
+# Control: the same run without --alpine boots the real ROM and must end on another frame, or
+# smoke_alpine_legacy would pass with the flag ignored.
+if(VJ_SMOKE_YARC_HASH)
+    add_test(NAME smoke_alpine_control
+        COMMAND virtualjaguar --headless --frames ${VJ_SMOKE_FRAMES} ${_yarc_hash_args}
+                --option virtualjaguar_bios=enabled "${VJ_ROMS}/yarc.j64")
+    set_tests_properties(smoke_alpine_control PROPERTIES TIMEOUT 300
+        PASS_REGULAR_EXPRESSION "headless: FAIL frame hash")
+endif()
 
 add_test(NAME smoke_bad_option
     COMMAND virtualjaguar --headless --frames 5
