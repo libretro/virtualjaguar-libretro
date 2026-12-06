@@ -114,8 +114,10 @@ static uint32_t BlitDurationSysclks(void)
    if (busArbiter.measured)
    {
       /* Source reads as the engine does them (blitter.c): source data
-       * under SRCEN or SRCENX, and source Z only on that path. */
-      int src = (cmd & 0x0005) != 0;            /* SRCEN | SRCENX */
+       * under SRCEN or SRCENX for an A2->A1 blit, SRCEN alone for a
+       * DSTA2 (A1->A2) one, and source Z only on that path. */
+      int src = (cmd & 0x0800) ? (cmd & 0x0001) != 0   /* DSTA2: SRCEN */
+                               : (cmd & 0x0005) != 0;  /* SRCEN | SRCENX */
       clks = units * (busArbiter.blit_w_x100
                       + (src ? busArbiter.blit_rs_x100 : 0u)
                       + ((src && (cmd & 0x0002)) ? busArbiter.blit_rs_x100 : 0u)
@@ -752,7 +754,9 @@ void BlitterWriteWord(uint32_t offset, uint16_t data, uint32_t who/*=UNKNOWN*/)
             paid = (take == cycScaled) ? cyc
                  : (int32_t)(((int64_t)take * 100) / (int64_t)m68kClockScalePct);
             busArbiter.m68k_pending_stall += (uint32_t)(cyc - paid) << 1;
-            blitterBusyClks = 0;
+            /* blitterBusyClks stays set: a GPU touching the blitter
+             * still waits the blit out.  The 68K does not pay it again
+             * (BlitterTimingChargeAccess skips it in measured mode). */
          }
          else
             busArbiter.m68k_pending_stall += busClks;

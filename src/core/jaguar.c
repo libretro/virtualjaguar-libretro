@@ -1488,6 +1488,11 @@ void JaguarReset(void)
 
    M68KResetRiscWordLatch();
 
+   /* Measured DRAM timing: no DRAM row and no GPU/DSP traffic carried
+    * over from before the reset. */
+   busArbiter.m68k_row = 0xFFFFFFFFu;
+   busArbiter.risc_accum_x100 = 0;
+
    /* CD boot strategies (HLE/BIOS) hold per-run state (auth-bypass
     * installed flag, boot-stub-injected flag, HLE active flag, etc.)
     * that must be cleared on every reset.  Cart strategy reset is a no-op. */
@@ -1895,6 +1900,16 @@ static void pcprof_dump(void)
          fprintf(f, "c %06x %llu\n", pcprof_cpc[i],
                  (unsigned long long)pcprof_cw[i]);
    fclose(f);
+   /* Start clean for the next game loaded into this process, and read
+    * the VJ_PCPROF* settings again then. */
+   memset(pcprof_pc, 0, sizeof(pcprof_pc));
+   memset(pcprof_w, 0, sizeof(pcprof_w));
+   memset(pcprof_cpc, 0, sizeof(pcprof_cpc));
+   memset(pcprof_cw, 0, sizeof(pcprof_cw));
+   pcprof_full = pcprof_cfull = 0;
+   pcprof_nrng = 0;
+   pcprof_t = 0;
+   pcprof_on = -1;
 }
 static void pcprof_charge(uint32_t cycles)
 {

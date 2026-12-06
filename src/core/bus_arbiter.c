@@ -227,7 +227,7 @@ uint32_t bus_arbiter_charge_access(int master, uint32_t addr)
     }
     if (busArbiter.contention_scale > 1)
         cost *= busArbiter.contention_scale;
-    if (busArbiter.measured && master == BM_GPU)
+    if (busArbiter.measured && master == BM_GPU && (addr & 0xFFFFFF) < 0xE40000)
         cost = (cost * busArbiter.gpu_pct + 50u) / 100u;
     if (busArbiter.measured && master != BM_CPU && (addr & 0xFFFFFF) < 0xE40000
         && ((addr & 0xFFFFFF) < 0x200000 || (addr & 0xFFFFFF) >= 0x800000))
