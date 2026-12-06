@@ -1928,7 +1928,7 @@ static void pcprof_charge(uint32_t cycles)
          pcprof_nrng++;
          cr = *e == ',' ? e + 1 : e;
       }
-      pcprof_skip = sk ? strtoull(sk, NULL, 10) * 1000000ull : 0;
+      pcprof_skip = sk ? (uint64_t)strtoul(sk, NULL, 10) * 1000000u : 0;   /* strtoul: C89 (MSVC) */
    }
    if (!pcprof_on)
       return;
