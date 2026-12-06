@@ -57,6 +57,7 @@ void GPUChargeBusStall(uint32_t sysclks) { (void)sysclks; }
  * (regs.remainingCycles); measured mode stays off here */
 #include "../src/m68000/cpudefs.h"
 struct regstruct regs;
+uint32_t m68kClockScalePct = 100;
 
 static int failures = 0;
 

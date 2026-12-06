@@ -8,6 +8,7 @@
 #include <string.h>
 #include "bus_arbiter.h"
 #include "../m68000/cpudefs.h"   /* regs.remainingCycles: measured-mode blit stall */
+extern uint32_t m68kClockScalePct;   /* jaguar.c: the 68K clock scale */
 #include "gpu.h"
 #include "../core/log.h"
 #include "../core/crash_detect.h"
@@ -737,12 +738,20 @@ void BlitterWriteWord(uint32_t offset, uint16_t data, uint32_t who/*=UNKNOWN*/)
       {
          if (who == M68K)
          {
+            /* cyc is stock 68K cycles; the slice budget is in scaled
+             * ones (clock scale, issue #314).  Take what the slice has
+             * left in scaled cycles, and leave the rest as unscaled
+             * sysclks, as M68KExecuteWithStalls() pays pending stalls. */
             int32_t cyc = (int32_t)(busClks >> 1);
+            int32_t cycScaled = (int32_t)(((int64_t)cyc * m68kClockScalePct) / 100);
             int32_t take = regs.remainingCycles > 0 ? regs.remainingCycles : 0;
-            if (take > cyc)
-               take = cyc;
+            int32_t paid;
+            if (take > cycScaled)
+               take = cycScaled;
             regs.remainingCycles -= take;
-            busArbiter.m68k_pending_stall += (uint32_t)(cyc - take) << 1;
+            paid = (take == cycScaled) ? cyc
+                 : (int32_t)(((int64_t)take * 100) / (int64_t)m68kClockScalePct);
+            busArbiter.m68k_pending_stall += (uint32_t)(cyc - paid) << 1;
             blitterBusyClks = 0;
          }
          else
