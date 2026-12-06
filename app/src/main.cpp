@@ -36,6 +36,7 @@ static void usage(const char* argv0) {
         "  --data-dir DIR        keep config, saves and states in DIR\n"
         "                        (a portable.txt next to the binary does this too)\n"
         "  --verbose             log the core's INFO messages\n"
+        "  --alpine              boot without the BIOS for this run (older launchers, e.g. JagStudio's build.bat)\n"
 #ifdef VJ_HAVE_NEURO
         "  --neuro URL           let Neuro-sama (or any Neuro API server) play, this run: ws://HOST:PORT (docs/neuro.md)\n"
 #endif
@@ -156,6 +157,10 @@ int main(int argc, char** argv) {
             a.expectBios.push_back(v);
         }
         else if (!std::strcmp(s, "--verbose")) a.verbose = true;
+        // The original Virtual Jaguar's Alpine-board mode, which JagStudio 1.11's build.bat passes after
+        // the image (#1228): boot without the BIOS, as an Alpine board did.  Same as
+        // --option virtualjaguar_bios=disabled (HLE) for this run; a later --option still wins.
+        else if (!std::strcmp(s, "--alpine")) a.options.emplace_back("virtualjaguar_bios", "disabled");
         else if (!std::strcmp(s, "--dump-native-menu")) a.dumpNativeMenu = true;
         else if (!std::strcmp(s, "--ra-mock")) a.raMock = need(s);
         else if (!std::strcmp(s, "--ra-hardcore")) a.raHardcore = true;
