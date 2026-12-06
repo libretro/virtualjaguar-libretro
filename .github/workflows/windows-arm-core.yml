@@ -28,9 +28,10 @@ jobs:
   build:
     runs-on: windows-latest
     timeout-minutes: 30
+    # No id-token here: this job runs pull-request code. Only the sign job,
+    # which never runs on pull_request, can request the Azure OIDC token.
     permissions:
       contents: read
-      id-token: write
     steps:
       - uses: actions/checkout@v7
       - name: Validate published source tag
@@ -70,9 +71,31 @@ jobs:
           tar -C arm-dist -czf arm-dist/virtualjaguar_libretro-windows-arm64-debug.tar.gz "$out.debug"
           command rm -f "arm-dist/$out.debug"
           python3 scripts/windows-arm64/check-core.py "arm-dist/$out"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-arm-core-addendum
+          overwrite: true
+          path: |
+            arm-dist/virtualjaguar_libretro-windows-arm64.dll
+            arm-dist/virtualjaguar_libretro-windows-arm64-debug.tar.gz
+          if-no-files-found: error
+  sign:
+    if: github.event_name == 'workflow_dispatch' && inputs.sign
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows-arm-core-addendum
+          path: arm-dist
       - uses: ./.github/actions/windows-sign
         with:
-          enabled: ${{ github.event_name == 'workflow_dispatch' && inputs.sign }}
+          enabled: true
           files-folder: ${{ github.workspace }}\arm-dist
           description: Virtual Jaguar libretro Windows ARM64 core (${{ inputs.release_tag || 'v3.13.1' }})
           azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
@@ -90,7 +113,8 @@ jobs:
             arm-dist/virtualjaguar_libretro-windows-arm64-debug.tar.gz
           if-no-files-found: error
   native-smoke:
-    needs: build
+    needs: [build, sign]
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.sign.result != 'failure' }}
     runs-on: windows-11-arm
     timeout-minutes: 15
     steps:
@@ -109,7 +133,7 @@ jobs:
           ./arm-smoke.exe "$PWD/dist/virtualjaguar_libretro-windows-arm64.dll" test/roms/yarc.j64
   publish:
     if: github.event_name == 'workflow_dispatch' && inputs.publish && inputs.sign
-    needs: [build, native-smoke]
+    needs: [build, sign, native-smoke]
     runs-on: macos-latest
     timeout-minutes: 30
     permissions:

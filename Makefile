@@ -183,7 +183,7 @@ TARGET_NAME := virtualjaguar
 # Single source-of-truth for the human-readable version string.
 # Bumped by .github/workflows/version-bump.yml (greps this line).
 # Composed into CORE_VERSION in src/core/version.h, generated below.
-CORE_BASE_VERSION := v3.13.1
+CORE_BASE_VERSION := v3.14.0
 
 ifeq ($(DEBUG),1)
    CFLAGS += -DBUILD_TIMESTAMP="\"debug $(shell date -u +%Y-%m-%dT%H:%M:%SZ)\""
@@ -574,6 +574,23 @@ else ifeq ($(platform), libnx)
 	CFLAGS += -march=armv8-a -mtp=soft -mcpu=cortex-a57+crc+fp+simd
 	CXXFLAGS := $(ASFLAGS) $(CFLAGS)
 	STATIC_LINKING = 1
+
+# Nintendo Switch 2 (libounce)
+else ifeq ($(platform), libounce)
+	include $(DEVKITPRO)/libounce/switch2_rules
+	TARGET := $(TARGET_NAME)_libretro_$(platform).elf
+	TARGET_NRO := $(TARGET:.elf=.nro)
+
+	fpic := -fPIC
+
+	CFLAGS += -fomit-frame-pointer $(CPPFLAGS)
+	CFLAGS += -DHAVE_LIBNX
+	CFLAGS += -ftree-vectorize
+
+	CXXFLAGS += $(CFLAGS)
+
+	LDFLAGS += -shared
+	LDFLAGS += -Wl,-soname,$(TARGET_NRO)
 
 # Lightweight PS3 Homebrew SDK
 else ifneq (,$(filter $(platform), ps3 psl1ght))
@@ -1312,6 +1329,9 @@ $(shell [ "$$(cat $(BUILD_CONFIG_STAMP) 2>/dev/null)" = "$(BUILD_CONFIG)" ] \
              rm -f $(TARGET) $(OBJECTS) $(LEGACY_LINK_MODE_STAMP); }))
 
 all: $(TARGET)
+ifeq ($(platform), libounce)
+all: $(TARGET_NRO)
+endif
 $(TARGET): $(OBJECTS)
 ifeq ($(STATIC_LINKING), 1)
 	$(AR) rcs $@ $(OBJECTS)
@@ -1334,7 +1354,7 @@ $(LIBCHDR_DIR)/unity.o: $(LIBCHDR_DIR)/unity.c
 $(CORE_DIR)/libretro.o: $(VERSION_H)
 
 clean:
-	rm -f $(TARGET) $(OBJECTS) $(BUILD_CONFIG_STAMP) $(LEGACY_LINK_MODE_STAMP) \
+	rm -f $(TARGET) $(TARGET_NRO) $(OBJECTS) $(BUILD_CONFIG_STAMP) $(LEGACY_LINK_MODE_STAMP) \
 		test/test_cheat test/test_event_queue test/test_blitter_simd \
 		test/test_dsp_mac40 test/test_m68k_ops test/test_m68k_irq_ssp test/test_m68k_prefetch test/test_gpu_ops test/test_gpu_interleave test/test_mmult test/test_tom_readback test/test_jerry_readback \
 		test/test_dsp_ops test/test_dsp_unit test/test_hle_bios \
