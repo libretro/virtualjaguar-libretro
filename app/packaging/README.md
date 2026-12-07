@@ -5,7 +5,7 @@ CI builds every installable package from one reusable workflow,
 
 | Caller | When | Result |
 |---|---|---|
-| `release.yml` | tag `v*`, push to `develop`, push to `release/**` | artifacts are attached next to the core assets (release / rolling `nightly` / rolling `prerelease`) and listed in `SHA256SUMS.txt` |
+| `release.yml` | tag `v*`, push to `develop`, push to `release/**` | artifacts are attached next to the core assets (release / rolling `nightly` / rolling `release-candidate`) and listed in `SHA256SUMS.txt` |
 | `app.yml` | pull requests | artifacts plus one sticky PR comment linking them; signed and notarized like a release when the secrets exist (same-repo PRs), ad-hoc signed for fork PRs |
 | manual dispatch | on demand | artifacts only; the `sign` input exercises the signing path |
 
@@ -19,7 +19,8 @@ packages retain their existing delivery path.
 
 ## Assets
 
-`X.Y.Z` is the tag without `v`; nightlies use `nightly`, PRs `prNNN`, the `release/**` lane `prerelease`.
+`X.Y.Z` is the tag without `v`; nightlies use `nightly`, PRs `prNNN`, the `release/**` lane `prerelease`
+(published on the rolling `release-candidate` tag: the file label and the tag differ on that lane).
 
 Same-repository `release/**` PRs share the Release push workflow's package builds when the PR's
 synthetic merge tree is identical to its head tree. Ordinary PRs, forks, manual app builds, and
@@ -122,7 +123,7 @@ only (its `stage` job), never by PR runs.
 
 `release.yml`'s `stage` job writes `SHA256SUMS.txt` once for the whole release and signs it with the
 project release key: `SHA256SUMS.txt.minisig` is attached next to it on every tag, nightly and
-prerelease ([`scripts/release/sign-sums.sh`](../../scripts/release/sign-sums.sh)). The public half is
+release candidate ([`scripts/release/sign-sums.sh`](../../scripts/release/sign-sums.sh)). The public half is
 committed as `docs/release-signing.pub` and shown on the site's Download page; the installers pin the
 same key. Without the secret the step prints a loud warning and ships no signature; once the public key
 is committed the gate below fails a tag or `release/**` build that lacks the signature.

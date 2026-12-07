@@ -174,6 +174,35 @@ queue contention ever becomes a problem, the lever is a `paths-ignore` for
 docs-only pushes — not a smaller matrix. (Test it carefully: path filters
 interact badly with tag pushes, and this workflow serves both.)
 
+#### Release candidates (`release/**` pushes)
+
+A push to a `release/**` branch runs the same job with no debounce and publishes the rolling
+**`release-candidate`** prerelease (same steps 1-2; no tracking issue). The signing gate is strict
+on this lane. Package files keep the `prerelease` label (`VirtualJaguar-prerelease-windows-x64.zip`)
+although the tag is `release-candidate`; `tools/install.sh --channel release-candidate` and
+`install.ps1 -Channel release-candidate` find them by pattern in `SHA256SUMS.txt`.
+
+The tag was `prerelease` until 2026-12-07 and can never be that again; see the next section.
+
+#### Immutable releases: do not turn the setting on, do not delete a frozen release
+
+GitHub's repository setting **Enable release immutability** (Settings > General > Releases) freezes
+every release published while it is on: assets cannot be replaced or deleted and the release cannot
+return to draft. That is incompatible with a rolling release, which is updated in place. Turning the
+setting off afterwards does **not** unfreeze releases already stamped (`"immutable": true` in
+`gh api repos/libretro/virtualjaguar-libretro/releases/tags/<tag>`).
+
+- A frozen rolling release still accepts a new title, body and target and lets its tag move, then
+  rejects the upload (`Cannot delete asset from an immutable release`). The job's first step,
+  **Refuse a frozen rolling release**, stops before any of that; its last step goes red if the
+  release it just published came back immutable.
+- **Deleting the frozen release burns the tag name.** GitHub then refuses every release on it
+  (`tag_name was used by an immutable release`). That is what happened to `prerelease`.
+- The ways out are GitHub Support lifting immutability on that release, or a new tag name for the
+  lane (`TAG` in the `nightly` job). For `nightly` a new name also means `tools/install.sh`,
+  `tools/install.ps1`, the site's download page (`scripts/build_site.py`), `nightly-staleness.yml`
+  and the tracking issue must follow, and existing nightly installs stop seeing updates.
+
 ### 3c. Standalone app packages (#839)
 
 `release.yml`'s `app-packages` job calls the reusable `.github/workflows/app-package.yml`, which
@@ -193,7 +222,8 @@ in place with `--clobber`, as before.
 | `VirtualJaguar-X.Y.Z-linux-x86_64.flatpak`, `...-linux-aarch64.flatpak` | Flatpak bundles (runtime from Flathub at install time) |
 
 `X.Y.Z` is the tag without its `v` (`v3.8.1-rc1` gives `3.8.1-rc1`). Nightlies use `nightly`
-(`VirtualJaguar-nightly-windows-x64.zip`) and the `release/**` lane uses `prerelease`.
+(`VirtualJaguar-nightly-windows-x64.zip`) and the `release/**` lane uses `prerelease` (the file
+label only; that lane's tag is `release-candidate`).
 
 - **Version guard.** The app has no version of its own: `app/CMakeLists.txt` reads the core's
   `CORE_BASE_VERSION` from the top-level `Makefile`, so bumping the core (the usual three places)
