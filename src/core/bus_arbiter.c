@@ -431,8 +431,9 @@ uint32_t bus_arbiter_refresh_clocks(uint32_t elapsed_sysclks)
 }
 
 /* Measured-mode savestate chunk ("BAM1"): the DRAM row the 68K last
- * used and the GPU/DSP bus time gathered since the last halfline.  Both
- * change the 68K's timing on the next halfline, so a rollback that left
+ * used, the GPU/DSP bus time gathered since the last halfline, and
+ * whether a CPU interrupt is outstanding (m68k_irq_prio).  All three
+ * change the 68K's timing from the next slice on, so a rollback that left
  * them out replayed different timing (run-ahead, netplay).  Trailing and
  * magic-guarded like the other post-v16 chunks: an older state ends in
  * the zero-filled tail, so its load sees no magic and goes idle. */
@@ -440,7 +441,7 @@ uint32_t bus_arbiter_refresh_clocks(uint32_t elapsed_sysclks)
 
 size_t bus_arbiter_measured_state_size(void)
 {
-    return 4u + 4u + 4u;
+    return 4u + 4u + 4u + 1u;
 }
 
 size_t bus_arbiter_measured_state_save(uint8_t *buf)
@@ -449,7 +450,8 @@ size_t bus_arbiter_measured_state_save(uint8_t *buf)
     memcpy(buf, &magic, 4);
     memcpy(buf + 4, &busArbiter.m68k_row, 4);
     memcpy(buf + 8, &busArbiter.risc_accum_x100, 4);
-    return 12u;
+    buf[12] = busArbiter.m68k_irq_prio;
+    return 13u;
 }
 
 size_t bus_arbiter_measured_state_load(const uint8_t *buf)
@@ -460,9 +462,13 @@ size_t bus_arbiter_measured_state_load(const uint8_t *buf)
     {
         busArbiter.m68k_row = 0xFFFFFFFFu;
         busArbiter.risc_accum_x100 = 0;
+        busArbiter.m68k_irq_prio = 0;
         return 4u;
     }
     memcpy(&busArbiter.m68k_row, buf + 4, 4);
     memcpy(&busArbiter.risc_accum_x100, buf + 8, 4);
-    return 12u;
+    /* A chunk written before this byte existed is followed by the
+     * state's zero-filled tail: it reads as "no interrupt outstanding". */
+    busArbiter.m68k_irq_prio = buf[12] ? 1 : 0;
+    return 13u;
 }

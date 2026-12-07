@@ -113,6 +113,7 @@ void HalflineCallback(void);
  * slice -- what a free-running counter such as HC needs. */
 double JaguarSliceElapsedUs(uint32_t who);
 double JaguarClockUs(void);
+int JaguarM68KSliceActive(void);
 
 /* measured bus timing (m68kinterface.c): charge the second prefetch word a
  * taken jump refills */

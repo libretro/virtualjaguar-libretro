@@ -303,6 +303,23 @@ int main(void)
             bus_arbiter_measured_state_load(blob);
             check(busArbiter.m68k_row == 0xFFFFFFFFu && busArbiter.risc_accum_x100 == 0,
                   "BAM1: a state without the chunk loads as idle");
+
+            /* ...and so does the CPU-interrupt bus priority flag */
+            busArbiter.m68k_irq_prio = 1;
+            n = bus_arbiter_measured_state_save(blob);
+            check(n == 13 && n == bus_arbiter_measured_state_size(),
+                  "BAM1: 13 bytes with the interrupt priority flag");
+            busArbiter.m68k_irq_prio = 0;
+            bus_arbiter_measured_state_load(blob);
+            check(busArbiter.m68k_irq_prio == 1, "BAM1: load restores the interrupt priority flag");
+            blob[12] = 0;
+            bus_arbiter_measured_state_load(blob);
+            check(busArbiter.m68k_irq_prio == 0, "BAM1: a clear flag loads clear");
+            busArbiter.m68k_irq_prio = 1;
+            memset(blob, 0, sizeof(blob));
+            bus_arbiter_measured_state_load(blob);
+            check(busArbiter.m68k_irq_prio == 0,
+                  "BAM1: a state without the chunk loads with no interrupt outstanding");
         }
 
         bus_arbiter_set_measured(0);

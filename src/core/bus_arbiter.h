@@ -212,6 +212,16 @@ struct BusArbiter {
     uint32_t m68k_row;
     uint32_t risc_accum_x100;
     uint8_t m68k_kind;
+    /* TOM has a CPU interrupt outstanding: set when it raises its request
+     * to the 68K, cleared by the handler's write to INT2 ($F000E2, "CPU
+     * interrupt resume").  Between the two the 68K runs at "CPU under
+     * interrupt" bus priority, which outranks the GPU and the blitter at
+     * their normal priority (JTRM bus priority list; refresh, the OP and
+     * the DSP still outrank it).  Kept up to date in every mode, used
+     * only by measured mode: there a blit or RISC charge does not hold
+     * the 68K off while this is set (M68KExecuteWithStalls).  State:
+     * last byte of the "BAM1" chunk. */
+    uint8_t m68k_irq_prio;
 };
 
 extern struct BusArbiter busArbiter;
@@ -230,9 +240,9 @@ void bus_arbiter_init(void);
  * mode actually changes, so an unrelated option update keeps it. */
 void bus_arbiter_set_measured(int on);
 
-/* Measured-mode state (m68k_row, risc_accum_x100) as a trailing
- * savestate chunk behind the magic "BAM1".  Load with a missing or wrong
- * magic (an older state) resets both to idle. */
+/* Measured-mode state (m68k_row, risc_accum_x100, m68k_irq_prio) as a
+ * trailing savestate chunk behind the magic "BAM1".  Load with a missing
+ * or wrong magic (an older state) resets all three to idle. */
 size_t bus_arbiter_measured_state_size(void);
 size_t bus_arbiter_measured_state_save(uint8_t *buf);
 size_t bus_arbiter_measured_state_load(const uint8_t *buf);
