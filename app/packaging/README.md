@@ -293,12 +293,16 @@ How the Windows leg of `app-package.yml` is laid out, and why:
    * `repo:libretro/virtualjaguar-libretro:pull_request` -- every same-repo pull request (`app.yml`);
    * `repo:libretro/virtualjaguar-libretro:ref:refs/heads/develop` -- the nightly;
    * `repo:libretro/virtualjaguar-libretro:ref:refs/heads/release/vX.Y.Z` and
-     `repo:libretro/virtualjaguar-libretro:ref:refs/tags/vX.Y.Z` -- the release lane and the tag. Either
-     one pair per release, added with the release branch (a missing one makes `azure/login` fail, so a
-     release can never slip out unsigned by accident), or once and for all with two *flexible* federated
-     credentials (portal or Graph only, still preview): `claims['sub'] matches
-     'repo:libretro/virtualjaguar-libretro:ref:refs/heads/release/*'` and the same for
-     `refs/tags/v*`;
+     `repo:libretro/virtualjaguar-libretro:ref:refs/tags/vX.Y.Z` -- the release lane and the tag. Since
+     v3.14.0 these are covered by two *flexible* federated credentials (Graph beta API or portal; the
+     `az ad app federated-credential` command cannot create them), `gh-release-branches` and
+     `gh-release-tags`:
+     `claims['sub'] matches 'repo:libretro/virtualjaguar-libretro:ref:refs/heads/release/*' and
+     claims['repository_id'] eq '9263817'`, and the same with `refs/tags/v*`. Entra rejects a rule on
+     `sub` alone ("The 'sub' claim is not immutable"), hence the `repository_id` clause. A new release
+     therefore needs no Azure step as long as its branch is named `release/...` and its tag starts with
+     `v`; a release cut on any other branch name gets no credential and `azure/login` fails with
+     `AADSTS700213`. Releases up to v3.13.1 used one exact-subject pair per release, which still works;
    * a `workflow_dispatch` of `app-package.yml` with `sign` presents `ref:refs/heads/<that branch>`.
    An alternative that needs one credential for everything is `environment: windows-signing` on the
    `windows-package` job (subject `repo:libretro/virtualjaguar-libretro:environment:windows-signing`); not

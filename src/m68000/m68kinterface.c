@@ -20,6 +20,7 @@
 #include "../core/state.h"
 #include "../core/vjag_memory.h"
 #include "../core/vjtrace.h"
+#include "../core/bus_arbiter.h"
 
 // Exception Vectors handled by emulation
 #define EXCEPTION_BUS_ERROR                2 /* This one is not emulated! */
@@ -481,6 +482,42 @@ void m68k_pulse_reset(void)
 }
 
 
+/* Set with the measured bus timing (libretro.c, check_variables). */
+int m68kChargeJumps = 0;
+extern unsigned int m68k_fetch_16(unsigned int address);
+
+/* Will the Bcc or DBcc about to run (opcode) take its branch?  Decided
+ * from the flags and the counter before it executes, not from where the
+ * PC ends up: a branch whose target is its own fall-through address
+ * (Bcc.W +2, DBcc +2) is taken all the same and refills the prefetch.
+ * -1 for any other instruction. */
+static int m68k_branch_taken(uint16_t opcode)
+{
+	if ((opcode & 0xFE00) == 0x6000)		/* BRA, BSR: always taken */
+		return 1;
+	if ((opcode & 0xF000) == 0x6000)		/* Bcc */
+		return cctrue((opcode >> 8) & 15) ? 1 : 0;
+	if ((opcode & 0xF0F8) == 0x50C8)		/* DBcc: cc false and the counter not yet -1 */
+		return (!cctrue((opcode >> 8) & 15)
+		        && (m68k_dreg(regs, opcode & 7) & 0xFFFF) != 0) ? 1 : 0;
+	return -1;
+}
+
+/* Did the instruction at pc0 (opcode) transfer control, leaving the PC
+ * at pc1?  taken is m68k_branch_taken()'s answer from before it ran;
+ * JMP, JSR and the returns always transfer.  Anything else (an
+ * exception, a TRAP) falls back to "the PC moved further than one
+ * instruction". */
+static int m68k_took_jump(uint16_t opcode, uint32_t pc0, uint32_t pc1, int taken)
+{
+	if (taken >= 0)
+		return taken;
+	if ((opcode & 0xFF80) == 0x4E80		/* JSR, JMP <ea> */
+	    || opcode == 0x4E73 || opcode == 0x4E75 || opcode == 0x4E77)	/* RTE, RTS, RTR */
+		return 1;
+	return pc1 < pc0 || pc1 > pc0 + 10;
+}
+
 int m68k_execute(int num_cycles)
 {
 	if (regs.stopped)
@@ -544,6 +581,23 @@ int m68k_execute(int num_cycles)
 #endif
 		if (regs.spcflags & SPCFLAG_PREFETCH)
 			cycles = M68KPrefetchDispatch();	/* see the queue model above */
+		else if (m68kChargeJumps)
+		{
+			/* Measured bus timing: a taken branch, jump, call or return
+			 * refills both prefetch words, one bus cycle more than the
+			 * words the instruction itself is charged for.  Charged as a
+			 * fetch at where it went (a read with no side effect: code is
+			 * in RAM or ROM). */
+			uint32_t pc0 = m68k_getpc(), pc1;
+			int taken;
+			opcode = get_iword(0);
+			taken = m68k_branch_taken(opcode);
+			cycles = (int32_t)(*cpuFunctionTable[opcode])(opcode);
+			pc1 = m68k_getpc();
+			if (m68k_took_jump(opcode, pc0, pc1, taken)
+			    && (pc1 < 0x200000 || (pc1 >= 0x800000 && pc1 < 0xE40000)))
+				(void)m68k_fetch_16(pc1);
+		}
 		else
 		{
 			opcode = get_iword(0);
@@ -563,6 +617,11 @@ int m68k_execute(int num_cycles)
 
 void m68k_set_irq(unsigned int intLevel)
 {
+	/* TOM raising its request puts the 68K at "CPU under interrupt" bus
+	 * priority until the handler writes INT2 (bus_arbiter.h). */
+	if (intLevel)
+		busArbiter.m68k_irq_prio = 1;
+
 	// We need to check for stopped state as well...
 	if (regs.stopped)
 	{

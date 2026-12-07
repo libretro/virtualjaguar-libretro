@@ -72,6 +72,7 @@
 #define BUS_ARBITER_H
 
 #include <stdint.h>
+#include <stddef.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -143,11 +144,108 @@ struct BusArbiter {
      * the lowest-priority bus master (JTRM: refresh pri 2, OP pri 6,
      * CPU pri 11).  Savestate field. */
     uint32_t m68k_pending_stall;
+
+    /* Everything below is the measured mode's; it comes last so the
+     * fields above keep their offsets (test_dsp_unit reads them by byte). */
+
+    /* "measured" mode (DRAM Timing = measured): costs calibrated against
+     * a real NTSC Jaguar with the jaguar-hw-probe cart rather than derived
+     * from the JTRM tables.  On hardware every 68K bus cycle goes through
+     * TOM's arbitration and DTACK synchronisation, so it costs the memory
+     * time PLUS a fixed handshake overhead, not max(memory time, 8): a
+     * 68K loop running from DRAM measures ~1.48x its datasheet cycles.
+     * Set from the option, NOT serialized. */
+    uint8_t measured;
+
+    /* measured mode: TOM's handshake overhead per 68K bus cycle, in
+     * hundredths of a system clock, added to the memory time
+     * (bus_arbiter_dram_cost()); anything above the 68K's own 8-sysclk
+     * bus cycle is charged as wait states.  NOT serialized. */
+    uint16_t m68k_overhead_x100;
+
+    /* measured mode: OP bus occupancy charged to the 68K, in percent of
+     * the model's phrase/row-change clocks.  NOT serialized. */
+    uint16_t op_scale_pct;
+
+    /* measured mode: blitter write cost in sysclk-hundredths per unit
+     * (see blit_rs_x100/blit_rd_x100 for the read ports).  NOT
+     * serialized. */
+    uint16_t blit_w_x100;
+
+    /* measured mode: the 68K's wait per DRAM bus cycle by kind --
+     * instruction fetch, data read, data write -- in sysclk-hundredths
+     * beyond the 68K's own 8-sysclk cycle, when the cycle stays in the
+     * DRAM row of its last one (see w_miss_x100 and w_rom_x100 below
+     * for a row change and for ROM), and the 68K bus time each GPU
+     * access to ROM or DRAM takes from the 68K (risc_x100).  m68k_kind
+     * is the kind of the access being charged (BUS_K_*).  NOT
+     * serialized. */
+    uint16_t w_fetch_x100;
+    uint16_t w_read_x100;
+    uint16_t w_write_x100;
+    uint16_t risc_x100;
+    uint16_t risc_cap;                   /* of that, at most this many sysclks a halfline */
+    /* measured mode, blitter by port (bus probe: a fill 2.2 sysclks a
+     * phrase, a copy 11.4, a copy that reads its destination too 13.7):
+     * sysclk-hundredths per unit for a source read and a destination
+     * read, on top of blit_w_x100 for the write.  gpu_pct scales the
+     * GPU's own ROM/DRAM access cost.  NOT serialized. */
+    uint16_t blit_rs_x100;
+    uint16_t blit_rd_x100;
+    uint16_t gpu_pct;
+    /* measured mode, the bus probe (NTSC console, 2026-12-03): the 68K's
+     * wait per bus cycle is by where the cycle goes, not only by its
+     * kind.  ROM: w_rom_x100 at ROMSPEED 0 (10 clocks), 1 sysclk less
+     * for each sysclk rom_clocks is below 10 (so 2 a ROMSPEED step).  DRAM: w_fetch/w_read/
+     * w_write_x100 when the cycle stays in the DRAM row of the 68K's
+     * last one, plus w_miss_x100 when it changes row (m68k_row, a row
+     * 4096 bytes).  risc_dsp_x100 is the 68K bus time a DSP word access
+     * takes (risc_x100: a GPU access); dsp_pct scales the DSP's own
+     * ROM/DRAM access cost as gpu_pct does the GPU's.  m68k_row and
+     * risc_accum_x100 are state: savestate chunk "BAM1"
+     * (bus_arbiter_measured_state_save), so run-ahead and netplay replay
+     * the same 68K timing. */
+    uint16_t w_rom_x100;
+    uint16_t w_miss_x100;
+    uint16_t risc_dsp_x100;
+    uint16_t dsp_pct;
+    uint32_t m68k_row;
+    uint32_t risc_accum_x100;
+    uint8_t m68k_kind;
+    /* TOM has a CPU interrupt outstanding: set when it raises its request
+     * to the 68K, cleared by the handler's write to INT2 ($F000E2, "CPU
+     * interrupt resume").  Between the two the 68K runs at "CPU under
+     * interrupt" bus priority, which outranks the GPU and the blitter at
+     * their normal priority (JTRM bus priority list; refresh, the OP and
+     * the DSP still outrank it).  Kept up to date in every mode, used
+     * only by measured mode: there a blit or RISC charge does not hold
+     * the 68K off while this is set (M68KExecuteWithStalls).  State:
+     * last byte of the "BAM1" chunk. */
+    uint8_t m68k_irq_prio;
 };
 
 extern struct BusArbiter busArbiter;
 
+enum { BUS_K_READ, BUS_K_FETCH, BUS_K_WRITE };
+
 void bus_arbiter_init(void);
+
+/* Switch measured mode on or off: loads the calibrated constants, which
+ * these environment variables override for calibration runs (measured
+ * mode only; hundredths of a sysclk unless noted): VJ_W_ROM, VJ_W_MISS,
+ * VJ_W_FETCH, VJ_W_READ, VJ_W_WRITE, VJ_RISC_68K, VJ_RISC_DSP,
+ * VJ_RISC_CAP (sysclks a halfline), VJ_GPU_PCT and VJ_DSP_PCT (percent),
+ * VJ_BLIT_W, VJ_BLIT_RS, VJ_BLIT_RD, VJ_M68K_OVERHEAD, VJ_OP_SCALE
+ * (percent).  The row and RISC-traffic state is cleared only when the
+ * mode actually changes, so an unrelated option update keeps it. */
+void bus_arbiter_set_measured(int on);
+
+/* Measured-mode state (m68k_row, risc_accum_x100, m68k_irq_prio) as a
+ * trailing savestate chunk behind the magic "BAM1".  Load with a missing
+ * or wrong magic (an older state) resets all three to idle. */
+size_t bus_arbiter_measured_state_size(void);
+size_t bus_arbiter_measured_state_save(uint8_t *buf);
+size_t bus_arbiter_measured_state_load(const uint8_t *buf);
 
 /* Called when MEMCON1 is written to recompute DRAM timing. */
 void bus_arbiter_update_memcon(uint16_t memcon1);

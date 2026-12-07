@@ -7,6 +7,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include "bus_arbiter.h"
+#include "../m68000/cpudefs.h"   /* regs.remainingCycles: measured-mode blit stall */
+extern uint32_t m68kClockScalePct;   /* jaguar.c: the 68K clock scale */
+extern int JaguarM68KSliceActive(void);   /* jaguar.c: inside m68k_execute() */
 #include "gpu.h"
 #include "../core/log.h"
 #include "../core/crash_detect.h"
@@ -90,6 +93,13 @@ static uint32_t BlitDurationSysclks(void)
    if (cmd & 0x0010) ops++;                     /* DSTENZ */
    if (cmd & 0x0020) ops++;                     /* DSTWRZ */
 
+   /* Measured mode: phrase mode and pixel size are the destination
+    * window's, as in the engine (blitter.c: DSTA2 selects A2's XADD and
+    * pixel size).  The other modes keep A1's for every blit, as they
+    * always have, so their timing does not move. */
+   if (busArbiter.measured && (cmd & 0x0800))
+      a1flags = GET32(blitter_ram, A2_FLAGS);
+
    if (((a1flags >> 16) & 3) == 0)
    {
       /* Phrase mode: one memory op per 64-bit phrase. */
@@ -109,6 +119,20 @@ static uint32_t BlitDurationSysclks(void)
    per_op = (ops > 1) ? 5u : 2u;
 
    clks = units * ops * per_op;
+   if (busArbiter.measured)
+   {
+      /* Source reads as the engine does them (blitter.c): source data
+       * under SRCEN or SRCENX for an A2->A1 blit, SRCEN alone for a
+       * DSTA2 (A1->A2) one, and source Z only on that path. */
+      int src = (cmd & 0x0800) ? (cmd & 0x0001) != 0   /* DSTA2: SRCEN */
+                               : (cmd & 0x0005) != 0;  /* SRCEN | SRCENX */
+      clks = units * (busArbiter.blit_w_x100
+                      + (src ? busArbiter.blit_rs_x100 : 0u)
+                      + ((src && (cmd & 0x0002)) ? busArbiter.blit_rs_x100 : 0u)
+                      + ((cmd & 0x0008) ? busArbiter.blit_rd_x100 : 0u)
+                      + ((cmd & 0x0010) ? busArbiter.blit_rd_x100 : 0u)
+                      + ((cmd & 0x0020) ? busArbiter.blit_w_x100 : 0u)) / 100u;
+   }
 
    /* Garbage counts (uninitialised B_COUNT) must not freeze a master
     * for seconds: cap at two fields' worth of bus time (a real
@@ -164,12 +188,27 @@ void BlitterTimingSetBusy(uint32_t clks)
 static void BlitterTimingChargeAccess(uint32_t who)
 {
    uint32_t remaining;
-   if (!vjs.blitterTiming || blitterBusyClks == 0)
+   if (blitterBusyClks == 0)
       return;
-   /* m68k-only mode: the GPU neither waits for the blitter nor closes
-    * the window the 68000 will pay (see blitterBusyClks' kick site). */
-   if (who == GPU && !vjs.blitterTimingGpu)
-      return;
+   /* Measured DRAM timing: the GPU always waits out a running blit, as
+    * on hardware, whatever the Blitter Timing options say -- otherwise
+    * it fires blits back to back faster than they can run and the 68K
+    * (charged each one in full) starves. */
+   if (!busArbiter.measured)
+   {
+      if (!vjs.blitterTiming)
+         return;
+      /* m68k-only mode: the GPU neither waits for the blitter nor closes
+       * the window the 68000 will pay (see blitterBusyClks' kick site). */
+      if (who == GPU && !vjs.blitterTimingGpu)
+         return;
+   }
+   /* Measured mode already charged the whole blit to the 68K when it
+    * started (BlitterWriteWord), whoever started it: the 68K waiting out
+    * the window here again would pay it twice.  The window is left open
+    * for a GPU that touches the blitter while it still runs. */
+   if (busArbiter.measured && who != GPU)
+      return;   /* nor does a DSP touch close the window on the GPU */
    remaining = BlitterTimingConsumeWait();
    if (who == GPU)
       GPUChargeBusStall(remaining);
@@ -638,7 +677,9 @@ void BlitterWriteWord(uint32_t offset, uint16_t data, uint32_t who/*=UNKNOWN*/)
 
       neverEnds = BlitterNeverEnds(hbCount, hbFlags, hbX);
 
-      if (vjs.blitterTiming)
+      /* Measured DRAM timing stalls the 68K for every blit (below), so
+       * it needs the duration whatever the Blitter Timing option says. */
+      if (vjs.blitterTiming || busArbiter.measured)
          busClks = BlitDurationSysclks();
 
       /* Texture dump (issue #369): capture the register-described
@@ -701,8 +742,52 @@ void BlitterWriteWord(uint32_t offset, uint16_t data, uint32_t who/*=UNKNOWN*/)
        * blit chains (Doom's menu erase/draw sequences) serialize at
        * the real bus rate, while a master that fires one blit and
        * walks away pays nothing further. */
-      if (who != GPU || vjs.blitterTimingGpu)
+      if (who != GPU || vjs.blitterTimingGpu || busArbiter.measured)
          blitterBusyClks = busClks;
+
+      /* Measured mode: the blitter owns the bus while it runs and the
+       * 68000 has no cache, so on hardware the 68K simply stops until
+       * the blit is done -- whoever started it.  A 68K-started blit is
+       * paid at once, out of the slice the B_CMD write happened in (so
+       * a timer read right after the blit sees the time), the rest from
+       * the following slices.  So is one the GPU starts while it runs
+       * inside a 68K slice, pulled ahead by a 68K access: the 68K is
+       * mid-slice at that very moment and must not run the rest of it
+       * alongside the blit.  A GPU-started blit from the GPU's own run
+       * stalls the 68K from its next slice.  Either way the window is
+       * spent: polling B_CMD afterwards finds the blitter idle.
+       *
+       * Not while a CPU interrupt is outstanding (m68k_irq_prio): the
+       * handler outranks the blitter and keeps running, so the whole
+       * blit is owed afterwards. */
+      if (busArbiter.measured && busClks)
+      {
+         if ((who == M68K || JaguarM68KSliceActive())
+             && !busArbiter.m68k_irq_prio)
+         {
+            /* cyc is stock 68K cycles; the slice budget is in scaled
+             * ones (clock scale, issue #314).  Take what the slice has
+             * left in scaled cycles, and leave the rest as unscaled
+             * sysclks, as M68KExecuteWithStalls() pays pending stalls. */
+            int32_t cyc = (int32_t)(busClks >> 1);
+            int32_t cycScaled = (int32_t)(((int64_t)cyc * m68kClockScalePct) / 100);
+            int32_t take = regs.remainingCycles > 0 ? regs.remainingCycles : 0;
+            int32_t paid;
+            if (take > cycScaled)
+               take = cycScaled;
+            regs.remainingCycles -= take;
+            paid = (take == cycScaled) ? cyc
+                 : (int32_t)(((int64_t)take * 100) / (int64_t)m68kClockScalePct);
+            busArbiter.m68k_pending_stall += (uint32_t)(cyc - paid) << 1;
+            /* blitterBusyClks stays set: a GPU touching the blitter
+             * still waits the blit out.  The 68K does not pay it again
+             * (BlitterTimingChargeAccess skips it in measured mode). */
+         }
+         else
+            busArbiter.m68k_pending_stall += busClks;
+         if (busArbiter.m68k_pending_stall > 442780u)
+            busArbiter.m68k_pending_stall = 442780u;
+      }
    }
 }
 

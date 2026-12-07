@@ -1,5 +1,31 @@
-Virtual Jaguar v3.14.0 libretro
+Virtual Jaguar v3.15.0 libretro
 =============================
+
+DRAM Timing gains a Measured setting fitted to a real NTSC Jaguar; experimental
+and off by default. Core options and v17 savestates carry over.
+Full notes: docs/RELEASE_NOTES_v3.15.0.md
+
+* virtualjaguar_dram_timing=measured: 68000 bus cycles cost by target (ROM by
+  ROMSPEED, DRAM by kind and row change), taken branches pay their prefetch,
+  blits stall the 68000 for their measured duration, and the GPU/DSP read HC
+  and the timers at their own position. One NTSC console; PAL unfitted
+  (#1243, #1246).
+* Measured mode: the 68000 keeps the bus while an interrupt is outstanding
+  (until its handler writes INT2), blits pause for OP/refresh/RISC bus time,
+  GPU-started blits stall the 68000 at once, branches to their own
+  fall-through pay the prefetch, DSTA2 blits are timed with A2's units (#1254).
+* Measured-mode bus state is saved in a trailing block of v17 savestates;
+  3.14.0 states load.
+* A reset clears 68000 bus-stall debt kept by DRAM Timing / Blitter Timing.
+* The VJ_PCPROF 68000 profiler is built only into trace builds
+  (TEST_EXPORTS=1), not the shipped core.
+* cart_boot_probe finds the boot ROM's reject halt from the recent-PC ring
+  when a frame ends in the boot ROM's interrupt handler (#1253).
+* GL qualification accepts identity colour presets and the pass-through
+  test-pattern presets matching shaders-off output (#1250).
+
+Virtual Jaguar v3.14.0 libretro
+------------------------------
 
 Sharp game picture when smoothing is off, live JERRY timer counts, and two
 off-by-default developer diagnostics. Core options and v17 savestates carry over.

@@ -3690,9 +3690,13 @@ static void check_variables(void)
    var.key = "virtualjaguar_dram_timing";
    var.value = NULL;
    if (get_variable_pertitle(&var) && var.value)
-      busArbiter.enabled = (strcmp(var.value, "enabled") == 0);
+      busArbiter.enabled = (strcmp(var.value, "enabled") == 0
+                            || strcmp(var.value, "measured") == 0);
    else
       busArbiter.enabled = 0;
+   bus_arbiter_set_measured(busArbiter.enabled && var.value
+                            && strcmp(var.value, "measured") == 0);
+   m68kChargeJumps = busArbiter.measured;
    /* No charging happens while disabled, so a carry left over from a
     * runtime toggle (or an older savestate) must not leak into the
     * first charged access when the option is re-enabled.  The
@@ -5332,6 +5336,12 @@ bool retro_serialize(void *data, size_t size)
       return false;
    buf += JGDFSStateSave(buf);
 
+   /* v17, extended in place: measured DRAM timing's row and RISC-traffic
+    * state ("BAM1", bus_arbiter.c).  STRICTLY after JGF1. */
+   if ((size_t)(buf - start) + bus_arbiter_measured_state_size() > STATE_SIZE)
+      return false;
+   buf += bus_arbiter_measured_state_save(buf);
+
    written = (size_t)(buf - start);
    if (written > STATE_SIZE)
       return false;
@@ -5595,9 +5605,19 @@ bool retro_unserialize(const void *data, size_t size)
    /* v17 (#783): GameDrive SD handles.  Older states carry none, so every
     * handle closes (a missing magic does the same). */
    if (version >= STATE_VERSION_JGD_SD)
+   {
       buf += JGDFSStateLoad(buf);
+      /* "BAM1": a v17 blob written before it existed ends in the
+       * zero-filled tail here -- wrong magic -> idle. */
+      buf += bus_arbiter_measured_state_load(buf);
+   }
    else
+   {
       JGDFSCloseAll();
+      busArbiter.m68k_row = 0xFFFFFFFFu;
+      busArbiter.risc_accum_x100 = 0;
+      busArbiter.m68k_irq_prio = 0;
+   }
 
    /* tomRam8 was restored raw above; recompute the DRAM/refresh timing
     * that bus_arbiter derives from MEMCON1/MEMCON2 so it matches the

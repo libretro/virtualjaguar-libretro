@@ -53,6 +53,15 @@ void CrashDetectNoteBlit(uint32_t b_count, uint32_t b_cmd, uint32_t a1_base,
 #include "bus_arbiter.h"
 struct BusArbiter busArbiter;
 void GPUChargeBusStall(uint32_t sysclks) { (void)sysclks; }
+/* the 68K's registers: measured mode stalls the 68K for a blit it starts
+ * (regs.remainingCycles); measured mode stays off here */
+#include "../src/m68000/cpudefs.h"
+struct regstruct regs;
+uint32_t m68kClockScalePct = 100;
+/* blitter_mmio.c asks whether a 68K slice is running (measured mode: a
+ * GPU-started blit inside one is taken from that slice) */
+static int sliceActive = 0;
+int JaguarM68KSliceActive(void) { return sliceActive; }
 
 static int failures = 0;
 
@@ -215,6 +224,112 @@ static void test_asymmetric_halves(void)
          (unsigned long long)got);
 }
 
+/* --- Measured DRAM timing: who pays for a blit, and in which units --- */
+
+#define T_A1_FLAGS  ((uint32_t)0x04)
+#define T_A2_FLAGS  ((uint32_t)0x28)
+#define T_B_CMD     ((uint32_t)0x38)
+#define T_B_COUNT   ((uint32_t)0x3C)
+#define T_PIXEL16   ((uint32_t)0x00010020)   /* XADD = pixel, 16 bpp */
+#define T_PHRASE16  ((uint32_t)0x00000020)   /* XADD = phrase, 16 bpp */
+
+/* Starts a 16 x 16 write-only blit.  At 2.00 clocks a write that is 512
+ * system clocks (256 68K cycles) in pixel mode and 128 in phrase mode. */
+static void measured_blit(uint32_t a1flags, uint32_t a2flags, uint32_t cmd,
+                          uint32_t who, int slice, int irq, int32_t budget)
+{
+   BlitterReset();
+   BlitterTimingSetBusy(0);
+   memset(&busArbiter, 0, sizeof(busArbiter));
+   busArbiter.measured     = 1;
+   busArbiter.blit_w_x100  = 200;
+   busArbiter.blit_rs_x100 = 300;
+   busArbiter.blit_rd_x100 = 300;
+   busArbiter.m68k_irq_prio = irq ? 1 : 0;
+   sliceActive = slice;
+   regs.remainingCycles = budget;
+   BlitterWriteLong(T_A1_FLAGS, a1flags, who);
+   BlitterWriteLong(T_A2_FLAGS, a2flags, who);
+   BlitterWriteLong(T_B_COUNT, 0x00100010, who);
+   BlitterWriteLong(T_B_CMD, cmd, who);
+}
+
+static void test_measured_blit_charge(void)
+{
+   /* 68K starts it: taken from the running slice at once */
+   measured_blit(T_PIXEL16, T_PIXEL16, 0, M68K, 1, 0, 100000);
+   CHECK(BlitterTimingGetBusy() == 512, "measured: 16x16 pixel-mode write = %u clks, expected 512",
+         (unsigned)BlitterTimingGetBusy());
+   CHECK(regs.remainingCycles == 100000 - 256 && busArbiter.m68k_pending_stall == 0,
+         "measured: 68K-started blit: slice %d debt %u, expected %d and 0",
+         (int)regs.remainingCycles, (unsigned)busArbiter.m68k_pending_stall, 100000 - 256);
+
+   /* ... and what the slice cannot cover is owed */
+   measured_blit(T_PIXEL16, T_PIXEL16, 0, M68K, 1, 0, 100);
+   CHECK(regs.remainingCycles == 0 && busArbiter.m68k_pending_stall == (256 - 100) * 2,
+         "measured: short slice: slice %d debt %u, expected 0 and %d",
+         (int)regs.remainingCycles, (unsigned)busArbiter.m68k_pending_stall, (256 - 100) * 2);
+
+   /* GPU starts it while it runs inside a 68K slice: the 68K is mid-slice
+    * at that moment, so the same slice pays (not the next one) */
+   measured_blit(T_PIXEL16, T_PIXEL16, 0, GPU, 1, 0, 100000);
+   CHECK(regs.remainingCycles == 100000 - 256 && busArbiter.m68k_pending_stall == 0,
+         "measured: GPU blit inside a 68K slice: slice %d debt %u, expected %d and 0",
+         (int)regs.remainingCycles, (unsigned)busArbiter.m68k_pending_stall, 100000 - 256);
+
+   /* GPU starts it from its own run: owed from the 68K's next slice */
+   measured_blit(T_PIXEL16, T_PIXEL16, 0, GPU, 0, 0, 100000);
+   CHECK(regs.remainingCycles == 100000 && busArbiter.m68k_pending_stall == 512,
+         "measured: GPU blit outside a 68K slice: slice %d debt %u, expected 100000 and 512",
+         (int)regs.remainingCycles, (unsigned)busArbiter.m68k_pending_stall);
+
+   /* CPU interrupt outstanding: the handler outranks the blitter and
+    * keeps its slice; the whole blit is owed after it */
+   measured_blit(T_PIXEL16, T_PIXEL16, 0, M68K, 1, 1, 100000);
+   CHECK(regs.remainingCycles == 100000 && busArbiter.m68k_pending_stall == 512,
+         "measured: blit under a CPU interrupt: slice %d debt %u, expected 100000 and 512",
+         (int)regs.remainingCycles, (unsigned)busArbiter.m68k_pending_stall);
+
+   /* The debt is capped at one field */
+   measured_blit(T_PIXEL16, T_PIXEL16, 0, GPU, 0, 0, 0);
+   busArbiter.m68k_pending_stall = 442780u - 10u;
+   BlitterTimingSetBusy(0);
+   BlitterWriteLong(T_B_CMD, 0, GPU);
+   CHECK(busArbiter.m68k_pending_stall == 442780u,
+         "measured: debt cap: %u, expected 442780", (unsigned)busArbiter.m68k_pending_stall);
+}
+
+static void test_measured_dsta2_units(void)
+{
+   /* A1 -> A2 blit (DSTA2): the destination window is A2, so phrase mode
+    * and pixel size come from A2_FLAGS */
+   measured_blit(T_PIXEL16, T_PHRASE16, 0x0800, GPU, 0, 0, 0);
+   CHECK(BlitterTimingGetBusy() == 128, "measured: DSTA2 with a phrase-mode A2 = %u clks, expected 128",
+         (unsigned)BlitterTimingGetBusy());
+   measured_blit(T_PHRASE16, T_PIXEL16, 0x0800, GPU, 0, 0, 0);
+   CHECK(BlitterTimingGetBusy() == 512, "measured: DSTA2 with a pixel-mode A2 = %u clks, expected 512",
+         (unsigned)BlitterTimingGetBusy());
+   /* A2 -> A1 blit: A1_FLAGS, as before */
+   measured_blit(T_PHRASE16, T_PIXEL16, 0, GPU, 0, 0, 0);
+   CHECK(BlitterTimingGetBusy() == 128, "measured: A1 destination in phrase mode = %u clks, expected 128",
+         (unsigned)BlitterTimingGetBusy());
+
+   /* The other timing modes keep A1's flags for every blit */
+   BlitterReset();
+   BlitterTimingSetBusy(0);
+   memset(&busArbiter, 0, sizeof(busArbiter));
+   vjs.blitterTiming = 1;
+   BlitterWriteLong(T_A1_FLAGS, T_PIXEL16, M68K);
+   BlitterWriteLong(T_A2_FLAGS, T_PHRASE16, M68K);
+   BlitterWriteLong(T_B_COUNT, 0x00100010, M68K);
+   BlitterWriteLong(T_B_CMD, 0x0800, M68K);
+   CHECK(BlitterTimingGetBusy() == 512, "blitter timing (not measured): DSTA2 = %u clks, expected 512",
+         (unsigned)BlitterTimingGetBusy());
+   vjs.blitterTiming = 0;
+   BlitterTimingSetBusy(0);
+   memset(&busArbiter, 0, sizeof(busArbiter));
+}
+
 int main(void)
 {
    printf("test_blitter_mmio: 64-bit register byte ordering\n");
@@ -230,6 +345,8 @@ int main(void)
    test_gouraud_byte_layout();
    test_direct_write_does_not_corrupt_phraseint();
    test_asymmetric_halves();
+   test_measured_blit_charge();
+   test_measured_dsta2_units();
 
    if (failures == 0)
       printf("All tests passed.\n");
