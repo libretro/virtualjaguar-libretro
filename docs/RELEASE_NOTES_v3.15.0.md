@@ -25,14 +25,22 @@ it off, emulation is the same as 3.14.0.
   fitted. Like *enabled*, it switches DSP Idle-Loop Fast-Forward off and costs
   performance. It is a setting for timing investigation, not a recommended
   default.
+- A console reset now clears the 68000 bus-stall debt that DRAM Timing and
+  Blitter Timing keep. A blit or object-processor charge still owed when the
+  reset arrived could hold the 68000 off the start of the new boot, by up to a
+  field. With both options off there is never any debt, so nothing changes.
 
 ## Tests and packaging
 
+- The 68000 PC profiler that came in with the Measured work (`VJ_PCPROF`) is
+  compiled only into trace builds (`make TEST_EXPORTS=1`). Its tables, about
+  1.5 MB, are no longer part of the shipped core.
 - GL qualification accepts colour-adjustment presets whose default parameters
   are identity (color-mangler, image-adjustment) rendering the same picture as
   shaders off. Since 3.14.0 samples the game image nearest-neighbour, that is
   the correct result, and it had failed the Linux run of the 3.14.0 release
-  build (#1250).
+  build (#1250). The two test-pattern presets, which pass the picture through
+  at their default selector, join that list.
 
 ## Compatibility and limitations
 

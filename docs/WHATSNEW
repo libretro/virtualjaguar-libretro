@@ -12,8 +12,11 @@ Full notes: docs/RELEASE_NOTES_v3.15.0.md
   (#1243, #1246).
 * Measured-mode bus state is saved in a trailing block of v17 savestates;
   3.14.0 states load.
-* GL qualification accepts identity colour presets matching shaders-off
-  output (#1250).
+* A reset clears 68000 bus-stall debt kept by DRAM Timing / Blitter Timing.
+* The VJ_PCPROF 68000 profiler is built only into trace builds
+  (TEST_EXPORTS=1), not the shipped core.
+* GL qualification accepts identity colour presets and the pass-through
+  test-pattern presets matching shaders-off output (#1250).
 
 Virtual Jaguar v3.14.0 libretro
 ------------------------------
