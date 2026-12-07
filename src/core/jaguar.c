@@ -493,6 +493,13 @@ int irq_ack_handler(int level)
  * cycles. */
 static int m68kBusNoCharge = 0;
 
+#define M68K_BUS_CHARGE_W(addr, naccesses) \
+   do { \
+      busArbiter.m68k_kind = BUS_K_WRITE; \
+      M68K_BUS_CHARGE((addr), (naccesses)); \
+      busArbiter.m68k_kind = BUS_K_READ; \
+   } while (0)
+
 #define M68K_BUS_CHARGE(addr, naccesses) \
    do { \
       if (busArbiter.enabled && !m68kBusNoCharge) \
@@ -842,7 +849,7 @@ void m68k_write_memory_8(unsigned int address, unsigned int value)
     * JaguarWriteByte's uint8_t parameter, so mask here to match its
     * record shape.  Emitted after the sync so a trace orders the GPU/DSP
     * events of the catch-up before the write they precede. */
-   M68K_BUS_CHARGE(address, 1);
+   M68K_BUS_CHARGE_W(address, 1);
    M68KGPURAMSync(address, 1);
    VJT_WATCH_WR(address, value & 0xFFu, M68K);
 
@@ -895,7 +902,7 @@ void m68k_write_memory_16(unsigned int address, unsigned int value)
     * GPU/DSP RISC-local latch below and not memory yet.  Masked to 16
     * bits to match JaguarWriteWord's record shape -- see the mask note
     * in m68k_write_memory_8, and for why it follows the sync. */
-   M68K_BUS_CHARGE(address, 1);
+   M68K_BUS_CHARGE_W(address, 1);
    /* Before the write, not after: the latch-only half occupies the bus
     * like a committing write, and either way the GPU must not observe
     * the new value in cycles that precede it (see M68KGPURAMSync). */
@@ -967,7 +974,7 @@ void m68k_write_memory_32(unsigned int address, unsigned int value)
        * 32-bit access and `unsigned int` is exactly 32 bits, so
        * `value` already matches JaguarWriteLong's record shape. */
       VJT_WATCH_WR(address, value, M68K);
-      M68K_BUS_CHARGE(address, 2);
+      M68K_BUS_CHARGE_W(address, 2);
       if (M68K_PF_NEAR(address, 4))
          M68KPrefetchSnoop(address, 4);   /* self-modifying code, #811 */
       if (blitMemoMode)
@@ -978,8 +985,8 @@ void m68k_write_memory_32(unsigned int address, unsigned int value)
    /* Charge both bus cycles up front so the catch-up covers the whole long
     * access, as it does for the 8/16-bit paths (charge, then sync, then
     * write); the halves below then run uncharged to avoid billing twice. */
-   M68K_BUS_CHARGE(address, 1);
-   M68K_BUS_CHARGE((address + 2) & 0x00FFFFFF, 1);
+   M68K_BUS_CHARGE_W(address, 1);
+   M68K_BUS_CHARGE_W((address + 2) & 0x00FFFFFF, 1);
    M68KGPURAMSync(address, 4);
    m68kInLongWrite++;
    m68kBusNoCharge++;
@@ -990,6 +997,34 @@ void m68k_write_memory_32(unsigned int address, unsigned int value)
 }
 
 /* Disassemble M68K instructions at the given offset */
+
+/* instruction fetches (inlines.h get_i*): reads charged as fetches */
+unsigned int m68k_fetch_8(unsigned int address)
+{
+   unsigned int v;
+   busArbiter.m68k_kind = BUS_K_FETCH;
+   v = m68k_read_memory_8(address);
+   busArbiter.m68k_kind = BUS_K_READ;
+   return v;
+}
+
+unsigned int m68k_fetch_16(unsigned int address)
+{
+   unsigned int v;
+   busArbiter.m68k_kind = BUS_K_FETCH;
+   v = m68k_read_memory_16(address);
+   busArbiter.m68k_kind = BUS_K_READ;
+   return v;
+}
+
+unsigned int m68k_fetch_32(unsigned int address)
+{
+   unsigned int v;
+   busArbiter.m68k_kind = BUS_K_FETCH;
+   v = m68k_read_memory_32(address);
+   busArbiter.m68k_kind = BUS_K_READ;
+   return v;
+}
 
 unsigned int m68k_read_disassembler_8(unsigned int address)
 {
@@ -1403,6 +1438,13 @@ void HalflineCallback(void)
        * bus_arbiter_refresh_clocks(), is unaffected). */
       if (charge > halfclks)
          charge = halfclks;
+      /* Measured mode keeps no slice floor for the 68K (a blit holds it
+       * off the bus), so the halfline charge must leave it some bus or
+       * the debt could never shrink and the 68K would starve for good.
+       * A quarter, as with RISC traffic (the timing cart: a RISC loading
+       * back to back still leaves the 68K about that). */
+      if (busArbiter.measured && charge > halfclks - (halfclks >> 2))
+         charge = halfclks - (halfclks >> 2);
       busArbiter.m68k_pending_stall += charge;
    }
    VJT_BUS_HALFLINE((uint32_t)vc);
@@ -1445,6 +1487,11 @@ void JaguarReset(void)
    uint32_t preserveEnd = jaguarLoadedRAMEnd;
 
    M68KResetRiscWordLatch();
+
+   /* Measured DRAM timing: no DRAM row and no GPU/DSP traffic carried
+    * over from before the reset. */
+   busArbiter.m68k_row = 0xFFFFFFFFu;
+   busArbiter.risc_accum_x100 = 0;
 
    /* CD boot strategies (HLE/BIOS) hold per-run state (auth-bypass
     * installed flag, boot-stub-injected flag, HLE active flag, etc.)
@@ -1705,8 +1752,13 @@ void JaguarApplyHLEBIOSState(void)
 }
 
 
+static void pcprof_dump(void);
+
 void JaguarDone(void)
 {
+   /* Written here, not from atexit(): a frontend that unloads the core
+    * before it exits would call into unmapped code. */
+   pcprof_dump();
    CDROMDone();
    DSPDone();
    TOMDone();
@@ -1733,20 +1785,32 @@ static uint32_t m68kSliceStall  = 0;	/* 68K cycles stalled before executing */
 static uint32_t m68kSliceBudget = 0;	/* cycles handed to m68k_execute() */
 static double   sliceDoneUs     = 0.0;
 static double   jaguarRunUs     = 0.0;   /* emulated time in finished slices */
-double JaguarSliceElapsedUs(void);
 
 /* Emulated time since power-on, in microseconds, at the 68K's place in
  * the running slice.  For devices that take time (the GameDrive's SD). */
 double JaguarClockUs(void)
 {
-   return jaguarRunUs + JaguarSliceElapsedUs();
+   return jaguarRunUs + JaguarSliceElapsedUs(M68K);
 }
 
-double JaguarSliceElapsedUs(void)
+double JaguarSliceElapsedUs(uint32_t who)
 {
    double cycleUs = vjs.hardwareTypeNTSC ? M68K_CYCLE_IN_USEC
                                          : M68K_CYCLE_PAL_IN_USEC;
    int run;
+
+   /* A GPU or DSP read is placed at that processor's own position in
+    * the slice -- in its main-loop run, or one pulled ahead by a 68K
+    * access (GPU/DSPSyncToM68K).  Measured DRAM timing only: the other
+    * modes keep the 68K's position for every reader, as before.  Between slices (event callbacks, the
+    * OP's inline GPU run) there is no slice to be inside. */
+   if (busArbiter.measured && (who == GPU || who == DSP)
+       && (m68kSliceActive || sliceDoneUs > 0.0))
+   {
+      double us = (who == GPU) ? GPUSliceElapsedUs() : DSPSliceElapsedUs();
+      if (us >= 0.0)
+         return us;
+   }
 
    if (!m68kSliceActive)
       return sliceDoneUs;
@@ -1769,9 +1833,142 @@ double JaguarSliceElapsedUs(void)
  * consume one 68K cycle.  A slice can be fully consumed (the 68K runs
  * zero cycles) when occupancy exceeds it; the remainder carries into
  * the next slice, so no time is lost or invented. */
+/* VJ_PCPROF=file: a 68K PC profile.  Each slice's starting PC is
+ * charged the cycles that slice ran or sat stalled; the histogram is
+ * written as "pc cycles" lines at exit.  VJ_PCPROF_SKIP=n skips the
+ * first n million 68K cycles (boot, menus).  Off unless set. */
+#define PCPROF_N 65536
+static uint32_t pcprof_pc[PCPROF_N];
+static uint64_t pcprof_w[PCPROF_N];
+static int pcprof_on = -1;
+/* VJ_PCPROF_CALLERS=lo-hi[,lo-hi...] (hex): slices starting inside one
+ * of these ranges are also charged to the caller, found by scanning the
+ * stack for a return address just after a jsr/bsr outside the ranges. */
+static uint32_t pcprof_rng[16][2];
+static int pcprof_nrng;
+static uint32_t pcprof_cpc[PCPROF_N];
+static uint64_t pcprof_cw[PCPROF_N];
+/* A table that has filled stops taking new keys: it keeps what it has
+ * for the dump, and no slice pays a full-table probe again. */
+static int pcprof_full, pcprof_cfull;
+static int pcprof_inrng(uint32_t a)
+{
+   int i;
+   for (i = 0; i < pcprof_nrng; i++)
+      if (a >= pcprof_rng[i][0] && a < pcprof_rng[i][1])
+         return 1;
+   return 0;
+}
+/* Every byte is wrapped into the 2 MiB of main RAM on its own, so a
+ * read at the end of RAM cannot run past it. */
+static uint16_t pcprof_rd16(uint32_t a)
+{
+   return (uint16_t)((jaguarMainRAM[a & 0x1FFFFF] << 8)
+                     | jaguarMainRAM[(a + 1) & 0x1FFFFF]);
+}
+static uint32_t pcprof_rd32(uint32_t a)
+{
+   return ((uint32_t)pcprof_rd16(a) << 16) | pcprof_rd16(a + 2);
+}
+/* Slot for key in an open-addressed table, or -1 when the table is full
+ * (the sample is dropped rather than probing forever). */
+static int pcprof_slot(const uint32_t *keys, const uint64_t *w, uint32_t key)
+{
+   uint32_t h = (key * 2654435761u) >> 16, n;
+   for (n = 0; n < PCPROF_N; n++, h = (h + 1) & (PCPROF_N - 1))
+      if (!w[h] || keys[h] == key)
+         return (int)h;
+   return -1;
+}
+static uint64_t pcprof_t, pcprof_skip;
+static void pcprof_dump(void)
+{
+   const char *fn = getenv("VJ_PCPROF");
+   FILE *f;
+   int i;
+   if (pcprof_on <= 0)
+      return;
+   f = fn ? fopen(fn, "w") : NULL;
+   if (!f)
+      return;
+   for (i = 0; i < PCPROF_N; i++)
+      if (pcprof_w[i])
+         fprintf(f, "%06x %llu\n", pcprof_pc[i],
+                 (unsigned long long)pcprof_w[i]);
+   for (i = 0; i < PCPROF_N; i++)
+      if (pcprof_cw[i])
+         fprintf(f, "c %06x %llu\n", pcprof_cpc[i],
+                 (unsigned long long)pcprof_cw[i]);
+   fclose(f);
+   /* Start clean for the next game loaded into this process, and read
+    * the VJ_PCPROF* settings again then. */
+   memset(pcprof_pc, 0, sizeof(pcprof_pc));
+   memset(pcprof_w, 0, sizeof(pcprof_w));
+   memset(pcprof_cpc, 0, sizeof(pcprof_cpc));
+   memset(pcprof_cw, 0, sizeof(pcprof_cw));
+   pcprof_full = pcprof_cfull = 0;
+   pcprof_nrng = 0;
+   pcprof_t = 0;
+   pcprof_on = -1;
+}
+static void pcprof_charge(uint32_t cycles)
+{
+   uint32_t pc;
+   int h;
+   if (pcprof_on < 0) {
+      const char *sk = getenv("VJ_PCPROF_SKIP");
+      const char *cr = getenv("VJ_PCPROF_CALLERS");
+      pcprof_on = getenv("VJ_PCPROF") != NULL;
+      while (cr && *cr && pcprof_nrng < 16) {
+         char *e;
+         pcprof_rng[pcprof_nrng][0] = (uint32_t)strtoul(cr, &e, 16);
+         if (*e != '-')
+            break;
+         pcprof_rng[pcprof_nrng][1] = (uint32_t)strtoul(e + 1, &e, 16);
+         pcprof_nrng++;
+         cr = *e == ',' ? e + 1 : e;
+      }
+      pcprof_skip = sk ? (uint64_t)strtoul(sk, NULL, 10) * 1000000u : 0;   /* strtoul: C89 (MSVC) */
+   }
+   if (!pcprof_on)
+      return;
+   pcprof_t += cycles;
+   if (pcprof_t < pcprof_skip)
+      return;
+   pc = (uint32_t)m68k_get_reg(NULL, M68K_REG_PC) & 0xFFFFFF;
+   h = pcprof_full ? -1 : pcprof_slot(pcprof_pc, pcprof_w, pc);
+   if (h >= 0) {
+      pcprof_pc[h] = pc;
+      pcprof_w[h] += cycles;
+   } else
+      pcprof_full = 1;
+   if (pcprof_nrng && pcprof_inrng(pc)) {
+      uint32_t sp = (uint32_t)m68k_get_reg(NULL, M68K_REG_A7), k, c = 0;
+      for (k = 0; k < 64; k += 2) {
+         uint32_t r = pcprof_rd32(sp + k);
+         if (r < 0x4000 || r >= 0x200000 || (r & 1) || pcprof_inrng(r))
+            continue;
+         if (pcprof_rd16(r - 6) == 0x4EB9 || (pcprof_rd16(r - 2) & 0xFF00) == 0x6100
+             || pcprof_rd16(r - 4) == 0x6100 || (pcprof_rd16(r - 4) & 0xFFF8) == 0x4EA8
+             || (pcprof_rd16(r - 2) & 0xFFF8) == 0x4E90) {
+            c = r;
+            break;
+         }
+      }
+      /* c == 0: the scan found no return address; no caller sample. */
+      h = (c == 0 || pcprof_cfull) ? -1 : pcprof_slot(pcprof_cpc, pcprof_cw, c);
+      if (h >= 0) {
+         pcprof_cpc[h] = c;
+         pcprof_cw[h] += cycles;
+      } else if (c != 0)
+         pcprof_cfull = 1;
+   }
+}
+
 static void M68KExecuteWithStalls(uint32_t cycles)
 {
    uint32_t stall;
+   pcprof_charge(cycles);
    m68kSliceStall = 0;
    if (jgdPendingCall)
    {
@@ -1802,7 +1999,9 @@ static void M68KExecuteWithStalls(uint32_t cycles)
        * UP so even a sub-8-cycle slice keeps at least one cycle --
        * a floor of cycles>>3 would be 0 there and let a run of tiny
        * event-bounded slices fully freeze the 68K after all. */
-      uint32_t keep = (cycles + 7) >> 3;
+      /* Measured mode keeps nothing back: on hardware a running blit
+       * holds the 68K off the bus completely (see blitter_mmio.c). */
+      uint32_t keep = busArbiter.measured ? 0 : (cycles + 7) >> 3;
       stall = busArbiter.m68k_pending_stall >> 1;
       if (stall > cycles - keep)
          stall = cycles - keep;

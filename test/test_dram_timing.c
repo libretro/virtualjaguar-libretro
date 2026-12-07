@@ -14,6 +14,7 @@
  *
  * Links bus_arbiter.c directly (like test_jlink does jlink.c).
  */
+#include <string.h>
 #include <stdio.h>
 #include <stdint.h>
 #include "../src/core/bus_arbiter.h"
@@ -233,6 +234,83 @@ int main(void)
     check(bus_arbiter_dsp_access(0x00080000, 1) == 8,
           "DSP: contention_scale (VJ_DRAM_SCALE) does not scale the DSP");
     busArbiter.contention_scale = 1;
+
+    /* Measured mode: the 68K's wait is by where the cycle goes.  100
+     * accesses a call, the carry cleared before each, in 68K cycles. */
+    {
+        uint32_t rom0, rom1, rom2, ram_new, ram_same, off;
+
+        busArbiter.enabled = 1;
+        bus_arbiter_set_measured(1);
+        busArbiter.m68k_kind = BUS_K_FETCH;
+        bus_arbiter_update_memcon(0x1865);            /* ROMSPEED 0: 10 clocks */
+        busArbiter.m68k_sysclk_carry = 0;
+        rom0 = bus_arbiter_m68k_access(0x00802000, 100, 100);
+        bus_arbiter_update_memcon(0x186D);            /* ROMSPEED 1: 8 clocks */
+        busArbiter.m68k_sysclk_carry = 0;
+        rom1 = bus_arbiter_m68k_access(0x00802000, 100, 100);
+        bus_arbiter_update_memcon(0x1875);            /* ROMSPEED 2: 6 clocks */
+        busArbiter.m68k_sysclk_carry = 0;
+        rom2 = bus_arbiter_m68k_access(0x00802000, 100, 100);
+        bus_arbiter_update_memcon(0x1865);
+        busArbiter.m68k_sysclk_carry = 0;
+        ram_new = bus_arbiter_m68k_access(0x00004000, 100, 100);
+        busArbiter.m68k_sysclk_carry = 0;
+        ram_same = bus_arbiter_m68k_access(0x00004800, 100, 100);
+        check(rom0 > ram_same * 3,
+              "measured: code in ROM at ROMSPEED 0 waits several times a DRAM fetch");
+        check(rom0 - rom1 == 100 && rom1 - rom2 == 100,
+              "measured: each ROMSPEED step takes 2 sysclks (1 68K cycle) off a ROM cycle");
+        check(ram_new > ram_same && ram_new - ram_same <= 3,
+              "measured: a DRAM row change costs once, not per access");
+        busArbiter.m68k_kind = BUS_K_WRITE;
+        busArbiter.m68k_sysclk_carry = 0;
+        check(bus_arbiter_m68k_access(0x00004800, 100, 100) > ram_same,
+              "measured: a DRAM write waits longer than a fetch");
+        busArbiter.m68k_kind = BUS_K_READ;
+
+        /* $E40000-$EFFFFF is not ROM: DRAM-priced like the arbiter's map. */
+        busArbiter.m68k_kind = BUS_K_FETCH;
+        busArbiter.m68k_sysclk_carry = 0;
+        (void)bus_arbiter_m68k_access(0x00E80000, 1, 100);   /* settle the row */
+        busArbiter.m68k_sysclk_carry = 0;
+        check(bus_arbiter_m68k_access(0x00E80000, 100, 100) == ram_same,
+              "measured: $E40000-$EFFFFF is priced as DRAM, not ROM");
+        busArbiter.m68k_kind = BUS_K_READ;
+
+        /* Re-applying the option (an unrelated option change) keeps the
+         * row and the pending RISC traffic; a mode change clears them. */
+        busArbiter.m68k_row = 0x4;
+        busArbiter.risc_accum_x100 = 1234;
+        bus_arbiter_set_measured(1);
+        check(busArbiter.m68k_row == 0x4 && busArbiter.risc_accum_x100 == 1234,
+              "measured: re-applying the same mode keeps the row and RISC traffic");
+
+        /* Savestate chunk "BAM1" round-trips, and an older state (no
+         * magic: zero-filled tail) loads as idle. */
+        {
+            uint8_t blob[16];
+            size_t n;
+            memset(blob, 0, sizeof(blob));
+            n = bus_arbiter_measured_state_save(blob);
+            check(n == bus_arbiter_measured_state_size(), "BAM1: save writes its size");
+            busArbiter.m68k_row = 0x99;
+            busArbiter.risc_accum_x100 = 7;
+            bus_arbiter_measured_state_load(blob);
+            check(busArbiter.m68k_row == 0x4 && busArbiter.risc_accum_x100 == 1234,
+                  "BAM1: load restores the row and RISC traffic");
+            memset(blob, 0, sizeof(blob));
+            bus_arbiter_measured_state_load(blob);
+            check(busArbiter.m68k_row == 0xFFFFFFFFu && busArbiter.risc_accum_x100 == 0,
+                  "BAM1: a state without the chunk loads as idle");
+        }
+
+        bus_arbiter_set_measured(0);
+        busArbiter.m68k_sysclk_carry = 0;
+        off = bus_arbiter_m68k_access(0x00802000, 100, 100);
+        check(off == 100, "measured off: ROM back to the table's 10 clocks (2 over the 68K's 8)");
+        busArbiter.enabled = 0;
+    }
 
     return fails ? 1 : 0;
 }
