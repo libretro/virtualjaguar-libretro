@@ -21,6 +21,24 @@ it off, emulation is the same as 3.14.0.
   - GPU and DSP accesses to ROM and DRAM take 68000 bus time, and those
     processors read the horizontal counter and the timers at their own position
     in the frame.
+- Measured mode follows the console's bus priorities more closely (review of
+  #1246, tracked in #1254):
+  - from an interrupt request to the 68000 until its handler writes INT2, the
+    68000 outranks the GPU and the blitter, as the hardware's priority list
+    has it. Bus time owed for a blit or for GPU/DSP traffic no longer holds the
+    handler off; it is paid after the handler. Before this, Tempest 2000's
+    title sequence ran no 68000 interrupt at all on 243 of 800 frames and its
+    picture tore, because the handler that rebuilds the display list was
+    starved; now every frame gets its interrupt and the picture is whole;
+  - a running blit does not advance through the bus time the object processor,
+    refresh and GPU/DSP traffic take in the same scanline half, so that time
+    is no longer counted twice against the 68000;
+  - a blit the GPU starts while the 68000 is in the middle of its time slice
+    stalls the 68000 from that moment, not from its next slice;
+  - a taken Bcc or DBcc whose target is its own fall-through address pays for
+    the prefetch like any other taken branch;
+  - a blit with A2 as its destination (DSTA2) is timed with A2's phrase mode
+    and pixel size, not A1's.
 - Limits of this mode: the constants come from one NTSC console, and PAL is not
   fitted. Like *enabled*, it switches DSP Idle-Loop Fast-Forward off and costs
   performance. It is a setting for timing investigation, not a recommended
@@ -35,6 +53,13 @@ it off, emulation is the same as 3.14.0.
 - The 68000 PC profiler that came in with the Measured work (`VJ_PCPROF`) is
   compiled only into trace builds (`make TEST_EXPORTS=1`). Its tables, about
   1.5 MB, are no longer part of the shipped core.
+- The cart boot probe recognises the boot ROM's reject halt when a frame ends
+  inside the boot ROM's interrupt handler, by looking for the halt loop in the
+  68000's recent program counters. With Measured timing the handler is slow
+  enough that every frame ends there, and the probe reported rejected carts as
+  still running (#1253; an error of the probe, not of the emulation).
+- New unit tests cover who pays for a blit in Measured mode, the DSTA2 blit
+  units, the interrupt-priority flag and its place in the savestate.
 - GL qualification accepts colour-adjustment presets whose default parameters
   are identity (color-mangler, image-adjustment) rendering the same picture as
   shaders off. Since 3.14.0 samples the game image nearest-neighbour, that is
@@ -46,8 +71,8 @@ it off, emulation is the same as 3.14.0.
 
 Core options carry over from 3.14.0. Savestates stay at v17: states from
 3.14.0 load, and states written by this release end with an extra block that
-holds the Measured mode's bus position, so run-ahead, rewind and netplay stay
-deterministic in that mode.
+holds the Measured mode's bus position and interrupt priority, so run-ahead,
+rewind and netplay stay deterministic in that mode.
 
 The cart boot matrix (155 titles) and the CD boot matrix (28 cases) were
 regenerated on this release's build: no title moved backward against v3.14.0,
@@ -58,15 +83,11 @@ disabled, all 160 ROMs of the private corpus produce the same picture and
 sound as the 3.14.0 build, frame for frame over 600 frames. A state saved by
 3.14.0 loads and runs in this build.
 
-Known limitation of Measured mode, found by a second cart sweep run with it
-on: every row classifies as it does at the default setting except the nine
-dumps the boot ROM rejects (real BIOS only). At the default setting the boot
-ROM shows its red reject screen and halts. In Measured mode the one dump
-checked further (Iron Soldier (1994) [a1]) shows the same full reject screen,
-but the 68000 does not reach the boot ROM's halt within 3000 frames; the other
-eight had not reached it when their runs ended at 1300 frames. Carts the boot
-ROM accepts start later in Measured mode than at the default setting (frame
-761 instead of 492 for one title).
+Measured mode is slower to get going: carts the boot ROM accepts start later
+than at the default setting (frame 761 instead of 492 for one title), and
+Tempest 2000's title sequence draws a new picture every fourth field where the
+default setting draws one every field. Neither figure has been compared with a
+console.
 
 Sparkle and WinSparkle self-update support remains opt-in; the downloads of
 this release do not include an updater.
