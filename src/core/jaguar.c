@@ -1393,6 +1393,7 @@ void HalflineCallback(void)
 #endif
    uint16_t vp           = TOMGetVP() + 1;
    uint16_t vi           = TOMGetVI();
+   uint32_t blitPausedClks = 0;
 
    vc++;
 
@@ -1446,12 +1447,22 @@ void HalflineCallback(void)
       if (busArbiter.measured && charge > halfclks - (halfclks >> 2))
          charge = halfclks - (halfclks >> 2);
       busArbiter.m68k_pending_stall += charge;
+      if (busArbiter.measured)
+         blitPausedClks = charge;
    }
    VJT_BUS_HALFLINE((uint32_t)vc);
 
    /* Blitter bus-time window decays with real time: a blit finishes on
-    * its own whether or not anyone is watching (blitter_mmio.c). */
-   BlitterTimingTick(USEC_TO_RISC_CYCLES(JaguarGetHalflinePeriodUs()));
+    * its own whether or not anyone is watching (blitter_mmio.c).
+    * Measured mode: not through the bus time just charged above.  The
+    * OP, refresh and the GPU/DSP all outrank a normal-priority blit
+    * (JTRM bus priority list), so the blit stood still for those clocks
+    * and takes that much longer on the wall.  Without this a GPU chaining
+    * blits packs a full halfline of blit time into a halfline that the
+    * OP has already taken part of, and the 68K is charged more bus time
+    * than passed: debt that can only grow. */
+   BlitterTimingTick(USEC_TO_RISC_CYCLES(JaguarGetHalflinePeriodUs())
+                     - blitPausedClks);
 
    //Change this to VBB???
    //Doesn't seem to matter (at least for Flip Out & I-War)
@@ -1492,6 +1503,12 @@ void JaguarReset(void)
     * over from before the reset. */
    busArbiter.m68k_row = 0xFFFFFFFFu;
    busArbiter.risc_accum_x100 = 0;
+   /* Nor any bus-stall debt: a blit or OP charge still owed when the
+    * reset arrived would otherwise hold the 68K off the start of the new
+    * boot (up to a field).  A savestate load restores its own value
+    * after this. */
+   busArbiter.m68k_pending_stall = 0;
+   busArbiter.m68k_irq_prio = 0;
 
    /* CD boot strategies (HLE/BIOS) hold per-run state (auth-bypass
     * installed flag, boot-stub-injected flag, HLE active flag, etc.)
@@ -1752,7 +1769,15 @@ void JaguarApplyHLEBIOSState(void)
 }
 
 
+/* The 68K PC profiler (below) is built only with VJ_TRACE, as the
+ * rest of the tracing is: make TEST_EXPORTS=1. */
+#ifdef VJ_TRACE
 static void pcprof_dump(void);
+static void pcprof_charge(uint32_t cycles);
+#else
+#define pcprof_dump()         ((void)0)
+#define pcprof_charge(cycles) ((void)0)
+#endif
 
 void JaguarDone(void)
 {
@@ -1785,6 +1810,14 @@ static uint32_t m68kSliceStall  = 0;	/* 68K cycles stalled before executing */
 static uint32_t m68kSliceBudget = 0;	/* cycles handed to m68k_execute() */
 static double   sliceDoneUs     = 0.0;
 static double   jaguarRunUs     = 0.0;   /* emulated time in finished slices */
+
+/* Nonzero while m68k_execute() is running a slice: regs.remainingCycles
+ * is then the live budget, also for a GPU or DSP pulled ahead by a 68K
+ * access (blitter_mmio.c). */
+int JaguarM68KSliceActive(void)
+{
+   return m68kSliceActive ? 1 : 0;
+}
 
 /* Emulated time since power-on, in microseconds, at the 68K's place in
  * the running slice.  For devices that take time (the GameDrive's SD). */
@@ -1836,7 +1869,9 @@ double JaguarSliceElapsedUs(uint32_t who)
 /* VJ_PCPROF=file: a 68K PC profile.  Each slice's starting PC is
  * charged the cycles that slice ran or sat stalled; the histogram is
  * written as "pc cycles" lines at exit.  VJ_PCPROF_SKIP=n skips the
- * first n million 68K cycles (boot, menus).  Off unless set. */
+ * first n million 68K cycles (boot, menus).  Off unless set, and
+ * compiled only into VJ_TRACE builds: the tables are 1.5 MB. */
+#ifdef VJ_TRACE
 #define PCPROF_N 65536
 static uint32_t pcprof_pc[PCPROF_N];
 static uint64_t pcprof_w[PCPROF_N];
@@ -1964,6 +1999,7 @@ static void pcprof_charge(uint32_t cycles)
          pcprof_cfull = 1;
    }
 }
+#endif /* VJ_TRACE */
 
 static void M68KExecuteWithStalls(uint32_t cycles)
 {
@@ -1986,7 +2022,17 @@ static void M68KExecuteWithStalls(uint32_t cycles)
     * blitter_mmio.c).  With every charge site off the field stays
     * zero and this branch never runs, so pure-default behavior is
     * unchanged. */
-   if (busArbiter.m68k_pending_stall >= 2)
+   /* Measured mode, CPU interrupt outstanding: from TOM's request until
+    * the handler writes INT2 the 68K is at "CPU under interrupt" bus
+    * priority, above the GPU and the blitter (JTRM bus priority list),
+    * so what a blit or RISC traffic is owed does not hold it off: the
+    * handler runs now and the debt is paid after it.  This is what keeps
+    * the VI handler and the pad latch alive under back-to-back blits,
+    * where measured mode keeps no slice floor.  (The OP and refresh do
+    * outrank the handler; their share of the debt waits those few
+    * hundred cycles too rather than being split out.) */
+   if (busArbiter.m68k_pending_stall >= 2
+       && !(busArbiter.measured && busArbiter.m68k_irq_prio))
    {
       /* Leave the 68K an eighth of every slice even under maximum
        * debt.  The blitter is the top-priority master but not a

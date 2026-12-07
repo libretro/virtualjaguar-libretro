@@ -22,6 +22,7 @@
 #include <stdarg.h>
 #include <stdbool.h>
 #include "../libretro-common/include/libretro.h"
+#include "../src/core/bus_arbiter.h"   /* struct BusArbiter: m68k_irq_prio */
 
 #ifdef __APPLE__
 #define CORE_FILENAME "virtualjaguar_libretro.dylib"
@@ -864,6 +865,89 @@ cleanup_5:
 }
 
 /* ================================================================
+ * Cascade 6: CPU interrupt bus priority
+ *
+ * From an interrupt request to the 68K until the handler writes INT2
+ * the 68K is at "CPU under interrupt" bus priority
+ * (busArbiter.m68k_irq_prio; the Measured DRAM timing mode uses it,
+ * every mode tracks it).  Dropping the request line does not restore
+ * normal priority; the INT2 write and a reset do.  Driven through the
+ * core's own entry points rather than a synthetic handler, so it does
+ * not depend on the HLE boot delivering the interrupt.
+ * ================================================================ */
+static void test_cpu_interrupt_bus_priority(void)
+{
+   struct BusArbiter *arb = dlsym(core_handle, "busArbiter");
+   void (*set_irq)(unsigned int) = dlsym(core_handle, "m68k_set_irq");
+   void (*tom_write_word)(uint32_t, uint16_t, uint32_t) = dlsym(core_handle, "TOMWriteWord");
+   void (*tom_write_byte)(uint32_t, uint8_t, uint32_t) = dlsym(core_handle, "TOMWriteByte");
+   void (*reset)(void) = dlsym(core_handle, "retro_reset");
+   const uint32_t who_m68k = 6;   /* vjag_memory.h: M68K */
+
+   printf("\n=== Cascade 6: CPU interrupt bus priority (INT2) ===\n");
+
+   if (!arb || !set_irq || !tom_write_word || !tom_write_byte || !reset)
+   {
+      INFO("core internals are not exported by this build (needs TEST_EXPORTS=1); skipped");
+      return;
+   }
+
+   rom_init();
+   init_core();
+   if (!rom_load("irq_prio.jag")) {
+      FAIL("Could not load ROM"); return;
+   }
+   run_frames(2);
+
+   if (arb->m68k_irq_prio == 0)
+      PASS("Normal priority with no interrupt outstanding");
+   else
+      FAIL("Priority raised with no interrupt outstanding (%d)", arb->m68k_irq_prio);
+
+   set_irq(2);
+   if (arb->m68k_irq_prio == 1)
+      PASS("Raised by an interrupt request");
+   else
+      FAIL("Interrupt request did not raise the priority (%d)", arb->m68k_irq_prio);
+
+   set_irq(0);
+   if (arb->m68k_irq_prio == 1)
+      PASS("Held when the request line drops (INT1 acknowledge)");
+   else
+      FAIL("Dropping the request line changed the priority (%d)", arb->m68k_irq_prio);
+
+   tom_write_word(TOM_INT1_ADDR, INT1_CLR_VIDEO, who_m68k);
+   if (arb->m68k_irq_prio == 1)
+      PASS("Held across an INT1 write");
+   else
+      FAIL("INT1 write changed the priority (%d)", arb->m68k_irq_prio);
+
+   tom_write_word(TOM_INT1_ADDR + 2, 0, who_m68k);   /* INT2 */
+   if (arb->m68k_irq_prio == 0)
+      PASS("Restored by a word write to INT2");
+   else
+      FAIL("INT2 word write did not restore normal priority (%d)", arb->m68k_irq_prio);
+
+   set_irq(2);
+   tom_write_byte(TOM_INT1_ADDR + 3, 0, who_m68k);   /* INT2, low byte */
+   if (arb->m68k_irq_prio == 0)
+      PASS("Restored by a byte write to INT2");
+   else
+      FAIL("INT2 byte write did not restore normal priority (%d)", arb->m68k_irq_prio);
+
+   set_irq(2);
+   set_irq(0);
+   reset();
+   if (arb->m68k_irq_prio == 0)
+      PASS("Cleared by a reset");
+   else
+      FAIL("Reset left the priority raised (%d)", arb->m68k_irq_prio);
+
+   p_retro_unload_game();
+   p_retro_deinit();
+}
+
+/* ================================================================
  * Main
  * ================================================================ */
 
@@ -884,6 +968,7 @@ int main(int argc, char **argv)
    test_video_and_timer_coexist();
    test_interrupt_enable_toggle();
    test_dsp_flags_redispatch();
+   test_cpu_interrupt_bus_priority();
 
    dlclose(core_handle);
 

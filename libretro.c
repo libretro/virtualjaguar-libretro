@@ -5616,6 +5616,7 @@ bool retro_unserialize(const void *data, size_t size)
       JGDFSCloseAll();
       busArbiter.m68k_row = 0xFFFFFFFFu;
       busArbiter.risc_accum_x100 = 0;
+      busArbiter.m68k_irq_prio = 0;
    }
 
    /* tomRam8 was restored raw above; recompute the DRAM/refresh timing

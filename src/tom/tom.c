@@ -388,6 +388,7 @@ uint8_t bluecv[16][16] = {
 #define HEQ			0x54		// Horizontal equalization end
 #define BG			0x58		// Background color
 #define INT1		0xE0
+#define INT2		0xE2
 
 /* Default fallback values used when registers haven't been programmed yet.
  *
@@ -2318,6 +2319,10 @@ void TOMWriteByte(uint32_t offset, uint8_t data, uint32_t who)
       OPNotifyOBFWrite();
    if (offset == INT1)
       TOMClearPendingIRQs(data);
+   /* INT2, "CPU interrupt resume": the handler tells TOM it is done and
+    * normal bus priorities resume (bus_arbiter.h, m68k_irq_prio). */
+   if (offset == INT2 || offset == INT2 + 1)
+      busArbiter.m68k_irq_prio = 0;
    if (offset == INT1 + 1)
    {
       /* CDDA-DIAG: INT1 bit 4 (C_JERENA) is the TOM-side gate for

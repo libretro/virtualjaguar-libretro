@@ -44,6 +44,15 @@ contains the work (that tag is the whole reason to link).
 - Forgot the tag at creation? **Edit the description.** `edited` re-runs the job and it links then;
   no need to push a commit. The job checks out the BASE ref, never the PR head, because it runs
   `pull_request_target` with a write token.
+- **`pull_request_target` is blocked by default.** Since 2026-12-02 GitHub refuses that event on
+  public repositories unless a repository Actions policy allows it. The policy "Allow
+  pull_request_target for metadata-only PR workflows" (Settings > Actions > Policies) allows it for
+  exactly four files: `pr-issue-link.yml`, `labeler.yml`, `warn-pr-base.yml` and
+  `close-referenced-issues.yml`. A new workflow on that event, or one of those four gaining a second
+  trigger, ends as `startup_failure` with no jobs until a repository admin adds it to the policy
+  (`gh api repos/libretro/virtualjaguar-libretro/actions/policies`). The API reports only "workflow
+  file issue"; the real reason is the annotation on the run's web page. A blocked run cannot be
+  re-run: fire a new event (edit the PR description).
 - Genuinely issue-less PR → add the `no-issue` label.
 - Still close the issue by hand when the PR merges (keywords don't fire on `develop`).
 

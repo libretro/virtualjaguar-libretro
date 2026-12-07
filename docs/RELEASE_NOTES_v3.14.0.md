@@ -50,6 +50,8 @@ hazard checks and GameDrive SD card timing measured on a real console.
 
 - The Windows ARM64 core links with explicit PE exports, picks SIMD tests by
   the compiler's target, and packages only the DLL and its symbols (#1225).
+- The core builds for Switch 2 (libounce) in CI. This release has no Switch 2
+  download (#1241).
 
 ## Compatibility and limitations
 
@@ -57,10 +59,12 @@ Core options and v17 savestates carry over from 3.13.1. Both new options are
 off by default; with them off the emulated machine is unchanged apart from the
 JERRY timer readback.
 
-The cart and CD boot matrices were not regenerated for this release, and the
-hand-run audio checks against the private ROM set were not run. The public
-regression set (jagniccc, yarc: pixels, determinism, frameskip, savestate and
-rewind) passes on Linux x86_64, Linux aarch64 and macOS arm64.
+The cart boot matrix (155 titles) and the CD boot matrix (28 cases) were
+regenerated on this release's build: no title moved backward against v3.13.1,
+and none moved forward. The hand-run audio checks against the private ROM set
+pass (Skyhammer and Iron Soldier 2 without clipping, Iron Soldier 1 present).
+The public regression set (jagniccc, yarc: pixels, determinism, frameskip,
+savestate and rewind) passes on Linux x86_64, Linux aarch64 and macOS arm64.
 
 Sparkle and WinSparkle self-update support remains opt-in; the downloads of
 this release do not include an updater.

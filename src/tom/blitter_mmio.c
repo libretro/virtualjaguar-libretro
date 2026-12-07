@@ -9,6 +9,7 @@
 #include "bus_arbiter.h"
 #include "../m68000/cpudefs.h"   /* regs.remainingCycles: measured-mode blit stall */
 extern uint32_t m68kClockScalePct;   /* jaguar.c: the 68K clock scale */
+extern int JaguarM68KSliceActive(void);   /* jaguar.c: inside m68k_execute() */
 #include "gpu.h"
 #include "../core/log.h"
 #include "../core/crash_detect.h"
@@ -91,6 +92,13 @@ static uint32_t BlitDurationSysclks(void)
    if (cmd & 0x0008) ops++;                     /* DSTEN */
    if (cmd & 0x0010) ops++;                     /* DSTENZ */
    if (cmd & 0x0020) ops++;                     /* DSTWRZ */
+
+   /* Measured mode: phrase mode and pixel size are the destination
+    * window's, as in the engine (blitter.c: DSTA2 selects A2's XADD and
+    * pixel size).  The other modes keep A1's for every blit, as they
+    * always have, so their timing does not move. */
+   if (busArbiter.measured && (cmd & 0x0800))
+      a1flags = GET32(blitter_ram, A2_FLAGS);
 
    if (((a1flags >> 16) & 3) == 0)
    {
@@ -742,12 +750,20 @@ void BlitterWriteWord(uint32_t offset, uint16_t data, uint32_t who/*=UNKNOWN*/)
        * the blit is done -- whoever started it.  A 68K-started blit is
        * paid at once, out of the slice the B_CMD write happened in (so
        * a timer read right after the blit sees the time), the rest from
-       * the following slices; a GPU-started one stalls the 68K from its
-       * next slice.  Either way the window is spent: polling B_CMD
-       * afterwards finds the blitter idle. */
+       * the following slices.  So is one the GPU starts while it runs
+       * inside a 68K slice, pulled ahead by a 68K access: the 68K is
+       * mid-slice at that very moment and must not run the rest of it
+       * alongside the blit.  A GPU-started blit from the GPU's own run
+       * stalls the 68K from its next slice.  Either way the window is
+       * spent: polling B_CMD afterwards finds the blitter idle.
+       *
+       * Not while a CPU interrupt is outstanding (m68k_irq_prio): the
+       * handler outranks the blitter and keeps running, so the whole
+       * blit is owed afterwards. */
       if (busArbiter.measured && busClks)
       {
-         if (who == M68K)
+         if ((who == M68K || JaguarM68KSliceActive())
+             && !busArbiter.m68k_irq_prio)
          {
             /* cyc is stock 68K cycles; the slice budget is in scaled
              * ones (clock scale, issue #314).  Take what the slice has
