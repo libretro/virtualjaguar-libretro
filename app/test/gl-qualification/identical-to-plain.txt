@@ -6,6 +6,8 @@ slang-shaders/nearest.slangp
 # Default parameters leave color, brightness, contrast and hue unchanged.
 slang-shaders/misc/accessibility_mods.slangp
 slang-shaders/misc/chroma.slangp
+slang-shaders/misc/color-mangler.slangp
+slang-shaders/misc/image-adjustment.slangp
 slang-shaders/misc/yiq-hue-adjustment.slangp
 
 # Nearest vertical half-resolution sampling preserves this YARC capture.
