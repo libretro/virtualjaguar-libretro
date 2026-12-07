@@ -48,7 +48,7 @@ cart_classify_mode() {
     # echoes "STAGE|notes"
     local rc="$1" logfile="$2" mode="${3:-hle}"
     local line sigs core_err frames pc_valid pc_hex lit motion audio
-    local bios_ran handoff halt_frames sf pc notes short
+    local bios_ran handoff halt_frames halt_pc sf pc notes short
     local trap_frames trap_pc trap_handler
     # Inside the function on purpose: process_one runs under `xargs bash -c`
     # with only `export -f` functions carried over, never plain variables.
@@ -112,7 +112,11 @@ cart_classify_mode() {
     # Rejected cart: the boot ROM ran, never reached cartridge space, and is
     # parked in its BRA.S * halt loop.  30 = PROBE_PARK_FRAMES in the probe.
     if [ "$bios_ran" -eq 1 ] && [ "$handoff" -lt 0 ] && [ "$halt_frames" -ge 30 ]; then
-        echo "BIOS_REJECT|boot ROM halted at \$$pc_hex without handing off to the cart (red \"Jaguar\" reject screen)"
+        # halt_pc: the halt loop itself; the final PC can be inside the boot
+        # ROM's interrupt handler instead (absent from an old probe).
+        halt_pc="$(field halt_pc "$line")"; halt_pc="${halt_pc#?}"
+        [ -n "$halt_pc" ] || halt_pc="$pc_hex"
+        echo "BIOS_REJECT|boot ROM halted at \$$halt_pc without handing off to the cart (red \"Jaguar\" reject screen)"
         return
     fi
 
