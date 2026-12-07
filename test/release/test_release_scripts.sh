@@ -232,6 +232,20 @@ check_has "Pi graphics limitations are explicit" "$OUT" "GPU compatibility unver
 check_has "Pi shader setup is linked" "$OUT" "docs/raspberry-pi-app.md"
 OUT=$(GITHUB_SHA=immutable-build-sha bash "$S/body-downloads.sh" "$T/notes" "$download_url" v3.11.0 2>&1)
 check_has "Pi setup link follows the publishing commit, including nightlies" "$OUT" "blob/immutable-build-sha/docs/raspberry-pi-app.md"
+# The release/** lane: packages named `prerelease`, published on the rolling
+# `release-candidate` tag, so the file label is passed apart from the tag.
+mkdir -p "$T/rc"
+rc_url="https://github.com/$repo/releases/download/release-candidate"
+touch "$T/rc/virtualjaguar_libretro-linux-x86_64.so" "$T/rc/VirtualJaguar-prerelease-macos-universal.zip" \
+  "$T/rc/VirtualJaguar-prerelease-windows-x64-setup.exe" "$T/rc/virtualjaguar_prerelease_amd64.deb"
+OUT=$(bash "$S/body-downloads.sh" "$T/rc" "$rc_url" release-candidate prerelease 2>&1); RC=$?
+check_rc "release-candidate table renders" "$RC" 0 "$OUT"
+check_has "release-candidate installer keeps the prerelease file label under the new tag" "$OUT" "$rc_url/VirtualJaguar-prerelease-windows-x64-setup.exe"
+check_has "release-candidate Debian package keeps the prerelease file label" "$OUT" "$rc_url/virtualjaguar_prerelease_amd64.deb"
+check_has "release-candidate body points away from the stable Homebrew tap" "$OUT" "For this build, use the [universal macOS ZIP]($rc_url/VirtualJaguar-prerelease-macos-universal.zip)"
+check_lacks "release-candidate body does not offer the stable Homebrew install" "$OUT" "brew install --cask"
+OUT=$(bash "$S/body-downloads.sh" "$T/rc" "$rc_url" release-candidate 2>&1); RC=$?
+check_lacks "without the file label the tag is not guessed into package names" "$OUT" "Standalone app"
 
 
 OUT=$(bash "$S/body-signing.sh" "$T/rel" "$T/table.md" "$repo" master "$download_url" 2>&1); RC=$?
