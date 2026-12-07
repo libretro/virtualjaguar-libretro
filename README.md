@@ -1,8 +1,8 @@
 # Virtual Jaguar libretro
 
 [![C/C++ CI](https://github.com/libretro/virtualjaguar-libretro/actions/workflows/c-cpp.yml/badge.svg)](https://github.com/libretro/virtualjaguar-libretro/actions/workflows/c-cpp.yml)
-[![Regression Tests](https://github.com/libretro/virtualjaguar-libretro/workflows/Regression%20Tests/badge.svg?branch=develop)](https://github.com/libretro/virtualjaguar-libretro/blob/master/.github/workflows/regression-test.yml)
-[![App packages](https://github.com/libretro/virtualjaguar-libretro/workflows/App%20packages/badge.svg?branch=develop)](https://github.com/libretro/virtualjaguar-libretro/blob/master/.github/workflows/app-package.yml)
+[![Regression tests](https://img.shields.io/badge/GitHub-Regression%20tests-57606a?logo=github)](https://github.com/libretro/virtualjaguar-libretro/actions/workflows/regression-test.yml)
+[![App packages](https://img.shields.io/badge/GitHub-App%20packages-57606a?logo=github)](https://github.com/libretro/virtualjaguar-libretro/actions/workflows/app-package.yml)
 [![Latest release](https://img.shields.io/github/v/release/libretro/virtualjaguar-libretro)](https://github.com/libretro/virtualjaguar-libretro/releases)
 [![License](https://img.shields.io/github/license/libretro/virtualjaguar-libretro)](LICENSE)
 
