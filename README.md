@@ -1,6 +1,8 @@
 # Virtual Jaguar libretro
 
 [![C/C++ CI](https://github.com/libretro/virtualjaguar-libretro/actions/workflows/c-cpp.yml/badge.svg)](https://github.com/libretro/virtualjaguar-libretro/actions/workflows/c-cpp.yml)
+[![Regression tests](https://img.shields.io/badge/GitHub-Regression%20tests-57606a?logo=github)](https://github.com/libretro/virtualjaguar-libretro/actions/workflows/regression-test.yml)
+[![App packages](https://img.shields.io/badge/GitHub-App%20packages-57606a?logo=github)](https://github.com/libretro/virtualjaguar-libretro/actions/workflows/app-package.yml)
 [![Latest release](https://img.shields.io/github/v/release/libretro/virtualjaguar-libretro)](https://github.com/libretro/virtualjaguar-libretro/releases)
 [![License](https://img.shields.io/github/license/libretro/virtualjaguar-libretro)](LICENSE)
 
