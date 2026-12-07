@@ -89,6 +89,8 @@ or the [installer script](https://jaguar.provenance-emu.com/#get) with `--what a
 
 [JagStudio](https://reboot-games.com/jagstudio/) is an Atari Jaguar development suite for assembly, BASIC and C. Its [quickstart](https://reboot-games.com/jagstudio/QuickstartGuide.html) uses the original Virtual Jaguar to run example projects. See [Homebrew workflow](docs/app-debug-tools.md#homebrew-workflow) for the current desktop app's symbol loading, breakpoints and reload on rebuild.
 
+The [Atari Jaguar 240p Test Suite](https://github.com/JoeMatt/atari_jaguar_240p_test_suite) (a fork of [BitJag's Jaguar port](https://github.com/BitJag/atari_jaguar_240p_test_suite) of [Artemio Urbina's 240p Test Suite](https://github.com/ArtemioUrbina/240pTestSuite)) is a cart ROM of calibration patterns, lag tests and hardware probes. Its CI builds this core and boots every pull request's ROM in it for 60 frames.
+
 ## Features
 
 - **Jaguar CD:** boots through a high-level CD BIOS (default) or the real CD BIOS on emulated BUTCH hardware; audio CDs and the Virtual Light Machine work. Memory Track saves are emulated. Load-time tuning: [`docs/cd-read-speed.md`](docs/cd-read-speed.md).

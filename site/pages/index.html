@@ -332,6 +332,53 @@
   </div>
 </section>
 
+<section class="win" id="test-suite-240p">
+  <h2>240p Test Suite for the Jaguar</h2>
+  <div class="win-body">
+    <p>
+      The <a href="https://github.com/JoeMatt/atari_jaguar_240p_test_suite">Atari Jaguar 240p Test Suite</a>
+      puts calibration patterns, lag and scroll tests, audio sweeps and hardware probes on one
+      cart ROM, for checking a CRT, an HDTV or an upscaler. It is a fork of
+      <a href="https://github.com/BitJag/atari_jaguar_240p_test_suite">BitJag&rsquo;s Jaguar port</a> of
+      <a href="https://github.com/ArtemioUrbina/240pTestSuite">Artemio Urbina&rsquo;s 240p Test Suite</a>,
+      maintained alongside this core. Its CI builds <code>virtualjaguar_libretro</code> from this
+      repository, boots every pull request&rsquo;s ROM for 60 frames and uploads the last frame as an
+      artifact. The screenshots below came from this core too.
+    </p>
+    <p>
+      <a href="https://github.com/JoeMatt/atari_jaguar_240p_test_suite/releases">v1.3.1</a> runs in PAL or
+      NTSC (Options menu), and the Hardware Tools menu probes the EEPROM, the Jaguar CD, JagLink and
+      the TOM video modes.
+    </p>
+    <div class="gallery">
+      <figure class="gal-card pixel">
+        <a class="gal-link" href="assets/240p/main-menu.png" aria-label="Enlarge: 240p Test Suite main menu">
+          <img src="assets/240p/main-menu.png" width="326" height="241" loading="lazy" alt="The 240p Test Suite main menu on the Jaguar: Test Patterns, Video Tests, Audio Tests, Hardware Tools and Screen Savers, with an NTSC VDP 320x240p readout.">
+        </a>
+        <figcaption><strong>Main menu</strong> <span class="gal-cap">NTSC, 320&times;240p.</span></figcaption>
+      </figure>
+      <figure class="gal-card pixel">
+        <a class="gal-link" href="assets/240p/patterns-menu.png" aria-label="Enlarge: Test Patterns menu">
+          <img src="assets/240p/patterns-menu.png" width="326" height="241" loading="lazy" alt="The Test Patterns menu: Pluge, color bars, EBU and SMPTE bars, color bleed, monoscope, grid, gray ramp, 100 IRE, sharpness, overscan and convergence.">
+        </a>
+        <figcaption><strong>Test Patterns</strong> <span class="gal-cap">Pluge, bars, grids and ramps.</span></figcaption>
+      </figure>
+      <figure class="gal-card pixel">
+        <a class="gal-link" href="assets/240p/smpte-bars.png" aria-label="Enlarge: SMPTE color bars">
+          <img src="assets/240p/smpte-bars.png" width="326" height="241" loading="lazy" alt="SMPTE color bars at 100% rendered by the Jaguar.">
+        </a>
+        <figcaption><strong>SMPTE bars</strong> <span class="gal-cap">Color and level check.</span></figcaption>
+      </figure>
+      <figure class="gal-card pixel">
+        <a class="gal-link" href="assets/240p/monoscope.png" aria-label="Enlarge: Monoscope pattern">
+          <img src="assets/240p/monoscope.png" width="326" height="241" loading="lazy" alt="The monoscope pattern: a white grid with corner and edge markers on black, for geometry and overscan.">
+        </a>
+        <figcaption><strong>Monoscope</strong> <span class="gal-cap">Geometry and overscan.</span></figcaption>
+      </figure>
+    </div>
+  </div>
+</section>
+
 <section class="win">
   <h2>Release log</h2>
   <div class="win-body">
