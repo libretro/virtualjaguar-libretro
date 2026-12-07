@@ -1492,6 +1492,11 @@ void JaguarReset(void)
     * over from before the reset. */
    busArbiter.m68k_row = 0xFFFFFFFFu;
    busArbiter.risc_accum_x100 = 0;
+   /* Nor any bus-stall debt: a blit or OP charge still owed when the
+    * reset arrived would otherwise hold the 68K off the start of the new
+    * boot (up to a field).  A savestate load restores its own value
+    * after this. */
+   busArbiter.m68k_pending_stall = 0;
 
    /* CD boot strategies (HLE/BIOS) hold per-run state (auth-bypass
     * installed flag, boot-stub-injected flag, HLE active flag, etc.)
@@ -1752,7 +1757,15 @@ void JaguarApplyHLEBIOSState(void)
 }
 
 
+/* The 68K PC profiler (below) is built only with VJ_TRACE, as the
+ * rest of the tracing is: make TEST_EXPORTS=1. */
+#ifdef VJ_TRACE
 static void pcprof_dump(void);
+static void pcprof_charge(uint32_t cycles);
+#else
+#define pcprof_dump()         ((void)0)
+#define pcprof_charge(cycles) ((void)0)
+#endif
 
 void JaguarDone(void)
 {
@@ -1836,7 +1849,9 @@ double JaguarSliceElapsedUs(uint32_t who)
 /* VJ_PCPROF=file: a 68K PC profile.  Each slice's starting PC is
  * charged the cycles that slice ran or sat stalled; the histogram is
  * written as "pc cycles" lines at exit.  VJ_PCPROF_SKIP=n skips the
- * first n million 68K cycles (boot, menus).  Off unless set. */
+ * first n million 68K cycles (boot, menus).  Off unless set, and
+ * compiled only into VJ_TRACE builds: the tables are 1.5 MB. */
+#ifdef VJ_TRACE
 #define PCPROF_N 65536
 static uint32_t pcprof_pc[PCPROF_N];
 static uint64_t pcprof_w[PCPROF_N];
@@ -1964,6 +1979,7 @@ static void pcprof_charge(uint32_t cycles)
          pcprof_cfull = 1;
    }
 }
+#endif /* VJ_TRACE */
 
 static void M68KExecuteWithStalls(uint32_t cycles)
 {
