@@ -87,7 +87,10 @@ Full detail in `docs/release-process.md`. Quick reference:
 push cancels the sleeping run, so a burst of merges builds once), then runs the 16-platform matrix and
 replaces the rolling `nightly` prerelease + its pinned tracking issue. Gated on *compiling*, not on the
 test suite — don't call nightlies "CI-verified". The `nightly` tag sits outside the `v*` filter so it
-can't trigger a real release.
+can't trigger a real release. `release/**` pushes publish the rolling `release-candidate` prerelease
+the same way (package files there keep the `prerelease` label). **Never delete a rolling release that
+reports `immutable: true`** — GitHub then refuses its tag name for good (how `prerelease` was lost,
+2026-12-07); `docs/release-process.md`, "Immutable releases".
 
 Cutting a release:
 
