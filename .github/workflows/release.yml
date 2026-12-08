@@ -2,12 +2,13 @@ name: Release
 
 # Three publication paths share one build matrix:
 #   push tag v*        -> the `release` job: a real, permanent GitHub release
-#   push to develop    -> the `nightly` job, tag `nightly`, after a 10 minute
-#                         debounce (see the `guard` job) so a burst of merges
-#                         builds once, for the last one
-#   push to release/** -> the same job, tag `release-candidate` (issue #507;
-#                         it was `prerelease` until 2026-12-07, a name GitHub
-#                         now refuses, see the `nightly` job's env)
+#   push to develop    -> the `nightly` job, tag `nightly-build`, after a 10
+#                         minute debounce (see the `guard` job) so a burst of
+#                         merges builds once, for the last one
+#   push to release/** -> the same job, tag `release-candidate` (issue #507)
+# The rolling tags were `nightly` and `prerelease` until 2026-12-07, names
+# GitHub now refuses (see the `nightly` job's env).  The channel is still
+# called nightly and the package files are still named *-nightly-*.
 # The build/vita-build/switch-build jobs below are trigger-agnostic; only the
 # final publishing job differs.  Neither rolling tag is named v-anything, so a
 # CI-pushed tag can never re-enter the release path.
@@ -131,7 +132,7 @@ jobs:
           # TARGETS = 22 build configs + vita-build + switch-build = 24
           MSG="Run this workflow with the branch set to 'develop' or a 'release/*' branch."
           MSG="$MSG The publishing jobs are ref-gated (tags v* -> release,"
-          MSG="$MSG develop -> nightly, release/* -> release-candidate), so a dispatch"
+          MSG="$MSG develop -> nightly-build, release/* -> release-candidate), so a dispatch"
           MSG="$MSG from '${GITHUB_REF_NAME}' would build all 24 targets and"
           MSG="$MSG publish nothing."
           MSG="$MSG To exercise the staging, signing and attestation pipeline on this branch"
@@ -865,9 +866,10 @@ jobs:
     uses: ./.github/workflows/app-package.yml
     with:
       # The label in the package FILE names, not the tag they are published
-      # under: release/** packages are still called VirtualJaguar-prerelease-*
-      # and go out on the rolling `release-candidate` tag (the `nightly` job's
-      # ASSET_LABEL must say the same).
+      # under: develop packages are VirtualJaguar-nightly-* on the rolling
+      # `nightly-build` tag, release/** packages VirtualJaguar-prerelease-* on
+      # `release-candidate` (the `nightly` job's ASSET_LABEL must say the
+      # same).  app-package.yml derives the build CHANNEL from this value.
       release_tag: ${{ github.ref_type == 'tag' && github.ref_name || (github.ref == 'refs/heads/develop' && 'nightly' || 'prerelease') }}
       sign: true
     secrets: inherit
@@ -1205,7 +1207,7 @@ jobs:
             release/*
 
   # ----------------------------------------------------------------
-  # Nightly: same artifacts, published to a single rolling `nightly`
+  # Nightly: same artifacts, published to a single rolling `nightly-build`
   # prerelease that is moved onto each new develop tip, plus a pinned
   # tracking issue that always shows the current build.
   #
@@ -1262,15 +1264,24 @@ jobs:
       # abandoned (issue #507).  Neither name matches the v* filter, so a
       # CI-pushed tag can never re-enter the release path.
       #
-      # The release/** tag was `prerelease` until 2026-12-07.  GitHub's
-      # "immutable releases" repository setting froze that release, it was
-      # deleted, and GitHub then refuses the name for good ("tag_name was used
-      # by an immutable release").  Do not go back to it, and never delete a
-      # frozen rolling release to "fix" it: that burns its tag name the same
-      # way.  The first step below stops the job with the cause instead.
-      TAG: ${{ github.ref == 'refs/heads/develop' && 'nightly' || 'release-candidate' }}
+      # The tags were `nightly` (develop) and `prerelease` (release/**) until
+      # 2026-12-07.  GitHub's "immutable releases" repository setting froze
+      # both releases, they were deleted, and GitHub then refuses both names
+      # for good: no release ("tag_name was used by an immutable release") and
+      # no git tag either.  Do not go back to them, and never delete a frozen
+      # rolling release to "fix" it: that burns its tag name the same way.
+      # The first step below stops the job with the cause instead.
+      #
+      # Only the published tag moved.  The develop lane is still the `nightly`
+      # channel everywhere else: package file names, app-package.yml's
+      # release_tag and CHANNEL, the installers' --channel nightly, the
+      # per-build update tags (macos-nightly-<n>).  tools/install.sh,
+      # tools/install.ps1, scripts/build_site.py, nightly-staleness.yml and
+      # app/src/build_channel.h each name this tag once; change them together
+      # (docs/release-process.md, "The nightly's tag is `nightly-build`").
+      TAG: ${{ github.ref == 'refs/heads/develop' && 'nightly-build' || 'release-candidate' }}
       # What app-package.yml put in the package file names (its release_tag
-      # input, see the app-packages job).  Not the tag on release/**.
+      # input, see the app-packages job).  Not the tag on either lane.
       ASSET_LABEL: ${{ github.ref == 'refs/heads/develop' && 'nightly' || 'prerelease' }}
       LANE: ${{ github.ref == 'refs/heads/develop' && 'Nightly' || 'Release candidate' }}
       # Must match issue #236's title exactly (including the emoji / [Release]
@@ -1390,10 +1401,22 @@ jobs:
           set -e
           # -F (typed) for force so it serialises as a JSON boolean; -f would
           # send the string "true", which the refs API rejects with 422.
-          gh api "repos/${REPO}/git/refs/tags/${TAG}" \
-            -X PATCH -f sha="${GITHUB_SHA}" -F force=true >/dev/null 2>&1 || \
-          gh api "repos/${REPO}/git/refs" \
-            -X POST -f ref="refs/tags/${TAG}" -f sha="${GITHUB_SHA}" >/dev/null
+          # PATCH moves an existing tag; when the tag does not exist yet (the
+          # first run of a lane) it fails and POST creates it.
+          if gh api "repos/${REPO}/git/refs/tags/${TAG}" \
+            -X PATCH -f sha="${GITHUB_SHA}" -F force=true >/dev/null 2>&1; then
+            exit 0
+          fi
+          if ! gh api "repos/${REPO}/git/refs" \
+            -X POST -f ref="refs/tags/${TAG}" -f sha="${GITHUB_SHA}" >/dev/null 2> "$RUNNER_TEMP/tag.err"; then
+            cat "$RUNNER_TEMP/tag.err" >&2
+            MSG="Could not move or create the tag '${TAG}'."
+            MSG="$MSG If the error says creations are restricted, GitHub is refusing the name:"
+            MSG="$MSG that is what happens to a tag whose immutable release was deleted, and no ruleset in this repository lists it."
+            MSG="$MSG Give this lane a new tag name (TAG in this job's env; docs/release-process.md, 'Immutable releases')."
+            echo "::error title=Cannot create tag '${TAG}'::$MSG"
+            exit 1
+          fi
 
       - name: Publish rolling prerelease
         run: |
@@ -1401,7 +1424,7 @@ jobs:
           TITLE="${LANE} ${{ steps.prep_body.outputs.short_sha }}"
           # Update in place rather than delete-and-recreate: asset names are
           # deterministic per platform, so --clobber replaces them without ever
-          # leaving /releases/tag/nightly 404ing mid-run, and the release keeps
+          # leaving the release page 404ing mid-run, and the release keeps
           # its id (so anyone watching it stays subscribed).
           if gh release view "${TAG}" --repo "${REPO}" >/dev/null 2>&1; then
             gh release edit "${TAG}" --repo "${REPO}" \
@@ -1460,14 +1483,14 @@ jobs:
             echo "|---|---|"
             echo "| **Build** | [\`${SHORT_SHA}\`](${GITHUB_SERVER_URL}/${REPO}/commit/${GITHUB_SHA}) |"
             echo "| **Built** | $(date -u '+%Y-%m-%d %H:%M UTC') |"
-            echo "| **Download** | [\`nightly\` release](${GITHUB_SERVER_URL}/${REPO}/releases/tag/nightly) |"
+            echo "| **Download** | [nightly release](${GITHUB_SERVER_URL}/${REPO}/releases/tag/${TAG}) |"
             echo "| **CI run** | [build log](${GITHUB_SERVER_URL}/${REPO}/actions/runs/${GITHUB_RUN_ID}) |"
             if [ "$APP_BUILT" = "true" ]; then
               echo "| **App** | [Virtual Jaguar desktop app](#the-virtual-jaguar-app-nightly) (macOS, Windows, Linux) |"
             fi
             echo
             if [ "$APP_BUILT" = "true" ]; then
-              DL="${GITHUB_SERVER_URL}/${REPO}/releases/download/nightly"
+              DL="${GITHUB_SERVER_URL}/${REPO}/releases/download/${TAG}"
               RAW="https://raw.githubusercontent.com/${REPO}/master/tools"
               echo "### The Virtual Jaguar app (nightly)"
               echo
@@ -1511,7 +1534,7 @@ jobs:
             echo
             P="Every push to \`develop\` rebuilds the core for all 24 supported platforms"
             P="$P and replaces the single"
-            P="$P [\`nightly\`](${GITHUB_SERVER_URL}/${REPO}/releases/tag/nightly) prerelease."
+            P="$P [nightly](${GITHUB_SERVER_URL}/${REPO}/releases/tag/${TAG}) prerelease."
             P="$P There is only ever one nightly — the current tip."
             echo "$P"
             echo
@@ -1529,7 +1552,7 @@ jobs:
             echo
             echo "### Installing"
             echo
-            echo "1. Download \`virtualjaguar_libretro-<platform>.<ext>\` for your system from the [\`nightly\` release](${GITHUB_SERVER_URL}/${REPO}/releases/tag/nightly)."
+            echo "1. Download \`virtualjaguar_libretro-<platform>.<ext>\` for your system from the [nightly release](${GITHUB_SERVER_URL}/${REPO}/releases/tag/${TAG})."
             P="2. **Rename it**, dropping the \`-<platform>\` part —"
             P="$P \`virtualjaguar_libretro-linux-x86_64.so\` becomes"
             P="$P \`virtualjaguar_libretro.so\`. RetroArch pairs a core with its metadata"

@@ -341,346 +341,346 @@
  "nightly": {
   "assets": [
    {
-    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly/cue2cdi-linux-x86_64",
+    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly-build/cue2cdi-linux-x86_64",
     "name": "cue2cdi-linux-x86_64",
     "size": 30856
    },
    {
-    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly/cue2cdi-macos-universal",
+    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly-build/cue2cdi-macos-universal",
     "name": "cue2cdi-macos-universal",
     "size": 84664
    },
    {
-    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly/cue2cdi-windows-x86_64.exe",
+    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly-build/cue2cdi-windows-x86_64.exe",
     "name": "cue2cdi-windows-x86_64.exe",
     "size": 102912
    },
    {
-    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly/jagcd-tools-linux-x64.zip",
+    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly-build/jagcd-tools-linux-x64.zip",
     "name": "jagcd-tools-linux-x64.zip",
     "size": 2424336
    },
    {
-    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly/jagcd-tools-macos.zip",
+    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly-build/jagcd-tools-macos.zip",
     "name": "jagcd-tools-macos.zip",
     "size": 885599
    },
    {
-    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly/jagcd-tools-windows-x64.zip",
+    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly-build/jagcd-tools-windows-x64.zip",
     "name": "jagcd-tools-windows-x64.zip",
     "size": 3176132
    },
    {
-    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly/SHA256SUMS.txt",
+    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly-build/SHA256SUMS.txt",
     "name": "SHA256SUMS.txt",
     "size": 7140
    },
    {
-    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly/SHA256SUMS.txt.minisig",
+    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly-build/SHA256SUMS.txt.minisig",
     "name": "SHA256SUMS.txt.minisig",
     "size": 320
    },
    {
-    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly/VirtualJaguar-nightly-linux-aarch64.AppImage",
+    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly-build/VirtualJaguar-nightly-linux-aarch64.AppImage",
     "name": "VirtualJaguar-nightly-linux-aarch64.AppImage",
     "size": 23738888
    },
    {
-    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly/VirtualJaguar-nightly-linux-x86_64.AppImage",
+    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly-build/VirtualJaguar-nightly-linux-x86_64.AppImage",
     "name": "VirtualJaguar-nightly-linux-x86_64.AppImage",
     "size": 24185336
    },
    {
-    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly/VirtualJaguar-nightly-linux-x86_64.flatpak",
+    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly-build/VirtualJaguar-nightly-linux-x86_64.flatpak",
     "name": "VirtualJaguar-nightly-linux-x86_64.flatpak",
     "size": 16597168
    },
    {
-    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly/VirtualJaguar-nightly-macos-universal.zip",
+    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly-build/VirtualJaguar-nightly-macos-universal.zip",
     "name": "VirtualJaguar-nightly-macos-universal.zip",
     "size": 27793468
    },
    {
-    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly/VirtualJaguar-nightly-windows-arm64-setup.exe",
+    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly-build/VirtualJaguar-nightly-windows-arm64-setup.exe",
     "name": "VirtualJaguar-nightly-windows-arm64-setup.exe",
     "size": 21005004
    },
    {
-    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly/VirtualJaguar-nightly-windows-arm64.zip",
+    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly-build/VirtualJaguar-nightly-windows-arm64.zip",
     "name": "VirtualJaguar-nightly-windows-arm64.zip",
     "size": 23756424
    },
    {
-    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly/VirtualJaguar-nightly-windows-x64-setup.exe",
+    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly-build/VirtualJaguar-nightly-windows-x64-setup.exe",
     "name": "VirtualJaguar-nightly-windows-x64-setup.exe",
     "size": 22535223
    },
    {
-    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly/VirtualJaguar-nightly-windows-x64.zip",
+    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly-build/VirtualJaguar-nightly-windows-x64.zip",
     "name": "VirtualJaguar-nightly-windows-x64.zip",
     "size": 25856247
    },
    {
-    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly/virtualjaguar_libretro-android-arm64-v8a-debug.tar.gz",
+    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly-build/virtualjaguar_libretro-android-arm64-v8a-debug.tar.gz",
     "name": "virtualjaguar_libretro-android-arm64-v8a-debug.tar.gz",
     "size": 1050
    },
    {
-    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly/virtualjaguar_libretro-android-arm64-v8a.so",
+    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly-build/virtualjaguar_libretro-android-arm64-v8a.so",
     "name": "virtualjaguar_libretro-android-arm64-v8a.so",
     "size": 2433400
    },
    {
-    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly/virtualjaguar_libretro-android-armeabi-v7a-debug.tar.gz",
+    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly-build/virtualjaguar_libretro-android-armeabi-v7a-debug.tar.gz",
     "name": "virtualjaguar_libretro-android-armeabi-v7a-debug.tar.gz",
     "size": 1089
    },
    {
-    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly/virtualjaguar_libretro-android-armeabi-v7a.so",
+    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly-build/virtualjaguar_libretro-android-armeabi-v7a.so",
     "name": "virtualjaguar_libretro-android-armeabi-v7a.so",
     "size": 1831936
    },
    {
-    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly/virtualjaguar_libretro-android-x86-debug.tar.gz",
+    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly-build/virtualjaguar_libretro-android-x86-debug.tar.gz",
     "name": "virtualjaguar_libretro-android-x86-debug.tar.gz",
     "size": 1010
    },
    {
-    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly/virtualjaguar_libretro-android-x86.so",
+    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly-build/virtualjaguar_libretro-android-x86.so",
     "name": "virtualjaguar_libretro-android-x86.so",
     "size": 2322872
    },
    {
-    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly/virtualjaguar_libretro-android-x86_64-debug.tar.gz",
+    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly-build/virtualjaguar_libretro-android-x86_64-debug.tar.gz",
     "name": "virtualjaguar_libretro-android-x86_64-debug.tar.gz",
     "size": 1051
    },
    {
-    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly/virtualjaguar_libretro-android-x86_64.so",
+    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly-build/virtualjaguar_libretro-android-x86_64.so",
     "name": "virtualjaguar_libretro-android-x86_64.so",
     "size": 2505160
    },
    {
-    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly/virtualjaguar_libretro-emscripten-wasm-debug.tar.gz",
+    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly-build/virtualjaguar_libretro-emscripten-wasm-debug.tar.gz",
     "name": "virtualjaguar_libretro-emscripten-wasm-debug.tar.gz",
     "size": 3253164
    },
    {
-    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly/virtualjaguar_libretro-emscripten-wasm.bc",
+    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly-build/virtualjaguar_libretro-emscripten-wasm.bc",
     "name": "virtualjaguar_libretro-emscripten-wasm.bc",
     "size": 30646642
    },
    {
-    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly/virtualjaguar_libretro-ios-arm64-debug.tar.gz",
+    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly-build/virtualjaguar_libretro-ios-arm64-debug.tar.gz",
     "name": "virtualjaguar_libretro-ios-arm64-debug.tar.gz",
     "size": 1045462
    },
    {
-    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly/virtualjaguar_libretro-ios-arm64.dylib",
+    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly-build/virtualjaguar_libretro-ios-arm64.dylib",
     "name": "virtualjaguar_libretro-ios-arm64.dylib",
     "size": 2307496
    },
    {
-    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly/virtualjaguar_libretro-linux-aarch64-debug.tar.gz",
+    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly-build/virtualjaguar_libretro-linux-aarch64-debug.tar.gz",
     "name": "virtualjaguar_libretro-linux-aarch64-debug.tar.gz",
     "size": 2280060
    },
    {
-    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly/virtualjaguar_libretro-linux-aarch64.so",
+    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly-build/virtualjaguar_libretro-linux-aarch64.so",
     "name": "virtualjaguar_libretro-linux-aarch64.so",
     "size": 2696520
    },
    {
-    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly/virtualjaguar_libretro-linux-i686-debug.tar.gz",
+    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly-build/virtualjaguar_libretro-linux-i686-debug.tar.gz",
     "name": "virtualjaguar_libretro-linux-i686-debug.tar.gz",
     "size": 2323542
    },
    {
-    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly/virtualjaguar_libretro-linux-i686.so",
+    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly-build/virtualjaguar_libretro-linux-i686.so",
     "name": "virtualjaguar_libretro-linux-i686.so",
     "size": 2676720
    },
    {
-    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly/virtualjaguar_libretro-linux-rpi1-armv6-debug.tar.gz",
+    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly-build/virtualjaguar_libretro-linux-rpi1-armv6-debug.tar.gz",
     "name": "virtualjaguar_libretro-linux-rpi1-armv6-debug.tar.gz",
     "size": 2208790
    },
    {
-    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly/virtualjaguar_libretro-linux-rpi1-armv6.so",
+    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly-build/virtualjaguar_libretro-linux-rpi1-armv6.so",
     "name": "virtualjaguar_libretro-linux-rpi1-armv6.so",
     "size": 2455424
    },
    {
-    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly/virtualjaguar_libretro-linux-rpi2-cortex-a7-debug.tar.gz",
+    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly-build/virtualjaguar_libretro-linux-rpi2-cortex-a7-debug.tar.gz",
     "name": "virtualjaguar_libretro-linux-rpi2-cortex-a7-debug.tar.gz",
     "size": 2339272
    },
    {
-    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly/virtualjaguar_libretro-linux-rpi2-cortex-a7.so",
+    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly-build/virtualjaguar_libretro-linux-rpi2-cortex-a7.so",
     "name": "virtualjaguar_libretro-linux-rpi2-cortex-a7.so",
     "size": 2103204
    },
    {
-    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly/virtualjaguar_libretro-linux-rpi3-cortex-a53-debug.tar.gz",
+    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly-build/virtualjaguar_libretro-linux-rpi3-cortex-a53-debug.tar.gz",
     "name": "virtualjaguar_libretro-linux-rpi3-cortex-a53-debug.tar.gz",
     "size": 2331285
    },
    {
-    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly/virtualjaguar_libretro-linux-rpi3-cortex-a53.so",
+    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly-build/virtualjaguar_libretro-linux-rpi3-cortex-a53.so",
     "name": "virtualjaguar_libretro-linux-rpi3-cortex-a53.so",
     "size": 2099108
    },
    {
-    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly/virtualjaguar_libretro-linux-rpi3_64-cortex-a53-debug.tar.gz",
+    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly-build/virtualjaguar_libretro-linux-rpi3_64-cortex-a53-debug.tar.gz",
     "name": "virtualjaguar_libretro-linux-rpi3_64-cortex-a53-debug.tar.gz",
     "size": 2284369
    },
    {
-    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly/virtualjaguar_libretro-linux-rpi3_64-cortex-a53.so",
+    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly-build/virtualjaguar_libretro-linux-rpi3_64-cortex-a53.so",
     "name": "virtualjaguar_libretro-linux-rpi3_64-cortex-a53.so",
     "size": 2696512
    },
    {
-    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly/virtualjaguar_libretro-linux-rpi4-cortex-a72-debug.tar.gz",
+    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly-build/virtualjaguar_libretro-linux-rpi4-cortex-a72-debug.tar.gz",
     "name": "virtualjaguar_libretro-linux-rpi4-cortex-a72-debug.tar.gz",
     "size": 2340000
    },
    {
-    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly/virtualjaguar_libretro-linux-rpi4-cortex-a72.so",
+    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly-build/virtualjaguar_libretro-linux-rpi4-cortex-a72.so",
     "name": "virtualjaguar_libretro-linux-rpi4-cortex-a72.so",
     "size": 2197412
    },
    {
-    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly/virtualjaguar_libretro-linux-rpi4_64-cortex-a72-debug.tar.gz",
+    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly-build/virtualjaguar_libretro-linux-rpi4_64-cortex-a72-debug.tar.gz",
     "name": "virtualjaguar_libretro-linux-rpi4_64-cortex-a72-debug.tar.gz",
     "size": 2295224
    },
    {
-    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly/virtualjaguar_libretro-linux-rpi4_64-cortex-a72.so",
+    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly-build/virtualjaguar_libretro-linux-rpi4_64-cortex-a72.so",
     "name": "virtualjaguar_libretro-linux-rpi4_64-cortex-a72.so",
     "size": 2696512
    },
    {
-    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly/virtualjaguar_libretro-linux-rpi5-cortex-a76-debug.tar.gz",
+    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly-build/virtualjaguar_libretro-linux-rpi5-cortex-a76-debug.tar.gz",
     "name": "virtualjaguar_libretro-linux-rpi5-cortex-a76-debug.tar.gz",
     "size": 2340091
    },
    {
-    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly/virtualjaguar_libretro-linux-rpi5-cortex-a76.so",
+    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly-build/virtualjaguar_libretro-linux-rpi5-cortex-a76.so",
     "name": "virtualjaguar_libretro-linux-rpi5-cortex-a76.so",
     "size": 2197412
    },
    {
-    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly/virtualjaguar_libretro-linux-rpi5_64-cortex-a76-debug.tar.gz",
+    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly-build/virtualjaguar_libretro-linux-rpi5_64-cortex-a76-debug.tar.gz",
     "name": "virtualjaguar_libretro-linux-rpi5_64-cortex-a76-debug.tar.gz",
     "size": 2295188
    },
    {
-    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly/virtualjaguar_libretro-linux-rpi5_64-cortex-a76.so",
+    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly-build/virtualjaguar_libretro-linux-rpi5_64-cortex-a76.so",
     "name": "virtualjaguar_libretro-linux-rpi5_64-cortex-a76.so",
     "size": 2696512
    },
    {
-    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly/virtualjaguar_libretro-linux-x86_64-debug.tar.gz",
+    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly-build/virtualjaguar_libretro-linux-x86_64-debug.tar.gz",
     "name": "virtualjaguar_libretro-linux-x86_64-debug.tar.gz",
     "size": 2365625
    },
    {
-    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly/virtualjaguar_libretro-linux-x86_64.so",
+    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly-build/virtualjaguar_libretro-linux-x86_64.so",
     "name": "virtualjaguar_libretro-linux-x86_64.so",
     "size": 2786904
    },
    {
-    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly/virtualjaguar_libretro-macos-arm64-debug.tar.gz",
+    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly-build/virtualjaguar_libretro-macos-arm64-debug.tar.gz",
     "name": "virtualjaguar_libretro-macos-arm64-debug.tar.gz",
     "size": 1065821
    },
    {
-    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly/virtualjaguar_libretro-macos-arm64.dylib",
+    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly-build/virtualjaguar_libretro-macos-arm64.dylib",
     "name": "virtualjaguar_libretro-macos-arm64.dylib",
     "size": 2340808
    },
    {
-    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly/virtualjaguar_libretro-macos-x86_64-debug.tar.gz",
+    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly-build/virtualjaguar_libretro-macos-x86_64-debug.tar.gz",
     "name": "virtualjaguar_libretro-macos-x86_64-debug.tar.gz",
     "size": 1238157
    },
    {
-    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly/virtualjaguar_libretro-macos-x86_64.dylib",
+    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly-build/virtualjaguar_libretro-macos-x86_64.dylib",
     "name": "virtualjaguar_libretro-macos-x86_64.dylib",
     "size": 2278616
    },
    {
-    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly/virtualjaguar_libretro-switch-debug.tar.gz",
+    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly-build/virtualjaguar_libretro-switch-debug.tar.gz",
     "name": "virtualjaguar_libretro-switch-debug.tar.gz",
     "size": 3061294
    },
    {
-    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly/virtualjaguar_libretro-switch.a",
+    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly-build/virtualjaguar_libretro-switch.a",
     "name": "virtualjaguar_libretro-switch.a",
     "size": 6023882
    },
    {
-    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly/virtualjaguar_libretro-tvos-arm64-debug.tar.gz",
+    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly-build/virtualjaguar_libretro-tvos-arm64-debug.tar.gz",
     "name": "virtualjaguar_libretro-tvos-arm64-debug.tar.gz",
     "size": 1159281
    },
    {
-    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly/virtualjaguar_libretro-tvos-arm64.dylib",
+    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly-build/virtualjaguar_libretro-tvos-arm64.dylib",
     "name": "virtualjaguar_libretro-tvos-arm64.dylib",
     "size": 2307496
    },
    {
-    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly/virtualjaguar_libretro-vita-debug.tar.gz",
+    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly-build/virtualjaguar_libretro-vita-debug.tar.gz",
     "name": "virtualjaguar_libretro-vita-debug.tar.gz",
     "size": 2839019
    },
    {
-    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly/virtualjaguar_libretro-vita.a",
+    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly-build/virtualjaguar_libretro-vita.a",
     "name": "virtualjaguar_libretro-vita.a",
     "size": 2882608
    },
    {
-    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly/virtualjaguar_libretro-windows-i686-debug.tar.gz",
+    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly-build/virtualjaguar_libretro-windows-i686-debug.tar.gz",
     "name": "virtualjaguar_libretro-windows-i686-debug.tar.gz",
     "size": 2617594
    },
    {
-    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly/virtualjaguar_libretro-windows-i686.dll",
+    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly-build/virtualjaguar_libretro-windows-i686.dll",
     "name": "virtualjaguar_libretro-windows-i686.dll",
     "size": 25032889
    },
    {
-    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly/virtualjaguar_libretro-windows-x86_64-debug.tar.gz",
+    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly-build/virtualjaguar_libretro-windows-x86_64-debug.tar.gz",
     "name": "virtualjaguar_libretro-windows-x86_64-debug.tar.gz",
     "size": 2759343
    },
    {
-    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly/virtualjaguar_libretro-windows-x86_64.dll",
+    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly-build/virtualjaguar_libretro-windows-x86_64.dll",
     "name": "virtualjaguar_libretro-windows-x86_64.dll",
     "size": 25293703
    },
    {
-    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly/virtualjaguar_libretro.info",
+    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly-build/virtualjaguar_libretro.info",
     "name": "virtualjaguar_libretro.info",
     "size": 3663
    },
    {
-    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly/virtualjaguar_nightly_amd64.deb",
+    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly-build/virtualjaguar_nightly_amd64.deb",
     "name": "virtualjaguar_nightly_amd64.deb",
     "size": 16194924
    },
    {
-    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly/virtualjaguar_nightly_arm64.deb",
+    "browser_download_url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/nightly-build/virtualjaguar_nightly_arm64.deb",
     "name": "virtualjaguar_nightly_arm64.deb",
     "size": 15802672
    }
   ],
   "draft": false,
-  "html_url": "https://github.com/libretro/virtualjaguar-libretro/releases/tag/nightly",
+  "html_url": "https://github.com/libretro/virtualjaguar-libretro/releases/tag/nightly-build",
   "prerelease": true,
   "published_at": "2026-10-14T21:32:50Z",
-  "tag_name": "nightly"
+  "tag_name": "nightly-build"
  },
  "older": [
   {

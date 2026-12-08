@@ -3,10 +3,11 @@
 # Usage: bash scripts/release/body-downloads.sh <release-dir> <download-url> <tag> [asset-label]
 #
 # asset-label is what app-package.yml put in the package file names.  It
-# defaults to the tag without its v, which is right for tagged releases and for
-# `nightly`; the release/** lane passes it, because its packages are named
-# VirtualJaguar-prerelease-* and published on the rolling `release-candidate`
-# tag (GitHub refuses the tag name `prerelease`, see release.yml).
+# defaults to the tag without its v, which is right for tagged releases.  The
+# rolling lanes pass it, because their packages are not named after the tag:
+# VirtualJaguar-nightly-* on `nightly-build`, VirtualJaguar-prerelease-* on
+# `release-candidate` (GitHub refuses the tag names `nightly` and `prerelease`,
+# see release.yml).
 set -euo pipefail
 rel=${1:?release dir}
 download_url=${2:?download URL}
@@ -88,7 +89,7 @@ brew install --cask Provenance-Emu/virtualjaguar/virtualjaguar
 
 EOF
       ;;
-    nightly|release-candidate)
+    nightly-build|release-candidate)
       printf 'The [Homebrew tap](https://github.com/Provenance-Emu/homebrew-virtualjaguar) installs the stable macOS app. For this build, use the %s above.\n\n' \
         "$(links 'universal macOS ZIP' "$app-macos-universal.zip")"
       ;;

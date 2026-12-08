@@ -246,6 +246,19 @@ check_has "release-candidate body points away from the stable Homebrew tap" "$OU
 check_lacks "release-candidate body does not offer the stable Homebrew install" "$OUT" "brew install --cask"
 OUT=$(bash "$S/body-downloads.sh" "$T/rc" "$rc_url" release-candidate 2>&1); RC=$?
 check_lacks "without the file label the tag is not guessed into package names" "$OUT" "Standalone app"
+# The develop lane the same way: packages named `nightly`, published on the
+# rolling `nightly-build` tag (GitHub refuses the tag name `nightly`).
+mkdir -p "$T/nb"
+nb_url="https://github.com/$repo/releases/download/nightly-build"
+touch "$T/nb/virtualjaguar_libretro-linux-x86_64.so" "$T/nb/VirtualJaguar-nightly-macos-universal.zip" \
+  "$T/nb/VirtualJaguar-nightly-windows-x64-setup.exe" "$T/nb/virtualjaguar_nightly_amd64.deb"
+OUT=$(bash "$S/body-downloads.sh" "$T/nb" "$nb_url" nightly-build nightly 2>&1); RC=$?
+check_rc "nightly-build table renders" "$RC" 0 "$OUT"
+check_has "nightly installer keeps the nightly file label under the nightly-build tag" "$OUT" "$nb_url/VirtualJaguar-nightly-windows-x64-setup.exe"
+check_has "nightly Debian package keeps the nightly file label" "$OUT" "$nb_url/virtualjaguar_nightly_amd64.deb"
+check_has "nightly body points away from the stable Homebrew tap" "$OUT" "For this build, use the [universal macOS ZIP]($nb_url/VirtualJaguar-nightly-macos-universal.zip)"
+check_lacks "nightly body does not offer the stable Homebrew install" "$OUT" "brew install --cask"
+check_lacks "nightly body has no link on the refused nightly tag" "$OUT" "releases/download/nightly/"
 
 
 OUT=$(bash "$S/body-signing.sh" "$T/rel" "$T/table.md" "$repo" master "$download_url" 2>&1); RC=$?

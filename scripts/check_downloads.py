@@ -41,6 +41,11 @@ def main():
         if data.get(key):
             rels.append(data[key])
     rels += data.get("older") or []
+    # The page's name for each release: the tag, except that the nightly is
+    # "nightly" whatever tag it is published under (build_site.NIGHTLY_TAG).
+    page_name = dict((id(r), r["tag_name"]) for r in rels)
+    if data.get("nightly"):
+        page_name[id(data["nightly"])] = "nightly"
 
     panels = {}
     for m in re.finditer(
@@ -60,7 +65,7 @@ def main():
 
     total = 0
     for rel in rels:
-        tag = rel["tag_name"]
+        tag = page_name[id(rel)]
         if not check(tag in panels, "no panel for %s" % tag):
             continue
         st, en = span[tag]

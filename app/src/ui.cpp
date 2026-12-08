@@ -729,7 +729,7 @@ void drawMenuBar(App& app) {
                 if (ImGui::MenuItem("View Stable Downloads"))
                     SDL_OpenURL("https://github.com/libretro/virtualjaguar-libretro/releases/latest");
             } else if (channel == "nightly" && ImGui::MenuItem("View Nightly Downloads")) {
-                SDL_OpenURL("https://github.com/libretro/virtualjaguar-libretro/releases/tag/nightly");
+                SDL_OpenURL(kNightlyReleaseUrl);
             }
         }
 #endif
