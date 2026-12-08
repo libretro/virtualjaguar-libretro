@@ -16,7 +16,7 @@ Website, downloads, compatibility and enhancement write-ups: **[jaguar.provenanc
 
 - **RetroArch:** *Online Updater > Core Downloader > Atari - Jaguar (Virtual Jaguar)*.
 - **Releases:** tagged builds are on [GitHub Releases](https://github.com/libretro/virtualjaguar-libretro/releases). Put the file in RetroArch's `cores` folder.
-- **Nightly:** the rolling [`nightly` prerelease](https://github.com/libretro/virtualjaguar-libretro/releases/tag/nightly) is rebuilt on every push to `develop`. It is gated on compiling, not on the test suite.
+- **Nightly:** the rolling [nightly prerelease](https://github.com/libretro/virtualjaguar-libretro/releases/tag/nightly-build) is rebuilt on every push to `develop`. It is gated on compiling, not on the test suite.
 - **The desktop app:** packages for macOS, Windows and Linux are on the same releases and nightlies; see [The desktop app](#the-desktop-app).
 - **Installer:** one command installs or updates the core, the app, or both, and checks each download against `SHA256SUMS.txt` (read [`tools/install.sh`](tools/install.sh) and [`tools/install.ps1`](tools/install.ps1) first; both take `--dry-run` / `-DryRun` and `--channel nightly` / `-Channel nightly`):
 
@@ -82,7 +82,7 @@ brew trust --cask Provenance-Emu/virtualjaguar/virtualjaguar
 brew install --cask Provenance-Emu/virtualjaguar/virtualjaguar
 ```
 
-For nightly builds, use the [nightly macOS ZIP](https://github.com/libretro/virtualjaguar-libretro/releases/tag/nightly)
+For nightly builds, use the [nightly macOS ZIP](https://github.com/libretro/virtualjaguar-libretro/releases/tag/nightly-build)
 or the [installer script](https://jaguar.provenance-emu.com/#get) with `--what app --channel nightly`.
 
 ## Jaguar homebrew development

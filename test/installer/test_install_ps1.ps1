@@ -66,7 +66,7 @@ $Old = Join-Path $T 'old'; $New = Join-Path $T 'new'
 New-Release "$Old/latest/download" '' 'old-core'
 New-Release "$New/latest/download" '4.0.0' 'new-latest'
 New-Release "$New/download/v4.0.0" '4.0.0' 'new-latest'
-New-Release "$New/download/nightly" 'nightly' 'nightly-one'
+New-Release "$New/download/nightly-build" 'nightly' 'nightly-one'
 
 # Fake verification tools (#1151), first on PATH for every run so the suite never calls the
 # real gh / minisign (a real `gh attestation verify` would hit GitHub).  PowerShell resolves a
@@ -190,8 +190,8 @@ foreach ($f in $userFiles) {
 
 $New2 = Join-Path $T 'new2'
 Copy-Item -LiteralPath $New -Destination $New2 -Recurse
-Remove-Item -LiteralPath "$New2/download/nightly" -Recurse -Force
-New-Release "$New2/download/nightly" 'nightly' 'nightly-two'
+Remove-Item -LiteralPath "$New2/download/nightly-build" -Recurse -Force
+New-Release "$New2/download/nightly-build" 'nightly' 'nightly-two'
 $r = Invoke-Vj $New2 @('-What', 'app', '-Channel', 'nightly', '-Yes', '-AppDest', $AD, '-NoShortcut')
 Check 'new nightly is an update' ($r.Out -like '*update:*') $r.Out
 foreach ($f in $userFiles) {
@@ -215,7 +215,7 @@ Check 'unattended default adds an app this script installed' ($r.Out -like '*Vir
 # --- verification fails closed -----------------------------------------------
 $Bad = Join-Path $T 'bad'
 Copy-Item -LiteralPath $New -Destination $Bad -Recurse
-Add-Content -LiteralPath "$Bad/download/nightly/VirtualJaguar-nightly-windows-x64.zip" -Value 'tampered'
+Add-Content -LiteralPath "$Bad/download/nightly-build/VirtualJaguar-nightly-windows-x64.zip" -Value 'tampered'
 $AD2 = Join-Path $T 'apps-bad'
 $r = Invoke-Vj $Bad @('-What', 'app', '-Channel', 'nightly', '-Yes', '-AppDest', $AD2, '-NoShortcut')
 Check 'tampered app is rejected' ($r.Rc -ne 0 -and -not (Test-Path $AD2)) $r.Out
@@ -246,7 +246,7 @@ Check 'both installs' ($r.Rc -eq 0 -and (Test-Path (Join-Path $CD3 'virtualjagua
 Check 'no attestation (older release): warns and goes on' ($r.Out -like '*no build attestation*') $r.Out
 $Signed = Join-Path $T 'signed'
 Copy-Item -LiteralPath $New -Destination $Signed -Recurse
-Set-Content -LiteralPath "$Signed/download/nightly/SHA256SUMS.txt.minisig" -Value "untrusted comment: test`nGOOD"
+Set-Content -LiteralPath "$Signed/download/nightly-build/SHA256SUMS.txt.minisig" -Value "untrusted comment: test`nGOOD"
 Set-Content -LiteralPath "$Signed/download/v4.0.0/SHA256SUMS.txt.minisig" -Value "untrusted comment: test`nBAD"
 $script:PubKey = 'RWTtestkey'
 $AD5 = Join-Path $T 'apps5'; $CD5 = Join-Path $T 'cores5'; New-Item -ItemType Directory -Force -Path $CD5 | Out-Null

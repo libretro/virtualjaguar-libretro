@@ -14,6 +14,9 @@
 namespace vj {
 constexpr const char* kBuildChannel = VJ_BUILD_CHANNEL;             // "release" | "nightly" | "dev"
 constexpr bool kEmuThreadDefault = VJ_EMU_THREAD_DEFAULT != 0;      // every channel: true (phase 5c)
+// The page of the rolling nightly release (Help > View Nightly Downloads).  Its tag was `nightly` until 2026-12-07, a name
+// GitHub now refuses; release.yml's `nightly` job publishes under this one (TAG in its env).  The channel is still "nightly".
+constexpr const char* kNightlyReleaseUrl = "https://github.com/libretro/virtualjaguar-libretro/releases/tag/nightly-build";
 // What a channel defaults Settings > Interface > Emulation thread to for a user who never chose.  Since the 4.0 flip
 // (#1039 5c) every channel defaults On; a channel this build does not know stays Off, the conservative answer.
 constexpr bool emuThreadDefaultFor(std::string_view channel) {

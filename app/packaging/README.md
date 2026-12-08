@@ -5,7 +5,7 @@ CI builds every installable package from one reusable workflow,
 
 | Caller | When | Result |
 |---|---|---|
-| `release.yml` | tag `v*`, push to `develop`, push to `release/**` | artifacts are attached next to the core assets (release / rolling `nightly` / rolling `release-candidate`) and listed in `SHA256SUMS.txt` |
+| `release.yml` | tag `v*`, push to `develop`, push to `release/**` | artifacts are attached next to the core assets (release / rolling `nightly-build` / rolling `release-candidate`) and listed in `SHA256SUMS.txt` |
 | `app.yml` | pull requests | artifacts plus one sticky PR comment linking them; signed and notarized like a release when the secrets exist (same-repo PRs), ad-hoc signed for fork PRs |
 | manual dispatch | on demand | artifacts only; the `sign` input exercises the signing path |
 
@@ -20,7 +20,8 @@ packages retain their existing delivery path.
 ## Assets
 
 `X.Y.Z` is the tag without `v`; nightlies use `nightly`, PRs `prNNN`, the `release/**` lane `prerelease`
-(published on the rolling `release-candidate` tag: the file label and the tag differ on that lane).
+(published on the rolling `nightly-build` and `release-candidate` tags: the file label and the tag differ on both
+rolling lanes).
 
 Same-repository `release/**` PRs share the Release push workflow's package builds when the PR's
 synthetic merge tree is identical to its head tree. Ordinary PRs, forks, manual app builds, and
