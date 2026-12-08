@@ -1397,26 +1397,10 @@ jobs:
           echo "short_sha=$SHORT_SHA" >> "$GITHUB_OUTPUT"
 
       - name: Move the rolling tag
-        run: |
-          set -e
-          # -F (typed) for force so it serialises as a JSON boolean; -f would
-          # send the string "true", which the refs API rejects with 422.
-          # PATCH moves an existing tag; when the tag does not exist yet (the
-          # first run of a lane) it fails and POST creates it.
-          if gh api "repos/${REPO}/git/refs/tags/${TAG}" \
-            -X PATCH -f sha="${GITHUB_SHA}" -F force=true >/dev/null 2>&1; then
-            exit 0
-          fi
-          if ! gh api "repos/${REPO}/git/refs" \
-            -X POST -f ref="refs/tags/${TAG}" -f sha="${GITHUB_SHA}" >/dev/null 2> "$RUNNER_TEMP/tag.err"; then
-            cat "$RUNNER_TEMP/tag.err" >&2
-            MSG="Could not move or create the tag '${TAG}'."
-            MSG="$MSG If the error says creations are restricted, GitHub is refusing the name:"
-            MSG="$MSG that is what happens to a tag whose immutable release was deleted, and no ruleset in this repository lists it."
-            MSG="$MSG Give this lane a new tag name (TAG in this job's env; docs/release-process.md, 'Immutable releases')."
-            echo "::error title=Cannot create tag '${TAG}'::$MSG"
-            exit 1
-          fi
+        # Moves the tag when it exists, creates it on a lane's first run, and
+        # reports each failure for what it was (the script has the cases;
+        # test/release/test_release_scripts.sh covers them).
+        run: bash scripts/release/move-rolling-tag.sh "$TAG" "$GITHUB_SHA"
 
       - name: Publish rolling prerelease
         run: |

@@ -340,5 +340,53 @@ if [ "${VJ_TEST_REAL_APPIMAGE:-0}" = 1 ] && [ "$OS" = Linux ]; then
   fi
 fi
 
+# move-rolling-tag.sh against a fake gh: which requests it makes, and what a
+# failure is reported as.  The fake answers each method from GH_GET / GH_PATCH
+# / GH_POST: `ok`, or the error text gh would print.
+mkdir -p "$T/ghbin"
+cat > "$T/ghbin/gh" <<'GH'
+#!/usr/bin/env bash
+method=GET
+while [ $# -gt 0 ]; do [ "$1" = "-X" ] && method=$2; shift; done
+echo "$method" >> "$GH_LOG"
+case "$method" in GET) r=$GH_GET ;; PATCH) r=$GH_PATCH ;; POST) r=$GH_POST ;; esac
+[ "$r" = ok ] && exit 0
+printf 'gh: %s\n' "$r" >&2
+exit 1
+GH
+chmod +x "$T/ghbin/gh"
+tagmove() {
+  : > "$T/gh.log"
+  OUT=$(PATH="$T/ghbin:$PATH" GH_LOG="$T/gh.log" GH_GET="$1" GH_PATCH="$2" GH_POST="$3" REPO="$repo" \
+    bash "$S/move-rolling-tag.sh" nightly-build 0123abc 2>&1); RC=$?
+  CALLS=$(tr '\n' ' ' < "$T/gh.log")
+}
+tagmove ok ok unused
+check_rc "existing tag is moved" "$RC" 0 "$OUT"
+check_has "... with a lookup and an update, no create" "[$CALLS]" "[GET PATCH ]"
+tagmove ok "Resource not accessible by integration (HTTP 403)" unused
+check_rc "existing tag that cannot be moved fails" "$RC" 1 "$OUT"
+check_has "... and is not followed by a create" "[$CALLS]" "[GET PATCH ]"
+check_has "... reports the update error" "$OUT" "exists but could not be moved to 0123abc: gh: Resource not accessible by integration (HTTP 403)"
+check_lacks "... without advice to rename the tag" "$OUT" "new tag name"
+tagmove "Not Found (HTTP 404)" unused ok
+check_rc "missing tag is created" "$RC" 0 "$OUT"
+check_has "... with a lookup and a create, no update" "[$CALLS]" "[GET POST ]"
+tagmove "Not Found (HTTP 404)" unused "Repository rule violations found
+Cannot create ref due to creations being restricted (HTTP 422)"
+check_rc "missing tag whose name GitHub refuses fails" "$RC" 1 "$OUT"
+check_has "... names the refusal" "$OUT" "::error title=Tag name 'nightly-build' is refused::"
+check_has "... quotes GitHub's answer on one line" "$OUT" "Repository rule violations found Cannot create ref due to creations being restricted (HTTP 422)."
+check_has "... and only then advises a new tag name" "$OUT" "Give this lane a new tag name"
+tagmove "Not Found (HTTP 404)" unused "Reference update failed (HTTP 500)"
+check_rc "missing tag that cannot be created for another reason fails" "$RC" 1 "$OUT"
+check_has "... reports the create error" "$OUT" "does not exist and could not be created at 0123abc: gh: Reference update failed (HTTP 500)"
+check_lacks "... without advice to rename the tag" "$OUT" "new tag name"
+tagmove "Bad Gateway (HTTP 502)" unused unused
+check_rc "failed lookup fails" "$RC" 1 "$OUT"
+check_has "... before any write" "[$CALLS]" "[GET ]"
+check_has "... reports the lookup error" "$OUT" "neither moved nor created: gh: Bad Gateway (HTTP 502)"
+check_lacks "... without advice to rename the tag" "$OUT" "new tag name"
+
 printf '\n%s passed, %s failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

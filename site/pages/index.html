@@ -193,9 +193,17 @@
       <code>%LOCALAPPDATA%\Programs\VirtualJaguar</code> on Windows. On a Pi the core installer reads the word size from the
       RetroArch binary, not the kernel, because the core must match RetroArch
       (<code>rpi4</code> is 32-bit, <code>rpi4_64</code> is 64-bit).
+      <!-- nightly -->
       <a href="{{NIGHTLY_URL}}">Nightlies</a> build from
       <code>develop</code> (currently <code>v{{CORE_VERSION}}</code>) and are
       gated on compiling, not on the test suite.
+      <!-- /nightly -->
+      <!-- no-nightly -->
+      Nightlies build from <code>develop</code> (currently
+      <code>v{{CORE_VERSION}}</code>) and are gated on compiling, not on the
+      test suite. None is published at the moment, so
+      <code>--channel nightly</code> has nothing to fetch.
+      <!-- /no-nightly -->
     </p>
     </details>
     <p class="footnote">

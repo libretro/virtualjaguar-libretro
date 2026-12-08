@@ -69,6 +69,33 @@ RAW_URL = REPO_URL.replace("https://github.com/",
 NIGHTLY_TAG = "nightly-build"
 NIGHTLY_URL = "%s/releases/tag/%s" % (REPO_URL, NIGHTLY_TAG)
 
+
+def nightly_absent(releases):
+    """True when release data was given and holds no nightly: none is
+    published (fetch_releases got a 404 for it, or the --releases file has
+    none).  The site then must not send anyone to NIGHTLY_URL, which is a 404
+    page.  Without release data (an offline build) the answer is unknown and
+    the links to the release page stay."""
+    return releases is not None and not releases.get("nightly")
+
+
+# Page fragments mark copy that depends on a nightly being published:
+#   <!-- nightly --> ... <!-- /nightly -->        kept unless it is absent
+#   <!-- no-nightly --> ... <!-- /no-nightly -->  kept only when it is absent
+NIGHTLY_BLOCK_RE = re.compile(
+    r"[ \t]*<!--\s*(nightly|no-nightly)\s*-->[ \t]*\n?(.*?)"
+    r"[ \t]*<!--\s*/\1\s*-->[ \t]*\n?", re.S)
+
+
+def nightly_blocks(text, absent):
+    keep = "no-nightly" if absent else "nightly"
+    text = NIGHTLY_BLOCK_RE.sub(
+        lambda m: m.group(2) if m.group(1) == keep else "", text)
+    stray = re.search(r"<!--\s*/?(?:no-)?nightly\s*-->", text)
+    if stray:
+        die("unbalanced %s marker in a page fragment" % stray.group(0))
+    return text
+
 # The canonical base for every absolute URL the site emits; for a given page
 # the <link rel=canonical>, og:url and the sitemap <loc> must come out
 # byte-identical -- a mismatch between those three is the classic own-goal.
@@ -1309,12 +1336,13 @@ def render_downloads(releases, app_only=False):
     app_only: the app page's "Get it" window -- the same picker, but only
     over releases that ship the app, each panel just the app table, and the
     installer preset to --what app."""
+    no_nightly = nightly_absent(releases)
     releases = releases or {}
     latest = releases.get("latest")
     nightly = releases.get("nightly")
     older = releases.get("older") or []
     if app_only:
-        return _render_app_downloads(latest, nightly, older)
+        return _render_app_downloads(latest, nightly, older, no_nightly)
     if not latest:
         return """<section class="win" id="app">
   <h2>Releases</h2>
@@ -1322,11 +1350,11 @@ def render_downloads(releases, app_only=False):
     <p>
       This copy of the site was built without release data, so here are the
       release pages: the <a href="%(repo)s/releases/latest">latest release</a>
-      (the desktop app packages and the RetroArch core for every platform)
-      and the <a href="%(nightly)s">nightly build</a>.
+      (the desktop app packages and the RetroArch core for every platform)%(nightly)s.
     </p>
   </div>
-</section>""" % {"repo": REPO_URL, "nightly": NIGHTLY_URL}
+</section>""" % {"repo": REPO_URL, "nightly": "" if no_nightly else
+                 '\n      and the <a href="%s">nightly build</a>' % NIGHTLY_URL}
 
     ltag = latest["tag_name"]
     def rel_url(rel):
@@ -1370,10 +1398,9 @@ def render_downloads(releases, app_only=False):
     picker.append('<p class="sr-only" id="dl-status" role="status" '
                   'aria-live="polite"></p></div>')
 
-    nojs = ('<p class="dl-nojs">Showing %s, the latest release. '
-            '<a href="%s">Nightly build</a> &middot; '
+    nojs = ('<p class="dl-nojs">Showing %s, the latest release. %s'
             '<a href="%s/releases">All releases</a> on GitHub.</p>'
-            % (_esc(ltag), NIGHTLY_URL, REPO_URL))
+            % (_esc(ltag), _nojs_nightly(no_nightly), REPO_URL))
 
     return """%(sprite)s
 <section class="win dl" id="app">
@@ -1405,7 +1432,7 @@ def _verify_note(app_only):
     if key:
         sums = ('The checksum list itself is signed with the project release '
                 'key: <code>minisign -Vm SHA256SUMS.txt -P %s</code> (the '
-                '<a href="%s/releases/download/latest/SHA256SUMS.txt.minisig">'
+                '<a href="%s/releases/latest/download/SHA256SUMS.txt.minisig">'
                 'signature</a> sits next to it; the key is also '
                 '<a href="%s/blob/develop/docs/release-signing.pub">in the '
                 'repository</a>).' % (_esc(key), REPO_URL, REPO_URL))
@@ -1438,7 +1465,15 @@ def _verify_note(app_only):
     </p>""" % {"sums": sums, "gate": gate, "repo": REPO_URL}
 
 
-def _render_app_downloads(latest, nightly, older):
+def _nojs_nightly(no_nightly):
+    """The nightly link of the no-JavaScript notices; nothing when no nightly
+    is published."""
+    if no_nightly:
+        return ""
+    return '<a href="%s">Nightly build</a> &middot; ' % NIGHTLY_URL
+
+
+def _render_app_downloads(latest, nightly, older, no_nightly=False):
     """{{APP_DOWNLOADS}}: see render_downloads(app_only=True).  The section
     id is "get" (the app page's existing anchor); download.js finds it by
     its .dl class."""
@@ -1449,12 +1484,12 @@ def _render_app_downloads(latest, nightly, older):
   <div class="win-body">
     <p>
       The app packages are attached to each
-      <a href="%(repo)s/releases">GitHub release</a> next to the core builds;
-      the <a href="%(nightly)s">nightly build</a> carries
-      them too.
+      <a href="%(repo)s/releases">GitHub release</a> next to the core builds%(nightly)s.
     </p>
   </div>
-</section>""" % {"repo": REPO_URL, "nightly": NIGHTLY_URL}
+</section>""" % {"repo": REPO_URL, "nightly": "" if no_nightly else
+                 ';\n      the <a href="%s">nightly build</a> carries\n'
+                 '      them too' % NIGHTLY_URL}
 
     head = rels[0]
     htag = head["tag_name"]
@@ -1487,10 +1522,10 @@ def _render_app_downloads(latest, nightly, older):
     picker.append('<p class="sr-only" id="dl-status" role="status" '
                   'aria-live="polite"></p></div>')
 
-    nojs = ('<p class="dl-nojs">Showing %s, the latest release. '
-            '<a href="%s">Nightly build</a> &middot; '
+    nojs = ('<p class="dl-nojs">Showing %s, the latest release. %s'
             '<a href="download.html">Download page</a> (the RetroArch core '
-            'and older releases).</p>' % (_esc(htag), NIGHTLY_URL))
+            'and older releases).</p>'
+            % (_esc(htag), _nojs_nightly(no_nightly)))
 
     return """%(sprite)s
 <section class="win dl" id="get">
@@ -1841,7 +1876,7 @@ def layout(page_name, meta, body, nav_items, ctx):
     <a href="%(repo)s">Source on GitHub</a> &middot;
     <a href="%(repo)s#readme">README</a> &middot;
     <a href="%(repo)s/releases">releases</a> &middot;
-    <a href="%(nightly)s">nightly build</a> &middot;
+    %(nightly_link)s
     <a href="%(repo)s/discussions">Discussions</a> &middot;
     <a href="%(repo)s/issues">Issues</a> &middot;
     <a href="privacy.html">Privacy</a> &middot;
@@ -1866,7 +1901,9 @@ def layout(page_name, meta, body, nav_items, ctx):
 </body>
 </html>
 """ % {"headmeta": head_meta(page_name, meta, ctx), "nav": "\n".join(nav),
-       "body": body, "repo": REPO_URL, "nightly": NIGHTLY_URL,
+       "body": body, "repo": REPO_URL,
+       "nightly_link": "" if ctx.get("no_nightly") else
+       '<a href="%s">nightly build</a> &middot;' % NIGHTLY_URL,
        "docs": LIBRETRO_DOCS,
        "family": family_links_html()}
 
@@ -1965,7 +2002,8 @@ def main():
         w, h = png_size(SITE_SRC / rel)
         share[p] = {"url": SITE_BASE + rel, "alt": alt, "w": w, "h": h}
     shallow = repo_is_shallow()
-    ctx = {"version": version, "share": share}
+    ctx = {"version": version, "share": share,
+           "no_nightly": nightly_absent(releases)}
     print("core version: %s | share images: %s | lastmod source: %s"
           % (version, ", ".join(sorted(set(
               "%s %dx%d" % (v["url"][len(SITE_BASE):], v["w"], v["h"])
@@ -2074,6 +2112,7 @@ def main():
 
     for p in ALL_PAGES:
         meta, body = frags[p]
+        body = nightly_blocks(body, ctx["no_nightly"])
         for k, v in subs.items():
             body = body.replace(k, v)
         leftover = re.search(r"\{\{[A-Z_]+\}\}", body)
