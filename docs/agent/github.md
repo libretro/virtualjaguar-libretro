@@ -85,12 +85,13 @@ Full detail in `docs/release-process.md`. Quick reference:
 
 **Nightlies:** a push to `develop` waits 10 minutes (debounce in `release.yml`'s `guard` job; a newer
 push cancels the sleeping run, so a burst of merges builds once), then runs the 16-platform matrix and
-replaces the rolling `nightly` prerelease + its pinned tracking issue. Gated on *compiling*, not on the
-test suite — don't call nightlies "CI-verified". The `nightly` tag sits outside the `v*` filter so it
+replaces the rolling nightly prerelease (tag **`nightly-build`**; the channel and file names stay
+`nightly`) + its pinned tracking issue. Gated on *compiling*, not on the
+test suite — don't call nightlies "CI-verified". The tag sits outside the `v*` filter so it
 can't trigger a real release. `release/**` pushes publish the rolling `release-candidate` prerelease
 the same way (package files there keep the `prerelease` label). **Never delete a rolling release that
-reports `immutable: true`** — GitHub then refuses its tag name for good (how `prerelease` was lost,
-2026-12-07); `docs/release-process.md`, "Immutable releases".
+reports `immutable: true`** — GitHub then refuses its tag name for good (how the tags `nightly` and
+`prerelease` were lost, 2026-12-07); `docs/release-process.md`, "Immutable releases".
 
 Cutting a release:
 

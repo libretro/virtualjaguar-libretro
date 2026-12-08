@@ -84,6 +84,10 @@ param(
 $ProgressPreference = 'SilentlyContinue'
 
 $script:Repo      = 'libretro/virtualjaguar-libretro'
+# The git tag the nightly channel is published under.  It was 'nightly' until 2026-12-07, a name
+# GitHub now refuses; the channel and the file names (VirtualJaguar-nightly-*) are still called
+# nightly.  release.yml's nightly job publishes it.
+$script:NightlyTag = 'nightly-build'
 $script:CoreBase  = 'virtualjaguar_libretro'
 $script:AppExe    = 'virtualjaguar.exe'
 $script:AppName   = 'Virtual Jaguar'
@@ -155,7 +159,7 @@ function Get-ReleaseUrl([string]$Chan, [string]$File) {
   $b = Get-BaseUrl
   switch ($Chan) {
     'latest'  { return "$b/latest/download/$File" }
-    'nightly' { return "$b/download/nightly/$File" }
+    'nightly' { return "$b/download/$($script:NightlyTag)/$File" }
     default   { return "$b/download/$Chan/$File" }
   }
 }

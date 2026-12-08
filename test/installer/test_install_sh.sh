@@ -126,10 +126,10 @@ build_release() {
 OLD="$T/old"; NEW="$T/new"
 APPVER=4.0.0
 build_release "$OLD/latest/download" "" old-core
-build_release "$OLD/download/nightly" "" old-nightly
+build_release "$OLD/download/nightly-build" "" old-nightly
 build_release "$NEW/latest/download" 4.0.0 new-latest
 build_release "$NEW/download/v4.0.0" 4.0.0 new-latest
-build_release "$NEW/download/nightly" nightly nightly-one
+build_release "$NEW/download/nightly-build" nightly nightly-one
 
 fake_binary "$T/retroarch" ""
 chmod +x "$T/retroarch"
@@ -263,8 +263,8 @@ run_suite() {
 
   # a new nightly lands: the receipt hash differs -> update, old copy kept
   NEW2="$T/new2"; command rm -rf "$NEW2"; command cp -R "$NEW" "$NEW2"
-  command rm -rf "$NEW2/download/nightly"
-  build_release "$NEW2/download/nightly" nightly nightly-two
+  command rm -rf "$NEW2/download/nightly-build"
+  build_release "$NEW2/download/nightly-build" nightly nightly-two
   vj "$SH" "$NEW2" "$H" --app --channel nightly --yes --app-dest "$AD"
   check_has "new nightly is an update" "$OUT" "update:"
   case "$OS" in
@@ -294,7 +294,7 @@ run_suite() {
   # --- verification fails closed ---------------------------------------------
   BAD="$T/bad"; command rm -rf "$BAD"; command cp -R "$NEW" "$BAD"
   case "$OS" in Darwin) af="VirtualJaguar-nightly-macos-universal.zip" ;; *) af="VirtualJaguar-nightly-linux-$MACHINE.AppImage" ;; esac
-  printf 'tampered' >> "$BAD/download/nightly/$af"
+  printf 'tampered' >> "$BAD/download/nightly-build/$af"
   H2="$T/h-bad-$$"; AD2="$T/apps-bad-$$"
   vj "$SH" "$BAD" "$H2" --app --channel nightly --yes --app-dest "$AD2"
   check_rc "tampered app is rejected" "$RC" 1 "$OUT"
@@ -336,7 +336,7 @@ run_suite() {
   check_has "no attestation (older release): warns and goes on" "$OUT" "no build attestation"
   _sfx=$(basename "${SH%% *}")     # per shell: the suite runs several in one process
   SIGNED="$T/signed-$_sfx"; command rm -rf "$SIGNED"; command cp -R "$NEW" "$SIGNED"
-  printf 'untrusted comment: test\nGOOD\n' > "$SIGNED/download/nightly/SHA256SUMS.txt.minisig"
+  printf 'untrusted comment: test\nGOOD\n' > "$SIGNED/download/nightly-build/SHA256SUMS.txt.minisig"
   printf 'untrusted comment: test\nBAD\n' > "$SIGNED/download/v4.0.0/SHA256SUMS.txt.minisig"
   PUBKEY=RWTtestkey
   H5="$T/h5-$_sfx"; AD5="$T/apps5-$_sfx"; CD5="$T/cores5-$_sfx"; mkdir -p "$CD5"

@@ -30,7 +30,7 @@ strip, and package every artifact.
 
 ### Build provenance attestations
 
-Every file on a tagged release and on the rolling `nightly` / `release-candidate`
+Every file on a tagged release and on the rolling `nightly-build` / `release-candidate`
 builds (cores, tools, app packages, `SHA256SUMS.txt` and its signature) is
 attested: the release workflow produces a signed
 [SLSA provenance](https://slsa.dev/provenance/v1) statement naming the commit,

@@ -100,6 +100,11 @@ MINISIGN_PUBKEY="RWRhK6qHY9zXq99Dq9Oz/T5da7oWwgkFe/j3Cb9UcZTx7ydUsZDiKcvp"
 [ -z "${VJ_INSTALL_MINISIGN_PUBKEY:-}" ] || MINISIGN_PUBKEY=$VJ_INSTALL_MINISIGN_PUBKEY
 BASE="${VJ_INSTALL_BASE_URL:-https://github.com/$REPO/releases}"
 BASE="${BASE%/}"
+# The git tag the nightly channel is published under.  It was `nightly` until
+# 2026-12-07, a name GitHub now refuses; the channel and the file names
+# (VirtualJaguar-nightly-*) are still called nightly.  release.yml's `nightly`
+# job publishes it.
+NIGHTLY_TAG="nightly-build"
 CORE_NAME="virtualjaguar_libretro"
 MAC_APP_NAME="Virtual Jaguar.app"
 APPIMAGE_NAME="VirtualJaguar.AppImage"
@@ -269,7 +274,7 @@ release_url() {
   # release_url <file> -> URL of that file on the selected channel
   case "$CHANNEL" in
     latest)  printf '%s/latest/download/%s' "$BASE" "$1" ;;
-    nightly) printf '%s/download/nightly/%s' "$BASE" "$1" ;;
+    nightly) printf '%s/download/%s/%s' "$BASE" "$NIGHTLY_TAG" "$1" ;;
     *)       printf '%s/download/%s/%s' "$BASE" "$CHANNEL" "$1" ;;
   esac
 }
