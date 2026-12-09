@@ -129,3 +129,19 @@ add_test(NAME record_ffmpeg_two_contents
             -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/record_two_contents.cmake)
 set_tests_properties(record_ffmpeg_two_contents PROPERTIES TIMEOUT 120 LABELS record FAIL_REGULAR_EXPRESSION "FAIL "
     SKIP_RETURN_CODE 77 SKIP_REGULAR_EXPRESSION "SKIP: ")
+
+# ---------------------------------------------------------------------------------------------------------------------
+# The shader source's capture (Task 7).
+#
+#   record_shader_capture  a known picture through the blit + PBO ring into a Recorder: frames, pts, row order, gaps,
+#                          the overflow case, GL state left as found (a hidden GL 3.3 context; skips, 77, without one)
+add_executable(vj_record_shader_capture_test tests/record_shader_capture_test.cpp src/record/shader_capture.cpp
+    src/record/recorder.cpp)
+target_include_directories(vj_record_shader_capture_test PRIVATE src)
+target_link_libraries(vj_record_shader_capture_test PRIVATE ${VJ_SDL3_TARGET} Threads::Threads)
+if(WIN32)
+    target_sources(vj_record_shader_capture_test PRIVATE src/platform/software_gl_windows.cpp)
+endif()
+vj_emu_thread_warnings(vj_record_shader_capture_test)
+add_test(NAME record_shader_capture COMMAND vj_record_shader_capture_test)
+set_tests_properties(record_shader_capture PROPERTIES TIMEOUT 60 LABELS record FAIL_REGULAR_EXPRESSION "FAIL " SKIP_RETURN_CODE 77)

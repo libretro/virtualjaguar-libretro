@@ -45,6 +45,12 @@ public:
     unsigned texture() const { return tex_; }
     unsigned frameWidth() const { return w_; }
     unsigned frameHeight() const { return h_; }
+    // What the last draw() put on screen, for the recording of the shader's output (#1261): the texture (the chain's
+    // output, or the plain frame), its size, and the present rectangle's size in framebuffer pixels.  0 when no picture
+    // is on screen.  Valid on the UI thread, until the next draw().
+    unsigned lastDrawnTexture() const { return w_ ? drawnTex_ : 0; }
+    void lastDrawnSize(unsigned& w, unsigned& h) const { w = drawnW_; h = drawnH_; }
+    void lastPresentSize(unsigned& w, unsigned& h) const { w = presentW_; h = presentH_; }
 
     // RetroArch .slangp presets (librashader, loaded at runtime).  When it is
     // active, draw() renders the frame through it into the same rectangle the
@@ -66,6 +72,8 @@ private:
     uint64_t serial_ = 0;
     float fps_ = 0.0f;
     uint64_t emuFrames_ = 0;   // distinct core frames seen (the shaders' FrameCount)
+    unsigned drawnTex_ = 0, drawnW_ = 0, drawnH_ = 0;   // the last draw()'s texture and its size
+    unsigned presentW_ = 0, presentH_ = 0;               // the last draw()'s rectangle, framebuffer pixels
 };
 
 }  // namespace vj

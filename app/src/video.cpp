@@ -97,6 +97,7 @@ void VideoOut::upload(const Frame& f) {
 
 ImVec4 VideoOut::draw(ImDrawList* dl, ImVec2 pos, ImVec2 size, float coreAspect,
                       const PresentOptions& opt, float ps) {
+    drawnTex_ = 0;
     if (!tex_ || !w_ || !h_ || size.x < 1 || size.y < 1) return ImVec4(pos.x, pos.y, 0, 0);
     if (ps < 0.5f) ps = 1.0f;
     // Work in framebuffer pixels from here on.
@@ -133,6 +134,11 @@ ImVec4 VideoOut::draw(ImDrawList* dl, ImVec2 pos, ImVec2 size, float coreAspect,
             perf->add(Perf::Shader, 1000.0 * (double)(perf->tick() - pt0) / (double)perf->freq);
         }
         if (out) {
+            drawnTex_ = out;
+            drawnW_ = sf.outW;
+            drawnH_ = sf.outH;
+            presentW_ = (unsigned)rw;
+            presentH_ = (unsigned)rh;
             // librashader writes the output texture in the same row order as its
             // input (row 0 = top of the picture), so the UVs are the plain ones.
             // (Checked by `vj_shader_tests gl`, which reads the pixels back.)
@@ -144,6 +150,11 @@ ImVec4 VideoOut::draw(ImDrawList* dl, ImVec2 pos, ImVec2 size, float coreAspect,
         // fall through: plain picture
     }
 
+    drawnTex_ = tex_;
+    drawnW_ = w_;
+    drawnH_ = h_;
+    presentW_ = (unsigned)std::floor(r.w + 0.5f);
+    presentH_ = (unsigned)std::floor(r.h + 0.5f);
     // Dear ImGui 1.92.8's OpenGL backend binds a linear sampler by default,
     // overriding the texture filters. Scope the nearest callback to this image.
     const bool wantNearest = opt.integerScale || !opt.linearFilter;

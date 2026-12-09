@@ -55,6 +55,7 @@
 #include "record/ffmpeg_probe.h"
 #include "record/record_presets.h"
 #include "record/recorder.h"
+#include "record/shader_capture.h"
 #include "theme_custom.h"
 #include "tv/tv_mode.h"
 #include "video.h"
@@ -389,6 +390,11 @@ public:
     void configureRecording(const CliArgs& a);   // --record*: remember the file, backend and preset for this run
     // Starts a session for the loaded game.  On the thread that runs the core, or while it cannot be inside a frame.
     bool startRecording(std::string& err);
+    // The entry point for a recording of the shader's output (Source::Shader).  UI thread, windowed, a picture on screen,
+    // `recordPath_` and the preset set.  Sizes the recording to the present rectangle, makes the GL objects, and starts
+    // the Recorder on the core's thread.  False + err when it cannot.  The first picture reaches the Recorder within a
+    // frame or two of the next present (record_app.cpp, "Where the first capture is guaranteed").
+    bool startShaderRecording(std::string& err);
     void stopRecording();                        // UI thread; a no-op without a session.  Headless: prints "record: <detail>"
     void toggleRecordingPause();
     bool bootServerPatch(const ContentServerTab::PatchLaunch& launch, std::string& error);
@@ -678,6 +684,14 @@ private:
     bool ffmpegProbed_ = false;                // ffmpegInfo_ describes a usable ffmpeg
     std::string recordOutPath_;                // where the current/last session writes
     std::set<std::string> recordUsedPaths_;    // outputs of this run: a later content never overwrites an earlier one
+    bool startRecordingImpl(rec::Source source, unsigned shaderW, unsigned shaderH, std::string& err);
+    // Source::Shader (UI thread; the GL context is current wherever these run)
+    rec::ShaderCapture shaderCap_;
+    bool shaderRec_ = false;                   // a shader-source session is live: the present path calls shaderRecordFrame()
+    bool shaderNothingDrawn_ = false;          // the session ended because no picture ever reached the capture
+    double shaderRecFps_ = 0;                  // the session's frame rate (set on the core's thread by startRecordingImpl)
+    uint64_t shownRecFrame_ = 0;               // the recording number of the slot the UI last took (0 = not recorded)
+    void shaderRecordFrame();                  // once per present while shaderRec_: poll finished reads, capture this frame
     bool openContentOnCore(const std::string& path, std::string& err, std::vector<std::string>& overrideErrors,
                            const ips::Bytes* cartridge, const std::string& identity);
     void openIpsPatch(const std::string& path, const std::string& base = {});

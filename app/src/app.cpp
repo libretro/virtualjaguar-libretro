@@ -3017,6 +3017,7 @@ int App::runInteractive(const CliArgs& a) {
             adoptFrameEpoch();
             if (const FrameExchange::Slot* s = frames.takeNewest()) {   // nothing new: redraw the one on screen
                 video.upload(s->frame);
+                shownRecFrame_ = s->recFrame;
                 shownAspect_ = s->aspect;
                 shownSeq_ = s->inputSeq;
             }
@@ -3047,6 +3048,9 @@ int App::runInteractive(const CliArgs& a) {
         ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
         if (perf.on && perf.gpu) Perf::finish();
         perf.lap(Perf::Ui);
+#ifndef VJ_MAC_APP_STORE
+        if (shaderRec_) shaderRecordFrame();   // recording the shader's output: the only cost when not recording is this test
+#endif
         tvScriptFrameEnd();   // the script's `shot`: this frame's TV drawing is in the buffer, not yet swapped
         // --screenshot: after N UI frames and (--screenshot-emu-frames M) once the core has shown M frames, so the
         // capture is the game's picture whatever the host's speed.  A core that never gets there (no content, a
