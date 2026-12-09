@@ -21,6 +21,11 @@ public:
     virtual bool writeVideo(const VideoPacket& v) = 0;   // false = failed; close() says why
     virtual bool writeAudio(const AudioPacket& a) = 0;
     virtual CloseResult close() = 0;
+    // Callable from any thread, at any time once open() has started (and until close() returns).  Must make an in-flight
+    // or later writeVideo/writeAudio (and open) return false promptly; close() is still called afterwards on the writer
+    // thread.  The Recorder calls it once per session, when the encoder stopped responding.  A backend whose abort()
+    // does not unblock it is broken: the Recorder never detaches or kills the writer.
+    virtual void abort() {}
 };
 
 // Writes nothing; close().detail is "video=<n> audio=<n> vhash=<8 hex> ahash=<8 hex>": FNV-1a (offset 2166136261,

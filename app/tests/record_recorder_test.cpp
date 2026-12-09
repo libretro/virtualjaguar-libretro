@@ -88,6 +88,9 @@ struct Capture {
     Format fmt;
     std::string path;
     Gate gate;               // passed through before every write (video and audio)
+    Gate stall;              // passed through in writeVideo only; abort() releases it
+    std::atomic<int> aborts{0};
+    std::atomic<bool> aborted{false};
     int failVideoAtCount = 0;  // writeVideo returns false on this (1-based) call
 };
 
@@ -104,9 +107,18 @@ public:
         c_->path = path;
         return true;
     }
+    void abort() override
+    {
+        ++c_->aborts;
+        c_->aborted = true;
+        c_->stall.release();
+    }
     bool writeVideo(const VideoPacket& v) override
     {
         c_->gate.pass();
+        c_->stall.pass();
+        if (c_->aborted)
+            return false;
         std::lock_guard<std::mutex> lk(c_->m);
         if (c_->failVideoAtCount && int(c_->video.size()) + 1 == c_->failVideoAtCount)
             return false;
@@ -468,10 +480,54 @@ void audioOverflowFails()
     c->gate.release();
     CloseResult res = r.stop();
     CHECK(!res.ok);
-    CHECK(res.error.find("audio") != std::string::npos);
+    CHECK(res.error == "The encoder stopped responding");
     CloseResult fail;
     CHECK(r.takeFailure(fail));
     CHECK(!fail.ok);
+}
+
+void stalledEncoderIsReported()
+{
+    auto c = std::make_shared<Capture>();
+    c->stall.close();
+    Recorder r;
+    CHECK(startWith(r, c, params()));
+    vj::Frame f = makeFrame(4, 4, 1);
+    CHECK(runFrame(r, f, 48000) == 1);    // the writer takes it and sticks in writeVideo
+    c->stall.waitEntered();
+    std::vector<int16_t> a = silence(48000);
+    r.onAudio(a.data(), 48000);           // the writer drained frame 1's audio and is stuck: this fills the queue again
+    CHECK(r.active());
+    r.onAudio(a.data(), 1);               // one more: nobody drains it, the encoder is stuck
+    CHECK(!r.active());                   // reported at once, without the writer's help
+    CHECK(r.state() == State::Idle);
+    CloseResult fail;
+    CHECK(r.takeFailure(fail));
+    CHECK(!fail.ok);
+    CHECK(fail.error == "The encoder stopped responding");
+    CloseResult again;
+    CHECK(!r.takeFailure(again));
+    CHECK(c->aborts == 1);
+    CHECK(runFrame(r, f) == 0);           // the core thread never blocked and records nothing
+    CloseResult res = r.stop();           // abort() released the writer
+    CHECK(!res.ok);
+    CHECK(c->aborts == 1);
+    CHECK(c->closes == 1);
+}
+
+void stopAbortsAStuckBackend()
+{
+    auto c = std::make_shared<Capture>();
+    c->stall.close();
+    Recorder r(std::chrono::milliseconds(100));
+    CHECK(startWith(r, c, params()));
+    CHECK(runFrame(r, makeFrame(4, 4, 1)) == 1);
+    c->stall.waitEntered();
+    CHECK(c->aborts == 0);
+    CloseResult res = r.stop();           // waits 100 ms, aborts, joins
+    CHECK(c->aborts == 1);
+    CHECK(!res.ok);
+    CHECK(c->closes == 1);
 }
 
 void shaderFramesArriveByNumber()
@@ -591,6 +647,8 @@ int main()
     stopWhileWriterBlocked();
     destructorWhileActive();
     audioOverflowFails();
+    stalledEncoderIsReported();
+    stopAbortsAStuckBackend();
     shaderFramesArriveByNumber();
     shaderFramesOutOfPausedRangeDropped();
     nullBackendHash();

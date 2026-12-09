@@ -19,7 +19,7 @@ void scaleNearest(const uint32_t* src, unsigned sw, unsigned sh, uint32_t* dst, 
 
 }  // namespace
 
-Recorder::Recorder() = default;
+Recorder::Recorder(std::chrono::milliseconds stopTimeout) : stopTimeout_(stopTimeout) {}
 
 Recorder::~Recorder() { stop(); }
 
@@ -31,7 +31,7 @@ bool Recorder::start(std::unique_ptr<RecordBackend> b, const Preset& p, const St
         return false;
     }
     if (writer_.joinable())   // the previous session failed and nobody called stop() yet
-        writer_.join();
+        joinWriter();
     if (!b) {
         err = "no recording backend";
         return false;
@@ -60,9 +60,14 @@ bool Recorder::start(std::unique_ptr<RecordBackend> b, const Preset& p, const St
         freeCount_ = kVideoSlots;
         readyHead_ = readyCount_ = 0;
         rd_ = wrCommitted_ = 0;
-        opened_ = stopping_ = failed_ = failureReady_ = failureTaken_ = false;
+        opened_ = stopping_ = failed_ = failureReady_ = failureTaken_ = writerDone_ = false;
         failure_ = CloseResult();
         result_ = CloseResult();
+    }
+    {
+        std::lock_guard<std::mutex> lk(abortMu_);
+        liveBackend_ = nullptr;
+        aborted_ = false;
     }
     wrTentative_ = 0;
     havePixels_ = false;
@@ -94,9 +99,37 @@ CloseResult Recorder::stop()
     active_.store(false, std::memory_order_release);
     wcv_.notify_all();
     pcv_.notify_all();
-    writer_.join();
+    joinWriter();
     std::lock_guard<std::mutex> lk(m_);
     return result_;
+}
+
+void Recorder::joinWriter()
+{
+    bool done;
+    {
+        std::unique_lock<std::mutex> lk(m_);
+        done = doneCv_.wait_for(lk, stopTimeout_, [&] { return writerDone_; });
+    }
+    if (!done)
+        abortBackend();   // the encoder is stuck: make its calls fail so the writer can finish
+    writer_.join();
+}
+
+void Recorder::abortBackend()
+{
+    std::lock_guard<std::mutex> lk(abortMu_);
+    if (!liveBackend_ || aborted_)
+        return;
+    aborted_ = true;
+    liveBackend_->abort();
+}
+
+void Recorder::failStalledLocked()
+{
+    failLocked("The encoder stopped responding");
+    failureReady_ = true;
+    active_.store(false, std::memory_order_release);
 }
 
 State Recorder::state() const
@@ -157,7 +190,9 @@ void Recorder::onAudio(const int16_t* stereo, size_t frames)
             pcv_.wait(lk);
             continue;
         }
-        failLocked("audio queue overflow");
+        failStalledLocked();   // the writer is not draining: the encoder is stuck
+        lk.unlock();
+        abortBackend();
         return;
     }
     size_t at = size_t(wrTentative_ % ringFrames_);
@@ -172,8 +207,8 @@ void Recorder::commitAudio()
 {
     {
         std::lock_guard<std::mutex> lk(m_);
-        if (wrTentative_ == wrCommitted_)
-            return;
+        if (wrTentative_ == wrCommitted_ || failed_ || stopping_)
+            return;   // after stop the writer may already be gone
         wrCommitted_ = wrTentative_;
     }
     wcv_.notify_one();
@@ -206,6 +241,11 @@ bool Recorder::enqueueVideo(uint64_t n, const uint32_t* px, unsigned w, unsigned
         s.px.assign(px, px + size_t(w) * h);
     {
         std::lock_guard<std::mutex> lk(m_);
+        if (failed_ || stopping_) {   // the writer may have exited already: it would never see this frame
+            freeStack_[size_t(freeCount_++)] = idx;
+            dropped_.fetch_add(1, std::memory_order_relaxed);
+            return false;
+        }
         ready_[size_t((readyHead_ + readyCount_) % kVideoSlots)] = idx;
         ++readyCount_;
     }
@@ -226,6 +266,7 @@ uint64_t Recorder::onFrameEnd(const vj::Frame& f, bool repeat)
         return 0;
     }
     uint64_t n = frames_.fetch_add(1, std::memory_order_relaxed) + 1;
+    commitAudio();   // before the video, so a stop() in between drops (and counts) the frame, never the audio alone
     bool queued = true;
     if (game) {
         bool again = repeat && havePixels_;
@@ -233,7 +274,6 @@ uint64_t Recorder::onFrameEnd(const vj::Frame& f, bool repeat)
         if (queued && !again)
             havePixels_ = true;
     }
-    commitAudio();   // a dropped frame leaves a gap in the video; the audio carries on
     return queued ? n : 0;
 }
 
@@ -298,6 +338,10 @@ void Recorder::writerMain()
             if (sp_.source == Source::Game) {
                 fmt.width = s.w;
                 fmt.height = s.h;
+            }
+            {
+                std::lock_guard<std::mutex> lk(abortMu_);
+                liveBackend_ = backend_.get();
             }
             std::string err;
             if (!backend_->open(fmt, *preset_, sp_.path, err)) {
@@ -388,6 +432,10 @@ void Recorder::writerMain()
         closeRes = backend_->close();
         didClose = true;
     }
+    {
+        std::lock_guard<std::mutex> lk(abortMu_);
+        liveBackend_ = nullptr;
+    }
     backend_.reset();
     {
         std::lock_guard<std::mutex> lk(m_);
@@ -404,6 +452,11 @@ void Recorder::writerMain()
         }
     }
     active_.store(false, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> lk(m_);
+        writerDone_ = true;
+    }
+    doneCv_.notify_all();
 }
 
 }  // namespace vj::rec

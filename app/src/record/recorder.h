@@ -14,6 +14,7 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <memory>
 #include <mutex>
@@ -38,7 +39,8 @@ struct StartParams {
 
 class Recorder {
 public:
-    Recorder();
+    // stopTimeout: how long stop() lets the writer drain and close before it aborts the backend.
+    explicit Recorder(std::chrono::milliseconds stopTimeout = std::chrono::seconds(10));
     ~Recorder();   // stops a session that is still running
     Recorder(const Recorder&) = delete;
     Recorder& operator=(const Recorder&) = delete;
@@ -47,14 +49,16 @@ public:
     // runs on the writer thread when the first frame arrives (Source::Game: its size is the format's size).
     bool start(std::unique_ptr<RecordBackend> b, const Preset& p, const StartParams& sp, std::string& err);
     void requestPause(bool paused);   // any thread; takes effect at the next onFrameEnd
-    // Any thread except the writer: drains the queues, closes the backend, joins.  Returns the session's result, and
+    // Any thread except the writer: drains the queues, closes the backend, joins.  Waits at most the stop timeout for
+    // that, then calls backend->abort() and keeps waiting.  Returns the session's result, and
     // the same result again if called twice.  A session that already failed returns the failure.
     CloseResult stop();
     bool active() const { return active_.load(std::memory_order_relaxed); }   // one relaxed atomic load
     State state() const;
     Stats stats() const;
-    // A backend failure (or an audio overflow) ended the session: true once, with the final result.  active() is false
-    // by then.  stop() still has to be called to reset for the next start().
+    // A backend failure ended the session: true once, with the result.  active() is false by then.  A stalled encoder
+    // (the audio queue overflowed) is published at once, error "The encoder stopped responding", and the backend is
+    // aborted; its detail may be empty.  A writer-detected failure is published when the backend is closed.  stop() still has to be called to reset for the next start().
     bool takeFailure(CloseResult& out);
     bool sizeChanged() const { return sizeChanged_.load(std::memory_order_relaxed); }   // a frame of another size was scaled
 
@@ -84,6 +88,9 @@ private:
     bool enqueueVideo(uint64_t n, const uint32_t* px, unsigned w, unsigned h, bool repeat);
     void commitAudio();
     void failLocked(const char* why);   // m_ held
+    void failStalledLocked();           // m_ held: publish the failure now; the caller then calls abortBackend() unlocked
+    void abortBackend();                // once per session, from any thread, m_ not held
+    void joinWriter();                  // life_ held: wait stopTimeout for the writer, abort, join
 
     // --- set by start(), read-only while the writer runs --------------------------------------------------------------
     std::unique_ptr<RecordBackend> backend_;   // the writer thread only, once started
@@ -93,6 +100,11 @@ private:
 
     std::mutex life_;                          // serializes start() and stop()
     std::thread writer_;                       // guarded by life_
+    std::chrono::milliseconds stopTimeout_;
+
+    std::mutex abortMu_;                       // guards the two below; the writer clears liveBackend_ before backend_ dies
+    RecordBackend* liveBackend_ = nullptr;     // set while open() may be running until the writer is done
+    bool aborted_ = false;
 
     std::atomic<bool> active_{false};          // set by start; cleared by stop() or, after a failure, by the writer
     std::atomic<bool> pauseReq_{false};        // requestPause
@@ -108,6 +120,8 @@ private:
     // --- guarded by m_ ------------------------------------------------------------------------------------------------
     mutable std::mutex m_;
     std::condition_variable wcv_;              // wakes the writer: video or audio queued, stop, failure
+    std::condition_variable doneCv_;           // the writer finished
+    bool writerDone_ = false;
     std::condition_variable pcv_;              // wakes a blocked producer: a slot or audio space freed, stop, failure
     std::array<Slot, kVideoSlots> slots_;      // a slot is owned by exactly one of: the free stack, the ready ring, a producer, the writer
     std::array<int, kVideoSlots> freeStack_{};
