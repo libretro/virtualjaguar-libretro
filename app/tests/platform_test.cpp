@@ -131,7 +131,8 @@ static void testRecordingMenu() {
     for (const MenuItem* m : {t, p, g}) CHECK(m->key.empty());   // F12 / Shift+F12 are the app's: a native key equivalent cannot be an F-key
 
     s.gameLoaded = false;   // nothing to record: Start is greyed (the hotkey toasts why)
-    t = findCmd(buildMenuBar(s), Cmd::RecordToggle);
+    bar = buildMenuBar(s);   // keep the bar: findCmd returns a pointer into it
+    t = findCmd(bar, Cmd::RecordToggle);
     CHECK(t && t->title == "Start Recording" && !t->enabled);
     s.gameLoaded = true;
 
@@ -143,7 +144,8 @@ static void testRecordingMenu() {
     CHECK(p && p->title == "Pause Recording" && p->enabled);
 
     s.recordingPaused = true;
-    p = findCmd(buildMenuBar(s), Cmd::RecordPause);
+    bar = buildMenuBar(s);
+    p = findCmd(bar, Cmd::RecordPause);
     CHECK(p && p->title == "Resume Recording" && p->enabled);
 
     // Finishing: ffmpeg is closing the file; Stop and Pause wait.

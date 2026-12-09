@@ -356,7 +356,9 @@ void overflowNeverWaits(unsigned tex)
     CHECK(sc.delivered() == 4 - sc.overflowDrops());
     r.stop();
     sc.shutdown();
-    CHECK(cap->video.size() == 4 - sc.overflowDrops());
+    // Four packets either way: a skipped fourth picture leaves frame 4 with audio and no picture, and the writer holds the
+    // third picture through it (the shader tail), so the video still ends with the audio.
+    CHECK(cap->video.size() == 4);
     uint64_t prev = 0;
     for (const StoredVideo& v : cap->video) {
         CHECK(v.frame > prev);
