@@ -4,6 +4,10 @@
 #   record_mkv_ffmpeg  a stream written by MkvStream demuxes in a real ffmpeg to the exact pixels and PCM (skips, 77, without ffmpeg)
 #   record_ui_smoke    the recording UI's pure side: indicator text, start / stop state machine, encoder list, preset rules, folder
 #   record_recorder_unit  Recorder queues, pause, drops, failure, shutdown against a storing test backend; null backend hashes
+#
+# The Mac App Store edition has no recording (no src/record/ in the executable; it refuses --record*), so the tests that run
+# the virtualjaguar executable with recording flags are not registered there.  The unit tests above and below link the record
+# sources into their own executables and stay.
 
 add_executable(vj_record_mkv_test tests/record_mkv_test.cpp src/record/mkv_stream.cpp)
 target_include_directories(vj_record_mkv_test PRIVATE src)
@@ -47,6 +51,7 @@ vj_emu_thread_warnings(vj_record_probe_test)
 add_test(NAME record_probe_unit COMMAND vj_record_probe_test)
 set_tests_properties(record_probe_unit PROPERTIES TIMEOUT 120 LABELS record FAIL_REGULAR_EXPRESSION "FAIL " SKIP_RETURN_CODE 77)
 
+if(NOT VJ_MAC_APP_STORE)
 # ---------------------------------------------------------------------------------------------------------------------
 # Recording end to end, headless, null backend (Task 3).  Needs the ROMs the smoke tests use (VJSmokeTests.cmake).
 #
@@ -95,6 +100,7 @@ add_test(NAME record_flag_messages
     COMMAND ${CMAKE_COMMAND} -DAPP=$<TARGET_FILE:virtualjaguar> -DROM=${VJ_ROMS}/yarc.j64
             -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/record_flag_messages.cmake)
 set_tests_properties(record_flag_messages PROPERTIES TIMEOUT 60 LABELS record FAIL_REGULAR_EXPRESSION "FAIL ")
+endif()
 
 # ---------------------------------------------------------------------------------------------------------------------
 # The ffmpeg backend (Task 6).
@@ -111,11 +117,16 @@ vj_emu_thread_warnings(vj_record_backend_fail_test)
 add_test(NAME record_backend_fail COMMAND vj_record_backend_fail_test)
 set_tests_properties(record_backend_fail PROPERTIES TIMEOUT 120 LABELS record FAIL_REGULAR_EXPRESSION "FAIL " SKIP_RETURN_CODE 77)
 
+if(NOT VJ_MAC_APP_STORE)
 find_package(Python3 COMPONENTS Interpreter)
 if(Python3_FOUND)
     add_test(NAME record_ffmpeg_e2e
         COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tests/record_ffmpeg_e2e.py $<TARGET_FILE:virtualjaguar> ${VJ_ROMS}/yarc.j64)
     set_tests_properties(record_ffmpeg_e2e PROPERTIES TIMEOUT 900 LABELS record FAIL_REGULAR_EXPRESSION "FAIL " SKIP_RETURN_CODE 77)
+    # A quit signal during a headless recording: exit status 1 when the recording failed, 0 when it finished (POSIX; fake ffmpeg).
+    add_test(NAME record_quit_status
+        COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tests/record_quit_status.py $<TARGET_FILE:virtualjaguar> ${VJ_ROMS}/yarc.j64)
+    set_tests_properties(record_quit_status PROPERTIES TIMEOUT 400 LABELS record FAIL_REGULAR_EXPRESSION "FAIL " SKIP_RETURN_CODE 77)
 endif()
 
 add_test(NAME record_zero_frames
@@ -131,6 +142,7 @@ add_test(NAME record_ffmpeg_two_contents
             -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/record_two_contents.cmake)
 set_tests_properties(record_ffmpeg_two_contents PROPERTIES TIMEOUT 120 LABELS record FAIL_REGULAR_EXPRESSION "FAIL "
     SKIP_RETURN_CODE 77 SKIP_REGULAR_EXPRESSION "SKIP: ")
+endif()
 
 # ---------------------------------------------------------------------------------------------------------------------
 # The shader source's capture (Task 7).
@@ -164,6 +176,7 @@ vj_emu_thread_warnings(vj_record_ui_smoke)
 add_test(NAME record_ui_smoke COMMAND vj_record_ui_smoke)
 set_tests_properties(record_ui_smoke PROPERTIES TIMEOUT 60 LABELS record FAIL_REGULAR_EXPRESSION "FAIL ")
 
+if(NOT VJ_MAC_APP_STORE)
 # The windowed start / pause / stop code, driven headless by hand (--record-ui-test): the ffmpeg job thread, the helper-thread
 # stop, the cache, the folder and file names.  Everything of the window except ImGui and GL; those need a display (the report lists them).
 #   record_ui_selftest_null    the null backend: no ffmpeg needed
@@ -185,3 +198,4 @@ add_test(NAME record_headless_ffmpeg_setting
             -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/record_headless_ffmpeg_setting.cmake)
 set_tests_properties(record_headless_ffmpeg_setting PROPERTIES TIMEOUT 120 LABELS record FAIL_REGULAR_EXPRESSION "FAIL "
     SKIP_RETURN_CODE 77 SKIP_REGULAR_EXPRESSION "SKIP: ")
+endif()

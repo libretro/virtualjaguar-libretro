@@ -2633,6 +2633,11 @@ void App::stepEmulation() {
     PerfTrace::Emu teLast{};   // the last frame's row waits for the view copy below (its fill_ns)
     for (int i = 0; i < frames; i++) {
         host.wantVideo = (i == frames - 1);
+#ifndef VJ_MAC_APP_STORE
+        // A game recording takes a picture from every frame: the core hands back the previous one for a frame it was told
+        // not to render.  (Shader recordings, and runs with no recording, keep the presentation skip.)
+        if (recorder.wantsEveryPicture()) host.wantVideo = true;
+#endif
         if (!fastForward) audio.update();
         uint64_t r0 = perf.on ? perf.tick() : 0;
         PerfTrace::Emu te{};
@@ -3625,7 +3630,7 @@ int App::runHeadless(const CliArgs& a) {
             beginQuit();
             std::printf("headless: quit requested, exiting cleanly\n");
             std::fflush(stdout);
-            return 0;
+            return rc;   // 0, unless the recording that the quit cut short failed (rc is set by nothing else on the way here)
         }
         {
             double wall = (double)(SDL_GetPerformanceCounter() - hlT0) / (double)perfFreq_;

@@ -1047,7 +1047,9 @@ void CoreHost::runFrame() {
     retro_run();   // a debugger halt parks the core in here and runs the UI (see debug_session.h)
     inFrame_ = false;
     frameCount_.fetch_add(1);
-    if (onVideo && frame_.width && frame_.height) onVideo(frame_, !sawFrame_);
+    // Also when the core has shown no picture yet: the recorder drops the audio of a run with nothing to show, instead of
+    // letting the next frame's picture carry it.
+    if (onVideo) onVideo(frame_, !sawFrame_);
 }
 
 void CoreHost::reset() {
