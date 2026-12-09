@@ -222,3 +222,4 @@ test/roms/tier1/
 .worktrees/
 .security-key
 logs/security/
+/test/tools/sclk_override_probe
