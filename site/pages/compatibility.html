@@ -1,17 +1,21 @@
 <!-- title: Compatibility | Virtual Jaguar libretro -->
 <!-- nav: Compatibility -->
-<!-- description: Which Atari Jaguar and Jaguar CD games have known problems in Virtual Jaguar libretro v3.9.1, what was fixed recently, and the headless boot matrices behind the claims. -->
+<!-- description: Atari Jaguar and Jaguar CD compatibility for Virtual Jaguar libretro v3.15.0: every commercial cartridge boots, the few known problems, and the boot matrices behind it. -->
 
 <h1>Compatibility</h1>
 <p class="lede">
-  Most of the library boots and plays. This page lists what does not, what
-  was fixed recently, and how much to trust the test data. Current as of
-  v3.9.1. No BIOS files are required
+  Every commercial cartridge and every disc in the Jaguar CD matrix boots
+  and reaches game code with the default HLE boot. The only images that do
+  not are public-domain demos and utilities, and two alternate dumps
+  (Kasumi Ninja [a1], Fight For Your Life [a2]) whose verified dumps boot.
+  A short list of titles still has accuracy problems, below. This page also
+  lists what was fixed recently and how much to trust the test data.
+  Current as of v3.15.0. No BIOS files are required
   (<a href="{{REPO}}#bios">README: BIOS</a>).
 </p>
 
 <section class="win">
-  <h2>Known problems <span class="badge warn">v3.9.1</span></h2>
+  <h2>Known problems <span class="badge warn">v3.15.0</span></h2>
   <div class="win-body">
     <div class="table-wrap"><table>
       <tr><th>Title</th><th>Problem</th><th>Tracking</th></tr>
@@ -20,7 +24,7 @@
           <td><a href="{{REPO}}/blob/develop/docs/RELEASE_NOTES_v3.8.0.md">v3.8.0</a></td></tr>
       <tr><td>Doom, Hover Strike</td>
           <td>Run faster than hardware, and touchscreen taps register as repeated presses.</td>
-          <td><a href="{{REPO}}/issues/401">#401</a> &middot; <a href="{{REPO}}/issues/399">#399</a> &middot; <a href="{{REPO}}/issues/743">#743</a></td></tr>
+          <td><a href="{{REPO}}/issues/401">#401</a> &middot; <a href="{{REPO}}/issues/399">#399</a></td></tr>
       <tr><td>Battle Morph (CD)</td>
           <td>Reported too fast. May be paced correctly with GPU/DSP Pipeline Timing on; not yet re-verified.</td>
           <td><a href="{{REPO}}/issues/331">#331</a></td></tr>
