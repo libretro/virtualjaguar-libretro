@@ -112,7 +112,10 @@ static void on_video(void *ud, const void *data, unsigned w, unsigned h, size_t 
             const uint32_t *row = (const uint32_t *)((const uint8_t *)data + y * pitch);
             for (x = 0; x < w; x++)
             {
-                uint8_t rgb[3] = { (uint8_t)(row[x] >> 16), (uint8_t)(row[x] >> 8), (uint8_t)row[x] };
+                uint8_t rgb[3];
+                rgb[0] = (uint8_t)(row[x] >> 16);
+                rgb[1] = (uint8_t)(row[x] >> 8);
+                rgb[2] = (uint8_t)row[x];
                 fwrite(rgb, 1, 3, f);
             }
         }
@@ -193,6 +196,12 @@ int main(int argc, char **argv)
     long v;
     char **rest = calloc((size_t)argc + 1, sizeof *rest);
 
+    if (!rest)
+    {
+        perror("calloc");
+        return 1;
+    }
+
     g.sclk = -1;
     g.sclk_at = 2;
     g.window = 120;
@@ -221,9 +230,15 @@ int main(int argc, char **argv)
         }
         else if (!strcmp(argv[a], "--raw") && a + 1 < argc)
             raw_path = argv[++a];
-        else if (!strcmp(argv[a], "--shot") && a + 1 < argc && g.nshots < 16)
+        else if (!strcmp(argv[a], "--shot"))
         {
-            char *colon = strchr(argv[++a], ':');
+            char *colon;
+            if (a + 1 >= argc || g.nshots >= 16)
+            {
+                fprintf(stderr, "--shot takes FRAME:FILE.ppm, at most 16 times\n");
+                return 1;
+            }
+            colon = strchr(argv[++a], ':');
             if (!colon)
             {
                 fprintf(stderr, "--shot takes FRAME:FILE.ppm\n");
