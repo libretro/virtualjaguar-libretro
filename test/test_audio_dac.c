@@ -239,13 +239,20 @@ TEST(dac_ltxd_word_write_at_base)
 
 TEST(dac_txd_long_write_low_word_wins)
 {
-    /* A 32-bit store arrives high word first: a non-zero high half with a
-     * zero sample in the low half must leave the pair silent. */
-    jerry_write(DAC_LTXD, 0xFFFF);
-    jerry_write(DAC_LTXD + 2, 0);
-    jerry_write(DAC_RTXD, 0xFFFF);
-    jerry_write(DAC_RTXD + 2, 0);
+    /* A real 32-bit store through the memory dispatch: it reaches the DAC
+     * as two word writes, high then low, so the low word (the sample)
+     * must win.  A non-zero high half over a zero sample stays silent... */
+    if (!core.JaguarWriteLong)
+    {
+        SKIP_TEST(dac_txd_long_write_low_word_wins, "JaguarWriteLong not exported");
+        return;
+    }
+    core.JaguarWriteLong(DAC_LTXD, 0xFFFF0000u, 0);
+    core.JaguarWriteLong(DAC_RTXD, 0xFFFF0000u, 0);
     ASSERT_EQ(dac_pair_is_silent(), 1);
+    /* ...and a zero high half over a sample plays. */
+    core.JaguarWriteLong(DAC_RTXD, 0x00001234u, 0);
+    ASSERT_EQ(dac_pair_is_silent(), 0);
 }
 
 TEST(dac_lrxd_read)
