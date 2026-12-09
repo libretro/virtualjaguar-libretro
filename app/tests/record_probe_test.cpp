@@ -72,7 +72,7 @@ static void parseVersionCases()
 {
     Version v = parseVersion(fixture("version_9_1.txt"));
     CHECK(v.known && v.major == 9 && v.minor == 1 && v.text == "9.1");
-    CHECK(!v.known == false);
+    CHECK(v.known);
 
     v = parseVersion(fixture("version_ubuntu_4_4.txt"));
     CHECK(v.known && v.major == 4 && v.minor == 4);
@@ -400,6 +400,27 @@ static void childCases()
         CHECK(c.wait(3000, code));                        // the aborted child is reaped by wait()
     }
 
+    // abort() racing wait() and kill() from another thread: no crash, child always reaped, repeated.
+    for (int i = 0; i < 6; ++i) {
+        const std::string sl = writeScript(root + "/sleeper3", "exec sleep 30");
+        Child c;
+        CHECK(c.spawn({sl}, err));
+        std::atomic<bool> go{false};
+        std::thread a([&] {
+            while (!go.load()) {}
+            for (int k = 0; k < 20; ++k) c.abort();
+        });
+        go = true;
+        int code = 0;
+        if (i % 2) {
+            CHECK(c.wait(5000, code));   // abort kills the child, so wait sees it exit
+        } else {
+            c.kill();
+            CHECK(c.wait(0, code));
+        }
+        a.join();   // the contract: no abort() in flight when the Child is destroyed
+    }
+
     // Destroying a Child with a live child kills it and returns promptly; abort() before spawn is harmless.
     {
         const std::string sleeper = writeScript(root + "/sleeper2", "exec sleep 30");
@@ -478,8 +499,10 @@ static void probeWithFakeFfmpeg()
     // A program that is not an ffmpeg, one that fails, and one that is missing.
     CHECK(!probeFfmpeg(writeScript(root + "/bad", "exit 1"), info));
     CHECK(!probeFfmpeg(root + "/missing", info));
-    // Garbage output still probes (the version is just unknown, never too old).
-    CHECK(probeFfmpeg(writeScript(root + "/odd", "echo hello"), info) && !info.version.known && !info.tooOld && info.encoders.empty());
+    // Not an ffmpeg: no "ffmpeg version" line, or a version line but no encoders.
+    CHECK(!probeFfmpeg(writeScript(root + "/odd", "echo hello"), info));
+    CHECK(!probeFfmpeg(writeScript(root + "/noenc", "echo 'ffmpeg version 6.1 Copyright'"), info));
+    CHECK(!probeFfmpeg(writeScript(root + "/nover", "echo 'something version 6.1'\nprintf ' ------\\n V....D libx264 x\\n'"), info));
 
     // A hardware encoder that hangs is Unusable ("timed out"); skipped here, the 10 s limit would slow the suite.
 }

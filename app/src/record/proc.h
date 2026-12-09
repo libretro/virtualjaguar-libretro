@@ -21,8 +21,10 @@ struct ProcResult {
 ProcResult runCapture(const std::vector<std::string>& argv, int timeoutMs);
 
 // A long-running child with a piped stdin (the encoder is fed through it) and its stderr read continuously.
-// write(), closeInput() and the destructor belong to one thread (the feeding thread); abort() may be called from
-// any thread, including while that thread is blocked in write().
+// write(), closeInput() and the destructor belong to one thread (the feeding thread).  abort() may be called from
+// any thread and is safe against a concurrent write() (which it releases), closeInput(), wait() and kill().
+// It is NOT safe against destruction: the owner must guarantee that no abort() call is in flight, or can start,
+// once the destructor begins (join or stop every abort() caller first).
 class Child {
 public:
     Child();
@@ -35,7 +37,7 @@ public:
     void closeInput();                                                      // idempotent; write() afterwards returns false
     bool wait(int timeoutMs, int& exitCode);                                // true once exited (then exitCode is set); a negative timeout waits forever
     void kill();                                                            // kills and reaps
-    void abort();                                                           // kills so a blocked write() returns false; reaped later by wait()/kill()/~Child
+    void abort();                                                           // kills so a blocked write() returns false; reaped later by wait()/kill()/~Child.  Never race it with ~Child
     std::string stderrTail(size_t maxLines = 12) const;                     // the last lines of stderr (thread-safe against the reader)
 
 private:

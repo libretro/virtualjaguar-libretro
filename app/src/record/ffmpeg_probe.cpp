@@ -161,14 +161,21 @@ bool probeFfmpeg(const std::string& path, FfmpegInfo& out)
 {
     const ProcResult ver = runCapture({path, "-version"}, 8000);
     if (!ver.started || ver.timedOut || ver.exitCode != 0) return false;
+    // A user-chosen program that is not ffmpeg must not probe as OK.
+    {
+        size_t b = 0;
+        while (b < ver.out.size() && std::isspace(static_cast<unsigned char>(ver.out[b]))) ++b;
+        if (ver.out.compare(b, 14, "ffmpeg version") != 0) return false;
+    }
     const ProcResult enc = runCapture({path, "-hide_banner", "-encoders"}, 15000);
     if (!enc.started || enc.timedOut || enc.exitCode != 0) return false;
 
     FfmpegInfo info;
     info.path = path;
+    info.encoders = parseEncoders(enc.out);
+    if (info.encoders.empty()) return false;
     info.version = parseVersion(ver.out);
     info.tooOld = info.version.known && (info.version.major < 5 || (info.version.major == 5 && info.version.minor < 1));
-    info.encoders = parseEncoders(enc.out);
     out = std::move(info);
     return true;
 }
