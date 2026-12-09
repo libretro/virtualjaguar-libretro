@@ -1,7 +1,7 @@
 #include "record/record_presets.h"
 
-#include <cstdio>
-#include <cstdlib>
+#include <locale>
+#include <sstream>
 #include <filesystem>
 #include <set>
 
@@ -80,7 +80,9 @@ Preset readPreset(const vj::Config& c, const std::string& name)
     p.scaleMultiple = c.getInt(keyFor(name, "scaleMultiple"), 0);
     p.minLines = c.getInt(keyFor(name, "minLines"), 0);
     p.scaleSmooth = c.getBool(keyFor(name, "scaleSmooth"), false);
-    p.fps = std::strtod(c.get(keyFor(name, "fps"), "0").c_str(), nullptr);
+    std::istringstream fpsIn(c.get(keyFor(name, "fps"), "0"));
+    fpsIn.imbue(std::locale::classic());
+    if (!(fpsIn >> p.fps)) p.fps = 0;
     p.audioCodec = c.get(keyFor(name, "audioCodec"), d.audioCodec);
     p.audioKbps = c.getInt(keyFor(name, "audioKbps"), d.audioKbps);
     p.imageFormat = c.get(keyFor(name, "imageFormat"), d.imageFormat);
@@ -144,8 +146,11 @@ bool PresetStore::save(const Preset& p, std::string& err)
     }
     if (!nameStorable(p.name, err)) return false;
     vj::Config c = loadConfig(file_);
-    char fps[48];
-    std::snprintf(fps, sizeof fps, "%.6f", p.fps);
+    std::ostringstream fps;   // classic locale: the file always holds a dot
+    fps.imbue(std::locale::classic());
+    fps.setf(std::ios::fixed);
+    fps.precision(6);
+    fps << p.fps;
     c.set(keyFor(p.name, "container"), p.container);
     c.set(keyFor(p.name, "videoEncoder"), p.videoEncoder);
     c.setInt(keyFor(p.name, "quality"), p.quality);
@@ -155,7 +160,7 @@ bool PresetStore::save(const Preset& p, std::string& err)
     c.setInt(keyFor(p.name, "scaleMultiple"), p.scaleMultiple);
     c.setInt(keyFor(p.name, "minLines"), p.minLines);
     c.setBool(keyFor(p.name, "scaleSmooth"), p.scaleSmooth);
-    c.set(keyFor(p.name, "fps"), fps);
+    c.set(keyFor(p.name, "fps"), fps.str());
     c.set(keyFor(p.name, "audioCodec"), p.audioCodec);
     c.setInt(keyFor(p.name, "audioKbps"), p.audioKbps);
     c.set(keyFor(p.name, "imageFormat"), p.imageFormat);

@@ -1,7 +1,8 @@
 #include "record/ffmpeg_args.h"
 
 #include <algorithm>
-#include <cstdio>
+#include <locale>
+#include <sstream>
 #include <initializer_list>
 
 namespace vj::rec {
@@ -14,11 +15,26 @@ bool endsWith(const std::string& s, const char* suffix)
     return s.size() >= x.size() && s.compare(s.size() - x.size(), x.size(), x) == 0;
 }
 
+// Always a dot, whatever LC_NUMERIC / the global C++ locale say.
 std::string fixed6(double v)
 {
-    char b[64];
-    std::snprintf(b, sizeof b, "%.6f", v);
-    return b;
+    std::ostringstream o;
+    o.imbue(std::locale::classic());
+    o.setf(std::ios::fixed);
+    o.precision(6);
+    o << v;
+    return o.str();
+}
+
+// image2 reads every '%' in the output name as a format specifier.
+std::string escapePercent(const std::string& s)
+{
+    std::string r;
+    for (char c : s) {
+        r += c;
+        if (c == '%') r += '%';
+    }
+    return r;
 }
 
 // Splits on whitespace; double quotes group words and are dropped.
@@ -159,7 +175,7 @@ std::vector<std::string> buildFfmpegArgs(const Preset& p, const Format& f, const
 
     if (images) {
         for (const std::string& e : splitExtra(p.extraArgs)) a.push_back(e);
-        a.push_back(out + "/frame_%06d." + p.imageFormat);
+        a.push_back(escapePercent(out) + "/frame_%06d." + p.imageFormat);
         push(a, {"-map", "0:a", "-c:a", "flac"});
         a.push_back(out + "/audio.flac");
         return a;

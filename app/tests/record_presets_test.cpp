@@ -1,5 +1,6 @@
 // Recording presets, output naming and ffmpeg arguments (#1261).  Pure logic: no process is spawned.
 #include <cstdio>
+#include <clocale>
 #include <cstdlib>
 #include <ctime>
 #include <filesystem>
@@ -173,6 +174,13 @@ static void duplicateEditRoundtrip()
     }
 }
 
+static bool has(const Args& a, const std::string& s)
+{
+    for (const auto& x : a)
+        if (x == s) return true;
+    return false;
+}
+
 static void argsGolden()
 {
     const std::string fx = std::string(VJ_TEST_FIXTURES) + "/record/";
@@ -188,13 +196,6 @@ static void argsGolden()
                    readLines(fx + "args_images.txt"), "images"));
     CHECK(sameArgs(buildFfmpegArgs(share, jag(327, 241), "libx264", "out.mp4"), readLines(fx + "args_share_x264_odd.txt"),
                    "x264 odd"));
-}
-
-static bool has(const Args& a, const std::string& s)
-{
-    for (const auto& x : a)
-        if (x == s) return true;
-    return false;
 }
 
 static void argsRules()
@@ -240,6 +241,39 @@ static void argsRules()
     // A source already tall enough is not scaled.
     Args tall = buildFfmpegArgs(builtin("Share (H.264 MP4)"), jag(1920, 1080), "libx264", "o.mp4");
     CHECK(!has(tall, "-vf"));
+}
+
+static void percentAndLocale()
+{
+    // '%' in the folder part is doubled for image2; audio.flac is a plain file name.
+    Args a = buildFfmpegArgs(builtin("Image sequence (PNG + FLAC)"), jag(), "png", "d/Zool 100% 1970");
+    CHECK(has(a, "d/Zool 100%% 1970/frame_%06d.png"));
+    CHECK(has(a, "d/Zool 100% 1970/audio.flac"));
+
+    std::string saved = std::setlocale(LC_NUMERIC, nullptr) ? std::setlocale(LC_NUMERIC, nullptr) : "C";
+    if (!std::setlocale(LC_NUMERIC, "de_DE.UTF-8")) {
+        std::printf("note: de_DE.UTF-8 locale not installed; skipping the comma-decimal check\n");
+        return;
+    }
+    char probe[16];
+    std::snprintf(probe, sizeof probe, "%.1f", 1.5);
+    CHECK(std::string(probe) == "1,5");   // the locale really is comma-decimal
+    Args v = buildFfmpegArgs(builtin("Share (H.264 MP4)"), jag(), "libx264", "o.mp4");
+    CHECK(has(v, "60.054450"));
+    CHECK(has(v, "1.333333"));
+    std::string dir = tempDir("locale");
+    {
+        PresetStore s(dir + "/p.ini");
+        Preset p = builtin("Share (H.264 MP4)");
+        p.name = "loc";
+        p.fps = 59.94;
+        std::string err;
+        CHECK(s.save(p, err));
+    }
+    PresetStore again(dir + "/p.ini");
+    const Preset* r = again.find("loc");
+    CHECK(r != nullptr && r->fps > 59.9399 && r->fps < 59.9401);
+    std::setlocale(LC_NUMERIC, saved.c_str());
 }
 
 static void extraArgsQuoted()
@@ -315,6 +349,7 @@ int main()
     argsGolden();
     argsRules();
     extraArgsQuoted();
+    percentAndLocale();
     safeFileStemCases();
     outputPathUnique();
     if (g_failures) {
