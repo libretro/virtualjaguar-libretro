@@ -120,3 +120,5 @@ game, and that the hooks gate (`virtualjaguar_enhancement_hooks=disabled`)
 keeps the game's default rate. Exits 77 when the private ROM is missing.
 For a register-level override without any hook file, use
 `test/tools/sclk_override_probe --sclk N`.
+The script builds its own copy of the probe on each run; `PROBE=path`
+uses a prebuilt one.
