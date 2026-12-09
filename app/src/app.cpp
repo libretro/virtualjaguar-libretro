@@ -687,7 +687,12 @@ void App::wireHost() {
 #ifndef VJ_MAC_APP_STORE
     // Recording (#1261): on the thread that runs the core, after each frame it ran.  Idle cost: recorder.active().
     host.onVideo = [this](const Frame& f, bool repeat) {
-        emuRecFrame_ = recorder.active() ? recorder.onFrameEnd(f, repeat) : 0;
+        if (recorder.active()) {
+            emuRecFrame_ = recorder.onFrameEnd(f, repeat);
+            if (emuRecFrame_) recNumbered_.store(emuRecFrame_, std::memory_order_relaxed);   // the shader source's first capture
+        } else {
+            emuRecFrame_ = 0;
+        }
     };
 #endif
     host.inputPoll = [this]() {

@@ -145,3 +145,10 @@ endif()
 vj_emu_thread_warnings(vj_record_shader_capture_test)
 add_test(NAME record_shader_capture COMMAND vj_record_shader_capture_test)
 set_tests_properties(record_shader_capture PROPERTIES TIMEOUT 60 LABELS record FAIL_REGULAR_EXPRESSION "FAIL " SKIP_RETURN_CODE 77)
+
+# record_shader_plan  the shader recording's per-present decision (first capture on a static picture, gaps, stale numbers, no texture), no GL
+add_executable(vj_record_shader_plan_test tests/record_shader_plan_test.cpp)
+target_include_directories(vj_record_shader_plan_test PRIVATE src)
+vj_emu_thread_warnings(vj_record_shader_plan_test)
+add_test(NAME record_shader_plan COMMAND vj_record_shader_plan_test)
+set_tests_properties(record_shader_plan PROPERTIES TIMEOUT 60 LABELS record FAIL_REGULAR_EXPRESSION "FAIL " SKIP_RETURN_CODE 77)

@@ -49,6 +49,7 @@ public:
     // output, or the plain frame), its size, and the present rectangle's size in framebuffer pixels.  0 when no picture
     // is on screen.  Valid on the UI thread, until the next draw().
     unsigned lastDrawnTexture() const { return w_ ? drawnTex_ : 0; }
+    void forgetDrawn() { drawnTex_ = 0; }   // after the recording took it: a UI frame that does not draw leaves no stale name
     void lastDrawnSize(unsigned& w, unsigned& h) const { w = drawnW_; h = drawnH_; }
     void lastPresentSize(unsigned& w, unsigned& h) const { w = presentW_; h = presentH_; }
 

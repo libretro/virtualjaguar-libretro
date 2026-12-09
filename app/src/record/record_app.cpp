@@ -11,6 +11,7 @@
 #include "record/record_backend.h"
 #include "record/record_presets.h"
 #include "record/shader_capture.h"
+#include "record/shader_capture_plan.h"
 
 namespace vj {
 
@@ -131,14 +132,13 @@ bool App::startRecordingImpl(rec::Source source, unsigned shaderW, unsigned shad
 // Threads: startShaderRecording / shaderRecordFrame / stopRecording run on the UI thread (the GL context is current
 // there); the Recorder is started on the core's thread through emuCall, so its start() never overlaps a hook.
 //
-// Where the first capture is guaranteed: shaderRecordFrame() runs once per UI present (app.cpp, right after the UI is
-// drawn), and the first present after the start captures whatever video.draw() put on screen in that frame if the slot it
-// shows carries a recording number.  The Recorder only opens its backend when the first picture arrives, and holds the
-// audio of the session meanwhile in a one-second queue, which overflows into "The encoder stopped responding".  A window
-// that is not presenting (minimised, occluded, paused UI) would run into that, so shaderRecordFrame() ends the session
-// with "Nothing was drawn to record" as soon as 0.5 s of emulated time has been numbered with no capture, and also when
-// the Recorder failed with no picture ever delivered.  Emulated time, not the wall clock: fast-forward fills the queue
-// sooner.  A paused recording numbers no frames, so it never trips it.
+// Where the first capture is guaranteed: shaderRecordFrame() runs once per UI present.  As soon as the core's thread has
+// numbered a frame (recNumbered_) and a picture is on screen, the first present captures that picture under the newest
+// number, whether or not a new slot was published (a static picture publishes none); a duplicate arriving later under the
+// same number is skipped.  The Recorder opens its backend when the first picture arrives and holds the session's audio
+// meanwhile in a one-second queue.  When no picture is on screen at all (minimised, nothing drawn) for 0.5 s of emulated
+// time (rec::planShaderFrame), the session ends with "Nothing was drawn to record"; that is under the queue's second, so
+// the Recorder's own errors are never relabelled.  Emulated time, not the wall clock: fast-forward fills the queue sooner.
 bool App::startShaderRecording(std::string& err) {
     if (headless_ || !gl_ || !window_) {
         err = "recording the shader's output needs a window";
@@ -158,6 +158,8 @@ bool App::startShaderRecording(std::string& err) {
         err = "The graphics driver cannot read the picture back";
         return false;
     }
+    recNumbered_.store(0, std::memory_order_relaxed);
+    shaderNoTexStartNs_ = -1;
     shownRecFrame_ = 0;   // a number from an earlier session must not be mistaken for this one's
     shaderNothingDrawn_ = false;
     err.clear();
@@ -172,24 +174,33 @@ bool App::startShaderRecording(std::string& err) {
 
 // Once per present while a shader session is live.  UI thread, GL context current.
 void App::shaderRecordFrame() {
-    if (!recorder.active()) {   // the Recorder failed (a dead encoder, or the audio queue overflowed): report it
-        if (shaderCap_.delivered() == 0) shaderNothingDrawn_ = true;   // that overflow is what a window that never drew looks like
+    if (!recorder.active()) {   // the Recorder failed: its own error text is kept
         stopRecording();
         return;
     }
     shaderCap_.poll(recorder);
     const rec::Stats st = recorder.stats();
-    const uint64_t numbered = shaderRecFps_ > 0 ? (uint64_t)std::llround((double)st.durationNs * shaderRecFps_ / 1e9) : 0;
-    // Threaded: the number of the slot the UI shows.  Inline: this thread numbered the last frame itself.  A number the
-    // Recorder has not handed out (a leftover from an earlier session) is ignored.
-    const uint64_t rf = threaded() ? shownRecFrame_ : emuRecFrame_;
     const unsigned tex = video.lastDrawnTexture();
-    if (tex && rf && rf <= numbered) {
+    rec::ShaderPlanIn in;
+    in.lastCaptured = shaderCap_.lastCaptured();
+    in.numbered = recNumbered_.load(std::memory_order_relaxed);
+    // Threaded: the number of the slot the UI shows.  Inline: this thread numbered the last frame itself.
+    in.slotNumber = threaded() ? shownRecFrame_ : emuRecFrame_;
+    in.haveTexture = tex != 0;
+    if (tex) {
+        shaderNoTexStartNs_ = -1;
+    } else {
+        if (shaderNoTexStartNs_ < 0) shaderNoTexStartNs_ = st.durationNs;
+        in.noTextureNs = st.durationNs - shaderNoTexStartNs_;
+    }
+    const rec::ShaderPlanOut out = rec::planShaderFrame(in);
+    if (out.act == rec::ShaderPlanAct::Capture) {
         unsigned w = 0, h = 0;
         video.lastDrawnSize(w, h);
-        shaderCap_.capture(tex, w, h, rf, &recorder);
+        shaderCap_.capture(tex, w, h, out.frame, &recorder);
     }
-    if (shaderCap_.lastCaptured() == 0 && st.durationNs > 500000000) {
+    video.forgetDrawn();   // the next UI frame sees a texture only if draw() ran in it
+    if (out.act == rec::ShaderPlanAct::Fail) {
         shaderNothingDrawn_ = true;
         stopRecording();
     }

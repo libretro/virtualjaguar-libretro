@@ -691,6 +691,8 @@ private:
     bool shaderRec_ = false;                   // a shader-source session is live: the present path calls shaderRecordFrame()
     bool shaderNothingDrawn_ = false;          // the session ended because no picture ever reached the capture
     double shaderRecFps_ = 0;                  // the session's frame rate (set on the core's thread by startRecordingImpl)
+    std::atomic<uint64_t> recNumbered_{0};     // the newest recording number the core's thread handed out (reset at session start)
+    int64_t shaderNoTexStartNs_ = -1;          // emulated time numbered when the picture went missing (-1 = a picture is there)
     uint64_t shownRecFrame_ = 0;               // the recording number of the slot the UI last took (0 = not recorded)
     void shaderRecordFrame();                  // once per present while shaderRec_: poll finished reads, capture this frame
     bool openContentOnCore(const std::string& path, std::string& err, std::vector<std::string>& overrideErrors,
