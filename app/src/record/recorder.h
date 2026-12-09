@@ -42,7 +42,8 @@ struct StartParams {
 
 class Recorder {
 public:
-    // stopTimeout: how long stop() lets the writer drain and close before it aborts the backend.
+    // stopTimeout: how long stop() lets the writer drain and close before it aborts the backend.  It is also how long a
+    // blockWhenFull producer waits for the writer to free a video slot or audio space before it calls the encoder stuck.
     explicit Recorder(std::chrono::milliseconds stopTimeout = std::chrono::seconds(10));
     ~Recorder();   // stops a session that is still running
     Recorder(const Recorder&) = delete;
@@ -68,6 +69,9 @@ public:
     // aborted; its detail may be empty.  A writer-detected failure is published when the backend is closed.  stop() still has to be called to reset for the next start().
     bool takeFailure(CloseResult& out);
     bool sizeChanged() const { return sizeChanged_.load(std::memory_order_relaxed); }   // a frame of another size was scaled
+    // True while a Source::Game session records: the core must then render every frame it runs, not only the last one of a
+    // fast-forward step (the frames it skips hand back the previous picture).  One atomic load.
+    bool wantsEveryPicture() const { return active_.load(std::memory_order_acquire) && sp_.source == Source::Game; }
 
     // The thread that runs the core.  The first frame with a non-zero size fixes the format.
     void onAudio(const int16_t* stereo, size_t frames);
@@ -77,8 +81,12 @@ public:
     uint64_t onFrameEnd(const vj::Frame& f, bool repeat);
 
     // UI thread, Source::Shader only: the pixels of frame `recFrame` (as returned by onFrameEnd), pushed in increasing
-    // order.  Frame numbers never pushed are a gap in the timeline.  0 and numbers not yet assigned are ignored.
-    void pushShaderFrame(uint64_t recFrame, const uint32_t* pixels, unsigned w, unsigned h);
+    // order.  Frame numbers never pushed are a gap in the timeline (the last one is held to the end of the recorded audio).
+    // 0 and numbers not yet assigned are ignored.  `pixels` is read once, into the queue; then `stillValid(ctx)` is called
+    // (only if the pixels were read) and the frame is kept only if it returns true: a GL buffer that was unmapped with its
+    // contents lost is dropped here.  Returns whether the frame was queued.
+    bool pushShaderFrame(uint64_t recFrame, const uint32_t* pixels, unsigned w, unsigned h, bool (*stillValid)(void*) = nullptr,
+                         void* ctx = nullptr);
     void noteSkipped(uint64_t count) { skipped_.fetch_add(count, std::memory_order_relaxed); }
 
 private:
@@ -89,11 +97,13 @@ private:
         unsigned w = 0, h = 0;
         uint64_t frame = 0;
         bool repeat = false;        // no pixels: the writer re-sends its last frame
+        uint64_t audioEnd = ~uint64_t(0);   // the audio position committed with this frame: the writer writes no more before it
     };
 
     void writerMain();
-    bool enqueueVideo(uint64_t n, const uint32_t* px, unsigned w, unsigned h, bool repeat);
-    void commitAudio();
+    bool enqueueVideo(uint64_t n, const uint32_t* px, unsigned w, unsigned h, bool repeat, uint64_t audioEnd,
+                      bool (*stillValid)(void*) = nullptr, void* ctx = nullptr);
+    uint64_t commitAudio(uint64_t frame);   // the audio position now committed
     void failLocked(const char* why);   // m_ held
     void failStalledLocked();           // m_ held: publish the failure now; the caller then calls abortBackend() unlocked
     void abortBackend();                // once per session, from any thread, m_ not held
@@ -117,7 +127,11 @@ private:
     std::atomic<bool> pauseReq_{false};        // requestPause
     std::atomic<bool> paused_{false};          // the applied pause: written by onFrameEnd only
     std::atomic<bool> sizeChanged_{false};     // writer
-    std::atomic<uint64_t> frames_{0};          // frame numbers handed out (core thread)
+    std::atomic<uint64_t> frames_{0};          // frame numbers handed out (core thread); published after the frame's audio is committed
+    // The audio position committed with frame n, at [n % kAudioEnds]: the core thread writes it before publishing n in frames_, the
+    // UI thread reads it for a shader frame it pushes later.  A frame older than kAudioEnds has no entry: it gets no limit.
+    static constexpr uint64_t kAudioEnds = 64;
+    std::array<std::atomic<uint64_t>, kAudioEnds> audioEnd_{};
     std::atomic<uint64_t> videoWritten_{0}, audioWritten_{0}, dropped_{0}, skipped_{0};
 
     // core thread only
@@ -138,6 +152,7 @@ private:
     std::vector<int16_t> ring_;                // stereo frames; positions below only ever grow, index = position % ringFrames_
     uint64_t rd_ = 0;                          // the writer has consumed up to here
     uint64_t wrCommitted_ = 0;                 // audio the writer may read: [rd_, wrCommitted_)
+    uint64_t committedFrame_ = 0;              // the newest frame whose audio is in wrCommitted_
     bool opened_ = false;                      // backend open() succeeded
     bool stopping_ = false;
     bool failed_ = false;

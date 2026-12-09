@@ -79,8 +79,13 @@ struct StoredAudio {
     int64_t pts;
     size_t frames;
 };
+struct Event {
+    char kind;       // 'V' a video packet, 'A' an audio packet
+    uint64_t value;  // V: the frame number; A: the sample position after the packet
+};
 struct Capture {
     std::mutex m;
+    std::vector<Event> events;   // every packet, in the order the backend got them
     std::vector<StoredVideo> video;
     std::vector<StoredAudio> audio;
     size_t audioFrames = 0;
@@ -123,6 +128,7 @@ public:
         if (c_->failVideoAtCount && int(c_->video.size()) + 1 == c_->failVideoAtCount)
             return false;
         c_->video.push_back({v.frame, v.ptsNs, std::vector<uint32_t>(v.pixels, v.pixels + c_->fmt.width * c_->fmt.height)});
+        c_->events.push_back({'V', v.frame});
         return true;
     }
     bool writeAudio(const AudioPacket& a) override
@@ -131,6 +137,7 @@ public:
         std::lock_guard<std::mutex> lk(c_->m);
         c_->audio.push_back({a.ptsSamples, a.frames});
         c_->audioFrames += a.frames;
+        c_->events.push_back({'A', uint64_t(a.ptsSamples) + a.frames});
         return true;
     }
     CloseResult close() override
@@ -613,6 +620,195 @@ void shaderFramesOutOfPausedRangeDropped()
     r.pushShaderFrame(5, px, 2, 2);   // idle: ignored, no crash
 }
 
+// Headless waits for the writer, but not for ever: a writer stuck in the encoder frees no video slot, and the core's thread
+// must get back to its loop (which is where a quit or the end of the run is noticed).
+void headlessStalledEncoderVideo()
+{
+    auto c = std::make_shared<Capture>();
+    c->stall.close();
+    Recorder r(std::chrono::milliseconds(150));
+    CHECK(startWith(r, c, params(true)));
+    vj::Frame f = makeFrame(4, 4, 1);
+    int first0 = -1;
+    for (int i = 0; i < 100; ++i) {   // 32 slots: one held by the writer, 31 queued; the 33rd frame waits for a slot that never comes
+        if (runFrame(r, f) == 0) {
+            first0 = i;
+            break;
+        }
+    }
+    CHECK(first0 == 32);   // it returned (it did not hang), at the frame that found no slot
+    CHECK(!r.active());
+    CloseResult fail;
+    CHECK(r.takeFailure(fail));
+    CHECK(fail.error == "The encoder stopped responding");
+    CHECK(c->aborts == 1);
+    CHECK(runFrame(r, f) == 0);   // and the loop keeps running, recording nothing
+    CHECK(!r.stop().ok);
+}
+
+void headlessStalledEncoderAudio()
+{
+    auto c = std::make_shared<Capture>();
+    c->stall.close();
+    Recorder r(std::chrono::milliseconds(150));
+    CHECK(startWith(r, c, params(true)));
+    vj::Frame f = makeFrame(4, 4, 1);
+    CHECK(runFrame(r, f, 100) == 1);   // the writer takes it and sticks in writeVideo
+    c->stall.waitEntered();
+    CHECK(runFrame(r, f, 20000) == 2);   // committed audio the stuck writer will not free
+    std::vector<int16_t> a = silence(40000);
+    r.onAudio(a.data(), 40000);          // does not fit: waits for the writer, then gives up
+    CHECK(!r.active());
+    CloseResult fail;
+    CHECK(r.takeFailure(fail));
+    CHECK(fail.error == "The encoder stopped responding");
+    CHECK(c->aborts == 1);
+    CHECK(!r.stop().ok);
+}
+
+// The audio of later frames reaches the encoder after the picture of an earlier one, however long open() took (the core ran on).
+bool audioNeverAheadOfVideo(const std::vector<Event>& events, size_t perFrame)
+{
+    uint64_t audioEnd = 0;
+    for (const Event& e : events) {
+        if (e.kind == 'A') {
+            audioEnd = e.value;
+        } else if (audioEnd > e.value * perFrame) {
+            std::printf("audio up to %llu was written before video frame %llu\n", (unsigned long long)audioEnd,
+                        (unsigned long long)e.value);
+            return false;
+        }
+    }
+    return true;
+}
+
+void audioFollowsItsVideoGame()
+{
+    auto c = std::make_shared<Capture>();
+    c->gate.close();   // open() blocks: the core runs ahead meanwhile
+    Recorder r;
+    CHECK(startWith(r, c, params()));
+    vj::Frame f = makeFrame(4, 4, 1);
+    CHECK(runFrame(r, f) == 1);
+    c->gate.waitEntered();
+    for (int i = 2; i <= 5; ++i) CHECK(runFrame(r, f) == uint64_t(i));
+    c->gate.release();
+    CHECK(r.stop().ok);
+    CHECK(c->video.size() == 5);
+    CHECK(c->audioFrames == 5 * 800);   // none of it lost: the rest goes out at the end
+    CHECK(audioNeverAheadOfVideo(c->events, 800));
+}
+
+void audioFollowsItsVideoShader()
+{
+    auto c = std::make_shared<Capture>();
+    Recorder r;
+    StartParams sp = params();
+    sp.source = Source::Shader;
+    sp.shaderWidth = 4;
+    sp.shaderHeight = 2;
+    CHECK(startWith(r, c, sp));
+    vj::Frame none;
+    for (int i = 1; i <= 5; ++i) CHECK(runFrame(r, none) == uint64_t(i));
+    uint32_t px[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+    c->gate.close();
+    r.pushShaderFrame(1, px, 4, 2);   // the first picture opens the backend, which takes a while
+    c->gate.waitEntered();
+    for (uint64_t n = 2; n <= 5; ++n) r.pushShaderFrame(n, px, 4, 2);
+    c->gate.release();
+    CHECK(r.stop().ok);
+    CHECK(c->video.size() == 5);
+    CHECK(c->audioFrames == 5 * 800);
+    CHECK(audioNeverAheadOfVideo(c->events, 800));
+}
+
+// A still picture publishes no new one: the numbers after the last pushed picture still have their audio, so the last picture is
+// held through them (the encoder repeats a frame only up to the next one).
+void shaderTailHeldToTheAudio()
+{
+    auto c = std::make_shared<Capture>();
+    Recorder r;
+    StartParams sp = params();
+    sp.source = Source::Shader;
+    sp.shaderWidth = 4;
+    sp.shaderHeight = 2;
+    CHECK(startWith(r, c, sp));
+    vj::Frame none;
+    for (int i = 1; i <= 5; ++i) CHECK(runFrame(r, none) == uint64_t(i));
+    uint32_t px1[8], px2[8];
+    for (uint32_t i = 0; i < 8; ++i) {
+        px1[i] = 10 + i;
+        px2[i] = 20 + i;
+    }
+    r.pushShaderFrame(1, px1, 4, 2);
+    r.pushShaderFrame(2, px2, 4, 2);
+    CHECK(r.stop().ok);
+    CHECK(c->video.size() == 3);
+    if (c->video.size() == 3) {
+        CHECK(c->video[2].frame == 5);
+        CHECK(c->video[2].ptsNs == std::llround(4 * 1e9 / 60.0));
+        CHECK(c->video[2].px == std::vector<uint32_t>(px2, px2 + 8));   // the newest picture, never an older one
+    }
+    CHECK(c->audioFrames == 5 * 800);
+    CHECK(r.stats().videoFrames == 3);
+}
+
+// A picture whose source turned out to be corrupt (glUnmapBuffer returned GL_FALSE) is not recorded; it is a gap.
+struct ValidCtx {
+    int calls = 0;
+    bool result = true;
+};
+static bool validCb(void* p)
+{
+    ValidCtx* v = static_cast<ValidCtx*>(p);
+    ++v->calls;
+    return v->result;
+}
+
+void shaderFrameFailingValidationIsDropped()
+{
+    auto c = std::make_shared<Capture>();
+    Recorder r;
+    StartParams sp = params();
+    sp.source = Source::Shader;
+    sp.shaderWidth = 4;
+    sp.shaderHeight = 2;
+    CHECK(startWith(r, c, sp));
+    vj::Frame none;
+    for (int i = 1; i <= 3; ++i) CHECK(runFrame(r, none) == uint64_t(i));
+    uint32_t px[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+    ValidCtx ok, bad{0, false}, ignored;
+    CHECK(r.pushShaderFrame(1, px, 4, 2, validCb, &ok));
+    CHECK(!r.pushShaderFrame(2, px, 4, 2, validCb, &bad));
+    CHECK(r.pushShaderFrame(3, px, 4, 2, validCb, &ok));
+    CHECK(!r.pushShaderFrame(0, px, 4, 2, validCb, &ignored));   // not a frame: the pixels are not read, nothing to check
+    CHECK(!r.pushShaderFrame(9, px, 4, 2, validCb, &ignored));   // not assigned yet
+    CHECK(ok.calls == 2 && bad.calls == 1 && ignored.calls == 0);
+    CHECK(r.stop().ok);
+    CHECK(c->video.size() == 2 && c->video[0].frame == 1 && c->video[1].frame == 3);
+    CHECK(r.stats().droppedFrames == 0);   // the shader capture counts a lost picture itself: not the Recorder's drop
+}
+
+// While a game recording runs the core must render every frame (a fast-forward step runs several); a shader or idle recorder
+// does not ask for that.
+void wantsEveryPictureOnlyForGame()
+{
+    auto c = std::make_shared<Capture>();
+    Recorder r;
+    CHECK(!r.wantsEveryPicture());
+    CHECK(startWith(r, c, params()));
+    CHECK(r.wantsEveryPicture());
+    CHECK(r.stop().ok);
+    CHECK(!r.wantsEveryPicture());
+    StartParams sp = params();
+    sp.source = Source::Shader;
+    sp.shaderWidth = 4;
+    sp.shaderHeight = 2;
+    CHECK(startWith(r, c, sp));
+    CHECK(!r.wantsEveryPicture());
+    CHECK(r.stop().ok);
+}
+
 void nullBackendHash()
 {
     Format f;
@@ -681,6 +877,13 @@ int main()
     stopAbortsAStuckBackend();
     shaderFramesArriveByNumber();
     shaderFramesOutOfPausedRangeDropped();
+    headlessStalledEncoderVideo();
+    headlessStalledEncoderAudio();
+    audioFollowsItsVideoGame();
+    audioFollowsItsVideoShader();
+    shaderTailHeldToTheAudio();
+    shaderFrameFailingValidationIsDropped();
+    wantsEveryPictureOnlyForGame();
     nullBackendHash();
     if (g_failures) {
         std::printf("FAIL %d check(s) failed\n", g_failures);

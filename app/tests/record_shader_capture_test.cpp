@@ -53,6 +53,7 @@ struct Gl {
     void(GLCALL* enable)(unsigned) = nullptr;
     unsigned char(GLCALL* isEnabled)(unsigned) = nullptr;
     unsigned(GLCALL* getError)() = nullptr;
+    void(GLCALL* finish)() = nullptr;
 
     template <class F>
     static bool load(F& f, const char* n)
@@ -68,7 +69,7 @@ struct Gl {
                load(bindFramebuffer, "glBindFramebuffer") && load(genBuffers, "glGenBuffers") &&
                load(bindBuffer, "glBindBuffer") && load(getIntegerv, "glGetIntegerv") &&
                load(pixelStorei, "glPixelStorei") && load(enable, "glEnable") && load(isEnabled, "glIsEnabled") &&
-               load(getError, "glGetError");
+               load(getError, "glGetError") && load(finish, "glFinish");
     }
 };
 
@@ -205,7 +206,7 @@ void scaledCapture(Gl& gl, unsigned tex)
     sc.poll(r);
     sc.flush(r);
     CHECK(sc.delivered() == 3);
-    CHECK(sc.overflowWaits() == 0);
+    CHECK(sc.overflowReclaims() == 0 && sc.overflowDrops() == 0);
     r.stop();
     sc.shutdown();
     CHECK(cap->video.size() == 3);
@@ -305,9 +306,10 @@ void zeroAndGap(unsigned tex)
     }
 }
 
-void overflowAndNoRecorder(unsigned tex)
+void overflowAndNoRecorder(Gl& gl, unsigned tex)
 {
-    // four captures without a poll: the fourth finds all three in flight and collects the oldest first, in order
+    // Four captures without a poll: the fourth finds all three in flight.  With the GPU idle (glFinish) the oldest read is done,
+    // so it is collected first and pushed, in order.
     auto cap = std::make_shared<Capture>();
     Recorder r;
     std::string err;
@@ -315,10 +317,14 @@ void overflowAndNoRecorder(unsigned tex)
     assignFrames(r, 5);
     ShaderCapture sc;
     CHECK(sc.init(32, 24));
-    for (uint64_t f = 1; f <= 4; ++f) sc.capture(tex, 64, 48, f, &r);
-    CHECK(sc.overflowWaits() == 1);
+    for (uint64_t f = 1; f <= 3; ++f) sc.capture(tex, 64, 48, f, &r);
+    gl.finish();
+    sc.capture(tex, 64, 48, 4, &r);
+    CHECK(sc.overflowReclaims() == 1 && sc.overflowDrops() == 0);
     CHECK(sc.droppedReads() == 0);
+    CHECK(sc.lastCaptured() == 4);
     // without a Recorder the overflowing read is dropped and its number becomes a gap in the next delivery
+    gl.finish();
     sc.capture(tex, 64, 48, 5, nullptr);
     CHECK(sc.droppedReads() == 1);
     sc.flush(r);
@@ -328,6 +334,32 @@ void overflowAndNoRecorder(unsigned tex)
     uint64_t prev = 0;
     for (const StoredVideo& v : cap->video) {
         CHECK(v.frame > prev);   // increasing order
+        prev = v.frame;
+    }
+}
+
+// The present path never waits for the GPU: whether the fourth capture finds the oldest read done depends on the driver, so
+// both outcomes are accepted, but exactly one of them must happen, and a skipped picture is only a gap (never out of order).
+void overflowNeverWaits(unsigned tex)
+{
+    auto cap = std::make_shared<Capture>();
+    Recorder r;
+    std::string err;
+    CHECK(r.start(std::make_unique<TestBackend>(cap), g_preset, shaderParams(32, 24), err));
+    assignFrames(r, 4);
+    ShaderCapture sc;
+    CHECK(sc.init(32, 24));
+    for (uint64_t f = 1; f <= 4; ++f) sc.capture(tex, 64, 48, f, &r);
+    CHECK(sc.overflowReclaims() + sc.overflowDrops() == 1);
+    CHECK(sc.lastCaptured() == (sc.overflowDrops() ? 3u : 4u));   // a skipped picture is not "captured": a later one may take its number
+    sc.flush(r);
+    CHECK(sc.delivered() == 4 - sc.overflowDrops());
+    r.stop();
+    sc.shutdown();
+    CHECK(cap->video.size() == 4 - sc.overflowDrops());
+    uint64_t prev = 0;
+    for (const StoredVideo& v : cap->video) {
+        CHECK(v.frame > prev);
         prev = v.frame;
     }
 }
@@ -464,7 +496,8 @@ int main()
     exactCapture(gl, tex);
     nearestVsLinear(tex);
     zeroAndGap(tex);
-    overflowAndNoRecorder(tex);
+    overflowAndNoRecorder(gl, tex);
+    overflowNeverWaits(tex);
     stateRestored(gl, tex);
     gl.deleteTextures(1, &tex);
 

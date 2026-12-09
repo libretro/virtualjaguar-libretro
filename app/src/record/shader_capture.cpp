@@ -158,7 +158,7 @@ bool ShaderCapture::init(unsigned width, unsigned height)
     w_ = width;
     h_ = height;
     lastCaptured_ = lastDelivered_ = 0;
-    delivered_ = overflowWaits_ = droppedReads_ = 0;
+    delivered_ = overflowReclaims_ = overflowDrops_ = droppedReads_ = 0;
     head_ = count_ = 0;
 
     bool complete = false;
@@ -218,17 +218,41 @@ void ShaderCapture::shutdown()
     ready_ = false;
 }
 
+namespace {
+
+// What the Recorder asks after it copied the pixels out of the mapped buffer: was the buffer's data still intact?  (glUnmapBuffer
+// says GL_FALSE when the contents were lost while it was mapped, e.g. by a display mode change.)
+struct UnmapCheck {
+    ShaderCapture::Gl* g;
+    bool called = false, intact = true;
+};
+
+bool unmapIntact(void* p)
+{
+    UnmapCheck* c = static_cast<UnmapCheck*>(p);
+    c->called = true;
+    c->intact = c->g->unmapBuffer(kPixelPackBuffer) != 0;
+    return c->intact;
+}
+
+}  // namespace
+
 void ShaderCapture::deliver(Pending& p, Recorder& r)
 {
     Gl& g = *gl_;
     g.bindBuffer(kPixelPackBuffer, p.pbo);
     const void* m = g.mapBufferRange(kPixelPackBuffer, 0, (ptrdiff_t)w_ * h_ * 4, kMapReadBit);
     if (m) {
-        if (p.frame > lastDelivered_ + 1) r.noteSkipped(p.frame - lastDelivered_ - 1);
-        r.pushShaderFrame(p.frame, static_cast<const uint32_t*>(m), w_, h_);   // the Recorder copies it into its own slot
-        lastDelivered_ = p.frame;
-        ++delivered_;
-        g.unmapBuffer(kPixelPackBuffer);
+        UnmapCheck chk{&g};
+        // The Recorder copies the pixels into its own slot, unmaps through unmapIntact, and keeps the frame only if the data
+        // survived (no second copy on this thread).  A frame it refused for another reason is the Recorder's to count.
+        r.pushShaderFrame(p.frame, static_cast<const uint32_t*>(m), w_, h_, unmapIntact, &chk);
+        if (!chk.called) g.unmapBuffer(kPixelPackBuffer);   // it never read them (stale number, stopped)
+        if (chk.intact) {
+            if (p.frame > lastDelivered_ + 1) r.noteSkipped(p.frame - lastDelivered_ - 1);
+            lastDelivered_ = p.frame;
+            ++delivered_;
+        }   // else: a lost buffer is a gap like any other: the next delivery counts it with the frames before it
     }
     if (p.sync) g.deleteSync(p.sync);
     p.sync = nullptr;
@@ -264,9 +288,12 @@ void ShaderCapture::capture(unsigned srcTex, unsigned srcW, unsigned srcH, uint6
     Gl& g = *gl_;
     GlStateGuard guard(g);
 
-    if (count_ == kRing) {   // overflow: the UI thread had not polled for three captures
-        ++overflowWaits_;
-        collectOldest(r, true);
+    if (count_ == kRing) {   // the UI thread had not polled for three captures: take the oldest read if the GPU is done with it
+        if (!collectOldest(r, false)) {   // it is not: never wait for the GPU on the present path, skip this picture instead
+            ++overflowDrops_;             // (its number is a gap, counted when a later picture is delivered)
+            return;
+        }
+        ++overflowReclaims_;
     }
 
     g.bindFramebuffer(kReadFramebuffer, readFbo_);
