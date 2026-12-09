@@ -2,6 +2,7 @@
 #
 #   record_mkv_unit    MkvStream bytes: EBML header, track codecs, Cluster timestamps, zeroed X byte, a dead sink
 #   record_mkv_ffmpeg  a stream written by MkvStream demuxes in a real ffmpeg to the exact pixels and PCM (skips, 77, without ffmpeg)
+#   record_recorder_unit  Recorder queues, pause, drops, failure, shutdown against a storing test backend; null backend hashes
 
 add_executable(vj_record_mkv_test tests/record_mkv_test.cpp src/record/mkv_stream.cpp)
 target_include_directories(vj_record_mkv_test PRIVATE src)
@@ -15,3 +16,10 @@ add_test(NAME record_mkv_ffmpeg
             -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/record_mkv_ffmpeg.cmake)
 set_tests_properties(record_mkv_ffmpeg PROPERTIES TIMEOUT 120 LABELS record FAIL_REGULAR_EXPRESSION "FAIL "
     SKIP_RETURN_CODE 77 SKIP_REGULAR_EXPRESSION "SKIP: ")
+
+add_executable(vj_record_recorder_test tests/record_recorder_test.cpp src/record/recorder.cpp src/record/backend_null.cpp)
+target_include_directories(vj_record_recorder_test PRIVATE src)
+target_link_libraries(vj_record_recorder_test PRIVATE Threads::Threads)
+vj_emu_thread_warnings(vj_record_recorder_test)
+add_test(NAME record_recorder_unit COMMAND vj_record_recorder_test)
+set_tests_properties(record_recorder_unit PROPERTIES TIMEOUT 60 LABELS record FAIL_REGULAR_EXPRESSION "FAIL " SKIP_RETURN_CODE 77)
