@@ -736,9 +736,13 @@ void slowEncoderDropsPicturesNotTheRecording()
             }
             c->giveToken();
             for (int spin = 0; spin < 20000; ++spin) {   // (the writer is busy with the previous picture: wait for the new one)
-                std::lock_guard<std::mutex> lk(c->m);
-                if (c->video.size() > before || !r.active()) break;
-                std::this_thread::sleep_for(std::chrono::microseconds(200));
+                bool done;
+                {
+                    std::lock_guard<std::mutex> lk(c->m);
+                    done = c->video.size() > before || !r.active();
+                }
+                if (done) break;
+                std::this_thread::sleep_for(std::chrono::microseconds(200));   // not under c->m: the writer needs it to store the picture
             }
         }
         if (!r.active()) break;
