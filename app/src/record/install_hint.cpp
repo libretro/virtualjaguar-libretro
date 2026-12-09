@@ -79,9 +79,10 @@ InstallHint chooseInstallHint(Os os, const std::set<std::string>& managers, bool
     const std::string lead = tooOld ? "ffmpeg is too old (5.1 or newer is needed). " : "ffmpeg was not found. ";
 
     if (flatpak) {
-        // (No extension of the 25.08 runtime provides an ffmpeg program, so none is named.  The Recording tab shows the
+        // The Flatpak ships /app/bin/ffmpeg (#1276), so this is a broken install or a user-chosen program that failed.
+        // The sandbox cannot see the host's ffmpeg, so no install command is named.  (The Recording tab shows the
         // "not found" / "too old" line itself, above this text.)
-        h.summary = "The Flatpak build cannot use the system's ffmpeg. Choose an ffmpeg program in a folder the app can read.";
+        h.summary = "This Flatpak includes its own ffmpeg, but it is missing or unusable. Reinstall the app, or choose an ffmpeg program in a folder the app can read.";
         return h;
     }
 

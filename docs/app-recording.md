@@ -213,16 +213,18 @@ than a full build, so some presets may need a different ffmpeg.
 
 ### Flatpak
 
-The Flatpak runs in a sandbox and cannot see the ffmpeg on your system. The app
-says: "The Flatpak build cannot use the system's ffmpeg. Choose an ffmpeg program
-in a folder the app can read." and shows no install command.
+The Flatpak runs in a sandbox and cannot see the ffmpeg on your system, so it
+carries its own: ffmpeg 9.1 with x264 and x265, at `/app/bin/ffmpeg`. Nothing
+needs installing. It also has VP9, Opus, WebP and SVT-AV1 where the Flatpak
+runtime provides them, and VA-API and NVENC hardware encoders if your driver
+does.
 
-No extension of the Freedesktop 25.08 runtime, which this Flatpak uses, provides
-an `ffmpeg` program (`codecs-extra` is built without programs), so the app names
-none. What you can try: put a static ffmpeg build in a folder the Flatpak can
-read (your home folder, read-only) and choose it with **Choose ffmpeg…**. This
-is untested. Recording from the Flatpak is not supported yet. The other packages
-are not sandboxed this way.
+Recordings go to your Videos folder, which the Flatpak may write to; the rest
+of your home folder is read-only to it, so pick a folder inside Videos.
+
+If the app says "This Flatpak includes its own ffmpeg, but it is missing or
+unusable.", reinstall it. **Choose ffmpeg…** still works for a program in a
+folder the Flatpak can read.
 
 ## When something goes wrong
 

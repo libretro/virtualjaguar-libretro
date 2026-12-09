@@ -1103,6 +1103,13 @@ jobs:
           flatpak run --user --env=VJ_EXPECT_ARCH="$ARCH" --command=python3 "$APP_ID" -c \
             'import ctypes, os, platform; m = platform.machine(); print("sandbox", m); assert m == os.environ["VJ_EXPECT_ARCH"], m; l = ctypes.CDLL("librashader.so"); a = l.libra_instance_abi_version(); print("librashader ABI", a); assert a == 2, a' \
             || { echo "::error::librashader ABI check failed on $ARCH"; exit 1; }
+          # Recording (#1276): the sandbox cannot see a host ffmpeg, so the bundle carries its own.  Make a
+          # real recording inside the sandbox with the default preset and read it back: both streams
+          # must be there.  (`ffmpeg -i` with no output exits non-zero; only its report is used.)
+          flatpak run --user --filesystem="$GITHUB_WORKSPACE:ro" --command=sh "$APP_ID" -c \
+            'set -e; /app/bin/ffmpeg -hide_banner -version | head -n 1; virtualjaguar --headless --frames 120 --record /tmp/vj-rec.mp4 "$1"; test -s /tmp/vj-rec.mp4; /app/bin/ffmpeg -hide_banner -i /tmp/vj-rec.mp4 2>&1 | tee /tmp/vj-rec.txt; grep -q "Video: h264" /tmp/vj-rec.txt; grep -q "Audio: aac" /tmp/vj-rec.txt' \
+            sh "$GITHUB_WORKSPACE/$SMOKE_ROM" \
+            || { echo "::error::recording inside the Flatpak failed on $ARCH"; exit 1; }
 
       # The TV/channel edits are generated build configuration, already represented
       # by the effective options in the key. Save against the original source bytes.

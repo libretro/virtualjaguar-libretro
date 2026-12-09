@@ -39,6 +39,17 @@ Shipped as separate files beside the program (not linked into it):
                        The library statically contains the Rust crates it depends on, each
                        under its own licence; they are listed in Cargo.lock at the tag above.
 
+  bin/ffmpeg           (Flatpak only.)  The FFmpeg program, version 9.1, which the app runs to
+                       encode recordings.  GPL-3.0-or-later as built (--enable-gpl
+                       --enable-version3); it statically contains x264 (GPL-2.0-or-later,
+                       https://code.videolan.org/videolan/x264, commit b35605ac) and x265 4.2
+                       (GPL-2.0-or-later, https://bitbucket.org/multicoreware/x265_git).
+                       Built unmodified from https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz; the
+                       exact configure line and sources are in app/packaging/flatpak/ in the
+                       Virtual Jaguar repository.  Licence texts: share/licenses/ in the
+                       Flatpak.  The other packages do not contain FFmpeg; they run the one
+                       you install.
+
   shaders/slang-shaders/
                        An unmodified subset of https://github.com/libretro/slang-shaders.
                        There is no single licence: every shader states its own in its

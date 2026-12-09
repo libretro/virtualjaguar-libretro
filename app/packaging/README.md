@@ -594,6 +594,14 @@ log prints `[emu] channel=...`.
   sibling `.bin` tracks, neither of which the file-chooser portal grants; it is read-only and limited to the home
   directory. Settings, saves and states live in `~/.var/app/io.github.libretro.VirtualJaguar/data/VirtualJaguar`
   (SDL's pref path follows `XDG_DATA_HOME`, which Flatpak sets).
+  Recordings need a writable folder, so `--filesystem=xdg-videos` grants the Videos folder read-write.
+* **Recording (#1276):** the sandbox cannot see a host `ffmpeg` and the 25.08 runtime ships no `ffmpeg` program, so the
+  manifest builds one: modules `x264` (pinned commit) and `x265` (static, no programs) and `ffmpeg`, which installs
+  only `/app/bin/ffmpeg`, where the app looks first. `--disable-autodetect`; besides x264/x265 a library is enabled only
+  when the runtime's own `libavcodec` links it (so it is in the Platform, not just the SDK): libvpx, Opus, WebP, SVT-AV1,
+  VA-API; NVENC needs headers only. The module's `post-install` checks the encoders the built-in presets use and encodes
+  one second from a Matroska pipe; CI then records 120 frames inside the installed bundle. To bump: change the URL /
+  commit and `sha256`, and the versions in `THIRD-PARTY-NOTICES.txt`.
 * **CI:** `app-package.yml` job `flatpak` is a matrix over `x86_64` (`ubuntu-24.04`) and `aarch64` (`ubuntu-24.04-arm`,
   #1156), each leg NATIVE inside the multi-arch Flathub image `freedesktop-25.08` with
   `flatpak/flatpak-github-actions/flatpak-builder` v6.8 (pinned by commit) and the action's own artifact upload disabled

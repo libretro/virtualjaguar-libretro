@@ -227,7 +227,7 @@ static void installHintTable()
     for (Os os : {Os::MacOS, Os::Windows, Os::Linux}) {
         InstallHint h = hint(os, {"apt", "brew"}, true);
         CHECK(h.command.empty());
-        CHECK(h.summary == "The Flatpak build cannot use the system's ffmpeg. Choose an ffmpeg program in a folder the app can read.");
+        CHECK(h.summary == "This Flatpak includes its own ffmpeg, but it is missing or unusable. Reinstall the app, or choose an ffmpeg program in a folder the app can read.");
         CHECK(h.summary.find("ffmpeg-full") == std::string::npos && h.summary.find("codecs-extra") == std::string::npos);
         CHECK(h.url == url);
         CHECK(hint(os, {}, true, true).summary == h.summary);   // too old reads the same: the tab's own line above says which
