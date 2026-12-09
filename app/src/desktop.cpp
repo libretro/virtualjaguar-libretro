@@ -43,6 +43,12 @@ platform::MenuState App::menuState() {
         s.disc.labels = d.labels;
     }
     s.recents = recents;
+#ifndef VJ_MAC_APP_STORE
+    s.recordingAvailable = recordingAvailable();
+    s.recording = recFlow_.phase() == rec::Phase::Recording;
+    s.recordingPaused = s.recording && recorder.state() == rec::State::Paused;
+    s.recordingBusy = recFlow_.phase() == rec::Phase::Finishing;
+#endif
     s.achAvailable = ach.available();
     s.achSignedIn = ach.signedIn();
     s.achBusy = ach.loginBusy();
@@ -90,6 +96,15 @@ void App::runNativeCommand(platform::Cmd cmd, int arg) {
         void closeGame() override { a.closeContent(); }
         void revealGame() override { platform::revealFile(a.host.contentPath()); }
         void quit() override { a.quit = true; }
+#ifndef VJ_MAC_APP_STORE
+        void toggleRecording() override { a.toggleRecording(); }
+        void toggleRecordingPause() override { a.toggleRecordingPause(); }
+        void showRecordingSettings() override { a.showRecordingSettings(); }
+#else
+        void toggleRecording() override {}
+        void toggleRecordingPause() override {}
+        void showRecordingSettings() override {}
+#endif
         void togglePause() override { a.togglePause(); }
         void reset() override { a.reset(); }
         void toggleFastForward() override { a.fastForward = !a.fastForward; }

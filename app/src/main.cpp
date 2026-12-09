@@ -9,6 +9,7 @@
 #include "software_gl.h"
 #include "platform/commands.h"
 #include "platform/platform.h"
+#include "record/record_presets.h"
 
 static void usage(const char* argv0) {
     std::printf(
@@ -62,7 +63,7 @@ static void usage(const char* argv0) {
         "dev: --screenshot PNG [--screenshot-frame N] [--screenshot-emu-frames M] [--ui-scale X] [--low-dpi] [--pixel-density N]\n"
         "     (the capture waits for N UI frames and, with M, for the core to have shown M frames: a picture, not the boot)\n"
         "     [--font retro|system|mono[:SIZE]|custom:FILE] [--font-then SPEC]   (this run only; --font-then switches live after 60 frames)\n"
-        "     [--show-window settings[-video|-input|-audio|-bios|-storage|-interface]|states|about|cheats|library|login|achievements|keypad|netplay|controls|theme-editor]\n"
+        "     [--show-window settings[-video|-input|-audio|-bios|-storage|-interface|-recording]|states|about|cheats|library|login|achievements|keypad|netplay|controls|theme-editor]\n"
         "     [--show-window memory|bitmap|palette|scanner|cpu|objects|blitter|textures|scope|tools]   (Tools windows; needs a game; tools = all)\n"
         "\n"
         "headless (no window, no GL, SDL dummy audio/video drivers):\n"
@@ -78,6 +79,11 @@ static void usage(const char* argv0) {
         "  --print-controls      print Player 1's controls cheat sheet (the active bindings) after the load\n"
         "  --expect-controls-overlay shown|hidden   fail unless the controls overlay is (not) showing after the load\n"
         "  --dump-frame PATH     save each game's final frame as PATH.N.png\n"
+        "  --record FILE         record the game's video and audio to FILE (each game of a headless run in turn; windowed: starts once the game shows a picture)\n"
+        "  --record-preset NAME  the built-in encoder preset (default: Share (H.264 MP4))\n"
+        "  --record-backend ffmpeg|null   null counts and hashes the frames and audio and writes nothing (default: ffmpeg)\n"
+        "  --record-ui-test DIR  dev, headless: drive the window's start / pause / stop code into DIR, then check it (use with --record-backend)\n"
+        "  --record-source game|shader   record the core's picture or the shader chain's output (shader needs a window)\n"
         "  --tv-test-script FILE replay FILE's key / pad / focus events against the TV menu (format: tests/tv_menu_headless.txt.in).\n"
         "                        --headless: instead of running content, --frames N = settle for N frame times at the end.\n"
         "                        Windowed: the lines run between frames, `expect` only prints a mismatch (for a --screenshot of the menu)\n"
@@ -305,6 +311,31 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(s, "--expect-discs")) a.expectDiscs = (unsigned)std::strtoul(need(s), nullptr, 10);
         else if (!std::strcmp(s, "--allow-blank")) a.allowBlank = true;
         else if (!std::strcmp(s, "--dump-frame")) a.dumpFrame = need(s);
+#ifdef VJ_MAC_APP_STORE
+        else if (!std::strncmp(s, "--record", 8)) {
+            std::fprintf(stderr, "recording is not available in the Mac App Store build\n");
+            return 2;
+        }
+#else
+        else if (!std::strcmp(s, "--record")) a.record = need(s);
+        else if (!std::strcmp(s, "--record-ui-test")) a.recordUiTest = need(s);
+        else if (!std::strcmp(s, "--record-preset")) { a.recordPreset = need(s); a.recordPresetGiven = true; }
+        else if (!std::strcmp(s, "--record-backend")) {
+            a.recordBackend = need(s);
+            if (a.recordBackend != "ffmpeg" && a.recordBackend != "null") {
+                std::fprintf(stderr, "--record-backend wants ffmpeg or null, got '%s'\n", a.recordBackend.c_str());
+                return 2;
+            }
+        }
+        else if (!std::strcmp(s, "--record-source")) {
+            a.recordSource = need(s);
+            a.recordSourceGiven = true;
+            if (a.recordSource != "game" && a.recordSource != "shader") {
+                std::fprintf(stderr, "--record-source wants game or shader, got '%s'\n", a.recordSource.c_str());
+                return 2;
+            }
+        }
+#endif
         else if (!std::strcmp(s, "--data-dir")) a.dataDir = need(s);
         else if (!std::strcmp(s, "--cheats-dir")) a.cheatsDir = need(s);
         else if (!std::strcmp(s, "--cheat-set")) a.cheatSet = need(s);
@@ -342,6 +373,35 @@ int main(int argc, char** argv) {
             a.content.emplace_back(s);
         }
     }
+#ifndef VJ_MAC_APP_STORE
+    if (!a.record.empty() || a.recordPresetGiven) {
+        // The name of the file is checked against the preset the run will use.  A window uses --record-preset or else the preset
+        // saved in Settings, which is not known here: it checks when the recording starts (record_ui.cpp).
+        const bool checkName = a.headless || a.recordPresetGiven;
+        bool known = false;
+        for (const vj::rec::Preset& p : vj::rec::builtinPresets()) {
+            if (p.name != a.recordPreset) continue;
+            known = true;
+            std::string err;   // the null backend writes nothing: any name will do
+            if (checkName && !a.record.empty() && a.recordBackend != "null" && !vj::rec::applyContainerExtension(a.record, p, err)) {
+                std::fprintf(stderr, "%s\n", err.c_str());
+                return 2;
+            }
+        }
+        if (!known) {
+            std::fprintf(stderr, "unknown --record-preset '%s'\n", a.recordPreset.c_str());
+            return 2;
+        }
+    }
+    if (!a.recordUiTest.empty() && (!a.headless || !a.record.empty())) {
+        std::fprintf(stderr, "--record-ui-test is a headless check and does not go with --record\n");
+        return 2;
+    }
+    if (a.recordSource == "shader" && a.headless) {
+        std::fprintf(stderr, "--record-source shader needs a window\n");
+        return 2;
+    }
+#endif
     if (a.showHelp) {
         usage(argv[0]);
         return 0;

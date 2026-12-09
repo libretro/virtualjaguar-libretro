@@ -1,0 +1,201 @@
+# Video recording (#1261).  Every test here carries the label `record`.
+#
+#   record_mkv_unit    MkvStream bytes: EBML header, track codecs, Cluster timestamps, zeroed X byte, a dead sink
+#   record_mkv_ffmpeg  a stream written by MkvStream demuxes in a real ffmpeg to the exact pixels and PCM (skips, 77, without ffmpeg)
+#   record_ui_smoke    the recording UI's pure side: indicator text, start / stop state machine, encoder list, preset rules, folder
+#   record_recorder_unit  Recorder queues, pause, drops, failure, shutdown against a storing test backend; null backend hashes
+#
+# The Mac App Store edition has no recording (no src/record/ in the executable; it refuses --record*), so the tests that run
+# the virtualjaguar executable with recording flags are not registered there.  The unit tests above and below link the record
+# sources into their own executables and stay.
+
+add_executable(vj_record_mkv_test tests/record_mkv_test.cpp src/record/mkv_stream.cpp)
+target_include_directories(vj_record_mkv_test PRIVATE src)
+vj_emu_thread_warnings(vj_record_mkv_test)
+add_test(NAME record_mkv_unit COMMAND vj_record_mkv_test)
+set_tests_properties(record_mkv_unit PROPERTIES TIMEOUT 60 LABELS record FAIL_REGULAR_EXPRESSION "FAIL " SKIP_RETURN_CODE 77)
+
+# A cmake -P script cannot choose its exit status, so its "no ffmpeg" path prints SKIP: which SKIP_REGULAR_EXPRESSION maps to skipped.
+add_test(NAME record_mkv_ffmpeg
+    COMMAND ${CMAKE_COMMAND} -DEMITTER=$<TARGET_FILE:vj_record_mkv_test> -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/record_mkv_ffmpeg
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/record_mkv_ffmpeg.cmake)
+set_tests_properties(record_mkv_ffmpeg PROPERTIES TIMEOUT 120 LABELS record FAIL_REGULAR_EXPRESSION "FAIL "
+    SKIP_RETURN_CODE 77 SKIP_REGULAR_EXPRESSION "SKIP: ")
+
+add_executable(vj_record_recorder_test tests/record_recorder_test.cpp src/record/recorder.cpp src/record/backend_null.cpp)
+target_include_directories(vj_record_recorder_test PRIVATE src)
+target_link_libraries(vj_record_recorder_test PRIVATE Threads::Threads)
+vj_emu_thread_warnings(vj_record_recorder_test)
+add_test(NAME record_recorder_unit COMMAND vj_record_recorder_test)
+set_tests_properties(record_recorder_unit PROPERTIES TIMEOUT 60 LABELS record FAIL_REGULAR_EXPRESSION "FAIL " SKIP_RETURN_CODE 77)
+
+# record_presets_unit  built-in presets, the user preset file, output naming, and the ffmpeg argument list against golden fixtures
+set(_rec_fx "${CMAKE_CURRENT_LIST_DIR}/../tests/fixtures")
+get_filename_component(_rec_fx "${_rec_fx}" ABSOLUTE)
+add_executable(vj_record_presets_test tests/record_presets_test.cpp src/record/record_presets.cpp src/record/ffmpeg_args.cpp
+    src/config.cpp src/paths.cpp)
+target_include_directories(vj_record_presets_test PRIVATE src)
+target_link_libraries(vj_record_presets_test PRIVATE ${VJ_SDL3_TARGET})
+target_compile_definitions(vj_record_presets_test PRIVATE VJ_TEST_FIXTURES="${_rec_fx}")
+vj_emu_thread_warnings(vj_record_presets_test)
+add_test(NAME record_presets_unit COMMAND vj_record_presets_test)
+set_tests_properties(record_presets_unit PROPERTIES TIMEOUT 60 LABELS record FAIL_REGULAR_EXPRESSION "FAIL " SKIP_RETURN_CODE 77)
+
+# record_probe_unit  ffmpeg search order, version and encoder parsing, encoder choice, install hints, and the process wrapper
+add_executable(vj_record_probe_test tests/record_probe_test.cpp src/record/proc.cpp src/record/ffmpeg_probe.cpp src/record/ffmpeg_args.cpp
+    src/record/install_hint.cpp)
+target_include_directories(vj_record_probe_test PRIVATE src)
+target_link_libraries(vj_record_probe_test PRIVATE ${VJ_SDL3_TARGET} Threads::Threads)
+target_compile_definitions(vj_record_probe_test PRIVATE VJ_TEST_FIXTURES="${_rec_fx}")
+vj_emu_thread_warnings(vj_record_probe_test)
+add_test(NAME record_probe_unit COMMAND vj_record_probe_test)
+set_tests_properties(record_probe_unit PROPERTIES TIMEOUT 120 LABELS record FAIL_REGULAR_EXPRESSION "FAIL " SKIP_RETURN_CODE 77)
+
+if(NOT VJ_MAC_APP_STORE)
+# ---------------------------------------------------------------------------------------------------------------------
+# Recording end to end, headless, null backend (Task 3).  Needs the ROMs the smoke tests use (VJSmokeTests.cmake).
+#
+#   record_null_inline                the null backend sees every frame (video=300) with the emulation inline
+#   record_null_threaded              ... and with --emu-thread on
+#   record_null_same_hash             both print the same record: line (frame, audio and both hashes)
+#   record_does_not_change_emulation  smoke_yarc's command and hash, recording on: the emulator computes the same frame
+#   record_shader_headless_rejected   --record-source shader needs a window: exit 2
+# (CMake regular expressions have no {8} repeat)
+set(_rec_line "record: video=300 audio=[0-9]+ vhash=[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f] ahash=[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]")
+add_test(NAME record_null_inline
+    COMMAND virtualjaguar --headless --frames 300 --record-backend null --record x.null "${VJ_ROMS}/yarc.j64")
+add_test(NAME record_null_threaded
+    COMMAND virtualjaguar --headless --frames 300 --emu-thread on --record-backend null --record x.null "${VJ_ROMS}/yarc.j64")
+set_tests_properties(record_null_inline record_null_threaded PROPERTIES
+    TIMEOUT 300 LABELS record PASS_REGULAR_EXPRESSION "${_rec_line}" FAIL_REGULAR_EXPRESSION "FAIL |owner violation")
+# The threaded twin must really have run on the emulation thread (the OK line says so only then; it follows the record: line).
+set_tests_properties(record_null_threaded PROPERTIES
+    PASS_REGULAR_EXPRESSION "${_rec_line}.*headless: OK \\([0-9]+ load\\(s\\), emulation thread\\)")
+# Each content gets its own recording and its own record: line.
+add_test(NAME record_null_two_contents
+    COMMAND virtualjaguar --headless --frames 60 --allow-blank --record-backend null --record x.null "${VJ_ROMS}/yarc.j64" "${VJ_ROMS}/jagniccc.j64")
+set_tests_properties(record_null_two_contents PROPERTIES TIMEOUT 300 LABELS record
+    PASS_REGULAR_EXPRESSION "record: video=60 [^\n]*\n(.*\n)*record: video=60 " FAIL_REGULAR_EXPRESSION "FAIL |owner violation")
+
+add_test(NAME record_null_same_hash
+    COMMAND ${CMAKE_COMMAND} -DAPP=$<TARGET_FILE:virtualjaguar> -DROM=${VJ_ROMS}/yarc.j64 -DFRAMES=300
+            -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/record_null_same_hash
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/record_null_same_hash.cmake)
+set_tests_properties(record_null_same_hash PROPERTIES TIMEOUT 600 LABELS record FAIL_REGULAR_EXPRESSION "FAIL ")
+
+if(VJ_SMOKE_YARC_HASH)
+    add_test(NAME record_does_not_change_emulation
+        COMMAND virtualjaguar --headless --frames ${VJ_SMOKE_FRAMES} ${_yarc_hash_args}
+                --record-backend null --record x.null "${VJ_ROMS}/yarc.j64")
+    set_tests_properties(record_does_not_change_emulation PROPERTIES
+        TIMEOUT 300 LABELS record PASS_REGULAR_EXPRESSION "record: video=[0-9]+ " FAIL_REGULAR_EXPRESSION "FAIL ")
+endif()
+
+add_test(NAME record_shader_headless_rejected
+    COMMAND virtualjaguar --record-source shader --headless --record-backend null --record x.null "${VJ_ROMS}/yarc.j64")
+set_tests_properties(record_shader_headless_rejected PROPERTIES
+    TIMEOUT 60 LABELS record WILL_FAIL TRUE)
+# WILL_FAIL passes on any failure (it also passed before the flag existed); these pin the one-line messages.
+add_test(NAME record_flag_messages
+    COMMAND ${CMAKE_COMMAND} -DAPP=$<TARGET_FILE:virtualjaguar> -DROM=${VJ_ROMS}/yarc.j64
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/record_flag_messages.cmake)
+set_tests_properties(record_flag_messages PROPERTIES TIMEOUT 60 LABELS record FAIL_REGULAR_EXPRESSION "FAIL ")
+endif()
+
+# ---------------------------------------------------------------------------------------------------------------------
+# The ffmpeg backend (Task 6).
+#
+#   record_backend_fail   the backend against fake encoders: exit 1 with stderr, early exit 0, a stalled one released by
+#                         abort(), one that will not finish; stderr text bounded (POSIX only; skips elsewhere)
+#   record_ffmpeg_e2e     a lossless recording decodes to exactly the frames and audio the null backend hashed (needs ffmpeg)
+#   record_zero_frames    --frames 0 --record leaves no file
+add_executable(vj_record_backend_fail_test tests/record_backend_fail_test.cpp src/record/backend_ffmpeg.cpp src/record/recorder.cpp
+    src/record/ffmpeg_args.cpp src/record/ffmpeg_probe.cpp src/record/mkv_stream.cpp src/record/proc.cpp)
+target_include_directories(vj_record_backend_fail_test PRIVATE src)
+target_link_libraries(vj_record_backend_fail_test PRIVATE ${VJ_SDL3_TARGET} Threads::Threads)
+vj_emu_thread_warnings(vj_record_backend_fail_test)
+add_test(NAME record_backend_fail COMMAND vj_record_backend_fail_test)
+set_tests_properties(record_backend_fail PROPERTIES TIMEOUT 120 LABELS record FAIL_REGULAR_EXPRESSION "FAIL " SKIP_RETURN_CODE 77)
+
+if(NOT VJ_MAC_APP_STORE)
+find_package(Python3 COMPONENTS Interpreter)
+if(Python3_FOUND)
+    add_test(NAME record_ffmpeg_e2e
+        COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tests/record_ffmpeg_e2e.py $<TARGET_FILE:virtualjaguar> ${VJ_ROMS}/yarc.j64)
+    set_tests_properties(record_ffmpeg_e2e PROPERTIES TIMEOUT 900 LABELS record FAIL_REGULAR_EXPRESSION "FAIL " SKIP_RETURN_CODE 77)
+    # A quit signal during a headless recording: exit status 1 when the recording failed, 0 when it finished (POSIX; fake ffmpeg).
+    add_test(NAME record_quit_status
+        COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tests/record_quit_status.py $<TARGET_FILE:virtualjaguar> ${VJ_ROMS}/yarc.j64)
+    set_tests_properties(record_quit_status PROPERTIES TIMEOUT 400 LABELS record FAIL_REGULAR_EXPRESSION "FAIL " SKIP_RETURN_CODE 77)
+endif()
+
+add_test(NAME record_zero_frames
+    COMMAND ${CMAKE_COMMAND} -DAPP=$<TARGET_FILE:virtualjaguar> -DROM=${VJ_ROMS}/yarc.j64
+            -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/record_zero_frames
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/record_zero_frames.cmake)
+set_tests_properties(record_zero_frames PROPERTIES TIMEOUT 120 LABELS record FAIL_REGULAR_EXPRESSION "FAIL "
+    SKIP_RETURN_CODE 77 SKIP_REGULAR_EXPRESSION "SKIP: ")
+
+add_test(NAME record_ffmpeg_two_contents
+    COMMAND ${CMAKE_COMMAND} -DAPP=$<TARGET_FILE:virtualjaguar> -DROM1=${VJ_ROMS}/yarc.j64 -DROM2=${VJ_ROMS}/jagniccc.j64
+            -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/record_ffmpeg_two_contents
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/record_two_contents.cmake)
+set_tests_properties(record_ffmpeg_two_contents PROPERTIES TIMEOUT 120 LABELS record FAIL_REGULAR_EXPRESSION "FAIL "
+    SKIP_RETURN_CODE 77 SKIP_REGULAR_EXPRESSION "SKIP: ")
+endif()
+
+# ---------------------------------------------------------------------------------------------------------------------
+# The shader source's capture (Task 7).
+#
+#   record_shader_capture  a known picture through the blit + PBO ring into a Recorder: frames, pts, row order, gaps,
+#                          the overflow case, GL state left as found (a hidden GL 3.3 context; skips, 77, without one)
+add_executable(vj_record_shader_capture_test tests/record_shader_capture_test.cpp src/record/shader_capture.cpp
+    src/record/recorder.cpp)
+target_include_directories(vj_record_shader_capture_test PRIVATE src)
+target_link_libraries(vj_record_shader_capture_test PRIVATE ${VJ_SDL3_TARGET} Threads::Threads)
+if(WIN32)
+    target_sources(vj_record_shader_capture_test PRIVATE src/platform/software_gl_windows.cpp)
+endif()
+vj_emu_thread_warnings(vj_record_shader_capture_test)
+add_test(NAME record_shader_capture COMMAND vj_record_shader_capture_test)
+set_tests_properties(record_shader_capture PROPERTIES TIMEOUT 60 LABELS record FAIL_REGULAR_EXPRESSION "FAIL " SKIP_RETURN_CODE 77)
+
+# record_shader_plan  the shader recording's per-present decision (first capture on a static picture, gaps, stale numbers, no texture), no GL
+add_executable(vj_record_shader_plan_test tests/record_shader_plan_test.cpp)
+target_include_directories(vj_record_shader_plan_test PRIVATE src)
+vj_emu_thread_warnings(vj_record_shader_plan_test)
+add_test(NAME record_shader_plan COMMAND vj_record_shader_plan_test)
+set_tests_properties(record_shader_plan PROPERTIES TIMEOUT 60 LABELS record FAIL_REGULAR_EXPRESSION "FAIL " SKIP_RETURN_CODE 77)
+
+# record_ui_smoke  the parts of the recording UI that need no window (record/record_flow.cpp); the menu items are in platform_unit
+add_executable(vj_record_ui_smoke tests/record_ui_smoke.cpp src/record/record_flow.cpp src/record/record_presets.cpp
+    src/record/ffmpeg_probe.cpp src/record/ffmpeg_args.cpp src/record/proc.cpp src/config.cpp src/paths.cpp)
+target_include_directories(vj_record_ui_smoke PRIVATE src)
+target_link_libraries(vj_record_ui_smoke PRIVATE ${VJ_SDL3_TARGET} Threads::Threads)
+vj_emu_thread_warnings(vj_record_ui_smoke)
+add_test(NAME record_ui_smoke COMMAND vj_record_ui_smoke)
+set_tests_properties(record_ui_smoke PROPERTIES TIMEOUT 60 LABELS record FAIL_REGULAR_EXPRESSION "FAIL ")
+
+if(NOT VJ_MAC_APP_STORE)
+# The windowed start / pause / stop code, driven headless by hand (--record-ui-test): the ffmpeg job thread, the helper-thread
+# stop, the cache, the folder and file names.  Everything of the window except ImGui and GL; those need a display (the report lists them).
+#   record_ui_selftest_null    the null backend: no ffmpeg needed
+#   record_ui_selftest_ffmpeg  a real ffmpeg: two .mp4 files (skips, 77, without ffmpeg)
+foreach(_b null ffmpeg)
+    add_test(NAME record_ui_selftest_${_b}
+        COMMAND ${CMAKE_COMMAND} -DAPP=$<TARGET_FILE:virtualjaguar> -DROM=${VJ_ROMS}/yarc.j64 -DBACKEND=${_b}
+                -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/record_ui_selftest_${_b}
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/record_ui_selftest.cmake)
+    set_tests_properties(record_ui_selftest_${_b} PROPERTIES TIMEOUT 300 LABELS record FAIL_REGULAR_EXPRESSION "FAIL "
+        SKIP_RETURN_CODE 77 SKIP_REGULAR_EXPRESSION "SKIP: ")
+endforeach()
+
+# A headless --record honours the ffmpeg chosen in Settings (record.ffmpeg in config.ini), through a fake ffmpeg script (POSIX only).
+add_test(NAME record_headless_ffmpeg_setting
+    COMMAND ${CMAKE_COMMAND} -DAPP=$<TARGET_FILE:virtualjaguar> -DROM=${VJ_ROMS}/yarc.j64
+            -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/record_headless_ffmpeg_setting
+            -DFIXTURES=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/record
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/record_headless_ffmpeg_setting.cmake)
+set_tests_properties(record_headless_ffmpeg_setting PROPERTIES TIMEOUT 120 LABELS record FAIL_REGULAR_EXPRESSION "FAIL "
+    SKIP_RETURN_CODE 77 SKIP_REGULAR_EXPRESSION "SKIP: ")
+endif()

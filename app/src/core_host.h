@@ -54,6 +54,10 @@ public:
     std::function<void(int level, const char* text)> onLog;
     // Called for every audio batch the core emits (interleaved L/R int16).
     std::function<void(const int16_t*, size_t frames)> onAudio;
+    // Called at the end of every runFrame() that ran retro_run(), on the thread that runs the core, once the core has shown
+    // a frame of non-zero size.  `repeat`: the core passed no new pixels during that run (a duplicated frame), so `f` is
+    // the previous picture.  Set before the first load.
+    std::function<void(const Frame& f, bool repeat)> onVideo;
     // Per-frame input.  Port/device/index/id exactly as retro_input_state_t.
     std::function<int16_t(unsigned, unsigned, unsigned, unsigned)> inputState;
     std::function<void()> inputPoll;
@@ -358,6 +362,7 @@ private:
     Frame frame_;
     std::atomic<uint64_t> frameCount_{0};
     uint64_t serial_ = 0;
+    bool sawFrame_ = false;   // videoCb got new pixels since runFrame() cleared it (owner thread)
 
     // options
     std::vector<OptionCategory> categories_;

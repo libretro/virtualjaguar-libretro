@@ -1,0 +1,305 @@
+# Recording video
+
+The desktop app can record the game's picture and sound to a video file. It hands
+both to `ffmpeg`, a free program you install yourself. Virtual Jaguar does not
+bundle it.
+
+Recording is not in the Mac App Store build. There, every `--record*` flag
+prints "recording is not available in the Mac App Store build" and exits.
+
+## Quick start
+
+1. Install ffmpeg 5.1 or newer (see [Installing ffmpeg](#installing-ffmpeg)).
+2. Load a game.
+3. Press **F12**, or choose **File > Start Recording**.
+4. Press **F12** again, or choose **File > Stop Recording**.
+
+The first start checks ffmpeg and tests any hardware encoder. The indicator on
+the picture reads "Checking ffmpeg…" for a moment, then the recording begins.
+While you record, the indicator reads `REC 01:42`. When the file is closed a
+toast says "Saved <name>" and a **Show in Finder** button (**Show in File
+Explorer** on Windows, **Show in file manager** on Linux) appears for a few
+seconds.
+
+| Action | Hotkey | File menu |
+| --- | --- | --- |
+| start / stop | F12 | Start Recording / Stop Recording |
+| pause / resume | Shift+F12 | Pause Recording / Resume Recording |
+| settings | | Recording Settings… (opens Settings > Recording) |
+
+The hotkeys are fixed. They cannot be rebound yet. F12 is also Steam's
+screenshot key, so inside Steam the overlay may take it.
+
+A recording ends with its game. Closing the game, loading another one,
+booting a BIOS, or quitting the app stops and saves it.
+
+## What is recorded
+
+Pick the source in Settings > Recording > **Picture**.
+
+| Source | Setting | What you get | Use it for |
+| --- | --- | --- | --- |
+| The game's picture | `game` (default) | The picture as the core draws it. No shader, no menus, no overlays. | Clean captures, and anything you will edit or upscale later. |
+| What you see (with the shader) | `shader` | The picture after the shader chain, at the size it is drawn in the window, up to 1440 lines high. | Recordings that look like your screen: CRT shaders, TV effects. |
+
+Details of the shader source:
+
+- It keeps the size the picture had on screen when the recording started, up to
+  1440 lines high (a taller picture, such as a Retina or 4K full screen, is
+  scaled down to 1440 lines, its width keeping the aspect). If you resize the
+  window later, the recording does not change size.
+- It records what the window draws, once per screen refresh. When the game runs
+  faster than the window draws (see fast-forward below), the pictures in between
+  are never seen by it.
+- The file is tagged with the shape the picture has on screen, so a stretched
+  picture, or one with an aspect you chose, plays back the way you saw it.
+- If the window shows a still picture to the end, that picture is held until
+  the end of the sound.
+- Menus, toasts and other overlays are not recorded.
+- It needs a window with a picture on it. If nothing is drawn for half a
+  second of game time, the recording ends with "Nothing was drawn to record".
+
+If the game changes its picture size during a recording (game source), the
+recording keeps the size it started with, and a toast tells you.
+
+## Time, pause, fast-forward, mute
+
+Recording follows the game's own clock, not the wall clock.
+
+- **Fast-forward** does not speed up the recording of the game's picture. The
+  video plays at normal speed, it just takes less real time to make. With
+  **What you see** the video is still as long as the game ran, but it can only
+  hold the pictures the window drew: while you fast-forward, several game frames
+  pass between two pictures, so the video shows each picture for as long as the
+  frames it stands for and looks choppy. Those frames are counted in `N dropped`.
+- **Pausing the game** does not leave a gap. No frames run, so none are recorded.
+- **Pausing the recording** (Shift+F12) drops the frames and sound made while
+  paused. The video and audio stay the same length.
+- **Mute** silences your speakers but not the recording. The file gets what
+  the game makes.
+
+The indicator adds `N dropped` for frames that did not get a picture of their
+own: the encoder's queue was full (the encoder could not keep up), or, with
+**What you see**, the window drew nothing new for them (fast-forward, or the
+window drew slower than the game ran). The video keeps its length: a lost frame
+shows the picture before it.
+
+## Presets
+
+A preset is a bundle of container, encoder, quality, scaling and audio
+settings. Choose one in Settings > Recording > **Preset**. These are built in
+and cannot be changed:
+
+| Name | Container | Video | Audio | For |
+| --- | --- | --- | --- | --- |
+| Share (H.264 MP4) | .mp4 | H.264, automatic encoder, quality 20, yuv420p, scaled up in whole steps to at least 1080 lines | AAC 192 kbps | Posting online. The default. |
+| High quality (HEVC MP4) | .mp4 | HEVC, automatic encoder, quality 18, yuv420p, scaled up to at least 1080 lines | AAC 256 kbps | Smaller files at high quality, where the player supports HEVC. |
+| Lossless (FFV1 + FLAC, MKV) | .mkv | FFV1, bgr0, no scaling | FLAC | Archives and editing from an exact copy. Big files. |
+| Editing (ProRes 422 HQ, MOV) | .mov | ProRes 422 HQ (`prores_ks`), yuv422p10le, scaled up to at least 1080 lines | PCM 16-bit | Video editors. |
+| Small (AV1 + Opus, MKV) | .mkv | AV1 (`libsvtav1`), quality 30, yuv420p, scaled up to at least 1080 lines | Opus 128 kbps | Smallest files. Needs an ffmpeg with SVT-AV1. |
+| Image sequence (PNG + FLAC) | folder | PNG frames (rgb24), no scaling | FLAC | Frame-by-frame work. See [Image sequences](#image-sequences). |
+
+Scaling is nearest-neighbour by whole numbers, so pixels stay sharp. A preset
+can instead scale by a fixed factor, or smooth the result.
+
+A WebM preset must use a VP8, VP9 or AV1 encoder and the `libopus` or
+`libvorbis` audio codec: the editor says so, and a recording will not start with
+a preset that breaks this (the encoder setting counts too).
+
+To make your own, choose **New**, or **Duplicate** a preset and then **Edit**.
+You can set the container (mp4, mkv, mov, webm, images), encoder, quality
+(0 best to 63 smallest), bitrate, encoder speed, pixel format, scaling, frame
+rate, audio codec and bitrate, image format (png, jpg, webp), and extra
+ffmpeg arguments. Your presets are saved in `recording-presets.ini` in the app's
+data folder (next to `config.ini`) as `preset.<name>.<field>` lines. MP4 and MOV
+files are written in fragments, so a file that was cut off by a crash still plays.
+
+Share and High quality ask the software encoders for the `veryfast` speed, so
+the encode does not compete with the emulation for the CPU. Colour is converted
+and tagged as BT.709, limited range, for every YUV format; HEVC in MP4 or MOV is
+tagged `hvc1` so QuickTime and browsers open it.
+
+## Choosing an encoder
+
+Settings > Recording > **Encoder** overrides the preset's own encoder. The
+list shows:
+
+- **Automatic (H.264)** and **Automatic (HEVC)**. These are the default
+  choices. Automatic tries, in order, VideoToolbox, NVENC, Quick Sync, AMF,
+  VAAPI, then libx264 (H.264) or libx265 (HEVC). For H.264, libopenh264 comes
+  after libx264 (Fedora's `ffmpeg-free` has no x264), and Media Foundation
+  comes last. It picks the first one that is in your ffmpeg and passed
+  its test.
+- **Hardware** encoders your ffmpeg has: VideoToolbox (macOS), NVENC (NVIDIA),
+  Quick Sync (Intel), AMF (AMD), VAAPI (Linux), Media Foundation (Windows),
+  in H.264, HEVC and AV1 where they exist. They are fast and light on the CPU.
+- **Software** encoders: libx264, libopenh264, libx265, libsvtav1, libvpx-vp9, FFV1,
+  ProRes and PNG. They work on any machine.
+
+libopenh264 has no quality setting of its own, so the preset's quality is turned
+into a bitrate (the lower the number, the higher the bitrate; every 6 steps halve
+it, between 500 kbit/s and 100 Mbit/s). A preset with a bitrate of its own uses that.
+
+A hardware entry marked **(checking…)** has not been tested yet. The app
+encodes one test frame with each in the background. A greyed entry
+marked **unavailable** failed that test, and the reason follows it. Entries
+cannot be picked while they are greyed. A preset that names an encoder your
+ffmpeg does not have shows it as "(not in this ffmpeg)".
+
+If no encoder works, you get "No usable encoder for …" and the Recording tab
+opens.
+
+## Where files go
+
+The default folder is, in order:
+
+1. the folder set in Settings > Recording > **Folder** (`record.folder` in
+   `config.ini`);
+2. `Virtual Jaguar/` inside your system Videos folder;
+3. `recordings/` in the app's data folder, in portable mode or when there is
+   no Videos folder.
+
+The folder is made when the first recording starts. If the app cannot write to
+it, it tells you and opens Settings > Recording.
+
+Files are named `<game> YYYY-MM-DD HH.MM.SS.<ext>` in local time. Characters
+that file systems do not allow are removed. If the name is taken, ` (2)`, ` (3)`
+and so on are added.
+
+### Image sequences
+
+With the images container the output is a folder with the same name, without
+an extension. It holds numbered pictures, `frame_000001.png`, `frame_000002.png`
+and so on (or `.jpg` / `.webp`), and one `audio.flac`. The folder must be new, or hold none of those files:
+a recording will not start in a folder that already has `frame_*` pictures of
+its format or an `audio.flac`, because a shorter take would leave the end of the
+earlier one behind. Nothing is deleted; choose another folder.
+
+## Installing ffmpeg
+
+The app looks for ffmpeg in this order:
+
+1. the file you chose with **Choose ffmpeg…** in Settings > Recording
+   (windowed runs only);
+2. next to the app's executable (and, on macOS, in the bundle's `Resources`
+   folder);
+3. your `PATH`;
+4. the usual install places: macOS `/opt/homebrew/bin`, `/usr/local/bin`,
+   `/opt/local/bin`; Linux `/usr/bin`, `/usr/local/bin`, `/snap/bin`; Windows
+   the WinGet, Scoop and Chocolatey folders.
+
+It must be version 5.1 or newer. Settings > Recording shows the install help
+for your system and a **Copy** button for the command. The app never runs it
+for you. Run it in a terminal, then choose **Check again**.
+
+The app suggests the first package manager it finds:
+
+| System | Package manager | Command |
+| --- | --- | --- |
+| macOS | Homebrew | `brew install ffmpeg` |
+| macOS | MacPorts | `sudo port install ffmpeg` |
+| Windows | winget | `winget install Gyan.FFmpeg` |
+| Windows | Scoop | `scoop install ffmpeg` |
+| Windows | Chocolatey | `choco install ffmpeg` |
+| Linux | apt | `sudo apt install ffmpeg` |
+| Linux | dnf | `sudo dnf install ffmpeg-free` |
+| Linux | yum | `sudo yum install ffmpeg` |
+| Linux | pacman | `sudo pacman -S ffmpeg` |
+| Linux | zypper | `sudo zypper install ffmpeg` |
+
+If none is found, download ffmpeg from <https://ffmpeg.org/download.html> and
+choose it with **Choose ffmpeg…**. Fedora's `ffmpeg-free` has fewer encoders
+than a full build, so some presets may need a different ffmpeg.
+
+### Flatpak
+
+The Flatpak runs in a sandbox and cannot see the ffmpeg on your system, so it
+carries its own: ffmpeg 9.1 with x264 and x265, at `/app/bin/ffmpeg`. Nothing
+needs installing. It also has VP9, Opus, WebP and SVT-AV1 where the Flatpak
+runtime provides them, and VA-API and NVENC hardware encoders if your driver
+does.
+
+Recordings go to your Videos folder, which the Flatpak may write to; the rest
+of your home folder is read-only to it, so pick a folder inside Videos.
+
+If the app says "This Flatpak includes its own ffmpeg, but it is missing or
+unusable.", reinstall it. **Choose ffmpeg…** still works for a program in a
+folder the Flatpak can read.
+
+## When something goes wrong
+
+- **ffmpeg not found.** The start is refused and Settings > Recording shows
+  how to install it. After you install it, choose **Check again**.
+- **ffmpeg too old.** "Your ffmpeg is version X. Version 5.1 or newer is
+  needed." Install a newer one or choose another with **Choose ffmpeg…**.
+- **The ffmpeg you chose does not work.** A warning names the file. Choose
+  another, or **Forget my choice**.
+- **ffmpeg stops during a recording**, or the encoder cannot keep up. The
+  recording ends with an error toast. The file written so far is kept. Under
+  **Last recording** the Recording tab shows the details, with **Copy details**.
+- **A full queue.** If the encoder is slow, frames are dropped and counted in
+  the indicator. If the sound queue fills, the recording ends as a failure.
+  Try a faster preset or a hardware encoder.
+- **An encoder that stops reading** in a headless run. The run waits for it
+  instead of dropping frames, but for 40 seconds at the most: then the recording
+  ends as a failure ("The encoder stopped responding") and the run goes on.
+
+## Command line
+
+| Flag | Meaning |
+| --- | --- |
+| `--record FILE` | Record to FILE, replacing a file of that name that already exists. The container comes from the preset. If FILE ends in another extension, the app exits with code 2 and says `--record: FILE ends in .x but the preset writes .y`. With no extension, the preset's is added (`clip` becomes `clip.mp4`). A FILE that ends in `/` or `\` names a folder: the app exits with code 2 and says `--record: FILE names a folder; give a file name`. For an image-sequence preset FILE is the folder name and is not checked. (The `null` backend takes any name.) |
+| `--record-preset NAME` | A built-in preset by its exact name, for example `"Lossless (FFV1 + FLAC, MKV)"`. Default: `Share (H.264 MP4)`. An unknown name is an error. |
+| `--record-source game\|shader` | The picture to record. `shader` needs a window and is an error with `--headless`. |
+| `--record-backend ffmpeg\|null` | `null` counts and hashes frames and sound and writes nothing. Used for testing. Default: `ffmpeg`. |
+
+Headless: each game on the command line is recorded in turn, from its first
+frame to the end of the run. After the first game the file gets ` (2)`, ` (3)`
+before its extension. The app prints `record: OK <file> <details>` or
+`record: FAIL <reason>` and exits non-zero on failure, also when a quit signal
+(SIGINT, SIGTERM) ended the run and the recording had failed. Headless runs find
+ffmpeg the same way a window does, so the file chosen in Settings (`record.ffmpeg`
+in `config.ini`) is used first.
+
+Windowed: recording starts once the game shows its first picture and
+stops with the game. Without `--record-preset` the file name is checked against
+the preset chosen in Settings, when the recording starts: a toast says so
+instead of the app exiting. These flags override Settings > Recording for that run
+and are not saved.
+
+```sh
+# headless: record 1800 frames of a game to an MP4
+virtualjaguar --headless --frames 1800 --record clip.mp4 game.j64
+
+# windowed: record with the shader, lossless, into a folder of your choice
+virtualjaguar --record-source shader --record-preset "Lossless (FFV1 + FLAC, MKV)" --record ~/Videos/run.mkv game.j64
+```
+
+## Not in this version
+
+These are planned follow-ups, not part of this release:
+
+- stats overlays drawn into the recording;
+- OS-native encoders without ffmpeg (AVFoundation, Media Foundation);
+- batch re-encoding of finished recordings;
+- applying shaders to an existing recording;
+- live streaming (RTMP);
+- rebindable recording hotkeys.
+
+## Known limits
+
+- ffmpeg is not bundled. It must be installed and be 5.1 or newer.
+- Fast-forward and pause do not change the recording's speed. Mute does not
+  silence it.
+- The shader source keeps the size the picture had when the recording
+  started, up to 1440 lines high. Menus and overlays are not recorded.
+- When the game repeats frames at the very end of a recording, the video can
+  end a few frames before the audio.
+- If the game changes its picture size, the recording keeps the starting size.
+- The hotkeys, F12 and Shift+F12, are fixed.
+
+## For developers
+
+`--record-ui-test DIR` (headless, with `--record-backend`) drives the window's
+start, pause and stop code without a window. The CTest tests for recording carry
+the label `record`: `ctest --preset release -L record`.

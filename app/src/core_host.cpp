@@ -168,6 +168,7 @@ void CoreHost::videoCb(const void* data, unsigned w, unsigned h, size_t pitch) {
     for (unsigned y = 0; y < h; y++)
         std::memcpy(&f.pixels[(size_t)y * w], src + (size_t)y * pitch, (size_t)w * 4);
     f.serial = ++s.serial_;
+    s.sawFrame_ = true;
 }
 
 void CoreHost::audioSampleCb(int16_t l, int16_t r) {
@@ -1042,9 +1043,13 @@ void CoreHost::runFrame() {
         g_audioBufferCb(active, occ, underrun);
     }
     inFrame_ = true;
+    sawFrame_ = false;
     retro_run();   // a debugger halt parks the core in here and runs the UI (see debug_session.h)
     inFrame_ = false;
     frameCount_.fetch_add(1);
+    // Also when the core has shown no picture yet: the recorder drops the audio of a run with nothing to show, instead of
+    // letting the next frame's picture carry it.
+    if (onVideo) onVideo(frame_, !sawFrame_);
 }
 
 void CoreHost::reset() {

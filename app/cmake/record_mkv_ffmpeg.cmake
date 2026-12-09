@@ -1,0 +1,56 @@
+# record_mkv_ffmpeg: emit a stream with vj_record_mkv_test --emit, demux it with a real ffmpeg, compare bytes.
+# Inputs: EMITTER (test binary), WORK_DIR.
+find_program(FFMPEG ffmpeg)
+if(NOT FFMPEG)
+    message(STATUS "SKIP: ffmpeg not found")
+    return()
+endif()
+
+set(frames 5)
+set(w 8)
+set(h 6)
+set(audio_per_frame 800)
+file(REMOVE_RECURSE "${WORK_DIR}")
+file(MAKE_DIRECTORY "${WORK_DIR}")
+set(mkv "${WORK_DIR}/stream.mkv")
+
+# The stream is meant for ffmpeg's stdin, so every demux reads it from a pipe (INPUT_FILE feeds stdin; nothing can be seeked).
+function(run_piped)
+    execute_process(COMMAND ${ARGN} INPUT_FILE "${mkv}" RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err)
+    if(NOT rc EQUAL 0)
+        message(FATAL_ERROR "FAIL command exited ${rc}: ${ARGN}\n${out}\n${err}")
+    endif()
+endfunction()
+
+function(run_checked)
+    execute_process(COMMAND ${ARGN} RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err)
+    if(NOT rc EQUAL 0)
+        message(FATAL_ERROR "FAIL command exited ${rc}: ${ARGN}\n${out}\n${err}")
+    endif()
+endfunction()
+
+run_checked("${EMITTER}" --emit "${mkv}" ${frames})
+
+run_piped("${FFMPEG}" -v error -f matroska -i pipe:0 -map 0:v -f rawvideo -pix_fmt bgr0 "${WORK_DIR}/out.raw")
+math(EXPR want_video "${frames} * ${w} * ${h} * 4")
+file(SIZE "${WORK_DIR}/out.raw" got_video)
+if(NOT got_video EQUAL want_video)
+    message(FATAL_ERROR "FAIL video size ${got_video}, want ${want_video}")
+endif()
+execute_process(COMMAND ${CMAKE_COMMAND} -E compare_files "${WORK_DIR}/out.raw" "${mkv}.video" RESULT_VARIABLE rc)
+if(NOT rc EQUAL 0)
+    message(FATAL_ERROR "FAIL demuxed pixels differ from the emitted pixels")
+endif()
+
+run_piped("${FFMPEG}" -v error -f matroska -i pipe:0 -map 0:a -f s16le "${WORK_DIR}/out.pcm")
+math(EXPR want_audio "${frames} * ${audio_per_frame} * 4")
+file(SIZE "${WORK_DIR}/out.pcm" got_audio)
+if(NOT got_audio EQUAL want_audio)
+    message(FATAL_ERROR "FAIL audio size ${got_audio}, want ${want_audio}")
+endif()
+execute_process(COMMAND ${CMAKE_COMMAND} -E compare_files "${WORK_DIR}/out.pcm" "${mkv}.audio" RESULT_VARIABLE rc)
+if(NOT rc EQUAL 0)
+    message(FATAL_ERROR "FAIL demuxed audio differs from the emitted audio")
+endif()
+
+message(STATUS "PASS record_mkv_ffmpeg: ${frames} frames, ${want_video} video bytes, ${want_audio} audio bytes identical")
