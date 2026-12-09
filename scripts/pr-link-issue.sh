@@ -89,9 +89,16 @@ if [ -z "$ISSUE" ]; then
    ISSUE=$(printf '%s' "$body" \
            | grep -oiE '<!--[[:space:]]*link-issue:[[:space:]]*#?[0-9]+[[:space:]]*-->' \
            | grep -oE '[0-9]+' | head -1 || true)
+   # The keyword must be a whole word: "hotfix #1263" is not "fix #1263".
+   # PR #1267 opened with "the master hotfix #1263", matched that as a
+   # Fixes tag, and failed because #1263 is a pull request.  A hyphen joins
+   # words too ("hot-fix #12").  Each line gets a leading space so a keyword
+   # at the start of a line still has a character before it, without `^`
+   # inside a group (POSIX leaves that unspecified).  The leading class has
+   # no digits, so the second grep still sees only the number.
    if [ -z "$ISSUE" ]; then
-      ISSUE=$(printf '%s' "$body" \
-              | grep -oiE '(clos(e|es|ed)|fix(es|ed)?|resolv(e|es|ed)|refs?)[[:space:]]+#[0-9]+' \
+      ISSUE=$(printf '%s\n' "$body" | sed 's/^/ /' \
+              | grep -oiE '[^[:alnum:]_-](clos(e|es|ed)|fix(es|ed)?|resolv(e|es|ed)|refs?)[[:space:]]+#[0-9]+' \
               | grep -oE '[0-9]+' | head -1 || true)
    fi
    [ -n "$ISSUE" ] || { DIE_CODE=2; die "PR #$PR body has no link tag (Closes/Fixes/Resolves/Refs #N, or <!-- link-issue: #N -->) and no issue number was given"; }
