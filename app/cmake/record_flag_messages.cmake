@@ -1,0 +1,18 @@
+# record_flag_messages: each bad --record* combination exits 2 with its one-line message.  Inputs: APP, ROM.
+function(expect_rejected message)
+    execute_process(COMMAND ${APP} ${ARGN} RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err)
+    if(NOT rc EQUAL 2)
+        message(FATAL_ERROR "FAIL ${ARGN}: exit ${rc}, expected 2\n${out}${err}")
+    endif()
+    string(FIND "${err}" "${message}" at)
+    if(at LESS 0)
+        message(FATAL_ERROR "FAIL ${ARGN}: stderr lacks '${message}'\n${err}")
+    endif()
+endfunction()
+
+expect_rejected("--record-source shader needs a window" --headless --record-source shader --record-backend null --record x.null "${ROM}")
+expect_rejected("the ffmpeg recording backend is not available in this build yet" --headless --record x.mp4 "${ROM}")
+expect_rejected("unknown --record-preset 'No Such Preset'" --headless --record-backend null --record x.null --record-preset "No Such Preset" "${ROM}")
+expect_rejected("--record-backend wants ffmpeg or null" --headless --record-backend zip "${ROM}")
+expect_rejected("--record-source wants game or shader" --headless --record-source screen "${ROM}")
+message(STATUS "OK every bad --record flag was rejected with its message")

@@ -51,6 +51,8 @@
 #include "stall_probe.h"
 #include "swap_guard.h"
 #include "platform/commands.h"
+#include "record/record_presets.h"
+#include "record/recorder.h"
 #include "theme_custom.h"
 #include "tv/tv_mode.h"
 #include "video.h"
@@ -102,6 +104,11 @@ struct CliArgs {
     unsigned frames = 300;          // headless frames per content
     std::string expectHash;         // headless: expected hash of the FIRST content
     std::string dumpFrame;          // headless: write the final frame of each game as PNG (<path>.N.png)
+    // video recording (#1261)
+    std::string record;                                // --record FILE: record each game to FILE ("" = off)
+    std::string recordPreset = "Share (H.264 MP4)";    // --record-preset NAME: a built-in preset
+    std::string recordBackend = "ffmpeg";              // --record-backend ffmpeg|null
+    std::string recordSource = "game";                 // --record-source game|shader
     // cheats (#835): the command-line twins of the Cheats window, used by the headless tests
     std::string cheatsDir;                    // extra folder of .cht files
     std::string cheatSet;                     // select this cheat set (file stem) for the game
@@ -375,6 +382,13 @@ public:
 
     // ---- actions ----------------------------------------------------------------
     bool openContent(const std::string& path);
+    // ---- video recording (#1261) ----
+    rec::Recorder recorder;
+    void configureRecording(const CliArgs& a);   // --record*: remember the file, backend and preset for this run
+    // Starts a session for the loaded game.  On the thread that runs the core, or while it cannot be inside a frame.
+    bool startRecording(std::string& err);
+    void stopRecording();                        // UI thread; a no-op without a session.  Headless: prints "record: <detail>"
+    void toggleRecordingPause();
     bool bootServerPatch(const ContentServerTab::PatchLaunch& launch, std::string& error);
     void drawIpsPatch();
     // Write this game's auto-save when the policy allows (lib::shouldAutoSave).  `giveUp`: releaseForCall()'s predicate when
@@ -653,6 +667,11 @@ private:
     unsigned seenDiscSwaps_ = 0;               // host.discSwaps() the app has caught up with
     bool discListHeadlessCheck(unsigned want);             // --expect-discs
     bool openContentImpl(const std::string& path, const std::shared_ptr<const ips::Cartridge>& transient);
+    // ---- video recording (#1261; src/record/record_app.cpp) ----
+    rec::Preset recordPreset_;                 // the Recorder keeps a pointer to it: it outlives every session
+    std::string recordPath_, recordBackend_;   // --record FILE, --record-backend
+    bool recordSession_ = false;               // UI thread: a session was started and its result not yet reported
+    rec::CloseResult recordLast_;              // the last stopped session's result (ok = false: it failed)
     bool openContentOnCore(const std::string& path, std::string& err, std::vector<std::string>& overrideErrors,
                            const ips::Bytes* cartridge, const std::string& identity);
     void openIpsPatch(const std::string& path, const std::string& base = {});
@@ -667,6 +686,7 @@ private:
     std::atomic<uint64_t> retroTicks_{0};      // performance-counter ticks inside retro_run, since the UI last read them
     CoreInput emuInput_;                       // emulation thread: what the core reads this frame
     uint64_t lastSentSerial_ = 0;              // emulation thread: the last frame handed to FrameExchange
+    uint64_t emuRecFrame_ = 0;                 // emulation thread: the recording number onFrameEnd gave the frame just run (0 = none)
     // VJ_PERF_TRACE (perf_trace.h, #967 evenness)
     PerfTrace trace_;
     LatchWaker latchWaker_;                    // ends the latch's event wait on time (latch_waker.h, #1026)

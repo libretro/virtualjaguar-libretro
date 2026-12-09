@@ -9,6 +9,7 @@
 #include "software_gl.h"
 #include "platform/commands.h"
 #include "platform/platform.h"
+#include "record/record_presets.h"
 
 static void usage(const char* argv0) {
     std::printf(
@@ -78,6 +79,10 @@ static void usage(const char* argv0) {
         "  --print-controls      print Player 1's controls cheat sheet (the active bindings) after the load\n"
         "  --expect-controls-overlay shown|hidden   fail unless the controls overlay is (not) showing after the load\n"
         "  --dump-frame PATH     save each game's final frame as PATH.N.png\n"
+        "  --record FILE         record the game's video and audio to FILE (each game of a headless run in turn)\n"
+        "  --record-preset NAME  the built-in encoder preset (default: Share (H.264 MP4))\n"
+        "  --record-backend ffmpeg|null   null counts and hashes the frames and audio and writes nothing (default: ffmpeg)\n"
+        "  --record-source game|shader   record the core's picture or the shader chain's output (shader needs a window)\n"
         "  --tv-test-script FILE replay FILE's key / pad / focus events against the TV menu (format: tests/tv_menu_headless.txt.in).\n"
         "                        --headless: instead of running content, --frames N = settle for N frame times at the end.\n"
         "                        Windowed: the lines run between frames, `expect` only prints a mismatch (for a --screenshot of the menu)\n"
@@ -305,6 +310,29 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(s, "--expect-discs")) a.expectDiscs = (unsigned)std::strtoul(need(s), nullptr, 10);
         else if (!std::strcmp(s, "--allow-blank")) a.allowBlank = true;
         else if (!std::strcmp(s, "--dump-frame")) a.dumpFrame = need(s);
+#ifdef VJ_MAC_APP_STORE
+        else if (!std::strncmp(s, "--record", 8)) {
+            std::fprintf(stderr, "recording is not available in the Mac App Store build\n");
+            return 2;
+        }
+#else
+        else if (!std::strcmp(s, "--record")) a.record = need(s);
+        else if (!std::strcmp(s, "--record-preset")) a.recordPreset = need(s);
+        else if (!std::strcmp(s, "--record-backend")) {
+            a.recordBackend = need(s);
+            if (a.recordBackend != "ffmpeg" && a.recordBackend != "null") {
+                std::fprintf(stderr, "--record-backend wants ffmpeg or null, got '%s'\n", a.recordBackend.c_str());
+                return 2;
+            }
+        }
+        else if (!std::strcmp(s, "--record-source")) {
+            a.recordSource = need(s);
+            if (a.recordSource != "game" && a.recordSource != "shader") {
+                std::fprintf(stderr, "--record-source wants game or shader, got '%s'\n", a.recordSource.c_str());
+                return 2;
+            }
+        }
+#endif
         else if (!std::strcmp(s, "--data-dir")) a.dataDir = need(s);
         else if (!std::strcmp(s, "--cheats-dir")) a.cheatsDir = need(s);
         else if (!std::strcmp(s, "--cheat-set")) a.cheatSet = need(s);
@@ -342,6 +370,24 @@ int main(int argc, char** argv) {
             a.content.emplace_back(s);
         }
     }
+#ifndef VJ_MAC_APP_STORE
+    if (!a.record.empty() || a.recordPreset != vj::CliArgs().recordPreset) {
+        bool known = false;
+        for (const vj::rec::Preset& p : vj::rec::builtinPresets()) known = known || p.name == a.recordPreset;
+        if (!known) {
+            std::fprintf(stderr, "unknown --record-preset '%s'\n", a.recordPreset.c_str());
+            return 2;
+        }
+    }
+    if (a.recordSource == "shader" && a.headless) {
+        std::fprintf(stderr, "--record-source shader needs a window\n");
+        return 2;
+    }
+    if (!a.record.empty() && a.recordBackend == "ffmpeg") {
+        std::fprintf(stderr, "the ffmpeg recording backend is not available in this build yet\n");
+        return 2;
+    }
+#endif
     if (a.showHelp) {
         usage(argv[0]);
         return 0;

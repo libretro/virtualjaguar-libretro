@@ -44,3 +44,49 @@ target_compile_definitions(vj_record_probe_test PRIVATE VJ_TEST_FIXTURES="${_rec
 vj_emu_thread_warnings(vj_record_probe_test)
 add_test(NAME record_probe_unit COMMAND vj_record_probe_test)
 set_tests_properties(record_probe_unit PROPERTIES TIMEOUT 120 LABELS record FAIL_REGULAR_EXPRESSION "FAIL " SKIP_RETURN_CODE 77)
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Recording end to end, headless, null backend (Task 3).  Needs the ROMs the smoke tests use (VJSmokeTests.cmake).
+#
+#   record_null_inline                the null backend sees every frame (video=300) with the emulation inline
+#   record_null_threaded              ... and with --emu-thread on
+#   record_null_same_hash             both print the same record: line (frame, audio and both hashes)
+#   record_does_not_change_emulation  smoke_yarc's command and hash, recording on: the emulator computes the same frame
+#   record_shader_headless_rejected   --record-source shader needs a window: exit 2
+# (CMake regular expressions have no {8} repeat)
+set(_rec_line "record: video=300 audio=[0-9]+ vhash=[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f] ahash=[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]")
+add_test(NAME record_null_inline
+    COMMAND virtualjaguar --headless --frames 300 --record-backend null --record x.null "${VJ_ROMS}/yarc.j64")
+add_test(NAME record_null_threaded
+    COMMAND virtualjaguar --headless --frames 300 --emu-thread on --record-backend null --record x.null "${VJ_ROMS}/yarc.j64")
+set_tests_properties(record_null_inline record_null_threaded PROPERTIES
+    TIMEOUT 300 LABELS record PASS_REGULAR_EXPRESSION "${_rec_line}" FAIL_REGULAR_EXPRESSION "FAIL |owner violation")
+# Each content gets its own recording and its own record: line.
+add_test(NAME record_null_two_contents
+    COMMAND virtualjaguar --headless --frames 60 --allow-blank --record-backend null --record x.null "${VJ_ROMS}/yarc.j64" "${VJ_ROMS}/jagniccc.j64")
+set_tests_properties(record_null_two_contents PROPERTIES TIMEOUT 300 LABELS record
+    PASS_REGULAR_EXPRESSION "record: video=60 [^\n]*\n(.*\n)*record: video=60 " FAIL_REGULAR_EXPRESSION "FAIL |owner violation")
+
+add_test(NAME record_null_same_hash
+    COMMAND ${CMAKE_COMMAND} -DAPP=$<TARGET_FILE:virtualjaguar> -DROM=${VJ_ROMS}/yarc.j64 -DFRAMES=300
+            -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/record_null_same_hash
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/record_null_same_hash.cmake)
+set_tests_properties(record_null_same_hash PROPERTIES TIMEOUT 600 LABELS record FAIL_REGULAR_EXPRESSION "FAIL ")
+
+if(VJ_SMOKE_YARC_HASH)
+    add_test(NAME record_does_not_change_emulation
+        COMMAND virtualjaguar --headless --frames ${VJ_SMOKE_FRAMES} ${_yarc_hash_args}
+                --record-backend null --record x.null "${VJ_ROMS}/yarc.j64")
+    set_tests_properties(record_does_not_change_emulation PROPERTIES
+        TIMEOUT 300 LABELS record PASS_REGULAR_EXPRESSION "record: video=[0-9]+ " FAIL_REGULAR_EXPRESSION "FAIL ")
+endif()
+
+add_test(NAME record_shader_headless_rejected
+    COMMAND virtualjaguar --record-source shader --headless --record-backend null --record x.null "${VJ_ROMS}/yarc.j64")
+set_tests_properties(record_shader_headless_rejected PROPERTIES
+    TIMEOUT 60 LABELS record WILL_FAIL TRUE)
+# WILL_FAIL passes on any failure (it also passed before the flag existed); these pin the one-line messages.
+add_test(NAME record_flag_messages
+    COMMAND ${CMAKE_COMMAND} -DAPP=$<TARGET_FILE:virtualjaguar> -DROM=${VJ_ROMS}/yarc.j64
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/record_flag_messages.cmake)
+set_tests_properties(record_flag_messages PROPERTIES TIMEOUT 60 LABELS record FAIL_REGULAR_EXPRESSION "FAIL ")

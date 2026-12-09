@@ -374,6 +374,15 @@ set(VJ_APP_SOURCES
     src/config.cpp
     src/core_host.cpp
     src/emu_thread.cpp
+    src/record/record_app.cpp
+    src/record/recorder.cpp
+    src/record/backend_null.cpp
+    src/record/record_presets.cpp
+    src/record/ffmpeg_args.cpp
+    src/record/ffmpeg_probe.cpp
+    src/record/install_hint.cpp
+    src/record/mkv_stream.cpp
+    src/record/proc.cpp
     src/audio.cpp
     src/video.cpp
     src/aspect_choices.cpp
