@@ -340,27 +340,48 @@ if [ "${VJ_TEST_REAL_APPIMAGE:-0}" = 1 ] && [ "$OS" = Linux ]; then
   fi
 fi
 
-# move-rolling-tag.sh against a fake gh: which requests it makes, and what a
-# failure is reported as.  The fake answers each method from GH_GET / GH_PATCH
-# / GH_POST: `ok`, or the error text gh would print.
+# The rolling-release scripts against a fake gh: which requests they make, and
+# what a failure is reported as.  The fake logs each call by what it is (GET /
+# PATCH / POST on the tag ref, RULESETS, RELEASE lookup, CREATE release) and
+# answers it from GH_<that>: `ok`, `ok:<output>` (what gh would print, after
+# --jq), or the error text gh would print.
 mkdir -p "$T/ghbin"
 cat > "$T/ghbin/gh" <<'GH'
 #!/usr/bin/env bash
-method=GET
-while [ $# -gt 0 ]; do [ "$1" = "-X" ] && method=$2; shift; done
-echo "$method" >> "$GH_LOG"
-case "$method" in GET) r=$GH_GET ;; PATCH) r=$GH_PATCH ;; POST) r=$GH_POST ;; esac
-[ "$r" = ok ] && exit 0
+if [ "$1" = release ] && [ "$2" = create ]; then
+  call=CREATE; r=$GH_CREATE
+else
+  path=$2; method=GET
+  while [ $# -gt 0 ]; do [ "$1" = "-X" ] && method=$2; shift; done
+  case "$path" in
+    */rulesets*)       call=RULESETS; r=$GH_RULESETS ;;
+    */releases/tags/*) call=RELEASE; r=$GH_RELEASE ;;
+    *) call=$method
+       case "$method" in GET) r=$GH_GET ;; PATCH) r=$GH_PATCH ;; POST) r=$GH_POST ;; esac ;;
+  esac
+fi
+echo "$call" >> "$GH_LOG"
+case "$r" in
+  ok) exit 0 ;;
+  ok:*) [ -z "${r#ok:}" ] || printf '%b\n' "${r#ok:}"; exit 0 ;;
+esac
 printf 'gh: %s\n' "$r" >&2
 exit 1
 GH
 chmod +x "$T/ghbin/gh"
-tagmove() {
+# fakegh <script> <args...>: run with the GH_* answers already exported.
+fakegh() {
   : > "$T/gh.log"
-  OUT=$(PATH="$T/ghbin:$PATH" GH_LOG="$T/gh.log" GH_GET="$1" GH_PATCH="$2" GH_POST="$3" REPO="$repo" \
-    bash "$S/move-rolling-tag.sh" nightly-build 0123abc 2>&1); RC=$?
+  OUT=$(PATH="$T/ghbin:$PATH" GH_LOG="$T/gh.log" REPO="$repo" bash "$S/$1" "${@:2}" 2>&1); RC=$?
   CALLS=$(tr '\n' ' ' < "$T/gh.log")
 }
+tagmove() { # GET PATCH POST [RULESETS]
+  GH_GET=$1 GH_PATCH=$2 GH_POST=$3 GH_RULESETS=${4:-unused} \
+    fakegh move-rolling-tag.sh nightly-build 0123abc
+}
+RULE_TEXT="Repository rule violations found
+Cannot create ref due to creations being restricted (HTTP 422)"
+
 tagmove ok ok unused
 check_rc "existing tag is moved" "$RC" 0 "$OUT"
 check_has "... with a lookup and an update, no create" "[$CALLS]" "[GET PATCH ]"
@@ -372,12 +393,31 @@ check_lacks "... without advice to rename the tag" "$OUT" "new tag name"
 tagmove "Not Found (HTTP 404)" unused ok
 check_rc "missing tag is created" "$RC" 0 "$OUT"
 check_has "... with a lookup and a create, no update" "[$CALLS]" "[GET POST ]"
-tagmove "Not Found (HTTP 404)" unused "Repository rule violations found
-Cannot create ref due to creations being restricted (HTTP 422)"
-check_rc "missing tag whose name GitHub refuses fails" "$RC" 1 "$OUT"
-check_has "... names the refusal" "$OUT" "::error title=Tag name 'nightly-build' is refused::"
+# A rule refusal is a burned name only when no active ruleset targets tags.
+tagmove "Not Found (HTTP 404)" unused "$RULE_TEXT" "ok:"
+check_rc "rule refusal with no tag ruleset fails" "$RC" 1 "$OUT"
+check_has "... after looking up the tag rulesets" "[$CALLS]" "[GET POST RULESETS ]"
+check_has "... names the refused tag name" "$OUT" "::error title=Tag name 'nightly-build' is refused::"
 check_has "... quotes GitHub's answer on one line" "$OUT" "Repository rule violations found Cannot create ref due to creations being restricted (HTTP 422)."
+check_has "... says no ruleset targets tags" "$OUT" "No active ruleset targets tags"
 check_has "... and only then advises a new tag name" "$OUT" "Give this lane a new tag name"
+tagmove "Not Found (HTTP 404)" unused "$RULE_TEXT" "ok:release tags\nlegacy"
+check_rc "rule refusal with a tag ruleset fails" "$RC" 1 "$OUT"
+check_has "... names the ruleset block" "$OUT" "::error title=Tag 'nightly-build' is blocked by a ruleset::"
+check_has "... lists the active tag rulesets" "$OUT" "Active tag rulesets for this repository: 'release tags', 'legacy'."
+check_has "... quotes GitHub's answer" "$OUT" "creations being restricted (HTTP 422)"
+check_lacks "... without calling the name burned" "$OUT" "immutable release was deleted"
+check_lacks "... without advice to rename the tag" "$OUT" "new tag name"
+tagmove "Not Found (HTTP 404)" unused "$RULE_TEXT" "Bad Gateway (HTTP 502)"
+check_rc "rule refusal whose rulesets cannot be read fails" "$RC" 1 "$OUT"
+check_has "... says the rule is not known" "$OUT" "could not be read (gh: Bad Gateway (HTTP 502)), so it is not known which rule"
+check_has "... still prints GitHub's answer in full" "$OUT" "gh: Repository rule violations found"
+check_lacks "... without advice to rename the tag" "$OUT" "Give this lane a new tag name"
+tagmove "Not Found (HTTP 404)" unused "Validation Failed: tag_name was used by an immutable release (HTTP 422)"
+check_rc "explicitly burned tag name fails" "$RC" 1 "$OUT"
+check_has "... without a rulesets lookup" "[$CALLS]" "[GET POST ]"
+check_has "... names the refused tag name" "$OUT" "::error title=Tag name 'nightly-build' is refused::"
+check_has "... and advises a new tag name" "$OUT" "Give this lane a new tag name"
 tagmove "Not Found (HTTP 404)" unused "Reference update failed (HTTP 500)"
 check_rc "missing tag that cannot be created for another reason fails" "$RC" 1 "$OUT"
 check_has "... reports the create error" "$OUT" "does not exist and could not be created at 0123abc: gh: Reference update failed (HTTP 500)"
@@ -386,6 +426,47 @@ tagmove "Bad Gateway (HTTP 502)" unused unused
 check_rc "failed lookup fails" "$RC" 1 "$OUT"
 check_has "... before any write" "[$CALLS]" "[GET ]"
 check_has "... reports the lookup error" "$OUT" "neither moved nor created: gh: Bad Gateway (HTTP 502)"
+check_lacks "... without advice to rename the tag" "$OUT" "new tag name"
+
+# check-rolling-release.sh: the nightly job's first GitHub request.  Only a 404
+# is "no release yet"; any other failed lookup stops the job.
+relcheck() { GH_RELEASE=$1 fakegh check-rolling-release.sh nightly-build; }
+relcheck "Not Found (HTTP 404)"
+check_rc "no release on the tag yet passes" "$RC" 0 "$OUT"
+check_has "... and says so" "$OUT" "immutable=no published release"
+relcheck "ok:false"
+check_rc "mutable release passes" "$RC" 0 "$OUT"
+check_has "... and says so" "$OUT" "immutable=false"
+relcheck "ok:true"
+check_rc "immutable release is refused" "$RC" 1 "$OUT"
+check_has "... with the cause" "$OUT" "::error title=Rolling release 'nightly-build' is immutable::"
+check_has "... and a warning not to delete it" "$OUT" "Do NOT delete the release"
+for e in "Bad Gateway (HTTP 502)" "API rate limit exceeded for installation (HTTP 403)" "Bad credentials (HTTP 401)"; do
+  relcheck "$e"
+  check_rc "release lookup failure ($e) stops the job" "$RC" 1 "$OUT"
+  check_has "... with only the lookup made" "[$CALLS]" "[RELEASE ]"
+  check_has "... saying the check could not run" "$OUT" "::error title=Cannot check the 'nightly-build' release::"
+  check_has "... quoting gh" "$OUT" "gh: $e"
+  check_lacks "... and not as 'no release'" "$OUT" "no published release"
+done
+
+# create-rolling-release.sh: the rename advice only for an explicitly burned name.
+printf 'notes\n' > "$T/notes.md"; printf 'x\n' > "$T/asset.bin"
+relcreate() { GH_CREATE=$1 fakegh create-rolling-release.sh nightly-build "Nightly abc" "$T/notes.md" 0123abc "$T/asset.bin"; }
+relcreate ok
+check_rc "first publish succeeds" "$RC" 0 "$OUT"
+check_has "... with one create" "[$CALLS]" "[CREATE ]"
+relcreate "Validation Failed: tag_name was used by an immutable release (HTTP 422)"
+check_rc "publish on a burned name fails" "$RC" 1 "$OUT"
+check_has "... calls the name burned" "$OUT" "::error title=Tag name 'nightly-build' is burned::"
+check_has "... and advises a new tag name" "$OUT" "Give this lane a new tag name"
+relcreate "Cannot delete asset from an immutable release (HTTP 422)"
+check_rc "other immutable-release error fails" "$RC" 1 "$OUT"
+check_has "... reported as it came" "$OUT" "::error title=Cannot publish the 'nightly-build' release::Creating the 'nightly-build' release failed: gh: Cannot delete asset from an immutable release (HTTP 422)."
+check_lacks "... without calling the name burned" "$OUT" "is burned"
+check_lacks "... without advice to rename the tag" "$OUT" "new tag name"
+relcreate "Repository rule violations found (HTTP 422)"
+check_rc "rule refusal on publish fails" "$RC" 1 "$OUT"
 check_lacks "... without advice to rename the tag" "$OUT" "new tag name"
 
 printf '\n%s passed, %s failed\n' "$PASS" "$FAIL"

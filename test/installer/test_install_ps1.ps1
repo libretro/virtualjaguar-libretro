@@ -212,6 +212,24 @@ Check '-List shows the installed app' ($r.Out -like '*installed (portable)*') $r
 $r = Invoke-Vj $New @('-Yes', '-Channel', 'v4.0.0', '-DryRun', '-AppDest', $AD, '-CoreDir', $CD)
 Check 'unattended default adds an app this script installed' ($r.Out -like '*Virtual Jaguar app*') $r.Out
 
+# release candidates: every candidate's files carry the same 'prerelease' label, so a newer
+# candidate is told apart by its hash, never by that label (#1263 review)
+$Rc1 = Join-Path $T 'rc1'; $Rc2 = Join-Path $T 'rc2'
+Copy-Item -LiteralPath $New -Destination $Rc1 -Recurse
+New-Release "$Rc1/download/release-candidate" 'prerelease' 'rc-one'
+Copy-Item -LiteralPath $New -Destination $Rc2 -Recurse
+New-Release "$Rc2/download/release-candidate" 'prerelease' 'rc-two'
+$AD3 = Join-Path $T 'apps-rc'
+$r = Invoke-Vj $Rc1 @('-What', 'app', '-Channel', 'release-candidate', '-Yes', '-AppDest', $AD3, '-NoShortcut')
+Check 'candidate install exit 0' ($r.Rc -eq 0) $r.Out
+$r = Invoke-Vj $Rc1 @('-What', 'app', '-Channel', 'release-candidate', '-Yes', '-AppDest', $AD3, '-NoShortcut')
+Check 'same candidate again: already up to date' ($r.Out -like '*already up to date*') $r.Out
+$r = Invoke-Vj $Rc2 @('-What', 'app', '-Channel', 'release-candidate', '-Yes', '-AppDest', $AD3, '-NoShortcut')
+Check 'next candidate (same label, new hash) is an update' ($r.Out -like '*update: prerelease -> prerelease*' -and $r.Out -notlike '*already up to date*') $r.Out
+Check '... and the new candidate is in place' ((Get-Content -LiteralPath (Join-Path $AD3 'virtualjaguar.exe')) -like '*rc-two*') ''
+$r = Invoke-Vj $Rc2 @('-What', 'app', '-Channel', 'v4.0.0', '-DryRun', '-AppDest', $AD3)
+Check 'release offered over a candidate' ($r.Out -like '*update:*' -and $r.Out -notlike '*already up to date*') $r.Out
+
 # --- verification fails closed -----------------------------------------------
 $Bad = Join-Path $T 'bad'
 Copy-Item -LiteralPath $New -Destination $Bad -Recurse
