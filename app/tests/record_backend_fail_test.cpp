@@ -12,7 +12,9 @@
 #include "record/backend_ffmpeg.h"
 #include "record/ffmpeg_probe.h"
 #include "record/record_backend.h"
+#include "frame.h"
 #include "record/record_presets.h"
+#include "record/recorder.h"
 
 #if !defined(_WIN32)
 #include <sys/stat.h>
@@ -199,7 +201,7 @@ static void abortReleasesBlockedWrite()
 // abort() before open(): open() refuses, and no child is left behind.
 static void abortBeforeOpen()
 {
-    const std::string fake = writeScript("sleeper2", "exec sleep 30");
+    const std::string fake = writeScript("sleeper2", "echo started > '" + root + "/d0_ran'\nexec sleep 30");
     auto b = makeFfmpegBackendWithTimeout(infoFor(fake), 20000);
     b->abort();
     const Preset p = presetMkv();
@@ -208,6 +210,7 @@ static void abortBeforeOpen()
     CHECK(!b->open(format(64, 48), p, root + "/d0.mkv", err));
     CHECK(!err.empty());
     CHECK(msSince(t0) < 2000);
+    CHECK(!fs::exists(root + "/d0_ran"));   // the encoder was never started
 }
 
 // (d) takes its input to the end, then will not finish: close() kills it at the injected timeout.
@@ -309,6 +312,44 @@ static void imagesFolder()
     CHECK(b->close().ok);
 }
 
+// The Recorder's stop timeout against a healthy ffmpeg that needs a moment to finish after its input ends.  A timeout
+// shorter than that makes the Recorder abort a good encoder (the hazard); the App's (kRecorderStopTimeoutMs) is longer
+// than the backend's own finish wait, so it never does.
+static CloseResult recordWithStopTimeout(std::chrono::milliseconds stopTimeout, const char* leaf)
+{
+    const std::string fake = writeScript(leaf, "cat >/dev/null\nsleep 1.5\nexit 0");
+    Preset p = presetMkv();
+    StartParams sp;
+    sp.fps = 60;
+    sp.sampleRate = 48000;
+    sp.displayAspect = 4.0f / 3.0f;
+    sp.path = root + "/" + leaf + ".mkv";
+    Recorder r(stopTimeout);
+    std::string err;
+    CHECK(r.start(makeFfmpegBackendWithTimeout(infoFor(fake), kFfmpegFinishTimeoutMs), p, sp, err));
+    vj::Frame f;
+    f.width = 16;
+    f.height = 8;
+    f.pixels.assign(size_t(16) * 8, 0x00445566u);
+    std::vector<int16_t> a(800 * 2, 3);
+    for (int i = 0; i < 4; ++i) {
+        r.onAudio(a.data(), 800);
+        r.onFrameEnd(f, false);
+    }
+    return r.stop();
+}
+
+static void recorderStopTimeout()
+{
+    const CloseResult shortT = recordWithStopTimeout(std::chrono::milliseconds(1000), "slowflush_a");
+    CHECK(!shortT.ok);
+    CHECK(contains(shortT.error, "stopped responding"));
+    const CloseResult longT = recordWithStopTimeout(std::chrono::milliseconds(5000), "slowflush_b");
+    CHECK(longT.ok);
+    CHECK(longT.error.empty());
+    static_assert(kRecorderStopTimeoutMs > kFfmpegFinishTimeoutMs, "the Recorder must outwait the backend's finish wait");
+}
+
 int main()
 {
     root = (fs::temp_directory_path() / "vj_record_backend_fail").string();
@@ -325,6 +366,7 @@ int main()
     stderrIsBoundedAndSafe();
     noUsableEncoder();
     imagesFolder();
+    recorderStopTimeout();
 
     fs::remove_all(root, ec);
     if (g_failures) {

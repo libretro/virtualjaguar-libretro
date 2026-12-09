@@ -9,6 +9,9 @@
 namespace vj::rec {
 
 constexpr int kFfmpegFinishTimeoutMs = 30000;
+// How long the App's Recorder lets the writer drain and close before it aborts the backend.  Must stay above
+// kFfmpegFinishTimeoutMs, or a healthy ffmpeg that is still flushing gets killed.
+constexpr int kRecorderStopTimeoutMs = kFfmpegFinishTimeoutMs + 10000;
 
 std::unique_ptr<RecordBackend> makeFfmpegBackendWithTimeout(const FfmpegInfo& info, int finishTimeoutMs);
 

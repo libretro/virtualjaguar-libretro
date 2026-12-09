@@ -52,6 +52,7 @@
 #include "swap_guard.h"
 #include "platform/commands.h"
 #include <set>
+#include "record/backend_ffmpeg.h"
 #include "record/ffmpeg_probe.h"
 #include "record/record_presets.h"
 #include "record/recorder.h"
@@ -386,7 +387,7 @@ public:
     // ---- actions ----------------------------------------------------------------
     bool openContent(const std::string& path);
     // ---- video recording (#1261) ----
-    rec::Recorder recorder;
+    rec::Recorder recorder{std::chrono::milliseconds(rec::kRecorderStopTimeoutMs)};
     void configureRecording(const CliArgs& a);   // --record*: remember the file, backend and preset for this run
     // Starts a session for the loaded game.  On the thread that runs the core, or while it cannot be inside a frame.
     bool startRecording(std::string& err);

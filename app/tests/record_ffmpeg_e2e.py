@@ -18,6 +18,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 
 FRAMES = 300
 FNV_OFFSET = 2166136261
@@ -44,8 +45,18 @@ def find_ffmpeg():
     return None
 
 
+DECODE_TIMEOUT = 300
+
+
+def timed_out(what, secs):
+    fail("%s did not finish within %d s" % (what, secs))
+
+
 def run(cmd, what, timeout=600):
-    r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
+    try:
+        r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        timed_out(what, timeout)
     out = r.stdout.decode("utf-8", "replace")
     err = r.stderr.decode("utf-8", "replace")
     if r.returncode != 0:
@@ -65,11 +76,35 @@ def fnv_bytes(h, data):
     return h
 
 
+def start_decode(cmd):
+    """ffmpeg with stdout piped to us; stderr goes to a temp file (an unread pipe could fill and stall it) and a
+    watchdog kills it if it hangs, which ends the stdout read."""
+    errf = tempfile.TemporaryFile()
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=errf)
+    dog = threading.Timer(DECODE_TIMEOUT, p.kill)
+    dog.daemon = True
+    dog.start()
+    return p, errf, dog
+
+
+def finish_decode(p, errf, dog, what):
+    code = p.wait()
+    fired = not dog.is_alive() and code < 0
+    dog.cancel()
+    errf.seek(0)
+    err = errf.read().decode("utf-8", "replace")
+    errf.close()
+    if fired:
+        timed_out(what, DECODE_TIMEOUT)
+    if code != 0:
+        fail("%s failed\n%s" % (what, err))
+
+
 def decode_video(ffmpeg, path, w, h):
     """FNV-1a over the decoded pixels as 4-byte BGRx with the fourth byte forced to 0, and the frame count."""
     cmd = [ffmpeg, "-v", "error", "-i", path, "-map", "0:v", "-fps_mode", "passthrough", "-f", "rawvideo",
            "-pix_fmt", "bgr0", "-"]
-    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    p, errf, dog = start_decode(cmd)
     frame_bytes = w * h * 4
     hsh = FNV_OFFSET
     frames = 0
@@ -84,15 +119,13 @@ def decode_video(ffmpeg, path, w, h):
         data[3::4] = bytes(w * h)   # the X byte is padding: the null backend hashed it as 0
         hsh = fnv_bytes(hsh, data)
         frames += 1
-    err = p.stderr.read().decode("utf-8", "replace")
-    if p.wait() != 0:
-        fail("decoding the video failed\n" + err)
+    finish_decode(p, errf, dog, "decoding the video")
     return hsh, frames
 
 
 def decode_audio(ffmpeg, path):
     cmd = [ffmpeg, "-v", "error", "-i", path, "-map", "0:a", "-f", "s16le", "-acodec", "pcm_s16le", "-ac", "2", "-"]
-    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    p, errf, dog = start_decode(cmd)
     hsh = FNV_OFFSET
     nbytes = 0
     while True:
@@ -101,9 +134,7 @@ def decode_audio(ffmpeg, path):
             break
         hsh = fnv_bytes(hsh, buf)
         nbytes += len(buf)
-    err = p.stderr.read().decode("utf-8", "replace")
-    if p.wait() != 0:
-        fail("decoding the audio failed\n" + err)
+    finish_decode(p, errf, dog, "decoding the audio")
     if nbytes % 4:
         fail("decoded audio is not whole stereo frames (%d bytes)" % nbytes)
     return hsh, nbytes // 4
@@ -111,7 +142,10 @@ def decode_audio(ffmpeg, path):
 
 def stream_info(ffmpeg, path):
     """`ffmpeg -i` lists the streams on stderr (it then exits 1 for lack of an output)."""
-    r = subprocess.run([ffmpeg, "-hide_banner", "-i", path], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+    try:
+        r = subprocess.run([ffmpeg, "-hide_banner", "-i", path], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+    except subprocess.TimeoutExpired:
+        timed_out("ffmpeg -i " + path, 60)
     return r.stderr.decode("utf-8", "replace")
 
 
@@ -200,8 +234,11 @@ def main():
         if "Video: h264" not in info or "Audio: aac" not in info:
             fail("share.mp4 has the wrong streams\n" + info)
         w, h = size_of(info)
-        p = subprocess.run([ffmpeg, "-v", "error", "-i", mp4, "-map", "0:v", "-fps_mode", "passthrough", "-f", "rawvideo",
-                            "-pix_fmt", "yuv420p", "-"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=300)
+        try:
+            p = subprocess.run([ffmpeg, "-v", "error", "-i", mp4, "-map", "0:v", "-fps_mode", "passthrough", "-f", "rawvideo",
+                                "-pix_fmt", "yuv420p", "-"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=300)
+        except subprocess.TimeoutExpired:
+            timed_out("decoding share.mp4", 300)
         if p.returncode != 0:
             fail("decoding share.mp4 failed\n" + p.stderr.decode("utf-8", "replace"))
         fsize = w * h * 3 // 2

@@ -135,14 +135,15 @@ public:
         }
 
         int code = -1;
-        if (!child_.wait(finishMs_, code)) {
-            if (aborted_.load()) {   // abort() arrived while waiting; it killed the child, so this is quick
-                child_.kill();
-                r.ok = false;
-                r.error = "Recording was stopped because the encoder stopped responding" + kept;
-                r.detail = sanitizedTail(child_);
-                return r;
-            }
+        const bool exited = child_.wait(finishMs_, code);
+        if (aborted_.load()) {   // abort() arrived while waiting: it killed the child, so the exit status is its signal
+            child_.kill();
+            r.ok = false;
+            r.error = "Recording was stopped because the encoder stopped responding" + kept;
+            r.detail = sanitizedTail(child_);
+            return r;
+        }
+        if (!exited) {
             child_.kill();
             r.ok = false;
             r.error = "ffmpeg did not finish; the file may be incomplete" + kept;

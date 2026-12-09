@@ -101,7 +101,7 @@ set_tests_properties(record_flag_messages PROPERTIES TIMEOUT 60 LABELS record FA
 #                         abort(), one that will not finish; stderr text bounded (POSIX only; skips elsewhere)
 #   record_ffmpeg_e2e     a lossless recording decodes to exactly the frames and audio the null backend hashed (needs ffmpeg)
 #   record_zero_frames    --frames 0 --record leaves no file
-add_executable(vj_record_backend_fail_test tests/record_backend_fail_test.cpp src/record/backend_ffmpeg.cpp
+add_executable(vj_record_backend_fail_test tests/record_backend_fail_test.cpp src/record/backend_ffmpeg.cpp src/record/recorder.cpp
     src/record/ffmpeg_args.cpp src/record/ffmpeg_probe.cpp src/record/mkv_stream.cpp src/record/proc.cpp)
 target_include_directories(vj_record_backend_fail_test PRIVATE src)
 target_link_libraries(vj_record_backend_fail_test PRIVATE ${VJ_SDL3_TARGET} Threads::Threads)
