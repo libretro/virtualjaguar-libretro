@@ -23,3 +23,15 @@ target_link_libraries(vj_record_recorder_test PRIVATE Threads::Threads)
 vj_emu_thread_warnings(vj_record_recorder_test)
 add_test(NAME record_recorder_unit COMMAND vj_record_recorder_test)
 set_tests_properties(record_recorder_unit PROPERTIES TIMEOUT 60 LABELS record FAIL_REGULAR_EXPRESSION "FAIL " SKIP_RETURN_CODE 77)
+
+# record_presets_unit  built-in presets, the user preset file, output naming, and the ffmpeg argument list against golden fixtures
+set(_rec_fx "${CMAKE_CURRENT_LIST_DIR}/../tests/fixtures")
+get_filename_component(_rec_fx "${_rec_fx}" ABSOLUTE)
+add_executable(vj_record_presets_test tests/record_presets_test.cpp src/record/record_presets.cpp src/record/ffmpeg_args.cpp
+    src/config.cpp src/paths.cpp)
+target_include_directories(vj_record_presets_test PRIVATE src)
+target_link_libraries(vj_record_presets_test PRIVATE ${VJ_SDL3_TARGET})
+target_compile_definitions(vj_record_presets_test PRIVATE VJ_TEST_FIXTURES="${_rec_fx}")
+vj_emu_thread_warnings(vj_record_presets_test)
+add_test(NAME record_presets_unit COMMAND vj_record_presets_test)
+set_tests_properties(record_presets_unit PROPERTIES TIMEOUT 60 LABELS record FAIL_REGULAR_EXPRESSION "FAIL " SKIP_RETURN_CODE 77)
