@@ -1089,6 +1089,23 @@ cases on the dedicated display host: fullscreen entry/exit, top-edge hover, F1, 
 `window_chrome_unit` drives real ImGui viewports with a fake platform backend to check native close, collapsing,
 reattachment and decoration-less backends without opening a window.
 
+## Recording
+
+**F12** starts and stops a video recording of the running game, **Shift+F12** pauses it, and the File
+menu does the same. The app pipes the picture and sound into `ffmpeg` (5.1 or newer), which you install
+yourself; it is not bundled. Files go to `<Videos>/Virtual Jaguar/` by default. There are six built-in
+presets (H.264 MP4, HEVC MP4, lossless MKV, ProRes MOV, AV1 MKV, PNG image sequence), hardware encoders
+where ffmpeg has them, and a choice of the game's picture or the picture with shaders. Not available in
+the Mac App Store build. The guide, with the install commands and the known limits, is
+[`docs/app-recording.md`](../docs/app-recording.md).
+
+| Flag | |
+| --- | --- |
+| `--record FILE` | record to FILE (headless: each game in turn; windowed: starts at the first picture) |
+| `--record-preset NAME` | a built-in preset by name (default `Share (H.264 MP4)`) |
+| `--record-source game\|shader` | the game's picture, or the shader chain's output (needs a window) |
+| `--record-backend ffmpeg\|null` | `null` counts and hashes the frames and audio, writes nothing |
+
 ## Discord
 
 **Settings > Discord** shows what you are playing on your Discord profile (Rich Presence), and the
