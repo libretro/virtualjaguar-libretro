@@ -7,6 +7,8 @@ name: Release scripts
 # and GPG keys, no GitHub calls).  Linux additionally downloads the pinned
 # appimagetool and signs a real AppImage, which proves the gpgme passphrase
 # path app-package.yml relies on; macOS covers the codesign rows.
+# It also runs test/scripts/test_pr_link_issue.sh: which issue
+# scripts/pr-link-issue.sh picks from a PR body (fake gh, no GitHub calls).
 on:
   push:
     branches: [ master ]
@@ -20,6 +22,8 @@ on:
       - 'app/packaging/linux/verify-appimage.py'
       - 'app/packaging/linux/make-appimage.sh'
       - 'test/release/**'
+      - 'scripts/pr-link-issue.sh'
+      - 'test/scripts/**'
       - '.github/workflows/release-scripts.yml'
   pull_request:
     branches: [ develop, master, 'release/**' ]
@@ -33,6 +37,8 @@ on:
       - 'app/packaging/linux/verify-appimage.py'
       - 'app/packaging/linux/make-appimage.sh'
       - 'test/release/**'
+      - 'scripts/pr-link-issue.sh'
+      - 'test/scripts/**'
       - '.github/workflows/release-scripts.yml'
   workflow_dispatch:
 
@@ -65,7 +71,10 @@ jobs:
         run: brew install minisign shellcheck
 
       - name: shellcheck
-        run: shellcheck -S warning scripts/release/*.sh app/packaging/linux/make-appimage.sh test/release/test_release_scripts.sh
+        run: shellcheck -S warning scripts/release/*.sh app/packaging/linux/make-appimage.sh test/release/test_release_scripts.sh scripts/pr-link-issue.sh test/scripts/test_pr_link_issue.sh
+
+      - name: PR issue-link parsing
+        run: bash test/scripts/test_pr_link_issue.sh
 
       - name: Checkpoint dependency and evidence tests
         run: |
