@@ -113,34 +113,34 @@ fresh dated section; do not retrofit old ones.
 
 | Title | Mode | Score | Stage | Watchdog | PC evidence |
 |---|---|---|---|---|---|
-| Baldies (USA) (Rev 1).cue | hle | 1/1 | GAME_CODE | (none) |     [PASS]  Baldies (USA) (Rev 1).cue : pc_in_ram=1 not_loop=1 not_thrash=1 ram_payload=20409B unique_pcs=42 final_pc=$05FE88 <!-- build:30c9e33ccb21 --> |
-| Baldies (USA) (Rev 1).cue | bios | 1/1 | GAME_CODE | (none) |     [PASS]  Baldies (USA) (Rev 1).cue : pc_in_ram=1 not_loop=1 not_thrash=1 ram_payload=20303B unique_pcs=64 final_pc=$05FE88 <!-- build:30c9e33ccb21 --> |
-| Battle Morph (USA).cue | hle | 1/1 | GAME_CODE | (none) |     [PASS]  Battle Morph (USA).cue : pc_in_ram=1 not_loop=1 not_thrash=1 ram_payload=26709B unique_pcs=45 final_pc=$0077A2 <!-- build:30c9e33ccb21 --> |
-| Battle Morph (USA).cue | bios | 1/1 | GAME_CODE | (none) |     [PASS]  Battle Morph (USA).cue : pc_in_ram=1 not_loop=1 not_thrash=1 ram_payload=28474B unique_pcs=66 final_pc=$022052 <!-- build:30c9e33ccb21 --> |
-| BrainDead 13 (USA).cue | hle | 1/1 | GAME_CODE | (none) |     [PASS]  BrainDead 13 (USA).cue : pc_in_ram=1 not_loop=1 not_thrash=1 ram_payload=17926B unique_pcs=51 final_pc=$004FD0 <!-- build:30c9e33ccb21 --> |
-| BrainDead 13 (USA).cue | bios | 1/1 | GAME_CODE | (none) |     [PASS]  BrainDead 13 (USA).cue : pc_in_ram=1 not_loop=1 not_thrash=1 ram_payload=19577B unique_pcs=61 final_pc=$004FD2 <!-- build:30c9e33ccb21 --> |
-| Dragon's Lair (USA).cue | hle | 1/1 | GAME_CODE | (none) |     [PASS]  Dragon's Lair (USA).cue : pc_in_ram=1 not_loop=1 not_thrash=1 ram_payload=18477B unique_pcs=74 final_pc=$00967A <!-- build:30c9e33ccb21 --> |
-| Dragon's Lair (USA).cue | bios | 1/1 | GAME_CODE | (none) |     [PASS]  Dragon's Lair (USA).cue : pc_in_ram=1 not_loop=1 not_thrash=1 ram_payload=20802B unique_pcs=78 final_pc=$004C10 <!-- build:30c9e33ccb21 --> |
-| Highlander - The Last of the MacLeods (USA).cue | hle | 1/1 | GAME_CODE | (none) |     [PASS]  Highlander - The Last of the MacLeods (USA).cue : pc_in_ram=1 not_loop=1 not_thrash=1 ram_payload=21068B unique_pcs=54 final_pc=$009222 <!-- build:30c9e33ccb21 --> |
-| Highlander - The Last of the MacLeods (USA).cue | bios | 1/1 | GAME_CODE | (none) |     [PASS]  Highlander - The Last of the MacLeods (USA).cue : pc_in_ram=1 not_loop=1 not_thrash=1 ram_payload=16336B unique_pcs=70 final_pc=$0088D8 <!-- build:30c9e33ccb21 --> |
-| Hover Strike - Unconquered Lands (USA).cue | hle | 1/1 | GAME_CODE | (none) |     [PASS]  Hover Strike - Unconquered Lands (USA).cue : pc_in_ram=1 not_loop=1 not_thrash=1 ram_payload=6150B unique_pcs=48 final_pc=$05DAA4 <!-- build:30c9e33ccb21 --> |
-| Hover Strike - Unconquered Lands (USA).cue | bios | 1/1 | GAME_CODE | (none) |     [PASS]  Hover Strike - Unconquered Lands (USA).cue : pc_in_ram=1 not_loop=1 not_thrash=1 ram_payload=15762B unique_pcs=71 final_pc=$05DA9E <!-- build:30c9e33ccb21 --> |
-| Iron Soldier 2 (USA) (Songbird).cue | hle | 1/1 | GAME_CODE | (none) |     [PASS]  Iron Soldier 2 (USA) (Songbird).cue : pc_in_ram=1 not_loop=1 not_thrash=1 ram_payload=29325B unique_pcs=23 final_pc=$00B542 <!-- build:30c9e33ccb21 --> |
-| Iron Soldier 2 (USA) (Songbird).cue | bios | 1/1 | GAME_CODE | (none) |     [PASS]  Iron Soldier 2 (USA) (Songbird).cue : pc_in_ram=1 not_loop=1 not_thrash=1 ram_payload=29752B unique_pcs=40 final_pc=$00B542 <!-- build:30c9e33ccb21 --> |
-| Myst (USA).cue | hle | 1/1 | GAME_CODE | (none) |     [PASS]  Myst (USA).cue : pc_in_ram=1 not_loop=1 not_thrash=1 ram_payload=10988B unique_pcs=256+ final_pc=$0103FA <!-- build:30c9e33ccb21 --> |
-| Myst (USA).cue | bios | 1/1 | GAME_CODE | (none) |     [PASS]  Myst (USA).cue : pc_in_ram=1 not_loop=1 not_thrash=1 ram_payload=8123B unique_pcs=256+ final_pc=$00EF82 <!-- build:30c9e33ccb21 --> |
-| Primal Rage (USA).cue | hle | 1/1 | GAME_CODE | (none) |     [PASS]  Primal Rage (USA).cue : pc_in_ram=1 not_loop=1 not_thrash=1 ram_payload=28237B unique_pcs=94 final_pc=$00457E <!-- build:30c9e33ccb21 --> |
-| Primal Rage (USA).cue | bios | 1/1 | GAME_CODE | (none) |     [PASS]  Primal Rage (USA).cue : pc_in_ram=1 not_loop=1 not_thrash=1 ram_payload=25774B unique_pcs=76 final_pc=$0044EA <!-- build:30c9e33ccb21 --> |
-| Space Ace (USA).cue | hle | 1/1 | GAME_CODE | (none) |     [PASS]  Space Ace (USA).cue : pc_in_ram=1 not_loop=1 not_thrash=1 ram_payload=19041B unique_pcs=60 final_pc=$004D4E <!-- build:30c9e33ccb21 --> |
-| Space Ace (USA).cue | bios | 1/1 | GAME_CODE | (none) |     [PASS]  Space Ace (USA).cue : pc_in_ram=1 not_loop=1 not_thrash=1 ram_payload=20881B unique_pcs=77 final_pc=$00B87A <!-- build:30c9e33ccb21 --> |
-| baldies.cdi | hle | 1/1 | GAME_CODE | (none) |     [PASS]  baldies.cdi : pc_in_ram=1 not_loop=1 not_thrash=1 ram_payload=20409B unique_pcs=42 final_pc=$05FE88 <!-- build:30c9e33ccb21 --> |
-| baldies.cdi | bios | 1/1 | GAME_CODE | (none) |     [PASS]  baldies.cdi : pc_in_ram=1 not_loop=1 not_thrash=1 ram_payload=20303B unique_pcs=64 final_pc=$05FE88 <!-- build:30c9e33ccb21 --> |
-| Baldies (USA) (Rev 1).chd | hle | 1/1 | GAME_CODE | (none) |     [PASS]  Baldies (USA) (Rev 1).chd : pc_in_ram=1 not_loop=1 not_thrash=1 ram_payload=20409B unique_pcs=42 final_pc=$05FE88 <!-- build:30c9e33ccb21 --> |
-| Baldies (USA) (Rev 1).chd | bios | 1/1 | GAME_CODE | (none) |     [PASS]  Baldies (USA) (Rev 1).chd : pc_in_ram=1 not_loop=1 not_thrash=1 ram_payload=20303B unique_pcs=64 final_pc=$05FE88 <!-- build:30c9e33ccb21 --> |
-| Myst (USA).chd | hle | 1/1 | GAME_CODE | (none) |     [PASS]  Myst (USA).chd : pc_in_ram=1 not_loop=1 not_thrash=1 ram_payload=10988B unique_pcs=256+ final_pc=$0103FA <!-- build:30c9e33ccb21 --> |
-| Myst (USA).chd | bios | 1/1 | GAME_CODE | (none) |     [PASS]  Myst (USA).chd : pc_in_ram=1 not_loop=1 not_thrash=1 ram_payload=8123B unique_pcs=256+ final_pc=$00EF82 <!-- build:30c9e33ccb21 --> |
-| Frog Feast (USA) (Unl).chd | hle | 1/1 | GAME_CODE | (none) |     [PASS]  Frog Feast (USA) (Unl).chd : pc_in_ram=1 not_loop=1 not_thrash=1 ram_payload=7027B unique_pcs=119 final_pc=$006E92 <!-- build:30c9e33ccb21 --> |
-| Frog Feast (USA) (Unl).chd | bios | 1/1 | GAME_CODE | (none) |     [PASS]  Frog Feast (USA) (Unl).chd : pc_in_ram=1 not_loop=1 not_thrash=1 ram_payload=9667B unique_pcs=130 final_pc=$006E92 <!-- build:30c9e33ccb21 --> |
+| Baldies (USA) (Rev 1).cue | hle | 1/1 | GAME_CODE | (none) |     [PASS]  Baldies (USA) (Rev 1).cue : pc_in_ram=1 not_loop=1 not_thrash=1 ram_payload=20409B unique_pcs=42 final_pc=$05FE88 <!-- build:116070d3f553 --> |
+| Baldies (USA) (Rev 1).cue | bios | 1/1 | GAME_CODE | (none) |     [PASS]  Baldies (USA) (Rev 1).cue : pc_in_ram=1 not_loop=1 not_thrash=1 ram_payload=20303B unique_pcs=64 final_pc=$05FE88 <!-- build:116070d3f553 --> |
+| Battle Morph (USA).cue | hle | 1/1 | GAME_CODE | (none) |     [PASS]  Battle Morph (USA).cue : pc_in_ram=1 not_loop=1 not_thrash=1 ram_payload=26709B unique_pcs=45 final_pc=$0077A2 <!-- build:116070d3f553 --> |
+| Battle Morph (USA).cue | bios | 1/1 | GAME_CODE | (none) |     [PASS]  Battle Morph (USA).cue : pc_in_ram=1 not_loop=1 not_thrash=1 ram_payload=28474B unique_pcs=66 final_pc=$022052 <!-- build:116070d3f553 --> |
+| BrainDead 13 (USA).cue | hle | 1/1 | GAME_CODE | (none) |     [PASS]  BrainDead 13 (USA).cue : pc_in_ram=1 not_loop=1 not_thrash=1 ram_payload=17926B unique_pcs=51 final_pc=$004FD0 <!-- build:116070d3f553 --> |
+| BrainDead 13 (USA).cue | bios | 1/1 | GAME_CODE | (none) |     [PASS]  BrainDead 13 (USA).cue : pc_in_ram=1 not_loop=1 not_thrash=1 ram_payload=19577B unique_pcs=61 final_pc=$004FD2 <!-- build:116070d3f553 --> |
+| Dragon's Lair (USA).cue | hle | 1/1 | GAME_CODE | (none) |     [PASS]  Dragon's Lair (USA).cue : pc_in_ram=1 not_loop=1 not_thrash=1 ram_payload=18477B unique_pcs=74 final_pc=$00967A <!-- build:116070d3f553 --> |
+| Dragon's Lair (USA).cue | bios | 1/1 | GAME_CODE | (none) |     [PASS]  Dragon's Lair (USA).cue : pc_in_ram=1 not_loop=1 not_thrash=1 ram_payload=20802B unique_pcs=78 final_pc=$004C10 <!-- build:116070d3f553 --> |
+| Highlander - The Last of the MacLeods (USA).cue | hle | 1/1 | GAME_CODE | (none) |     [PASS]  Highlander - The Last of the MacLeods (USA).cue : pc_in_ram=1 not_loop=1 not_thrash=1 ram_payload=21068B unique_pcs=54 final_pc=$009222 <!-- build:116070d3f553 --> |
+| Highlander - The Last of the MacLeods (USA).cue | bios | 1/1 | GAME_CODE | (none) |     [PASS]  Highlander - The Last of the MacLeods (USA).cue : pc_in_ram=1 not_loop=1 not_thrash=1 ram_payload=16336B unique_pcs=70 final_pc=$0088D8 <!-- build:116070d3f553 --> |
+| Hover Strike - Unconquered Lands (USA).cue | hle | 1/1 | GAME_CODE | (none) |     [PASS]  Hover Strike - Unconquered Lands (USA).cue : pc_in_ram=1 not_loop=1 not_thrash=1 ram_payload=6150B unique_pcs=48 final_pc=$05DAA4 <!-- build:116070d3f553 --> |
+| Hover Strike - Unconquered Lands (USA).cue | bios | 1/1 | GAME_CODE | (none) |     [PASS]  Hover Strike - Unconquered Lands (USA).cue : pc_in_ram=1 not_loop=1 not_thrash=1 ram_payload=15762B unique_pcs=71 final_pc=$05DA9E <!-- build:116070d3f553 --> |
+| Iron Soldier 2 (USA) (Songbird).cue | hle | 1/1 | GAME_CODE | (none) |     [PASS]  Iron Soldier 2 (USA) (Songbird).cue : pc_in_ram=1 not_loop=1 not_thrash=1 ram_payload=29325B unique_pcs=23 final_pc=$00B542 <!-- build:116070d3f553 --> |
+| Iron Soldier 2 (USA) (Songbird).cue | bios | 1/1 | GAME_CODE | (none) |     [PASS]  Iron Soldier 2 (USA) (Songbird).cue : pc_in_ram=1 not_loop=1 not_thrash=1 ram_payload=29752B unique_pcs=40 final_pc=$00B542 <!-- build:116070d3f553 --> |
+| Myst (USA).cue | hle | 1/1 | GAME_CODE | (none) |     [PASS]  Myst (USA).cue : pc_in_ram=1 not_loop=1 not_thrash=1 ram_payload=10988B unique_pcs=256+ final_pc=$0103FA <!-- build:116070d3f553 --> |
+| Myst (USA).cue | bios | 1/1 | GAME_CODE | (none) |     [PASS]  Myst (USA).cue : pc_in_ram=1 not_loop=1 not_thrash=1 ram_payload=8123B unique_pcs=256+ final_pc=$00EF82 <!-- build:116070d3f553 --> |
+| Primal Rage (USA).cue | hle | 1/1 | GAME_CODE | (none) |     [PASS]  Primal Rage (USA).cue : pc_in_ram=1 not_loop=1 not_thrash=1 ram_payload=28237B unique_pcs=94 final_pc=$00457E <!-- build:116070d3f553 --> |
+| Primal Rage (USA).cue | bios | 1/1 | GAME_CODE | (none) |     [PASS]  Primal Rage (USA).cue : pc_in_ram=1 not_loop=1 not_thrash=1 ram_payload=25774B unique_pcs=76 final_pc=$0044EA <!-- build:116070d3f553 --> |
+| Space Ace (USA).cue | hle | 1/1 | GAME_CODE | (none) |     [PASS]  Space Ace (USA).cue : pc_in_ram=1 not_loop=1 not_thrash=1 ram_payload=19041B unique_pcs=60 final_pc=$004D4E <!-- build:116070d3f553 --> |
+| Space Ace (USA).cue | bios | 1/1 | GAME_CODE | (none) |     [PASS]  Space Ace (USA).cue : pc_in_ram=1 not_loop=1 not_thrash=1 ram_payload=20881B unique_pcs=77 final_pc=$00B87A <!-- build:116070d3f553 --> |
+| baldies.cdi | hle | 1/1 | GAME_CODE | (none) |     [PASS]  baldies.cdi : pc_in_ram=1 not_loop=1 not_thrash=1 ram_payload=20409B unique_pcs=42 final_pc=$05FE88 <!-- build:116070d3f553 --> |
+| baldies.cdi | bios | 1/1 | GAME_CODE | (none) |     [PASS]  baldies.cdi : pc_in_ram=1 not_loop=1 not_thrash=1 ram_payload=20303B unique_pcs=64 final_pc=$05FE88 <!-- build:116070d3f553 --> |
+| Baldies (USA) (Rev 1).chd | hle | 1/1 | GAME_CODE | (none) |     [PASS]  Baldies (USA) (Rev 1).chd : pc_in_ram=1 not_loop=1 not_thrash=1 ram_payload=20409B unique_pcs=42 final_pc=$05FE88 <!-- build:116070d3f553 --> |
+| Baldies (USA) (Rev 1).chd | bios | 1/1 | GAME_CODE | (none) |     [PASS]  Baldies (USA) (Rev 1).chd : pc_in_ram=1 not_loop=1 not_thrash=1 ram_payload=20303B unique_pcs=64 final_pc=$05FE88 <!-- build:116070d3f553 --> |
+| Myst (USA).chd | hle | 1/1 | GAME_CODE | (none) |     [PASS]  Myst (USA).chd : pc_in_ram=1 not_loop=1 not_thrash=1 ram_payload=10988B unique_pcs=256+ final_pc=$0103FA <!-- build:116070d3f553 --> |
+| Myst (USA).chd | bios | 1/1 | GAME_CODE | (none) |     [PASS]  Myst (USA).chd : pc_in_ram=1 not_loop=1 not_thrash=1 ram_payload=8123B unique_pcs=256+ final_pc=$00EF82 <!-- build:116070d3f553 --> |
+| Frog Feast (USA) (Unl).chd | hle | 1/1 | GAME_CODE | (none) |     [PASS]  Frog Feast (USA) (Unl).chd : pc_in_ram=1 not_loop=1 not_thrash=1 ram_payload=7027B unique_pcs=119 final_pc=$006E92 <!-- build:116070d3f553 --> |
+| Frog Feast (USA) (Unl).chd | bios | 1/1 | GAME_CODE | (none) |     [PASS]  Frog Feast (USA) (Unl).chd : pc_in_ram=1 not_loop=1 not_thrash=1 ram_payload=9667B unique_pcs=130 final_pc=$006E92 <!-- build:116070d3f553 --> |
 
 Raw per-run logs are not committed; re-run the script to regenerate.
 
