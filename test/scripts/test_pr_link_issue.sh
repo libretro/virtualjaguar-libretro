@@ -49,6 +49,10 @@ picks "hotfix #N is not a Fixes tag (#1267)" 236 \
 
 Refs #236"
 picks "prefix #N alone is no tag (exit 2)" none "Adds a prefix #5 to the names."
+picks "hyphenated hot-fix #N is not a Fixes tag" 21 "Follows the hot-fix #20.
+Refs #21"
+picks "keyword at the start of a later line" 6 "Summary first.
+Closes #6"
 picks "Fixes #N" 12 "Fixes #12"
 picks "keyword at the start of the body" 9 "Refs #9 and more"
 picks "keyword after punctuation" 7 "Small change (closes #7)."
