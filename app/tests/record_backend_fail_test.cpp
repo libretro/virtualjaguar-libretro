@@ -15,6 +15,7 @@
 #include "frame.h"
 #include "record/record_presets.h"
 #include "record/recorder.h"
+#include "record_test_dir.h"
 
 #if !defined(_WIN32)
 #include <sys/stat.h>
@@ -352,10 +353,8 @@ static void recorderStopTimeout()
 
 int main()
 {
-    root = (fs::temp_directory_path() / "vj_record_backend_fail").string();
+    root = vj::rectest::makeTestDir("vj_record_backend_fail").string();   // unique per process; removed at exit
     std::error_code ec;
-    fs::remove_all(root, ec);
-    fs::create_directories(root);
 
     exitsImmediately();
     exitsEarlyWithZero();

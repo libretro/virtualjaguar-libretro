@@ -16,6 +16,7 @@
 #include "record/ffmpeg_probe.h"
 #include "record/install_hint.h"
 #include "record/proc.h"
+#include "record_test_dir.h"
 
 #if !defined(_WIN32)
 #include <sys/stat.h>
@@ -50,11 +51,7 @@ static std::string fixture(const char* name)
 
 static std::string tempDir(const char* leaf)
 {
-    fs::path d = fs::temp_directory_path() / (std::string("vj_record_probe_") + leaf);
-    std::error_code ec;
-    fs::remove_all(d, ec);
-    fs::create_directories(d);
-    return d.string();
+    return vj::rectest::makeTestDir("vj_record_probe", leaf).string();
 }
 
 #if !defined(_WIN32)

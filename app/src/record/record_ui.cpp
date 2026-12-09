@@ -36,13 +36,18 @@
 #include <algorithm>
 #include <atomic>
 #include <cfloat>
+#include <cstddef>
 #include <cstdio>
 #include <ctime>
 #include <filesystem>
 #include <memory>
 #include <mutex>
+#include <stdexcept>
 #include <string>
+#include <system_error>
 #include <thread>
+#include <utility>
+#include <vector>
 
 #include "app.h"
 #include "imgui.h"
@@ -52,7 +57,9 @@
 #include "record/ffmpeg_probe.h"
 #include "record/install_hint.h"
 #include "record/record_flow.h"
+#include "record/path_utf8.h"
 #include "record/record_presets.h"
+#include "record/record_ui_state.h"
 #include "tv/tv_shell.h"
 #include "tv_more_settings.h"
 #include "ui_util.h"
@@ -74,6 +81,30 @@ std::mutex g_mailMu;
 std::string g_mailFfmpeg, g_mailFolder;
 bool g_mailFfmpegSet = false, g_mailFolderSet = false;
 int g_dialogsOpen = 0;   // asked for, not yet answered (under g_mailMu): keeps recordingFrame() running until the answer is drained
+
+
+// A path for the screen: the file name first, then where it is.
+std::string pathLabel(const std::string& path)
+{
+    const size_t s = path.find_last_of("/\\");
+    if (s == std::string::npos) return path;
+    return path.substr(s + 1) + "  (" + path.substr(0, s + 1) + ")";
+}
+
+rec::Os thisOs()
+{
+#if defined(__APPLE__)
+    return rec::Os::MacOS;
+#elif defined(_WIN32)
+    return rec::Os::Windows;
+#else
+    return rec::Os::Linux;
+#endif
+}
+
+}  // namespace
+
+namespace recui {
 
 void SDLCALL ffmpegPicked(void*, const char* const* list, int)
 {
@@ -103,81 +134,12 @@ std::string baseName(const std::string& path)
     return s == std::string::npos ? path : path.substr(s + 1);
 }
 
-// A path for the screen: the file name first, then where it is.
-std::string pathLabel(const std::string& path)
-{
-    const size_t s = path.find_last_of("/\\");
-    if (s == std::string::npos) return path;
-    return path.substr(s + 1) + "  (" + path.substr(0, s + 1) + ")";
-}
+}  // namespace recui
 
-rec::Os thisOs()
-{
-#if defined(__APPLE__)
-    return rec::Os::MacOS;
-#elif defined(_WIN32)
-    return rec::Os::Windows;
-#else
-    return rec::Os::Linux;
-#endif
-}
-
-}  // namespace
-
-// ---- state kept for the windowed recording UI ------------------------------------------------------------------------------------------
-struct PresetEditor {
-    bool open = false;
-    bool isNew = false;
-    std::string original;                // the user preset being edited ("" for a new one)
-    char name[128] = {}, speed[64] = {}, extra[512] = {}, pixFmt[48] = {}, audioCodec[48] = {};
-    rec::Preset p;                       // the numbers and choices
-    std::vector<std::string> errors;     // from presetErrors and the store's own refusal, shown above the buttons
-};
-
-struct RecordUiState {
-    // The ffmpeg job: find + probe + test the encoder (+ the other hardware encoders, a "sweep").  Inputs are copied in; the
-    // thread writes `info` / `found` and then sets `done`.  The UI thread reads them only after seeing `done`.
-    struct Job {
-        std::thread th;
-        std::atomic<bool> done{false}, cancel{false};
-        bool running = false, sweep = false;
-        bool recheck = false;            // Check again was pressed while it ran: its answer is dropped and a fresh job follows
-        uint64_t gen = 0;
-        bool found = false;
-        rec::FfmpegInfo info;
-    } job;
-    int startTries = 0;                  // checks one start has gone through (a guard against a loop)
-
-    // The finish helper: Recorder::stop().
-    std::thread finishThr;
-    std::atomic<bool> finishDone{false};
-    rec::CloseResult finishResult;
-
-    // The session
-    bool failureToasted = false;         // the failure was already shown: the report after stop() must not say it again
-    bool sizeNoticed = false;
-    bool useCliPath = false;             // the next start writes to --record FILE
-    std::string failureDetail;           // for Settings > Recording > Details
-    std::string lastPath;                // the last good recording
-    double revealUntil = 0;              // the "Show in ..." button after a save stays up until then
-
-    // Settings > Recording
-    std::unique_ptr<rec::PresetStore> store;
-    PresetEditor ed;
-    char folderBuf[512] = {};
-    bool folderEdited = false;
-    bool scrollToInstall = false;
-    rec::InstallHint hint;
-    bool haveHint = false;
-    std::string cmdBuf;
-
-    ~RecordUiState()
-    {
-        job.cancel.store(true);
-        if (job.th.joinable()) job.th.join();
-        if (finishThr.joinable()) finishThr.join();   // (App::recordingShutdown did this earlier; this is the backstop)
-    }
-};
+using recui::baseName;
+using recui::dialogAsked;
+using recui::folderPicked;
+using recui::ffmpegPicked;
 
 RecordUiState& App::recUi()
 {
@@ -344,14 +306,14 @@ bool App::beginRecordingNow()
         const char* videos = SDL_GetUserFolder(SDL_FOLDER_VIDEOS);
         const std::string folder = rec::recordingFolder(recFolder_, videos ? videos : "", paths.portable, paths.root);
         std::error_code ec;
-        std::filesystem::create_directories(folder, ec);
-        // create_directories succeeds on a folder that exists, writable or not: try to make a file in it.
+        std::filesystem::create_directories(rec::pathFromUtf8(folder), ec);
+        // create_directories succeeds on a folder that exists, writable or not: try to make a file in it.  (SDL opens UTF-8 names.)
         const std::string probe = folder + ".vj-write-test";
         bool writable = false;
-        if (FILE* f = std::fopen(probe.c_str(), "wb")) {
+        if (SDL_IOStream* f = SDL_IOFromFile(probe.c_str(), "wb")) {
             writable = true;
-            std::fclose(f);
-            std::filesystem::remove(probe, ec);
+            SDL_CloseIO(f);
+            std::filesystem::remove(rec::pathFromUtf8(probe), ec);
         }
         if (!writable) {
             toast("Cannot save recordings to " + folder + ". Pick another folder in Settings > Recording.", 7.0, 2);
@@ -591,156 +553,6 @@ void App::recordingFrame()
                   u.revealUntil > now();
 }
 
-// ---- --record-ui-test ---------------------------------------------------------------------------------------------------------------
-
-// Dev check, headless: the menu / F12 code paths of a window, driven by hand -- the flow, the ffmpeg job thread, the cache,
-// the folder and file name, the start on the core's thread, pause, the helper-thread stop, the synchronous stop -- everything
-// except ImGui and GL.  The UI thread's per-frame step (recordingFrame) is pumped by this loop in place of the main loop.
-bool App::recordUiSelfTest(const CliArgs& a)
-{
-    recUiTest_ = true;
-    recFolder_ = a.recordUiTest;
-    recSource_ = "game";
-    recCliSource_.clear();
-    recPresetName_ = a.recordPreset;
-    recEncoder_.clear();
-    const bool ffmpeg = recordBackend_ != "null";
-    const auto fail = [](const std::string& why) {
-        std::fprintf(stderr, "record-ui: FAIL %s\n", why.c_str());
-        return false;
-    };
-    const auto pump = [&](rec::Phase want, int timeoutMs) {
-        for (int t = 0; t < timeoutMs && recFlow_.phase() != want; t += 10) {
-            recordingFrame();
-            SDL_Delay(10);
-        }
-        return recFlow_.phase() == want;
-    };
-    const auto frames = [&](unsigned n) {
-        for (unsigned i = 0; i < n; i += 16) {
-            runHeadlessFrames(std::min(16u, n - i));
-            emuCall([this] { audio.clear(); });   // the dummy device drains in real time
-            recordingFrame();
-        }
-    };
-    const auto startsWith = [](const std::string& s, const char* p) { return s.rfind(p, 0) == 0; };
-    const char* const kDot = "REC ";
-    const char* const kBars = "PAUSED ";
-
-    // 1. Start.  With ffmpeg: Checking first (a start asked again is withdrawn, and asked a third time it waits).
-    toggleRecording();
-    if (ffmpeg) {
-        if (recFlow_.phase() != rec::Phase::Checking || recordIndicatorText() != rec::kIndicatorChecking) return fail("start did not begin the check");
-        toggleRecording();
-        if (recFlow_.phase() != rec::Phase::Checking || recFlow_.wantStart()) return fail("a second toggle did not withdraw the start");
-        toggleRecording();
-        if (!recFlow_.wantStart()) return fail("a third toggle did not ask again");
-    }
-    if (!pump(rec::Phase::Recording, 120000)) return fail("never reached Recording");
-    const std::string first = recordOutPath_;
-
-    // 2. Record, pause, resume.
-    frames(48);
-    if (!startsWith(recordIndicatorText(), kDot)) return fail("indicator while recording: " + recordIndicatorText());
-    toggleRecordingPause();
-    frames(32);
-    if (recorder.state() != rec::State::Paused || !startsWith(recordIndicatorText(), kBars)) return fail("not paused: " + recordIndicatorText());
-    toggleRecordingPause();
-    frames(32);
-    if (recorder.state() != rec::State::Recording || !startsWith(recordIndicatorText(), kDot)) return fail("not resumed: " + recordIndicatorText());
-
-    // 3. Stop on the helper thread: Finishing at once, everything ignored, then Idle with the result reported.
-    toggleRecording();
-    if (recFlow_.phase() != rec::Phase::Finishing || recordIndicatorText() != rec::kIndicatorFinishing) return fail("stop did not begin finishing");
-    toggleRecording();
-    toggleRecordingPause();
-    if (recFlow_.phase() != rec::Phase::Finishing) return fail("a request during Finishing was not ignored");
-    if (!pump(rec::Phase::Idle, 60000)) return fail("never finished");
-    if (!recordLast_.ok) return fail("the recording failed: " + recordLast_.error);
-    if (ffmpeg) {
-        std::error_code ec;
-        const auto size = std::filesystem::file_size(first, ec);
-        if (ec || size == 0) return fail("no file at " + first);
-    }
-
-    // 4. A second recording from the cache, ended the way a content close ends it (synchronously).
-    toggleRecording();
-    if (recFlow_.phase() != rec::Phase::Recording) return fail("the second start did not go straight to Recording");
-    frames(32);
-    stopRecording();
-    if (recFlow_.phase() != rec::Phase::Idle || !recordLast_.ok) return fail("the synchronous stop: " + recordLast_.error);
-    const std::string second = recordOutPath_;
-    if (ffmpeg && second == first) return fail("the second recording reused the first one's file name");
-
-    // 5. A folder that cannot be written: said so, nothing started.
-    const std::string good = recFolder_;
-    {   // a regular file stands where the folder's parent should be: no platform can make a folder under it
-        const std::string notDir = (std::filesystem::path(a.recordUiTest) / "vj-not-a-folder").string();
-        if (FILE* f = std::fopen(notDir.c_str(), "wb")) std::fclose(f);
-        recFolder_ = notDir + "/sub";
-    }
-    toggleRecording();
-    recFolder_ = good;
-    if (recFlow_.phase() != rec::Phase::Idle || recordSession_) return fail("a folder that cannot be made still started a recording");
-
-    // 5b. A preset (or the encoder setting) names an encoder this ffmpeg does not have: nothing starts, the Recording tab opens.
-    if (ffmpeg) {
-        recEncoder_ = "vj_no_such_encoder";
-        showSettings = false;
-        devSelectTab.clear();
-        toggleRecording();
-        recEncoder_.clear();
-        if (recFlow_.phase() != rec::Phase::Idle || recordSession_) return fail("an encoder this ffmpeg lacks still started a recording");
-        if (!showSettings || devSelectTab != "Recording") return fail("the Recording tab did not open for a missing encoder");
-        showSettings = false;
-        devSelectTab.clear();
-    }
-
-    // 6. ffmpeg gone between the check and the start: the session fails when the first frame opens the encoder; the failure is
-    // found by the per-frame poll, stopped on the helper thread, reported once, and the cache is dropped so the next start looks again.
-    if (ffmpeg) {
-        ffmpegInfo_.path = "/nonexistent/vj-removed-ffmpeg";
-        toggleRecording();
-        if (recFlow_.phase() != rec::Phase::Recording) return fail("the start with a vanished ffmpeg was refused up front");
-        for (int i = 0; i < 100 && recFlow_.phase() == rec::Phase::Recording; i++) frames(16);
-        if (recFlow_.phase() == rec::Phase::Recording) return fail("a vanished ffmpeg never failed the session");
-        if (!pump(rec::Phase::Idle, 60000)) return fail("a failed session never finished");
-        if (recordLast_.ok || recUi().failureDetail.empty()) return fail("the failure was not kept for the Details area");
-        if (ffmpegChecked_) return fail("the ffmpeg cache survived a failure");
-    }
-
-    // 7. A file dialog's answer arrives on another thread while nothing else is going on (the Recording tab, Idle): the tick must
-    // stay on until the answer is taken, and taking it must apply it.  (Last: it drops the ffmpeg cache.)
-    {
-        if (recFlow_.phase() != rec::Phase::Idle) return fail("not idle before the dialog check");
-        dialogAsked();
-        recordTick_ = true;
-        recordingFrame();
-        if (!recordTick_) return fail("the tick stopped while a file dialog was open");
-        const char* pick[] = {"/nonexistent/vj-picked-ffmpeg", nullptr};
-        ffmpegPicked(nullptr, pick, 0);
-        recordTick_ = false;   // as if nothing had kept it on
-        recordingFrame();      // (what the main loop would not call: the answer itself must keep the tick, see below)
-        if (recFfmpegUser_ != "/nonexistent/vj-picked-ffmpeg") return fail("the picked ffmpeg was not taken");
-        dialogAsked();
-        recordTick_ = true;
-        const char* none[] = {nullptr};
-        folderPicked(nullptr, none, 0);   // cancelled
-        recordingFrame();
-        if (recFolder_ != good) return fail("a cancelled folder dialog changed the folder");
-        if (!pump(rec::Phase::Idle, 60000)) return fail("the check after the picked ffmpeg never ended");
-        recUi().revealUntil = 0;   // (the "Show in ..." button of the saves above keeps the tick on for 12 s: not what is checked here)
-        for (int i = 0; i < 400 && recordTick_; i++) { recordingFrame(); SDL_Delay(10); }
-        if (recordTick_) return fail("the tick never went off after the dialogs were answered");
-        setRecordingSetting("record.ffmpeg", "");
-    }
-
-    recordLast_ = rec::CloseResult();   // headless would turn the deliberate failure of step 6 into its own exit code
-    std::printf("record-ui: OK %s %s\n", baseName(first).c_str(), baseName(second).c_str());
-    std::fflush(stdout);
-    return true;
-}
-
 // ---- the indicator ---------------------------------------------------------------------------------------------------------------------
 
 std::string App::recordIndicatorText() const
@@ -906,7 +718,7 @@ void App::drawRecordingTab()
             recCliSource_.clear();   // choosing here ends the command line's override
             setRecordingSetting("record.source", cur == 1 ? "shader" : "game");
         }
-        ui::hint("What you see keeps the shader and is recorded at the size it is drawn now. The game's picture is as the game makes it.");
+        ui::hint("What you see keeps the shader and is recorded at the size it is drawn, up to 1440 lines high. The game's picture is as the game makes it.");
         if (!recCliSource_.empty()) ui::hint("--record-source sets this for now. It is not saved.");
     }
     // Preset
@@ -956,10 +768,7 @@ void App::drawRecordingTab()
         ImGui::SameLine();
         if (ImGui::Button("Delete")) ImGui::OpenPopup("Delete preset?");
         ImGui::EndDisabled();
-        if (!user) {
-            ImGui::SameLine();
-            ImGui::TextDisabled("Built-in presets cannot be changed. Duplicate one to make your own.");
-        }
+        if (!user) ui::hint("Built-in presets cannot be changed. Duplicate one to make your own.");   // on its own wrapped line: beside the buttons it was clipped
         if (ImGui::BeginPopupModal("Delete preset?", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
             ImGui::Text("Delete \"%s\"?", cur->name.c_str());
             if (ImGui::Button("Delete")) {

@@ -40,12 +40,17 @@ Pick the source in Settings > Recording > **Picture**.
 | Source | Setting | What you get | Use it for |
 | --- | --- | --- | --- |
 | The game's picture | `game` (default) | The picture as the core draws it. No shader, no menus, no overlays. | Clean captures, and anything you will edit or upscale later. |
-| What you see (with the shader) | `shader` | The picture after the shader chain, at the size it is drawn in the window. | Recordings that look like your screen: CRT shaders, TV effects. |
+| What you see (with the shader) | `shader` | The picture after the shader chain, at the size it is drawn in the window, up to 1440 lines high. | Recordings that look like your screen: CRT shaders, TV effects. |
 
 Details of the shader source:
 
-- It keeps the size the picture had on screen when the recording started. If you
-  resize the window later, the recording does not change size.
+- It keeps the size the picture had on screen when the recording started, up to
+  1440 lines high (a taller picture, such as a Retina or 4K full screen, is
+  scaled down to 1440 lines, its width keeping the aspect). If you resize the
+  window later, the recording does not change size.
+- It records what the window draws, once per screen refresh. When the game runs
+  faster than the window draws (see fast-forward below), the pictures in between
+  are never seen by it.
 - Menus, toasts and other overlays are not recorded.
 - It needs a window with a picture on it. If nothing is drawn for half a
   second of game time, the recording ends with "Nothing was drawn to record".
@@ -57,16 +62,23 @@ recording keeps the size it started with, and a toast tells you.
 
 Recording follows the game's own clock, not the wall clock.
 
-- **Fast-forward** does not speed up the recording. The video plays at normal
-  speed, it just takes less real time to make.
+- **Fast-forward** does not speed up the recording of the game's picture. The
+  video plays at normal speed, it just takes less real time to make. With
+  **What you see** the video is still as long as the game ran, but it can only
+  hold the pictures the window drew: while you fast-forward, several game frames
+  pass between two pictures, so the video shows each picture for as long as the
+  frames it stands for and looks choppy. Those frames are counted in `N dropped`.
 - **Pausing the game** does not leave a gap. No frames run, so none are recorded.
 - **Pausing the recording** (Shift+F12) drops the frames and sound made while
   paused. The video and audio stay the same length.
 - **Mute** silences your speakers but not the recording. The file gets what
   the game makes.
 
-The indicator adds `N dropped` when the encoder could not keep up and frames
-were lost.
+The indicator adds `N dropped` for frames that did not get a picture of their
+own: the encoder's queue was full (the encoder could not keep up), or, with
+**What you see**, the window drew nothing new for them (fast-forward, or the
+window drew slower than the game ran). The video keeps its length: a lost frame
+shows the picture before it.
 
 ## Presets
 
@@ -90,9 +102,14 @@ To make your own, choose **New**, or **Duplicate** a preset and then **Edit**.
 You can set the container (mp4, mkv, mov, webm, images), encoder, quality
 (0 best to 63 smallest), bitrate, encoder speed, pixel format, scaling, frame
 rate, audio codec and bitrate, image format (png, jpg, webp), and extra
-ffmpeg arguments. Your presets are saved in `config.ini` as
-`preset.<name>.<field>` lines. MP4 and MOV files are written in fragments, so a
-file that was cut off by a crash still plays.
+ffmpeg arguments. Your presets are saved in `recording-presets.ini` in the app's
+data folder (next to `config.ini`) as `preset.<name>.<field>` lines. MP4 and MOV
+files are written in fragments, so a file that was cut off by a crash still plays.
+
+Share and High quality ask the software encoders for the `veryfast` speed, so
+the encode does not compete with the emulation for the CPU. Colour is converted
+and tagged as BT.709, limited range, for every YUV format; HEVC in MP4 or MOV is
+tagged `hvc1` so QuickTime and browsers open it.
 
 ## Choosing an encoder
 
@@ -215,7 +232,7 @@ are not sandboxed this way.
 
 | Flag | Meaning |
 | --- | --- |
-| `--record FILE` | Record to FILE. The container comes from the preset. If FILE ends in another extension, the app exits with code 2 and says `--record: FILE ends in .x but the preset writes .y`. With no extension, the preset's is added (`clip` becomes `clip.mp4`). For an image-sequence preset FILE is the folder name and is not checked. (The `null` backend takes any name.) |
+| `--record FILE` | Record to FILE, replacing a file of that name that already exists. The container comes from the preset. If FILE ends in another extension, the app exits with code 2 and says `--record: FILE ends in .x but the preset writes .y`. With no extension, the preset's is added (`clip` becomes `clip.mp4`). A FILE that ends in `/` or `\` names a folder: the app exits with code 2 and says `--record: FILE names a folder; give a file name`. For an image-sequence preset FILE is the folder name and is not checked. (The `null` backend takes any name.) |
 | `--record-preset NAME` | A built-in preset by its exact name, for example `"Lossless (FFV1 + FLAC, MKV)"`. Default: `Share (H.264 MP4)`. An unknown name is an error. |
 | `--record-source game\|shader` | The picture to record. `shader` needs a window and is an error with `--headless`. |
 | `--record-backend ffmpeg\|null` | `null` counts and hashes frames and sound and writes nothing. Used for testing. Default: `ffmpeg`. |
@@ -256,7 +273,7 @@ These are planned follow-ups, not part of this release:
 - Fast-forward and pause do not change the recording's speed. Mute does not
   silence it.
 - The shader source keeps the size the picture had when the recording
-  started. Menus and overlays are not recorded.
+  started, up to 1440 lines high. Menus and overlays are not recorded.
 - When the game repeats frames at the very end of a recording, the video can
   end a few frames before the audio.
 - If the game changes its picture size, the recording keeps the starting size.

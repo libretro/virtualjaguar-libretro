@@ -1,4 +1,8 @@
+#include <cstddef>
+#include <cstdint>
 #include <cstdio>
+#include <memory>
+#include <string>
 
 #include "record/record_backend.h"
 

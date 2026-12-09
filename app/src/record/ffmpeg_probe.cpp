@@ -1,10 +1,13 @@
 #include "record/ffmpeg_probe.h"
 
 #include <cctype>
+#include <cstddef>
 #include <cstdlib>
 #include <filesystem>
 #include <initializer_list>
+#include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "record/ffmpeg_args.h"
