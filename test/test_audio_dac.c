@@ -198,6 +198,56 @@ TEST(dac_rtxd_write)
     ASSERT_TRUE(1);
 }
 
+/* #1259: a 16-bit write at the register's own (long) address reaches the
+ * holding register.  Observed through the word strobe: DACWordStrobe()
+ * latches the (LTXD, RTXD) pair, and DACGetI2SNonZeroCount() counts the
+ * latched pairs that are not silent. */
+typedef void (*dac_strobe_fn)(void);
+typedef uint32_t (*dac_count_fn)(void);
+
+static int dac_pair_is_silent(void)
+{
+    dac_strobe_fn strobe;
+    dac_count_fn nonzero;
+    uint32_t before;
+    *(void **)&strobe  = dlsym(core.handle, "DACWordStrobe");
+    *(void **)&nonzero = dlsym(core.handle, "DACGetI2SNonZeroCount");
+    if (!strobe || !nonzero)
+        return -1;
+    before = nonzero();
+    strobe();
+    return nonzero() == before;
+}
+
+TEST(dac_rtxd_word_write_at_base)
+{
+    jerry_write(DAC_LTXD + 2, 0);
+    jerry_write(DAC_RTXD + 2, 0);
+    ASSERT_EQ(dac_pair_is_silent(), 1);
+    /* Super Burnout's DSP: storew to $F1A14C */
+    jerry_write(DAC_RTXD, 0x1234);
+    ASSERT_EQ(dac_pair_is_silent(), 0);
+}
+
+TEST(dac_ltxd_word_write_at_base)
+{
+    jerry_write(DAC_LTXD + 2, 0);
+    jerry_write(DAC_RTXD + 2, 0);
+    jerry_write(DAC_LTXD, 0x1234);
+    ASSERT_EQ(dac_pair_is_silent(), 0);
+}
+
+TEST(dac_txd_long_write_low_word_wins)
+{
+    /* A 32-bit store arrives high word first: a non-zero high half with a
+     * zero sample in the low half must leave the pair silent. */
+    jerry_write(DAC_LTXD, 0xFFFF);
+    jerry_write(DAC_LTXD + 2, 0);
+    jerry_write(DAC_RTXD, 0xFFFF);
+    jerry_write(DAC_RTXD + 2, 0);
+    ASSERT_EQ(dac_pair_is_silent(), 1);
+}
+
 TEST(dac_lrxd_read)
 {
     /* LRXD at same address as LTXD, read-only */
@@ -577,6 +627,9 @@ int main(int argc, char *argv[])
     RUN_TEST(dac_smode_write);
     RUN_TEST(dac_ltxd_write);
     RUN_TEST(dac_rtxd_write);
+    RUN_TEST(dac_rtxd_word_write_at_base);
+    RUN_TEST(dac_ltxd_word_write_at_base);
+    RUN_TEST(dac_txd_long_write_low_word_wins);
     RUN_TEST(dac_lrxd_read);
     RUN_TEST(dac_i2s_rate_from_sclk);
     RUN_TEST(dac_i2s_rate_pal);
