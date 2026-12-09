@@ -420,7 +420,13 @@ void Recorder::writerMain()
             {
                 std::lock_guard<std::mutex> lk(m_);
                 from = rd_;
-                to = idx >= 0 ? std::min(wrCommitted_, slots_[size_t(idx)].audioEnd) : wrCommitted_;
+                to = wrCommitted_;
+                if (idx >= 0) {
+                    // Hold back audio that belongs to later pictures, but never more than half the ring: with a slow encoder the
+                    // queue is full and the picture in hand is old, and the producer needs room in the ring to go on.
+                    const uint64_t floor = wrCommitted_ > ringFrames_ / 2 ? wrCommitted_ - ringFrames_ / 2 : 0;
+                    to = std::min(wrCommitted_, std::max(slots_[size_t(idx)].audioEnd, floor));
+                }
             }
             if (to > from) {
                 // [from, to) is ours until rd_ moves; the producer only writes past wrCommitted_.

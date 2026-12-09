@@ -3498,6 +3498,7 @@ int App::runHeadless(const CliArgs& a) {
         return 2;
     }
     int rc = 0;
+    bool recordFailed = false;   // a recording of THIS content failed (rc may hold an earlier content's result)
     for (const std::string& path : list) {
         const std::string label = noContentRun ? std::string("(no content)") : path;
         // A private, empty save directory per load.
@@ -3621,7 +3622,8 @@ int App::runHeadless(const CliArgs& a) {
         }
 #ifndef VJ_MAC_APP_STORE
         stopRecording();   // the frames are done (threaded: advance() has returned, the thread is idle): drain, close, print record:
-        if (!recordLast_.ok) rc = 1;
+        recordFailed = !recordLast_.ok;
+        if (recordFailed) rc = 1;
 #endif
         if (quitRequested()) {   // a quit ended the loops above (a halt may still hold the core): leave before the checks
 #ifdef VJ_HAVE_NEURO
@@ -3630,7 +3632,7 @@ int App::runHeadless(const CliArgs& a) {
             beginQuit();
             std::printf("headless: quit requested, exiting cleanly\n");
             std::fflush(stdout);
-            return rc;   // 0, unless the recording that the quit cut short failed (rc is set by nothing else on the way here)
+            return recordFailed ? 1 : 0;   // a quit is a clean exit, unless the recording that it cut short had failed
         }
         {
             double wall = (double)(SDL_GetPerformanceCounter() - hlT0) / (double)perfFreq_;

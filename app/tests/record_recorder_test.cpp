@@ -97,6 +97,17 @@ struct Capture {
     std::atomic<int> aborts{0};
     std::atomic<bool> aborted{false};
     int failVideoAtCount = 0;  // writeVideo returns false on this (1-based) call
+    // A slow encoder, deterministically: with useTokens, each writeVideo waits for a token (release one per picture).
+    bool useTokens = false;
+    std::mutex tm;
+    std::condition_variable tcv;
+    int tokens = 0;
+    void giveToken()
+    {
+        std::lock_guard<std::mutex> lk(tm);
+        ++tokens;
+        tcv.notify_all();
+    }
 };
 
 class TestBackend : public RecordBackend {
@@ -117,11 +128,17 @@ public:
         ++c_->aborts;
         c_->aborted = true;
         c_->stall.release();
+        c_->tcv.notify_all();
     }
     bool writeVideo(const VideoPacket& v) override
     {
         c_->gate.pass();
         c_->stall.pass();
+        if (c_->useTokens) {
+            std::unique_lock<std::mutex> lk(c_->tm);
+            c_->tcv.wait(lk, [&] { return c_->tokens > 0 || c_->aborted; });
+            if (c_->tokens > 0) --c_->tokens;
+        }
         if (c_->aborted)
             return false;
         std::lock_guard<std::mutex> lk(c_->m);
@@ -699,6 +716,44 @@ void audioFollowsItsVideoGame()
     CHECK(audioNeverAheadOfVideo(c->events, 800));
 }
 
+// A windowed recording with an encoder slower than the game (here: one picture per three frames made): pictures are dropped and
+// counted, the recording goes on, and no audio is lost.  Holding audio back for its picture must not let the unwritten audio
+// outgrow the ring, which would end the recording as a stall.
+void slowEncoderDropsPicturesNotTheRecording()
+{
+    auto c = std::make_shared<Capture>();
+    c->useTokens = true;
+    Recorder r;
+    CHECK(startWith(r, c, params()));
+    vj::Frame f = makeFrame(4, 4, 3);
+    for (int i = 1; i <= 300; ++i) {
+        runFrame(r, f);
+        if (i % 3 == 0) {
+            size_t before;
+            {
+                std::lock_guard<std::mutex> lk(c->m);
+                before = c->video.size();
+            }
+            c->giveToken();
+            for (int spin = 0; spin < 20000; ++spin) {   // (the writer is busy with the previous picture: wait for the new one)
+                std::lock_guard<std::mutex> lk(c->m);
+                if (c->video.size() > before || !r.active()) break;
+                std::this_thread::sleep_for(std::chrono::microseconds(200));
+            }
+        }
+        if (!r.active()) break;
+    }
+    CHECK(r.active());
+    c->useTokens = false;
+    c->giveToken();
+    CloseResult res = r.stop();
+    CHECK(res.ok);
+    CHECK(r.stats().droppedFrames > 0);
+    CHECK(c->audioFrames == 300 * 800);
+    for (size_t i = 1; i < c->video.size(); ++i)
+        CHECK(c->video[i].frame > c->video[i - 1].frame);
+}
+
 void audioFollowsItsVideoShader()
 {
     auto c = std::make_shared<Capture>();
@@ -880,6 +935,7 @@ int main()
     headlessStalledEncoderVideo();
     headlessStalledEncoderAudio();
     audioFollowsItsVideoGame();
+    slowEncoderDropsPicturesNotTheRecording();
     audioFollowsItsVideoShader();
     shaderTailHeldToTheAudio();
     shaderFrameFailingValidationIsDropped();
