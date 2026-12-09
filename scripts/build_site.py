@@ -944,6 +944,12 @@ def load_releases(path):
 
 GITHUB_API = "https://api.github.com/repos/" + REPO_URL[len("https://github.com/"):]
 OLDER_RELEASES = 10     # how many releases before the latest to offer
+# Seconds to wait before asking again after the nightly answers 404.  Every
+# nightly publish turns the release into a draft and straight back (to reset
+# published_at, release.yml "Publish rolling prerelease"), and a draft is a
+# 404 to a read-only token, so one 404 can be that moment rather than "no
+# nightly".  Only a 404 that lasts through every retry means absent.
+NIGHTLY_404_RETRY_DELAYS = (5, 15)
 
 
 def fetch_releases():
@@ -952,32 +958,46 @@ def fetch_releases():
     or GITHUB_TOKEN is sent when set, which CI should do.  Any failure is
     fatal: a publisher that cannot fetch must keep the previous deployment
     rather than publish a Download page without the links.  The one
-    exception is a 404 for the nightly: no nightly release exists (before the
-    first publish on a new tag, or after the release was removed), and the
-    page is built without that panel, as --releases allows, instead of the
-    site going unpublished until one appears."""
+    exception is a 404 for the nightly that persists through
+    NIGHTLY_404_RETRY_DELAYS: no nightly release exists (before the first
+    publish on a new tag, or after the release was removed), and the page is
+    built without that panel, as --releases allows, instead of the site going
+    unpublished until one appears."""
+    import time
     import urllib.request
     import urllib.error
     token = _os.environ.get("GH_TOKEN") or _os.environ.get("GITHUB_TOKEN")
 
-    def get(path, missing_ok=False):
+    def get(path, retry_404=()):
+        """The decoded JSON at path.  With retry_404 (a list of delays), a
+        404 is asked again after each delay, and None is returned when it is
+        still a 404 after the last one."""
         req = urllib.request.Request(
             "%s/%s" % (GITHUB_API, path),
             headers={"Accept": "application/vnd.github+json",
                      "User-Agent": "virtualjaguar-build_site",
                      **({"Authorization": "Bearer " + token} if token else {})})
-        try:
-            with urllib.request.urlopen(req, timeout=30) as resp:
-                return json.loads(resp.read().decode("utf-8"))
-        except urllib.error.HTTPError as e:
-            if missing_ok and e.code == 404:
-                return None
-            die("--releases-from-github: GET %s failed: %s" % (path, e))
-        except (urllib.error.URLError, ValueError, OSError) as e:
-            die("--releases-from-github: GET %s failed: %s" % (path, e))
+        delays = list(retry_404)
+        while True:
+            try:
+                with urllib.request.urlopen(req, timeout=30) as resp:
+                    return json.loads(resp.read().decode("utf-8"))
+            except urllib.error.HTTPError as e:
+                if not (retry_404 and e.code == 404):
+                    die("--releases-from-github: GET %s failed: %s" % (path, e))
+                if not delays:
+                    return None
+                wait = delays.pop(0)
+                print("  GET %s: 404, asking again in %ds (a nightly publish "
+                      "makes it a draft for a moment)" % (path, wait),
+                      file=sys.stderr)
+                time.sleep(wait)
+            except (urllib.error.URLError, ValueError, OSError) as e:
+                die("--releases-from-github: GET %s failed: %s" % (path, e))
 
     out = {"latest": get("releases/latest"),
-           "nightly": get("releases/tags/" + NIGHTLY_TAG, missing_ok=True)}
+           "nightly": get("releases/tags/" + NIGHTLY_TAG,
+                          retry_404=NIGHTLY_404_RETRY_DELAYS)}
     listing = get("releases?per_page=30")
     for key, rel in out.items():
         if rel is None:
