@@ -291,6 +291,9 @@ void App::applySettingsFromConfig() {
     if (cfg.has("ui.tv_mode")) tv::settingFromKey(cfg.get("ui.tv_mode"), tvSetting);
     configureTvMode();
     if (tvSetting == tv::TvSetting::Manual && cfg.getBool("ui.tv_manual_on", false)) tvMode.setOn(true);
+#ifndef VJ_MAC_APP_STORE
+    loadRecordingSettings();
+#endif
 }
 
 void App::configureTvMode() {
@@ -622,6 +625,7 @@ void App::shutdown() {
     }
 #ifndef VJ_MAC_APP_STORE
     stopRecording();                   // while the core and its thread still exist, and never inside the 3 s unload call below
+    recordingShutdown();               // the ffmpeg check, should one still run
 #endif
     discordShutdown(*this);            // take the Discord status down (bounded: never waits long on Discord)
 #ifdef VJ_HAVE_NEURO
@@ -2404,6 +2408,12 @@ void App::handleHotkey(const SDL_KeyboardEvent& k) {
         toast("State slot " + std::to_string(stateSlot), 1.2);
         break;
     case SDLK_F8: togglePause(); break;
+#ifndef VJ_MAC_APP_STORE
+    case SDLK_F12:   // recording: start / stop, Shift pauses.  (Steam's overlay also takes F12 for screenshots, and a core's keyboard may map it)
+        if (shift) toggleRecordingPause();
+        else toggleRecording();
+        break;
+#endif
     case SDLK_F9:   // debugger: continue when halted, otherwise break at the next instruction
         if (debug.halted()) debug.resume();
         else if (debug.enabled()) debug.breakNow();
@@ -2902,6 +2912,12 @@ int App::runInteractive(const CliArgs& a) {
     else if (!a.content.empty() && pathExt(a.content[0]) == "ips") openIpsPatch(a.content[0]);
     else if (!a.content.empty()) openContent(a.content[0]);
     if (startupFailed_) return 1;
+#ifndef VJ_MAC_APP_STORE
+    if (!a.record.empty() && host.isLoaded()) {   // --record in a window: starts when the game shows its first picture (recordingFrame)
+        recAutoStart_ = true;
+        recordTick_ = true;
+    }
+#endif
     if (quit) return 0;
     library.createTexture = &VideoOut::createTextureRGBA;
     library.destroyTexture = &VideoOut::destroyTexture;
@@ -3055,6 +3071,7 @@ int App::runInteractive(const CliArgs& a) {
         perf.lap(Perf::Ui);
 #ifndef VJ_MAC_APP_STORE
         if (shaderRec_) shaderRecordFrame();   // recording the shader's output: the only cost when not recording is this test
+        if (recordTick_) recordingFrame();     // ffmpeg check, failures, the finish, a pending start: one branch while there is nothing to do
 #endif
         tvScriptFrameEnd();   // the script's `shot`: this frame's TV drawing is in the buffer, not yet swapped
         // --screenshot: after N UI frames and (--screenshot-emu-frames M) once the core has shown M frames, so the
@@ -3529,6 +3546,7 @@ int App::runHeadless(const CliArgs& a) {
         cheatsPump(*this);   // the store learns of the load (and says a pack's messages for cheats the command line turned on)
         audioFramesSeen_ = 0;
 #ifndef VJ_MAC_APP_STORE
+        if (!a.recordUiTest.empty() && !recordUiSelfTest(a)) return 1;
         if (!a.record.empty()) {
             // The core's thread starts the session: inline that is this thread, threaded the emulation thread, which headless
             // only runs frames on through advance(): no hook is executing, and advance()'s hand-over orders this start before

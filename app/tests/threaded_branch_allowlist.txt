@@ -6,6 +6,8 @@ app/src/app.cpp            52   # emuThreadWanted() definition and its use in th
 app/src/app.h               8   # declarations: emu, threaded() x2, emuThreadWanted(), emuThreadThisRun(), emuThreadThisRun_, pictureAspect() source of the aspect
 app/src/core_host.cpp       7   # option events: queued to the UI when threaded, applied directly inline; snapshot publish and drain are threaded-only plumbing
 app/src/core_host.h         1   # the definition of threaded() (owner_ set)
+app/src/record/record_app.cpp 1   # the frame-number source of the shader recording's saved slot: threaded counts frames on the UI side, inline on the emulation side (HOW, not a gate)
+app/src/record/record_ui.cpp 1   # Start Recording refuses while halted INLINE only (the core is inside retro_run; threaded starts at once), same rule as closeContent
 app/src/ui.cpp              5   # the Settings checkbox shows the choice (emuThreadWanted); "Restart the app to apply"; Close game / re-enter stay enabled threaded while halted (inline must resume first)
 app/src/achievements.cpp    3   # off-thread readMemory guard; pump mode; the hardcore restart retries threaded while halted
 app/src/dev_workflow.cpp    1   # reload-on-change while halted: threaded reloads at once (openContent releases the halt); inline the core is inside retro_run, so the halt is released first and the reload runs after the frame

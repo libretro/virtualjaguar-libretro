@@ -24,7 +24,9 @@ bool MenuState::operator==(const MenuState& o) const {
            achEnabled == o.achEnabled && achHardcore == o.achHardcore && achUnofficial == o.achUnofficial &&
            netplayConfigured == o.netplayConfigured && fileManager == o.fileManager && tools == o.tools &&
            toolsOn == o.toolsOn && halted == o.halted && attached == o.attached && toolsWhy == o.toolsWhy &&
-           breakAtBoot == o.breakAtBoot && reloadOnChange == o.reloadOnChange && toolsHardcore == o.toolsHardcore;
+           breakAtBoot == o.breakAtBoot && reloadOnChange == o.reloadOnChange && toolsHardcore == o.toolsHardcore &&
+           recordingAvailable == o.recordingAvailable && recording == o.recording &&
+           recordingPaused == o.recordingPaused && recordingBusy == o.recordingBusy;
 }
 
 const char* pauseTitle(bool paused) { return paused ? "Resume" : "Pause"; }
@@ -108,6 +110,16 @@ MenuBar buildMenuBar(const MenuState& s) {
         f.push_back(sep());
         f.push_back(item(Cmd::CloseGame, "Close Game", "cmd+w", s.gameLoaded));
         f.push_back(item(Cmd::RevealGame, "Show in " + fm, "", s.gameLoaded));
+        if (s.recordingAvailable) {
+            // F12 / Shift+F12 are the app's own hotkeys (handleHotkey): a native key equivalent cannot be an F-key, so
+            // the key strings stay empty and the native menu does not show them (like F8 on Pause).
+            f.push_back(sep());
+            f.push_back(item(Cmd::RecordToggle, s.recording ? "Stop Recording" : "Start Recording", "",
+                             s.recording ? !s.recordingBusy : s.gameLoaded && !s.recordingBusy));
+            f.push_back(item(Cmd::RecordPause, s.recordingPaused ? "Resume Recording" : "Pause Recording", "",
+                             s.recording && !s.recordingBusy));
+            f.push_back(item(Cmd::RecordSettings, "Recording Settings" ELL));
+        }
         bar.menus.push_back(submenu("File", std::move(f)));
     }
 
@@ -281,6 +293,9 @@ bool dispatch(Cmd cmd, int arg, Actions& a, int recentCount, int discCount, int 
     case Cmd::CloseGame: a.closeGame(); return true;
     case Cmd::RevealGame: a.revealGame(); return true;
     case Cmd::Quit: a.quit(); return true;
+    case Cmd::RecordToggle: a.toggleRecording(); return true;
+    case Cmd::RecordPause: a.toggleRecordingPause(); return true;
+    case Cmd::RecordSettings: a.showRecordingSettings(); return true;
     case Cmd::Pause: a.togglePause(); return true;
     case Cmd::Reset: a.reset(); return true;
     case Cmd::FastForward: a.toggleFastForward(); return true;

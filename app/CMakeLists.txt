@@ -375,6 +375,8 @@ set(VJ_APP_SOURCES
     src/core_host.cpp
     src/emu_thread.cpp
     src/record/record_app.cpp
+    src/record/record_flow.cpp
+    src/record/record_ui.cpp
     src/record/recorder.cpp
     src/record/shader_capture.cpp
     src/record/backend_null.cpp

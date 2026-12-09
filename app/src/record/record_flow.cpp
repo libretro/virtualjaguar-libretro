@@ -1,0 +1,236 @@
+#include "record/record_flow.h"
+
+#include <algorithm>
+#include <cstdio>
+
+namespace vj::rec {
+
+namespace {
+
+bool endsWith(const std::string& s, const char* suffix)
+{
+    const std::string x(suffix);
+    return s.size() >= x.size() && s.compare(s.size() - x.size(), x.size(), x) == 0;
+}
+
+struct Candidate {
+    const char* name;
+    const char* what;   // shown after the name
+};
+
+// The video encoders worth offering, hardware first.  ffmpeg lists hundreds (audio, subtitle, obscure video); a recording
+// uses one of these.
+const Candidate kHardware[] = {
+    {"h264_videotoolbox", "H.264"}, {"h264_nvenc", "H.264"}, {"h264_qsv", "H.264"}, {"h264_amf", "H.264"},
+    {"h264_vaapi", "H.264"},        {"h264_mf", "H.264"},    {"hevc_videotoolbox", "HEVC"}, {"hevc_nvenc", "HEVC"},
+    {"hevc_qsv", "HEVC"},           {"hevc_amf", "HEVC"},    {"hevc_vaapi", "HEVC"},        {"av1_nvenc", "AV1"},
+    {"av1_qsv", "AV1"},             {"av1_amf", "AV1"},      {"av1_vaapi", "AV1"},
+};
+const Candidate kSoftware[] = {
+    {"libx264", "H.264"},   {"libx265", "HEVC"},   {"libsvtav1", "AV1"}, {"libvpx-vp9", "VP9"},
+    {"ffv1", "lossless"},   {"prores_ks", "ProRes"}, {"png", "images"},
+};
+
+bool inList(const std::vector<std::string>& v, const std::string& s)
+{
+    return std::find(v.begin(), v.end(), s) != v.end();
+}
+
+std::string withSeparator(std::string dir)
+{
+    if (dir.empty() || dir.back() == '/' || dir.back() == '\\') return dir;
+    dir += (dir.find('\\') != std::string::npos && dir.find('/') == std::string::npos) ? '\\' : '/';
+    return dir;
+}
+
+}  // namespace
+
+bool isHardwareEncoder(const std::string& e)
+{
+    for (const char* sfx : {"_videotoolbox", "_nvenc", "_qsv", "_amf", "_vaapi", "_mf"})
+        if (endsWith(e, sfx)) return true;
+    return false;
+}
+
+std::string formatDuration(int64_t ns)
+{
+    const int64_t total = ns > 0 ? ns / 1000000000LL : 0;
+    const long long h = (long long)(total / 3600), m = (long long)(total / 60 % 60), s = (long long)(total % 60);
+    char buf[48];
+    if (h > 0) std::snprintf(buf, sizeof buf, "%lld:%02lld:%02lld", h, m, s);
+    else std::snprintf(buf, sizeof buf, "%02lld:%02lld", m, s);
+    return buf;
+}
+
+std::string indicatorTail(const Stats& s)
+{
+    std::string t = formatDuration(s.durationNs);
+    const uint64_t lost = s.droppedFrames + s.skippedFrames;
+    if (lost > 0) t += "  " + std::to_string((unsigned long long)lost) + " dropped";
+    return t;
+}
+
+std::string formatIndicator(const Stats& s, bool paused)
+{
+    return std::string(paused ? "PAUSED " : "REC ") + indicatorTail(s);
+}
+
+std::string chooseEncoder(const std::string& wanted, FfmpegInfo& info)
+{
+    for (;;) {
+        const std::string e = resolveEncoder(wanted, info);
+        if (e.empty() || !isHardwareEncoder(e) || info.hw.count(e)) return e;
+        testHardwareEncoder(info, e);   // records Usable / Unusable: the next resolve either keeps e or moves on
+    }
+}
+
+const char* const kIndicatorFinishing = "Finishing\xE2\x80\xA6";
+const char* const kIndicatorChecking = "Checking ffmpeg\xE2\x80\xA6";
+
+std::string indicatorText(Phase phase, const Stats& s, bool paused)
+{
+    switch (phase) {
+    case Phase::Checking: return kIndicatorChecking;
+    case Phase::Finishing: return kIndicatorFinishing;
+    case Phase::Recording: return formatIndicator(s, paused);
+    case Phase::Idle: break;
+    }
+    return {};
+}
+
+// ---- the state machine -------------------------------------------------------------------------------------------------
+FlowAct Flow::toggle(bool gameLoaded, bool ready)
+{
+    switch (phase_) {
+    case Phase::Finishing: return FlowAct::Ignored;
+    case Phase::Recording:
+        phase_ = Phase::Finishing;
+        wantStart_ = false;
+        return FlowAct::StopNow;
+    case Phase::Checking:
+        if (!gameLoaded) {
+            wantStart_ = false;
+            return FlowAct::NeedGame;
+        }
+        wantStart_ = !wantStart_;
+        return wantStart_ ? FlowAct::None : FlowAct::CancelStart;
+    case Phase::Idle: break;
+    }
+    if (!gameLoaded) return FlowAct::NeedGame;
+    if (!ready) {
+        phase_ = Phase::Checking;
+        wantStart_ = true;
+        return FlowAct::BeginCheck;
+    }
+    return FlowAct::StartNow;
+}
+
+void Flow::beginBackgroundCheck()
+{
+    if (phase_ == Phase::Idle) {
+        phase_ = Phase::Checking;
+        wantStart_ = false;
+    }
+}
+
+bool Flow::checkDone(bool gameLoaded)
+{
+    if (phase_ != Phase::Checking) return false;
+    phase_ = Phase::Idle;
+    const bool go = wantStart_ && gameLoaded;
+    wantStart_ = false;
+    return go;
+}
+
+void Flow::started(bool ok)
+{
+    if (phase_ == Phase::Idle && ok) phase_ = Phase::Recording;
+}
+
+FlowAct Flow::failed()
+{
+    if (phase_ != Phase::Recording) return FlowAct::None;
+    phase_ = Phase::Finishing;
+    return FlowAct::StopNow;
+}
+
+// ---- encoders ------------------------------------------------------------------------------------------------------------------
+std::vector<EncoderChoice> encoderChoices(const FfmpegInfo& info)
+{
+    std::vector<EncoderChoice> out;
+    out.push_back({"auto-h264", "Automatic (H.264)", false, true, false});
+    out.push_back({"auto-hevc", "Automatic (HEVC)", false, true, false});
+    for (const Candidate& c : kHardware) {
+        if (!info.encoders.count(c.name)) continue;
+        EncoderChoice e;
+        e.value = c.name;
+        e.hardware = true;
+        e.label = std::string(c.name) + " (" + c.what + ", hardware)";
+        const auto it = info.hw.find(c.name);
+        if (it == info.hw.end() || it->second.first == HwState::Untested) {
+            e.enabled = false;
+            e.checking = true;
+            e.label += " (checking\xE2\x80\xA6)";
+        } else if (it->second.first == HwState::Unusable) {
+            e.enabled = false;
+            e.label += ": unavailable";
+            if (!it->second.second.empty()) e.label += ", " + it->second.second;
+        }
+        out.push_back(std::move(e));
+    }
+    for (const Candidate& c : kSoftware) {
+        if (!info.encoders.count(c.name)) continue;
+        EncoderChoice e;
+        e.value = c.name;
+        e.label = std::string(c.name) + " (" + c.what + ")";
+        out.push_back(std::move(e));
+    }
+    return out;
+}
+
+std::vector<std::string> untestedHardware(const FfmpegInfo& info)
+{
+    std::vector<std::string> v;
+    for (const Candidate& c : kHardware) {
+        if (!info.encoders.count(c.name)) continue;
+        const auto it = info.hw.find(c.name);
+        if (it == info.hw.end() || it->second.first == HwState::Untested) v.push_back(c.name);
+    }
+    return v;
+}
+
+// ---- presets -------------------------------------------------------------------------------------------------------------------
+const std::vector<std::string>& containerChoices()
+{
+    static const std::vector<std::string> v = {"mp4", "mkv", "mov", "webm", "images"};
+    return v;
+}
+
+std::vector<std::string> presetErrors(const Preset& p)
+{
+    std::vector<std::string> e;
+    if (p.name.empty()) e.push_back("Give the preset a name.");
+    if (!inList(containerChoices(), p.container)) e.push_back("Pick a container.");
+    if (p.videoEncoder.empty()) e.push_back("Pick a video encoder.");
+    if (p.quality < 0 || p.quality > 63) e.push_back("Quality is a number from 0 (best) to 63.");
+    if (p.bitrateKbps < 0 || p.bitrateKbps > 500000) e.push_back("Bitrate is 0 (use the quality) or a number of kilobits per second.");
+    if (p.scaleMultiple < 0 || p.scaleMultiple > 8) e.push_back("Scale is 0 (off) up to 8 times.");
+    if (p.minLines < 0 || p.minLines > 4320) e.push_back("Minimum height is 0 (off) up to 4320 lines.");
+    if (p.fps != 0 && (p.fps < 1 || p.fps > 240)) e.push_back("Frame rate is 0 (the game's own) or from 1 to 240.");
+    if (p.audioKbps < 0 || p.audioKbps > 640) e.push_back("Audio bitrate is a number from 0 to 640 kilobits per second.");
+    if (p.container == "images" && p.imageFormat != "png" && p.imageFormat != "jpg" && p.imageFormat != "webp")
+        e.push_back("Pick an image format: png, jpg or webp.");
+    if (p.extraArgs.find('\n') != std::string::npos || p.extraArgs.find('\r') != std::string::npos)
+        e.push_back("Extra arguments go on one line.");
+    return e;
+}
+
+// ---- folder -------------------------------------------------------------------------------------------------------------------
+std::string recordingFolder(const std::string& configured, const std::string& videos, bool portable, const std::string& root)
+{
+    if (!configured.empty()) return withSeparator(configured);
+    if (!portable && !videos.empty()) return withSeparator(videos) + "Virtual Jaguar/";
+    return withSeparator(root) + "recordings/";
+}
+
+}  // namespace vj::rec

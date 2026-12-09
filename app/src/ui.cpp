@@ -442,6 +442,9 @@ void drawSettings(App& app) {
         if (tabItem("Audio", tabFlag("Audio"))) { drawAudioTab(app); ImGui::EndTabItem(); }
         if (tabItem("Input", tabFlag("Input"))) { drawInputTab(app); ImGui::EndTabItem(); }
         if (tabItem("BIOS", tabFlag("BIOS"))) { drawBiosPanel(app); ImGui::EndTabItem(); }
+#ifndef VJ_MAC_APP_STORE
+        if (tabItem("Recording", tabFlag("Recording"))) { app.drawRecordingTab(); ImGui::EndTabItem(); }
+#endif
         if (tabItem("Storage", tabFlag("Storage"))) { drawStorageTab(app); ImGui::EndTabItem(); }
         if (tabItem("Interface", tabFlag("Interface"))) { drawInterfaceTab(app); ImGui::EndTabItem(); }
         if (tabItem("Discord", tabFlag("Discord"))) { drawDiscordTab(app); ImGui::EndTabItem(); }
@@ -577,6 +580,9 @@ void drawAbout(App& app) {
         {"F5 / F7", "save / load state"},
         {"F6", "next state slot (Shift: previous)"},
         {"F8", "pause"},
+#ifndef VJ_MAC_APP_STORE
+        {"F12", "start / stop recording (Shift: pause)"},
+#endif
         {"F11, Alt+Enter", "fullscreen"},
         {"Tab (hold)", "fast-forward"},
         {"Ctrl/Cmd+O", "open a game"},
@@ -632,6 +638,17 @@ void drawMenuBar(App& app) {
         // Threaded, a halted game closes too: closeContent() detaches the debugger first.  Inline, the call would run inside
         // retro_run, so the item stays off.
         if (ImGui::MenuItem("Close game", nullptr, false, host.isLoaded() && (app.threaded() || !app.haltedNow()))) app.closeContent();
+#ifndef VJ_MAC_APP_STORE
+        if (app.recordingAvailable()) {   // twins of File > Start Recording etc. in platform/commands.cpp
+            ImGui::Separator();
+            const rec::Phase ph = app.recordPhase();
+            const bool isRec = ph == rec::Phase::Recording, busy = ph == rec::Phase::Finishing;
+            if (ImGui::MenuItem(isRec ? "Stop recording" : "Start recording", "F12", false, isRec ? !busy : host.isLoaded() && !busy)) app.toggleRecording();
+            const bool paused = isRec && app.recorder.state() == rec::State::Paused;
+            if (ImGui::MenuItem(paused ? "Resume recording" : "Pause recording", "Shift+F12", false, isRec && !busy)) app.toggleRecordingPause();
+            if (ImGui::MenuItem("Recording settings...")) app.showRecordingSettings();
+        }
+#endif
         ImGui::Separator();
         if (ImGui::MenuItem("Quit")) app.quit = true;
         ImGui::EndMenu();
@@ -840,6 +857,9 @@ void drawUi(App& app, bool& wantCaptureKeyboard) {
 
 #ifdef VJ_HAVE_NEURO
     drawNeuroMarker(app, bg, areaPos.x, areaPos.y, areaSize.x);   // same list, same reason as the FPS chip
+#endif
+#ifndef VJ_MAC_APP_STORE
+    if (app.recordTick_) app.drawRecordingIndicator(bg, areaPos.x, areaPos.y, areaSize.x);   // after the picture and the FPS chip: red dot, time
 #endif
 
     if (app.showSettings) drawSettings(app);

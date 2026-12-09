@@ -27,6 +27,8 @@ enum class Cmd : int {
     Open, OpenRecent /*arg = index into the recent list*/, ClearRecents, BootBiosCd, BootBiosCart, BiosSettings,
     NewWindow, Library,
     CloseGame, RevealGame, Quit,
+    // Recording (#1261; absent from the Mac App Store build: MenuState::recordingAvailable is false there)
+    RecordToggle, RecordPause, RecordSettings,
     // Emulation
     Pause, Reset, FastForward, SaveState, LoadState, SetSlot /*arg = 0..9*/, StateManager, Cheats,
     DiscTray, DiscSelect /*arg = disc index*/, DiscAdd,
@@ -73,6 +75,9 @@ struct MenuState {
     bool keypadOverlay = false, controlsOverlay = false, vsync = false, homeLibrary = false;
     bool tvMode = false, tvAvailable = false;   // TV mode is on; the setting is not Off
     bool libraryOpen = false;      // the library window (or the home screen) is what is showing
+    // Video recording (#1261).  recordingAvailable is false in the Mac App Store build, which has no recording at all.
+    bool recordingAvailable = false, recording = false, recordingPaused = false;
+    bool recordingBusy = false;    // a recording is being finished (ffmpeg is closing the file): Start, Stop and Pause wait
     DiscState disc;
     std::vector<std::string> recents;   // full paths, newest first
     // RetroAchievements (hidden unless available)
@@ -132,6 +137,9 @@ struct Actions {
     virtual void closeGame() = 0;
     virtual void revealGame() = 0;
     virtual void quit() = 0;
+    virtual void toggleRecording() = 0;
+    virtual void toggleRecordingPause() = 0;
+    virtual void showRecordingSettings() = 0;
     virtual void togglePause() = 0;
     virtual void reset() = 0;
     virtual void toggleFastForward() = 0;

@@ -9,6 +9,7 @@
 #include "app.h"
 #include "record/ffmpeg_probe.h"
 #include "record/record_backend.h"
+#include "record/record_flow.h"
 #include "record/record_presets.h"
 #include "record/shader_capture.h"
 #include "record/shader_capture_plan.h"
@@ -16,31 +17,6 @@
 namespace vj {
 
 namespace {
-
-bool endsWith(const std::string& s, const char* suffix)
-{
-    const std::string x(suffix);
-    return s.size() >= x.size() && s.compare(s.size() - x.size(), x.size(), x) == 0;
-}
-
-// An encoder that drives hardware (and so may be listed by ffmpeg yet unusable on this machine).
-bool isHardwareEncoder(const std::string& e)
-{
-    for (const char* sfx : {"_videotoolbox", "_nvenc", "_qsv", "_amf", "_vaapi", "_mf"})
-        if (endsWith(e, sfx)) return true;
-    return false;
-}
-
-// The encoder the preset will use, with every hardware candidate on the way tested once (the probe's one-frame
-// encode) and the result kept in `info`.  "" = nothing usable.
-std::string chooseEncoder(const std::string& wanted, rec::FfmpegInfo& info)
-{
-    for (;;) {
-        const std::string e = rec::resolveEncoder(wanted, info);
-        if (e.empty() || !isHardwareEncoder(e) || info.hw.count(e)) return e;
-        rec::testHardwareEncoder(info, e);   // records Usable / Unusable: the next resolve either keeps e or moves on
-    }
-}
 
 // `path` for the first recording of a run; "<stem> (2).<ext>", "(3)", ... for later ones.  An image sequence's output
 // is a folder, so it has no extension to keep.
@@ -67,6 +43,10 @@ void App::configureRecording(const CliArgs& a) {
     recordBackend_ = a.recordBackend;
     for (const rec::Preset& p : rec::builtinPresets())
         if (p.name == a.recordPreset) recordPreset_ = p;
+    // A window: these flags win over Settings > Recording for this run and are never saved (record_ui.cpp).
+    recCliPath_ = a.record;
+    recCliPreset_ = a.recordPresetGiven ? a.recordPreset : std::string();
+    recCliSource_ = a.recordSourceGiven ? a.recordSource : std::string();
 }
 
 // Called where the core cannot be inside onAudio / onFrameEnd: headless, on the core's thread after a load and before
@@ -89,24 +69,39 @@ bool App::startRecordingImpl(rec::Source source, unsigned shaderW, unsigned shad
     if (recordBackend_ == "null") {
         backend = rec::makeNullBackend();
     } else {
-        if (!ffmpegProbed_) {   // the first content probes (two short child processes); later ones reuse it
-            const char* base = SDL_GetBasePath();
-            const std::string found = rec::findFfmpeg({}, base ? base : "", rec::ffmpegSearchDirs());
-            rec::FfmpegInfo info;
-            if (found.empty() || !rec::probeFfmpeg(found, info)) {
-                err = "ffmpeg not found";
-                return false;
+        if (!windowedRecording()) {
+            if (!ffmpegProbed_) {   // the first content probes (two short child processes); later ones reuse it
+                const char* base = SDL_GetBasePath();
+                const std::string found = rec::findFfmpeg({}, base ? base : "", rec::ffmpegSearchDirs());
+                rec::FfmpegInfo info;
+                if (found.empty() || !rec::probeFfmpeg(found, info)) {
+                    err = "ffmpeg not found";
+                    return false;
+                }
+                ffmpegInfo_ = std::move(info);
+                ffmpegProbed_ = true;
             }
-            ffmpegInfo_ = std::move(info);
-            ffmpegProbed_ = true;
+        } else if (!ffmpegProbed_) {
+            // A window never probes here: this runs on the core's thread while the UI thread waits for it.  The UI found and
+            // probed ffmpeg and tested the encoder on a background thread first (record_ui.cpp, startRecordingFromUi).
+            err = "ffmpeg not found";
+            return false;
         }
         if (ffmpegInfo_.tooOld) {
             err = "ffmpeg " + ffmpegInfo_.version.text + " is too old (5.1 or newer is needed)";
             return false;
         }
-        if (chooseEncoder(recordPreset_.videoEncoder, ffmpegInfo_).empty()) {
-            err = "No usable encoder for " + recordPreset_.videoEncoder;
-            return false;
+        if (!windowedRecording()) {
+            if (rec::chooseEncoder(recordPreset_.videoEncoder, ffmpegInfo_).empty()) {
+                err = "No usable encoder for " + recordPreset_.videoEncoder;
+                return false;
+            }
+        } else {
+            const std::string e = rec::resolveEncoder(recordPreset_.videoEncoder, ffmpegInfo_);
+            if (e.empty() || (rec::isHardwareEncoder(e) && !ffmpegInfo_.hw.count(e))) {   // (the second: not tested yet, which the UI never lets through)
+                err = "No usable encoder for " + recordPreset_.videoEncoder;
+                return false;
+            }
         }
         recordOutPath_ = uniqueOutput(recordPath_, recordPreset_.container == "images", recordUsedPaths_);
         backend = rec::makeFfmpegBackend(ffmpegInfo_);
@@ -116,7 +111,6 @@ bool App::startRecordingImpl(rec::Source source, unsigned shaderW, unsigned shad
     sp.shaderWidth = shaderW;
     sp.shaderHeight = shaderH;
     sp.fps = host.fps();
-    shaderRecFps_ = sp.fps;
     sp.sampleRate = (unsigned)std::llround(host.sampleRate());
     sp.displayAspect = host.aspect();
     sp.blockWhenFull = headless_;
@@ -174,8 +168,9 @@ bool App::startShaderRecording(std::string& err) {
 
 // Once per present while a shader session is live.  UI thread, GL context current.
 void App::shaderRecordFrame() {
+    if (recFlow_.phase() == rec::Phase::Finishing) return;   // the helper thread is stopping the Recorder: nothing more is captured
     if (!recorder.active()) {   // the Recorder failed: its own error text is kept
-        stopRecording();
+        stopRecordingAsync();   // (a window never blocks on ffmpeg closing the file)
         return;
     }
     shaderCap_.poll(recorder);
@@ -202,18 +197,29 @@ void App::shaderRecordFrame() {
     video.forgetDrawn();   // the next UI frame sees a texture only if draw() ran in it
     if (out.act == rec::ShaderPlanAct::Fail) {
         shaderNothingDrawn_ = true;
-        stopRecording();
+        stopRecordingAsync();
     }
 }
 
-// Once per session, wherever it ends (content close, content switch, exit); headless runs report it on stdout.
+// Once per session, wherever it ends (content close, content switch, BIOS boot, exit); headless runs report it on stdout.
+// Synchronous: it waits for ffmpeg to finish (the Recorder's stop timeout at the most) and first for a helper-thread stop
+// that is already in flight (a user stop, or a failure), whose result it then reports.  The UI's own Stop takes
+// stopRecordingAsync() instead.
 void App::stopRecording() {
+    joinRecordingFinish();
     if (!recordSession_) return;
     recordSession_ = false;
     if (shaderRec_) shaderCap_.flush(recorder);   // the reads in flight, while the Recorder still takes frames (UI thread, GL current)
-    recordLast_ = recorder.stop();   // may block up to the Recorder's stop timeout
+    endRecordingSession(recorder.stop());          // may block up to the Recorder's stop timeout
+    recFlow_.reset();
+}
+
+// After Recorder::stop() returned `r`, on the UI thread: the shader capture's GL objects (the context is alive: every caller
+// runs before it is destroyed), the result kept, and reported.
+void App::endRecordingSession(const rec::CloseResult& r) {
+    recordLast_ = r;
     if (shaderRec_) {
-        shaderCap_.shutdown();       // the GL objects go while the context is alive: every caller runs before it is destroyed
+        shaderCap_.shutdown();
         shaderRec_ = false;
         if (shaderNothingDrawn_) {
             shaderNothingDrawn_ = false;
@@ -223,7 +229,10 @@ void App::stopRecording() {
         }
         if (!recordLast_.ok) std::fprintf(stderr, "record: FAIL %s\n", recordLast_.error.c_str());
     }
-    if (!headless_) return;
+    if (windowedRecording()) {
+        reportRecording(recordLast_);
+        return;
+    }
     if (!recordLast_.ok) std::fprintf(stderr, "record: FAIL %s\n", recordLast_.error.c_str());
     else if (recordBackend_ == "null") std::printf("record: %s\n", recordLast_.detail.c_str());
     else std::printf("record: OK %s %s\n", recordOutPath_.c_str(), recordLast_.detail.c_str());
@@ -231,6 +240,7 @@ void App::stopRecording() {
 }
 
 void App::toggleRecordingPause() {
+    if (!recFlow_.canPause()) return;   // not recording, or being finished
     recorder.requestPause(recorder.state() != rec::State::Paused);
 }
 

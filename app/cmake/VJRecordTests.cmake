@@ -2,6 +2,7 @@
 #
 #   record_mkv_unit    MkvStream bytes: EBML header, track codecs, Cluster timestamps, zeroed X byte, a dead sink
 #   record_mkv_ffmpeg  a stream written by MkvStream demuxes in a real ffmpeg to the exact pixels and PCM (skips, 77, without ffmpeg)
+#   record_ui_smoke    the recording UI's pure side: indicator text, start / stop state machine, encoder list, preset rules, folder
 #   record_recorder_unit  Recorder queues, pause, drops, failure, shutdown against a storing test backend; null backend hashes
 
 add_executable(vj_record_mkv_test tests/record_mkv_test.cpp src/record/mkv_stream.cpp)
@@ -152,3 +153,25 @@ target_include_directories(vj_record_shader_plan_test PRIVATE src)
 vj_emu_thread_warnings(vj_record_shader_plan_test)
 add_test(NAME record_shader_plan COMMAND vj_record_shader_plan_test)
 set_tests_properties(record_shader_plan PROPERTIES TIMEOUT 60 LABELS record FAIL_REGULAR_EXPRESSION "FAIL " SKIP_RETURN_CODE 77)
+
+# record_ui_smoke  the parts of the recording UI that need no window (record/record_flow.cpp); the menu items are in platform_unit
+add_executable(vj_record_ui_smoke tests/record_ui_smoke.cpp src/record/record_flow.cpp src/record/record_presets.cpp
+    src/record/ffmpeg_probe.cpp src/record/proc.cpp src/config.cpp src/paths.cpp)
+target_include_directories(vj_record_ui_smoke PRIVATE src)
+target_link_libraries(vj_record_ui_smoke PRIVATE ${VJ_SDL3_TARGET} Threads::Threads)
+vj_emu_thread_warnings(vj_record_ui_smoke)
+add_test(NAME record_ui_smoke COMMAND vj_record_ui_smoke)
+set_tests_properties(record_ui_smoke PROPERTIES TIMEOUT 60 LABELS record FAIL_REGULAR_EXPRESSION "FAIL ")
+
+# The windowed start / pause / stop code, driven headless by hand (--record-ui-test): the ffmpeg job thread, the helper-thread
+# stop, the cache, the folder and file names.  Everything of the window except ImGui and GL; those need a display (the report lists them).
+#   record_ui_selftest_null    the null backend: no ffmpeg needed
+#   record_ui_selftest_ffmpeg  a real ffmpeg: two .mp4 files (skips, 77, without ffmpeg)
+foreach(_b null ffmpeg)
+    add_test(NAME record_ui_selftest_${_b}
+        COMMAND ${CMAKE_COMMAND} -DAPP=$<TARGET_FILE:virtualjaguar> -DROM=${VJ_ROMS}/yarc.j64 -DBACKEND=${_b}
+                -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/record_ui_selftest_${_b}
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/record_ui_selftest.cmake)
+    set_tests_properties(record_ui_selftest_${_b} PROPERTIES TIMEOUT 300 LABELS record FAIL_REGULAR_EXPRESSION "FAIL "
+        SKIP_RETURN_CODE 77 SKIP_REGULAR_EXPRESSION "SKIP: ")
+endforeach()

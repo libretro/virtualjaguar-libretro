@@ -54,6 +54,7 @@
 #include <set>
 #include "record/backend_ffmpeg.h"
 #include "record/ffmpeg_probe.h"
+#include "record/record_flow.h"
 #include "record/record_presets.h"
 #include "record/recorder.h"
 #include "record/shader_capture.h"
@@ -64,6 +65,8 @@
 struct ImDrawList;   // (imgui.h)
 
 namespace vj {
+
+struct RecordUiState;   // record/record_ui.cpp
 
 namespace tv {
 class AppHost;
@@ -113,6 +116,8 @@ struct CliArgs {
     std::string recordPreset = "Share (H.264 MP4)";    // --record-preset NAME: a built-in preset
     std::string recordBackend = "ffmpeg";              // --record-backend ffmpeg|null
     std::string recordSource = "game";                 // --record-source game|shader
+    std::string recordUiTest;                          // dev, headless: --record-ui-test DIR drives the windowed recording path (menu / F12 code) into DIR
+    bool recordPresetGiven = false, recordSourceGiven = false;   // the flag was on the command line: it overrides the setting for this run
     // cheats (#835): the command-line twins of the Cheats window, used by the headless tests
     std::string cheatsDir;                    // extra folder of .cht files
     std::string cheatSet;                     // select this cheat set (file stem) for the game
@@ -397,7 +402,20 @@ public:
     // frame or two of the next present (record_app.cpp, "Where the first capture is guaranteed").
     bool startShaderRecording(std::string& err);
     void stopRecording();                        // UI thread; a no-op without a session.  Headless: prints "record: <detail>"
-    void toggleRecordingPause();
+    void toggleRecordingPause();                 // UI thread; only while recording (F12's twin: Shift+F12)
+    // ---- the windowed side (record_ui.cpp): menu, hotkeys, indicator, Settings > Recording ----
+    // The state machine and which thread performs each transition are written at the top of record_ui.cpp.
+    bool recordingAvailable() const;             // false in the Mac App Store build and in a headless run (except --record-ui-test)
+    bool recordUiSelfTest(const CliArgs& a);     // --record-ui-test (headless): the windowed start / pause / stop paths, minus ImGui and GL
+    void toggleRecording();                      // Start / Stop (F12, File menu): UI thread
+    void showRecordingSettings(bool installPanel = false);   // Settings, Recording tab; installPanel scrolls to the ffmpeg help
+    void recordingFrame();                       // once per UI frame while recordTick_: jobs, failures, the pending start, the finish
+    bool recordTick_ = false;                    // anything for recordingFrame() to do (one predictable branch per frame when not)
+    rec::Phase recordPhase() const { return recFlow_.phase(); }
+    std::string recordIndicatorText() const;     // "" when nothing is going on
+    void drawRecordingIndicator(ImDrawList* dl, float areaX, float areaY, float areaW);   // top right of the game area (the background list, like the FPS chip)
+    void drawRecordingTab();                     // Settings > Recording
+    void recordingShutdown();                    // app exit: cancel and join the helper threads (idempotent)
     bool bootServerPatch(const ContentServerTab::PatchLaunch& launch, std::string& error);
     void drawIpsPatch();
     // Write this game's auto-save when the policy allows (lib::shouldAutoSave).  `giveUp`: releaseForCall()'s predicate when
@@ -686,11 +704,39 @@ private:
     std::string recordOutPath_;                // where the current/last session writes
     std::set<std::string> recordUsedPaths_;    // outputs of this run: a later content never overwrites an earlier one
     bool startRecordingImpl(rec::Source source, unsigned shaderW, unsigned shaderH, std::string& err);
+    // The windowed side's own state (record_ui.cpp).  Settings come from config.ini (record.*); a --record* flag overrides
+    // the setting for this run only and is never written back.
+    rec::Flow recFlow_;                        // UI thread
+    std::shared_ptr<RecordUiState> recUi_;   // threads, preset store, editor: made on first use (record_ui.cpp)
+    RecordUiState& recUi();
+    std::string recSource_ = "game", recPresetName_, recEncoder_, recFolder_, recFfmpegUser_;   // record.source / .preset / .encoder / .folder / .ffmpeg
+    std::string recCliSource_, recCliPreset_, recCliPath_;   // --record-source / --record-preset / --record FILE ("" = not given)
+    bool recUiTest_ = false;                   // --record-ui-test: headless, but the windowed rules (cached ffmpeg, async stop, toasts)
+    bool windowedRecording() const { return !headless_ || recUiTest_; }
+    bool recAutoStart_ = false;                // --record in a window: start once the game shows a picture
+    int recAutoWait_ = 0;                      // UI frames the pending start has waited
+    bool ffmpegChecked_ = false;               // a find + probe finished since the cache was last discarded (ffmpegProbed_: it found one)
+    uint64_t ffmpegGen_ = 1;                   // bumped when the cache is discarded: an older job's answer is dropped
+    void loadRecordingSettings();              // loadConfig
+    void setRecordingSetting(const char* key, const std::string& value);
+    std::string effectiveRecordSource() const;
+    std::string effectiveRecordPresetName() const;
+    rec::Preset effectiveRecordPreset();       // the chosen preset with record.encoder applied; a copy
+    enum class RecReady { NeedCheck, NoFfmpeg, TooOld, NoEncoder, Ready };
+    RecReady recordReadiness();
+    void startRecordingFromUi();               // phase Idle: check the cache, then start (or open the install panel)
+    bool beginRecordingNow();                  // phase Idle, ffmpeg ready: folder, file name, preset, then the session
+    void startRecordingJob(bool sweep);        // background find + probe + encoder test
+    void finishRecordingJob();                 // the job's answer, on the UI thread
+    void discardFfmpegCache();                 // Check again, Choose ffmpeg
+    void stopRecordingAsync();                 // UI thread: flush, then Recorder::stop() on a helper thread
+    void joinRecordingFinish();                // UI thread: wait for the helper, then report
+    void endRecordingSession(const rec::CloseResult& r);   // after Recorder::stop(): shader objects, report
+    void reportRecording(const rec::CloseResult& r);
     // Source::Shader (UI thread; the GL context is current wherever these run)
     rec::ShaderCapture shaderCap_;
     bool shaderRec_ = false;                   // a shader-source session is live: the present path calls shaderRecordFrame()
     bool shaderNothingDrawn_ = false;          // the session ended because no picture ever reached the capture
-    double shaderRecFps_ = 0;                  // the session's frame rate (set on the core's thread by startRecordingImpl)
     std::atomic<uint64_t> recNumbered_{0};     // the newest recording number the core's thread handed out (reset at session start)
     int64_t shaderNoTexStartNs_ = -1;          // emulated time numbered when the picture went missing (-1 = a picture is there)
     uint64_t shownRecFrame_ = 0;               // the recording number of the slot the UI last took (0 = not recorded)
