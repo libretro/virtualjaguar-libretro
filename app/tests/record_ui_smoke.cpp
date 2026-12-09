@@ -117,6 +117,15 @@ static void testFlow()
         CHECK(f.checkDone(false) == false && f.phase() == Phase::Idle);
         CHECK(f.checkDone(true) == false);   // not Checking any more: nothing happens
     }
+    // The game was closed or replaced by another while checking: the start asked for the old one is withdrawn, the check carries on.
+    {
+        Flow f;
+        CHECK(f.toggle(true, false) == FlowAct::BeginCheck);
+        f.contentChanged();
+        CHECK(!f.wantStart() && f.phase() == Phase::Checking);
+        CHECK(f.checkDone(true) == false && f.phase() == Phase::Idle);
+        CHECK(f.toggle(true, true) == FlowAct::StartNow);   // the next request starts normally
+    }
     // A failure while recording stops it, once.
     {
         Flow f;
@@ -229,6 +238,30 @@ static void testChooseEncoder()
     CHECK(chooseEncoder("libvpx-vp9", info).empty());                                          // not in this ffmpeg
 }
 
+static void testContainerExtension()
+{
+    const Preset share = builtinPresets().front();   // Share (H.264 MP4)
+    std::string f, err;
+    f = "clip.mp4";
+    CHECK(applyContainerExtension(f, share, err) && f == "clip.mp4");
+    f = "clip.MP4";
+    CHECK(applyContainerExtension(f, share, err) && f == "clip.MP4");   // case does not matter
+    f = "clip";
+    CHECK(applyContainerExtension(f, share, err) && f == "clip.mp4");
+    f = "/some.dir/clip";   // a dot in a folder is not an extension
+    CHECK(applyContainerExtension(f, share, err) && f == "/some.dir/clip.mp4");
+    f = "clip.mkv";
+    CHECK(!applyContainerExtension(f, share, err) && err == "--record: clip.mkv ends in .mkv but the preset writes .mp4");
+    f = "clip.Mov";
+    CHECK(!applyContainerExtension(f, share, err) && err == "--record: clip.Mov ends in .Mov but the preset writes .mp4");
+    Preset images = share;
+    images.container = "images";
+    f = "frames.d";
+    CHECK(applyContainerExtension(f, images, err) && f == "frames.d");   // a folder name: no check, nothing appended
+    f = "frames";
+    CHECK(applyContainerExtension(f, images, err) && f == "frames");
+}
+
 static void testPresetErrors()
 {
     Preset p = builtinPresets().front();
@@ -298,6 +331,7 @@ int main()
     testFlow();
     testEncoderChoices();
     testChooseEncoder();
+    testContainerExtension();
     testPresetErrors();
     testFolder();
     if (g_failures) {

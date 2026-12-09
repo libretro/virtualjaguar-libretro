@@ -27,7 +27,7 @@ const Candidate kHardware[] = {
     {"av1_qsv", "AV1"},             {"av1_amf", "AV1"},      {"av1_vaapi", "AV1"},
 };
 const Candidate kSoftware[] = {
-    {"libx264", "H.264"},   {"libx265", "HEVC"},   {"libsvtav1", "AV1"}, {"libvpx-vp9", "VP9"},
+    {"libx264", "H.264"},   {"libopenh264", "H.264"}, {"libx265", "HEVC"},   {"libsvtav1", "AV1"}, {"libvpx-vp9", "VP9"},
     {"ffv1", "lossless"},   {"prores_ks", "ProRes"}, {"png", "images"},
 };
 

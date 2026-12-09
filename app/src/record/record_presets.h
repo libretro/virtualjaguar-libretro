@@ -53,6 +53,9 @@ private:
 std::string safeFileStem(const std::string& gameName);
 // "<folder>/<stem> YYYY-MM-DD HH.MM.SS.<ext>" in local time; container "images" has no extension (it is a folder).
 // A path that already exists gets " (2)", " (3)", ... before the extension.
+// --record FILE against the preset: FILE with no extension gets the container's appended; one that names another container is an error
+// ("--record: FILE ends in .x but the preset writes .y").  An image-sequence preset takes FILE as the folder name: no check.
+bool applyContainerExtension(std::string& file, const Preset& p, std::string& err);
 std::string outputPath(const std::string& folder, const std::string& gameName, const Preset& p, std::time_t now);
 
 }  // namespace vj::rec

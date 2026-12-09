@@ -63,6 +63,9 @@ public:
     FlowAct failed();               // the session failed: Recording -> Finishing (StopNow), otherwise None
     bool canPause() const { return phase_ == Phase::Recording; }
     void finished() { if (phase_ == Phase::Finishing) phase_ = Phase::Idle; }   // the helper thread is joined
+    // The game was closed or replaced (stopRecording runs at every such point): a start still waiting for the check was asked for
+    // the old one, so it is withdrawn.  The check itself carries on.
+    void contentChanged() { wantStart_ = false; }
     void reset() { phase_ = Phase::Idle; wantStart_ = false; }                  // a synchronous stop (content close, quit)
 private:
     Phase phase_ = Phase::Idle;

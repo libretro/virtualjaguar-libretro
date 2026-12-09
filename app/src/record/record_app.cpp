@@ -72,7 +72,7 @@ bool App::startRecordingImpl(rec::Source source, unsigned shaderW, unsigned shad
         if (!windowedRecording()) {
             if (!ffmpegProbed_) {   // the first content probes (two short child processes); later ones reuse it
                 const char* base = SDL_GetBasePath();
-                const std::string found = rec::findFfmpeg({}, base ? base : "", rec::ffmpegSearchDirs());
+                const std::string found = rec::findFfmpeg(recFfmpegUser_, base ? base : "", rec::ffmpegSearchDirs());
                 rec::FfmpegInfo info;
                 if (found.empty() || !rec::probeFfmpeg(found, info)) {
                     err = "ffmpeg not found";
@@ -206,6 +206,7 @@ void App::shaderRecordFrame() {
 // that is already in flight (a user stop, or a failure), whose result it then reports.  The UI's own Stop takes
 // stopRecordingAsync() instead.
 void App::stopRecording() {
+    recFlow_.contentChanged();   // a start waiting for the ffmpeg check belonged to the content that is going away
     joinRecordingFinish();
     if (!recordSession_) return;
     recordSession_ = false;

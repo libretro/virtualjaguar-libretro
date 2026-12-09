@@ -1101,7 +1101,7 @@ the Mac App Store build. The guide, with the install commands and the known limi
 
 | Flag | |
 | --- | --- |
-| `--record FILE` | record to FILE (headless: each game in turn; windowed: starts at the first picture) |
+| `--record FILE` | record to FILE; its extension must match the preset's container (none: added; image sequences: a folder name) (headless: each game in turn; windowed: starts at the first picture) |
 | `--record-preset NAME` | a built-in preset by name (default `Share (H.264 MP4)`) |
 | `--record-source game\|shader` | the game's picture, or the shader chain's output (needs a window) |
 | `--record-backend ffmpeg\|null` | `null` counts and hashes the frames and audio, writes nothing |

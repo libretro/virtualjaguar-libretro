@@ -1,6 +1,7 @@
 #include "record/ffmpeg_args.h"
 
 #include <algorithm>
+#include <cmath>
 #include <locale>
 #include <sstream>
 #include <initializer_list>
@@ -132,6 +133,14 @@ std::vector<std::string> buildFfmpegArgs(const Preset& p, const Format& f, const
         } else if (encoder == "libx264" || encoder == "libx265" || encoder == "libsvtav1") {
             push(a, {"-crf"});
             a.push_back(q);
+        } else if (encoder == "libopenh264") {
+            // No CRF here (Fedora's ffmpeg-free has no x264, and openh264 only takes a bitrate): the quality becomes one.  The
+            // same scale as CRF, a rise of 6 halves it; about 0.1 bit per pixel at 23.  500 kbps to 100 Mbps.
+            const double fps = p.fps > 0 ? p.fps : f.fps;
+            const double px = double(f.width) * scale * double(f.height) * scale;
+            const double kbps = px * (fps > 0 ? fps : 60.0) * 0.1 * std::pow(2.0, (23.0 - p.quality) / 6.0) / 1000.0;
+            a.push_back("-b:v");
+            a.push_back(std::to_string(std::clamp((long long)std::llround(kbps), 500LL, 100000LL)) + "k");
         } else if (encoder == "libvpx-vp9") {
             push(a, {"-crf"});
             a.push_back(q);
@@ -159,7 +168,7 @@ std::vector<std::string> buildFfmpegArgs(const Preset& p, const Format& f, const
             push(a, {"-profile:v", "3"});
         }
     }
-    if (!p.speed.empty()) {
+    if (!p.speed.empty() && encoder != "libopenh264") {   // openh264 has no -preset
         a.push_back("-preset");
         a.push_back(p.speed);
     }

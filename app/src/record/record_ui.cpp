@@ -73,10 +73,12 @@ const char* const kRevealLabel = "Show in file manager";
 std::mutex g_mailMu;
 std::string g_mailFfmpeg, g_mailFolder;
 bool g_mailFfmpegSet = false, g_mailFolderSet = false;
+int g_dialogsOpen = 0;   // asked for, not yet answered (under g_mailMu): keeps recordingFrame() running until the answer is drained
 
 void SDLCALL ffmpegPicked(void*, const char* const* list, int)
 {
     std::lock_guard<std::mutex> lk(g_mailMu);
+    if (g_dialogsOpen > 0) g_dialogsOpen--;
     g_mailFfmpegSet = true;
     g_mailFfmpeg = list && list[0] ? list[0] : "";   // cancelled or failed: empty, ignored
 }
@@ -84,8 +86,15 @@ void SDLCALL ffmpegPicked(void*, const char* const* list, int)
 void SDLCALL folderPicked(void*, const char* const* list, int)
 {
     std::lock_guard<std::mutex> lk(g_mailMu);
+    if (g_dialogsOpen > 0) g_dialogsOpen--;
     g_mailFolderSet = true;
     g_mailFolder = list && list[0] ? list[0] : "";
+}
+
+void dialogAsked()
+{
+    std::lock_guard<std::mutex> lk(g_mailMu);
+    g_dialogsOpen++;
 }
 
 std::string baseName(const std::string& path)
@@ -255,7 +264,7 @@ void App::toggleRecording()
 {
 #ifndef VJ_MAC_APP_STORE
     if (!recordingAvailable()) return;
-    if (haltedNow() && !threaded()) {   // inline, the UI runs inside retro_run: the core cannot be re-entered
+    if (recFlow_.phase() == rec::Phase::Idle && haltedNow() && !threaded()) {   // a START only: inline, the UI runs inside retro_run and the core cannot be re-entered (stop and pause never touch the core)
         toast(kHaltedToast, 2.5, 2);
         return;
     }
@@ -573,7 +582,12 @@ void App::recordingFrame()
             toggleRecording();
         }
     }
-    recordTick_ = recAutoStart_ || u.job.running || u.finishThr.joinable() || recFlow_.phase() != rec::Phase::Idle ||
+    bool dialogPending;
+    {
+        std::lock_guard<std::mutex> lk(g_mailMu);
+        dialogPending = g_dialogsOpen > 0 || g_mailFfmpegSet || g_mailFolderSet;
+    }
+    recordTick_ = recAutoStart_ || dialogPending || u.job.running || u.finishThr.joinable() || recFlow_.phase() != rec::Phase::Idle ||
                   u.revealUntil > now();
 }
 
@@ -660,7 +674,11 @@ bool App::recordUiSelfTest(const CliArgs& a)
 
     // 5. A folder that cannot be written: said so, nothing started.
     const std::string good = recFolder_;
-    recFolder_ = "/dev/null/vj-no-folder";
+    {   // a regular file stands where the folder's parent should be: no platform can make a folder under it
+        const std::string notDir = (std::filesystem::path(a.recordUiTest) / "vj-not-a-folder").string();
+        if (FILE* f = std::fopen(notDir.c_str(), "wb")) std::fclose(f);
+        recFolder_ = notDir + "/sub";
+    }
     toggleRecording();
     recFolder_ = good;
     if (recFlow_.phase() != rec::Phase::Idle || recordSession_) return fail("a folder that cannot be made still started a recording");
@@ -689,6 +707,32 @@ bool App::recordUiSelfTest(const CliArgs& a)
         if (!pump(rec::Phase::Idle, 60000)) return fail("a failed session never finished");
         if (recordLast_.ok || recUi().failureDetail.empty()) return fail("the failure was not kept for the Details area");
         if (ffmpegChecked_) return fail("the ffmpeg cache survived a failure");
+    }
+
+    // 7. A file dialog's answer arrives on another thread while nothing else is going on (the Recording tab, Idle): the tick must
+    // stay on until the answer is taken, and taking it must apply it.  (Last: it drops the ffmpeg cache.)
+    {
+        if (recFlow_.phase() != rec::Phase::Idle) return fail("not idle before the dialog check");
+        dialogAsked();
+        recordTick_ = true;
+        recordingFrame();
+        if (!recordTick_) return fail("the tick stopped while a file dialog was open");
+        const char* pick[] = {"/nonexistent/vj-picked-ffmpeg", nullptr};
+        ffmpegPicked(nullptr, pick, 0);
+        recordTick_ = false;   // as if nothing had kept it on
+        recordingFrame();      // (what the main loop would not call: the answer itself must keep the tick, see below)
+        if (recFfmpegUser_ != "/nonexistent/vj-picked-ffmpeg") return fail("the picked ffmpeg was not taken");
+        dialogAsked();
+        recordTick_ = true;
+        const char* none[] = {nullptr};
+        folderPicked(nullptr, none, 0);   // cancelled
+        recordingFrame();
+        if (recFolder_ != good) return fail("a cancelled folder dialog changed the folder");
+        if (!pump(rec::Phase::Idle, 60000)) return fail("the check after the picked ffmpeg never ended");
+        recUi().revealUntil = 0;   // (the "Show in ..." button of the saves above keeps the tick on for 12 s: not what is checked here)
+        for (int i = 0; i < 400 && recordTick_; i++) { recordingFrame(); SDL_Delay(10); }
+        if (recordTick_) return fail("the tick never went off after the dialogs were answered");
+        setRecordingSetting("record.ffmpeg", "");
     }
 
     recordLast_ = rec::CloseResult();   // headless would turn the deliberate failure of step 6 into its own exit code
@@ -954,7 +998,11 @@ void App::drawRecordingTab()
             u.folderEdited = false;
         }
         ImGui::SameLine();
-        if (ImGui::Button("Choose\xE2\x80\xA6") && window()) files::openFolder(folderPicked, nullptr, window(), eff.c_str(), false);
+        if (ImGui::Button("Choose\xE2\x80\xA6") && window()) {
+            dialogAsked();
+            recordTick_ = true;   // the answer comes on another thread: recordingFrame() must run to take it
+            files::openFolder(folderPicked, nullptr, window(), eff.c_str(), false);
+        }
         ui::hint("Files are named after the game and the time. The folder is made when the first recording starts.");
     }
     // Start / stop
@@ -1061,7 +1109,9 @@ void App::drawRecordingTab()
             u.scrollToInstall = false;
         }
         ui::coloredWrapped(ui::vec4(ui::pal().warning), tooOld ? ("Your ffmpeg is version " + ffmpegInfo_.version.text + ". Version 5.1 or newer is needed.").c_str()
-                                                           : "ffmpeg was not found.");
+                                                           : !recFfmpegUser_.empty()
+                                                               ? ("The file you chose (" + baseName(recFfmpegUser_) + ") could not be used as ffmpeg.").c_str()
+                                                               : "ffmpeg was not found.");
         ImGui::TextWrapped("%s", u.hint.summary.c_str());
         if (!u.hint.command.empty()) {
             ImGui::SetNextItemWidth(std::max(ui::em(8), ImGui::GetContentRegionAvail().x - ui::Flow::buttonW("Copy") - ImGui::GetStyle().ItemSpacing.x));
@@ -1072,7 +1122,11 @@ void App::drawRecordingTab()
         }
         if (!u.hint.url.empty() && ImGui::Button("ffmpeg.org")) SDL_OpenURL(u.hint.url.c_str());
     }
-    if (ImGui::Button("Choose ffmpeg\xE2\x80\xA6") && window()) files::openFile(ffmpegPicked, nullptr, window(), nullptr, 0, nullptr, false);
+    if (ImGui::Button("Choose ffmpeg\xE2\x80\xA6") && window()) {
+        dialogAsked();
+        recordTick_ = true;
+        files::openFile(ffmpegPicked, nullptr, window(), nullptr, 0, nullptr, false);
+    }
     ImGui::SameLine();
     if (ImGui::Button("Check again")) discardFfmpegCache();
     if (!recFfmpegUser_.empty()) {

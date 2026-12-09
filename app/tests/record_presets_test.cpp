@@ -223,6 +223,30 @@ static void argsRules()
     CHECK(has(qs, "-global_quality"));
     Args am = buildFfmpegArgs(q, jag(), "h264_amf", "o.mp4");
     CHECK(has(am, "-qp_i") && has(am, "-qp_p") && has(am, "cqp"));
+    // libopenh264 has no -crf and no -preset: the quality becomes a bitrate (halves every 6 steps, 500k..100000k).
+    Args oh = buildFfmpegArgs(q, jag(), "libopenh264", "o.mp4");
+    CHECK(has(oh, "-c:v") && has(oh, "libopenh264") && has(oh, "-b:v") && !has(oh, "-crf") && !has(oh, "-preset"));
+    auto kbpsOf = [](const Args& v) {
+        for (size_t i = 0; i + 1 < v.size(); ++i)
+            if (v[i] == "-b:v") return std::atoi(v[i + 1].c_str());
+        return -1;
+    };
+    const int k20 = kbpsOf(oh);
+    CHECK(k20 > 500 && k20 < 100000);
+    Preset q26 = q;
+    q26.quality = 26;
+    const int k26 = kbpsOf(buildFfmpegArgs(q26, jag(), "libopenh264", "o.mp4"));
+    CHECK(k26 < k20 && std::abs(k20 - 2 * k26) < k20 / 20);   // 6 CRF steps: half, give or take rounding of the 1.4x step
+    Preset q62 = q;
+    q62.quality = 62;
+    CHECK(kbpsOf(buildFfmpegArgs(q62, jag(), "libopenh264", "o.mp4")) == 500);   // the floor
+    Preset q0 = q;
+    q0.quality = 0;
+    q0.scaleMultiple = 8;
+    CHECK(kbpsOf(buildFfmpegArgs(q0, jag(), "libopenh264", "o.mp4")) == 100000);   // the ceiling
+    Preset qb = q;
+    qb.bitrateKbps = 4000;
+    CHECK(kbpsOf(buildFfmpegArgs(qb, jag(), "libopenh264", "o.mp4")) == 4000);     // an explicit bitrate wins
     q.quality = 70;   // 100 - 140 clamps to 1
     Args vt = buildFfmpegArgs(q, jag(), "hevc_videotoolbox", "o.mp4");
     CHECK(has(vt, "-q:v") && has(vt, "1"));

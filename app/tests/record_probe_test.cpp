@@ -155,7 +155,12 @@ static void resolveAuto()
     FfmpegInfo c = infoWith({"hevc_vaapi", "libx265", "h264_mf"});
     c.hw["hevc_vaapi"] = {HwState::Unusable, "x"};
     CHECK(resolveEncoder("auto-hevc", c) == "libx265");
-    CHECK(resolveEncoder("auto-h264", c) == "h264_mf");   // last resort, after libx264
+    CHECK(resolveEncoder("auto-h264", c) == "h264_mf");   // last resort, after libx264 and libopenh264
+    CHECK(resolveEncoder("auto-h264", infoWith({"libopenh264", "h264_mf"})) == "libopenh264");   // Fedora's ffmpeg-free: no x264
+    CHECK(resolveEncoder("auto-h264", infoWith({"libx264", "libopenh264"})) == "libx264");
+    FfmpegInfo oh = infoWith({"h264_videotoolbox", "libopenh264"});
+    oh.hw["h264_videotoolbox"] = {HwState::Unusable, "x"};
+    CHECK(resolveEncoder("auto-h264", oh) == "libopenh264");
     CHECK(resolveEncoder("hevc_vaapi", c) == "");          // a specific name that is unusable
     CHECK(resolveEncoder("libx265", c) == "libx265");
     CHECK(resolveEncoder("ffv1", c) == "");
@@ -223,9 +228,10 @@ static void installHintTable()
     for (Os os : {Os::MacOS, Os::Windows, Os::Linux}) {
         InstallHint h = hint(os, {"apt", "brew"}, true);
         CHECK(h.command.empty());
-        CHECK(h.summary.find("ffmpeg-full") != std::string::npos);
+        CHECK(h.summary == "The Flatpak build cannot use the system's ffmpeg. Choose an ffmpeg program in a folder the app can read.");
+        CHECK(h.summary.find("ffmpeg-full") == std::string::npos && h.summary.find("codecs-extra") == std::string::npos);
         CHECK(h.url == url);
-        CHECK(hint(os, {}, true, true).summary.rfind("ffmpeg is too old", 0) == 0);
+        CHECK(hint(os, {}, true, true).summary == h.summary);   // too old reads the same: the tab's own line above says which
     }
 }
 

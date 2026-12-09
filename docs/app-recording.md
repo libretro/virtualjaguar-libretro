@@ -101,14 +101,19 @@ list shows:
 
 - **Automatic (H.264)** and **Automatic (HEVC)**. These are the default
   choices. Automatic tries, in order, VideoToolbox, NVENC, Quick Sync, AMF,
-  VAAPI, then libx264 (H.264) or libx265 (HEVC). For H.264 Media Foundation
+  VAAPI, then libx264 (H.264) or libx265 (HEVC). For H.264, libopenh264 comes
+  after libx264 (Fedora's `ffmpeg-free` has no x264), and Media Foundation
   comes last. It picks the first one that is in your ffmpeg and passed
   its test.
 - **Hardware** encoders your ffmpeg has: VideoToolbox (macOS), NVENC (NVIDIA),
   Quick Sync (Intel), AMF (AMD), VAAPI (Linux), Media Foundation (Windows),
   in H.264, HEVC and AV1 where they exist. They are fast and light on the CPU.
-- **Software** encoders: libx264, libx265, libsvtav1, libvpx-vp9, FFV1,
+- **Software** encoders: libx264, libopenh264, libx265, libsvtav1, libvpx-vp9, FFV1,
   ProRes and PNG. They work on any machine.
+
+libopenh264 has no quality setting of its own, so the preset's quality is turned
+into a bitrate (the lower the number, the higher the bitrate; every 6 steps halve
+it, between 500 kbit/s and 100 Mbit/s). A preset with a bitrate of its own uses that.
 
 A hardware entry marked **(checking…)** has not been tested yet. The app
 encodes one test frame with each in the background. A greyed entry
@@ -181,15 +186,15 @@ than a full build, so some presets may need a different ffmpeg.
 ### Flatpak
 
 The Flatpak runs in a sandbox and cannot see the ffmpeg on your system. The app
-tells you so and names the `org.freedesktop.Platform.ffmpeg-full` extension.
-**That extension is not a working route on the current runtime.** The
-Freedesktop 25.08 runtime, which this Flatpak uses, replaced it with the
-`codecs-extra` extension, and that extension is built without the `ffmpeg`
-program. So at this time the Flatpak cannot find an ffmpeg by itself.
+says: "The Flatpak build cannot use the system's ffmpeg. Choose an ffmpeg program
+in a folder the app can read." and shows no install command.
 
-What you can try: put a static ffmpeg build in your home folder (the Flatpak can
-read it, read-only) and choose it with **Choose ffmpeg…**. This is untested.
-Recording from the Flatpak is not supported yet. The other packages are not sandboxed this way.
+No extension of the Freedesktop 25.08 runtime, which this Flatpak uses, provides
+an `ffmpeg` program (`codecs-extra` is built without programs), so the app names
+none. What you can try: put a static ffmpeg build in a folder the Flatpak can
+read (your home folder, read-only) and choose it with **Choose ffmpeg…**. This
+is untested. Recording from the Flatpak is not supported yet. The other packages
+are not sandboxed this way.
 
 ## When something goes wrong
 
@@ -210,7 +215,7 @@ Recording from the Flatpak is not supported yet. The other packages are not sand
 
 | Flag | Meaning |
 | --- | --- |
-| `--record FILE` | Record to FILE. The container comes from the preset, but ffmpeg picks the file format from FILE's extension, so name it to match (`.mp4`, `.mkv`, `.mov`). For an image sequence FILE is a folder. |
+| `--record FILE` | Record to FILE. The container comes from the preset. If FILE ends in another extension, the app exits with code 2 and says `--record: FILE ends in .x but the preset writes .y`. With no extension, the preset's is added (`clip` becomes `clip.mp4`). For an image-sequence preset FILE is the folder name and is not checked. (The `null` backend takes any name.) |
 | `--record-preset NAME` | A built-in preset by its exact name, for example `"Lossless (FFV1 + FLAC, MKV)"`. Default: `Share (H.264 MP4)`. An unknown name is an error. |
 | `--record-source game\|shader` | The picture to record. `shader` needs a window and is an error with `--headless`. |
 | `--record-backend ffmpeg\|null` | `null` counts and hashes frames and sound and writes nothing. Used for testing. Default: `ffmpeg`. |
@@ -218,8 +223,9 @@ Recording from the Flatpak is not supported yet. The other packages are not sand
 Headless: each game on the command line is recorded in turn, from its first
 frame to the end of the run. After the first game the file gets ` (2)`, ` (3)`
 before its extension. The app prints `record: OK <file> <details>` or
-`record: FAIL <reason>` and exits non-zero on failure. Headless runs look for
-ffmpeg by the order above, but ignore the file chosen in Settings.
+`record: FAIL <reason>` and exits non-zero on failure. Headless runs find
+ffmpeg the same way a window does, so the file chosen in Settings (`record.ffmpeg`
+in `config.ini`) is used first.
 
 Windowed: recording starts once the game shows its first picture and
 stops with the game. These flags override Settings > Recording for that run

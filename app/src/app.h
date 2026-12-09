@@ -52,12 +52,14 @@
 #include "swap_guard.h"
 #include "platform/commands.h"
 #include <set>
+#ifndef VJ_MAC_APP_STORE   // none of src/record/ is built into the Store edition
 #include "record/backend_ffmpeg.h"
 #include "record/ffmpeg_probe.h"
 #include "record/record_flow.h"
 #include "record/record_presets.h"
 #include "record/recorder.h"
 #include "record/shader_capture.h"
+#endif
 #include "theme_custom.h"
 #include "tv/tv_mode.h"
 #include "video.h"
@@ -66,7 +68,9 @@ struct ImDrawList;   // (imgui.h)
 
 namespace vj {
 
+#ifndef VJ_MAC_APP_STORE
 struct RecordUiState;   // record/record_ui.cpp
+#endif
 
 namespace tv {
 class AppHost;
@@ -392,6 +396,7 @@ public:
     // ---- actions ----------------------------------------------------------------
     bool openContent(const std::string& path);
     // ---- video recording (#1261) ----
+#ifndef VJ_MAC_APP_STORE
     rec::Recorder recorder{std::chrono::milliseconds(rec::kRecorderStopTimeoutMs)};
     void configureRecording(const CliArgs& a);   // --record*: remember the file, backend and preset for this run
     // Starts a session for the loaded game.  On the thread that runs the core, or while it cannot be inside a frame.
@@ -416,6 +421,7 @@ public:
     void drawRecordingIndicator(ImDrawList* dl, float areaX, float areaY, float areaW);   // top right of the game area (the background list, like the FPS chip)
     void drawRecordingTab();                     // Settings > Recording
     void recordingShutdown();                    // app exit: cancel and join the helper threads (idempotent)
+#endif
     bool bootServerPatch(const ContentServerTab::PatchLaunch& launch, std::string& error);
     void drawIpsPatch();
     // Write this game's auto-save when the policy allows (lib::shouldAutoSave).  `giveUp`: releaseForCall()'s predicate when
@@ -694,6 +700,7 @@ private:
     unsigned seenDiscSwaps_ = 0;               // host.discSwaps() the app has caught up with
     bool discListHeadlessCheck(unsigned want);             // --expect-discs
     bool openContentImpl(const std::string& path, const std::shared_ptr<const ips::Cartridge>& transient);
+#ifndef VJ_MAC_APP_STORE
     // ---- video recording (#1261; src/record/record_app.cpp) ----
     rec::Preset recordPreset_;                 // the Recorder keeps a pointer to it: it outlives every session
     std::string recordPath_, recordBackend_;   // --record FILE, --record-backend
@@ -739,8 +746,9 @@ private:
     bool shaderNothingDrawn_ = false;          // the session ended because no picture ever reached the capture
     std::atomic<uint64_t> recNumbered_{0};     // the newest recording number the core's thread handed out (reset at session start)
     int64_t shaderNoTexStartNs_ = -1;          // emulated time numbered when the picture went missing (-1 = a picture is there)
-    uint64_t shownRecFrame_ = 0;               // the recording number of the slot the UI last took (0 = not recorded)
     void shaderRecordFrame();                  // once per present while shaderRec_: poll finished reads, capture this frame
+#endif
+    uint64_t shownRecFrame_ = 0;               // the recording number of the slot the UI last took (0 = not recorded)
     bool openContentOnCore(const std::string& path, std::string& err, std::vector<std::string>& overrideErrors,
                            const ips::Bytes* cartridge, const std::string& identity);
     void openIpsPatch(const std::string& path, const std::string& base = {});

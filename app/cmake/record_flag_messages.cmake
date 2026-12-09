@@ -11,6 +11,23 @@ function(expect_rejected message)
 endfunction()
 
 expect_rejected("--record-source shader needs a window" --headless --record-source shader --record-backend null --record x.null "${ROM}")
+# --record FILE against the preset's container (ffmpeg backend; the null backend writes nothing and takes any name).
+expect_rejected("--record: clip.mkv ends in .mkv but the preset writes .mp4" --headless --record clip.mkv "${ROM}")
+expect_rejected("--record: clip.MOV ends in .MOV but the preset writes .mkv" --headless --record clip.MOV
+    --record-preset "Lossless (FFV1 + FLAC, MKV)" "${ROM}")
+# No extension: the preset's is appended.  An image-sequence preset takes FILE as the folder name.  Both reach the run (exit 1 for
+# no frame, never 2).
+foreach(case "clip" "clip.MP4")
+    execute_process(COMMAND ${APP} --headless --frames 0 --record "${case}" "${ROM}" RESULT_VARIABLE rc2 ERROR_VARIABLE err2)
+    if(rc2 EQUAL 2)
+        message(FATAL_ERROR "FAIL --record ${case} was rejected\n${err2}")
+    endif()
+endforeach()
+execute_process(COMMAND ${APP} --headless --frames 0 --record seqfolder --record-preset "Image sequence (PNG + FLAC)" "${ROM}"
+    RESULT_VARIABLE rc3 ERROR_VARIABLE err3)
+if(rc3 EQUAL 2)
+    message(FATAL_ERROR "FAIL an image-sequence preset rejected a folder name\n${err3}")
+endif()
 # The default backend is ffmpeg: --record is accepted at parse time (never exit 2).  A run with no frames only starts and
 # closes the session; headless then fails it for having shown no frame (exit 1), and if no ffmpeg is installed the
 # one-line "record: FAIL ffmpeg ..." comes first.  Any other "record: FAIL" would be a recording that broke.

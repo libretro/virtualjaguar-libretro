@@ -374,19 +374,6 @@ set(VJ_APP_SOURCES
     src/config.cpp
     src/core_host.cpp
     src/emu_thread.cpp
-    src/record/record_app.cpp
-    src/record/record_flow.cpp
-    src/record/record_ui.cpp
-    src/record/recorder.cpp
-    src/record/shader_capture.cpp
-    src/record/backend_null.cpp
-    src/record/backend_ffmpeg.cpp
-    src/record/record_presets.cpp
-    src/record/ffmpeg_args.cpp
-    src/record/ffmpeg_probe.cpp
-    src/record/install_hint.cpp
-    src/record/mkv_stream.cpp
-    src/record/proc.cpp
     src/audio.cpp
     src/video.cpp
     src/aspect_choices.cpp
@@ -557,6 +544,14 @@ endif()
 
 include(VJShaders)   # librashader headers (pinned), vj_app_shaders(), shader tests
 
+# Video recording (#1261): none of src/record/ is compiled into the Mac App Store edition (no ffmpeg child process in the sandbox).
+if(NOT VJ_MAC_APP_STORE)
+    list(APPEND VJ_APP_SOURCES
+        src/record/record_app.cpp src/record/record_flow.cpp src/record/record_ui.cpp src/record/recorder.cpp
+        src/record/shader_capture.cpp src/record/backend_null.cpp src/record/backend_ffmpeg.cpp
+        src/record/record_presets.cpp src/record/ffmpeg_args.cpp src/record/ffmpeg_probe.cpp
+        src/record/install_hint.cpp src/record/mkv_stream.cpp src/record/proc.cpp)
+endif()
 add_executable(virtualjaguar ${VJ_APP_SOURCES})
 if(VJ_MAC_DIRECT_SPARKLE_SDK)
     if(NOT CMAKE_OSX_DEPLOYMENT_TARGET OR CMAKE_OSX_DEPLOYMENT_TARGET VERSION_LESS "12.0")

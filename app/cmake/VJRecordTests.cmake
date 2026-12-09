@@ -175,3 +175,12 @@ foreach(_b null ffmpeg)
     set_tests_properties(record_ui_selftest_${_b} PROPERTIES TIMEOUT 300 LABELS record FAIL_REGULAR_EXPRESSION "FAIL "
         SKIP_RETURN_CODE 77 SKIP_REGULAR_EXPRESSION "SKIP: ")
 endforeach()
+
+# A headless --record honours the ffmpeg chosen in Settings (record.ffmpeg in config.ini), through a fake ffmpeg script (POSIX only).
+add_test(NAME record_headless_ffmpeg_setting
+    COMMAND ${CMAKE_COMMAND} -DAPP=$<TARGET_FILE:virtualjaguar> -DROM=${VJ_ROMS}/yarc.j64
+            -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/record_headless_ffmpeg_setting
+            -DFIXTURES=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/record
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/record_headless_ffmpeg_setting.cmake)
+set_tests_properties(record_headless_ffmpeg_setting PROPERTIES TIMEOUT 120 LABELS record FAIL_REGULAR_EXPRESSION "FAIL "
+    SKIP_RETURN_CODE 77 SKIP_REGULAR_EXPRESSION "SKIP: ")

@@ -42,7 +42,7 @@ bool endsWith(const std::string& s, const char* suffix)
     return s.size() >= x.size() && s.compare(s.size() - x.size(), x.size(), x) == 0;
 }
 
-const char* const kH264Order[] = {"h264_videotoolbox", "h264_nvenc", "h264_qsv", "h264_amf", "h264_vaapi", "libx264", "h264_mf"};
+const char* const kH264Order[] = {"h264_videotoolbox", "h264_nvenc", "h264_qsv", "h264_amf", "h264_vaapi", "libx264", "libopenh264", "h264_mf"};
 const char* const kHevcOrder[] = {"hevc_videotoolbox", "hevc_nvenc", "hevc_qsv", "hevc_amf", "hevc_vaapi", "libx265"};
 
 bool usable(const FfmpegInfo& info, const std::string& enc)

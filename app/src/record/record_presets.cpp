@@ -221,6 +221,25 @@ std::string safeFileStem(const std::string& gameName)
     return s.empty() ? "Virtual Jaguar" : s;
 }
 
+bool applyContainerExtension(std::string& file, const Preset& p, std::string& err)
+{
+    if (p.container == "images" || file.empty()) return true;
+    const std::string want = p.container;
+    std::string name = file;
+    const size_t slash = name.find_last_of("/\\");
+    if (slash != std::string::npos) name = name.substr(slash + 1);
+    const size_t dot = name.find_last_of('.');
+    if (dot == std::string::npos || dot + 1 >= name.size()) {   // none (or a trailing dot): the preset's
+        file += (dot == std::string::npos ? "." : "") + want;
+        return true;
+    }
+    std::string have = name.substr(dot + 1);
+    for (char& c : have) c = (char)std::tolower((unsigned char)c);
+    if (have == want) return true;
+    err = "--record: " + file + " ends in ." + name.substr(dot + 1) + " but the preset writes ." + want;
+    return false;
+}
+
 std::string outputPath(const std::string& folder, const std::string& gameName, const Preset& p, std::time_t now)
 {
     std::tm tmv{};

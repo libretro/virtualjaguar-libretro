@@ -7,7 +7,7 @@ if(NOT FFMPEG AND NOT EXISTS /opt/homebrew/bin/ffmpeg AND NOT EXISTS /usr/local/
 endif()
 file(REMOVE_RECURSE "${WORK_DIR}")
 file(MAKE_DIRECTORY "${WORK_DIR}")
-execute_process(COMMAND ${APP} --headless --frames 0 --record "${WORK_DIR}/z.mkv" "${ROM}"
+execute_process(COMMAND ${APP} --headless --frames 0 --record "${WORK_DIR}/z.mp4" "${ROM}"
     RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err)
 # Headless fails a run that shows no frame (exit 1); what matters here is that the recording did not.
 string(FIND "${err}" "record: FAIL" at)
@@ -21,8 +21,8 @@ string(FIND "${err}" "produced no video frame" at)
 if(at LESS 0)
     message(FATAL_ERROR "FAIL the run did not end with headless's 'produced no video frame' (did the session start?)\n${out}\n${err}")
 endif()
-if(EXISTS "${WORK_DIR}/z.mkv")
-    message(FATAL_ERROR "FAIL z.mkv exists after a run with no frames")
+if(EXISTS "${WORK_DIR}/z.mp4")
+    message(FATAL_ERROR "FAIL z.mp4 exists after a run with no frames")
 endif()
 file(REMOVE_RECURSE "${WORK_DIR}")
 message(STATUS "OK --frames 0 --record left no file")

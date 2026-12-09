@@ -376,7 +376,15 @@ int main(int argc, char** argv) {
 #ifndef VJ_MAC_APP_STORE
     if (!a.record.empty() || a.recordPresetGiven) {
         bool known = false;
-        for (const vj::rec::Preset& p : vj::rec::builtinPresets()) known = known || p.name == a.recordPreset;
+        for (const vj::rec::Preset& p : vj::rec::builtinPresets()) {
+            if (p.name != a.recordPreset) continue;
+            known = true;
+            std::string err;   // the null backend writes nothing: any name will do
+            if (!a.record.empty() && a.recordBackend != "null" && !vj::rec::applyContainerExtension(a.record, p, err)) {
+                std::fprintf(stderr, "%s\n", err.c_str());
+                return 2;
+            }
+        }
         if (!known) {
             std::fprintf(stderr, "unknown --record-preset '%s'\n", a.recordPreset.c_str());
             return 2;
