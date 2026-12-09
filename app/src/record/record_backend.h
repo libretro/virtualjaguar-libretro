@@ -9,7 +9,8 @@
 
 namespace vj::rec {
 
-struct Preset;   // the encoder preset; defined with the ffmpeg backend
+struct Preset;       // the encoder preset (record_presets.h)
+struct FfmpegInfo;   // the user's ffmpeg (ffmpeg_probe.h)
 
 class RecordBackend {
 public:
@@ -32,5 +33,10 @@ public:
 // prime 16777619) over every written frame's (pixel & 0x00FFFFFF) as 4 little-endian bytes, and over the PCM bytes.
 // audio counts stereo frames.  For tests and for headless runs that only need the hashes.
 std::unique_ptr<RecordBackend> makeNullBackend();
+
+// Feeds the stream (Matroska on ffmpeg's stdin) to a user-installed ffmpeg that encodes it to the preset's file.  `info`
+// is copied.  open() fails with "No usable encoder for <encoder>" when the preset's encoder does not resolve; close()
+// waits up to 30 s for ffmpeg to finish writing.  A failed session leaves the partial output where it is and names it.
+std::unique_ptr<RecordBackend> makeFfmpegBackend(const FfmpegInfo& info);
 
 }  // namespace vj::rec

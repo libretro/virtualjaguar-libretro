@@ -51,6 +51,8 @@
 #include "stall_probe.h"
 #include "swap_guard.h"
 #include "platform/commands.h"
+#include <set>
+#include "record/ffmpeg_probe.h"
 #include "record/record_presets.h"
 #include "record/recorder.h"
 #include "theme_custom.h"
@@ -672,6 +674,10 @@ private:
     std::string recordPath_, recordBackend_;   // --record FILE, --record-backend
     bool recordSession_ = false;               // UI thread: a session was started and its result not yet reported
     rec::CloseResult recordLast_;              // the last stopped session's result (ok = false: it failed)
+    rec::FfmpegInfo ffmpegInfo_;               // the probed ffmpeg, kept for the next content on the command line (and its hardware-encoder tests)
+    bool ffmpegProbed_ = false;                // ffmpegInfo_ describes a usable ffmpeg
+    std::string recordOutPath_;                // where the current/last session writes
+    std::set<std::string> recordUsedPaths_;    // outputs of this run: a later content never overwrites an earlier one
     bool openContentOnCore(const std::string& path, std::string& err, std::vector<std::string>& overrideErrors,
                            const ips::Bytes* cartridge, const std::string& identity);
     void openIpsPatch(const std::string& path, const std::string& base = {});

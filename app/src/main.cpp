@@ -383,10 +383,6 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "--record-source shader needs a window\n");
         return 2;
     }
-    if (!a.record.empty() && a.recordBackend == "ffmpeg") {
-        std::fprintf(stderr, "the ffmpeg recording backend is not available in this build yet\n");
-        return 2;
-    }
 #endif
     if (a.showHelp) {
         usage(argv[0]);

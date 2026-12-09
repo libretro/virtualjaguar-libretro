@@ -377,6 +377,7 @@ set(VJ_APP_SOURCES
     src/record/record_app.cpp
     src/record/recorder.cpp
     src/record/backend_null.cpp
+    src/record/backend_ffmpeg.cpp
     src/record/record_presets.cpp
     src/record/ffmpeg_args.cpp
     src/record/ffmpeg_probe.cpp

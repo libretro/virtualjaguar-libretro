@@ -3526,7 +3526,7 @@ int App::runHeadless(const CliArgs& a) {
             // the first frame.  (host.fps() etc. also need the core's thread: they read the live AV info there.)
             std::string recErr;
             if (!emuCall([&] { return startRecording(recErr); })) {
-                std::fprintf(stderr, "headless: FAIL could not start recording: %s\n", recErr.c_str());
+                std::fprintf(stderr, "record: FAIL %s\n", recErr.c_str());
                 return 1;
             }
         }

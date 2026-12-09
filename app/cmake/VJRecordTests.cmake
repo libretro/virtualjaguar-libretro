@@ -93,3 +93,39 @@ add_test(NAME record_flag_messages
     COMMAND ${CMAKE_COMMAND} -DAPP=$<TARGET_FILE:virtualjaguar> -DROM=${VJ_ROMS}/yarc.j64
             -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/record_flag_messages.cmake)
 set_tests_properties(record_flag_messages PROPERTIES TIMEOUT 60 LABELS record FAIL_REGULAR_EXPRESSION "FAIL ")
+
+# ---------------------------------------------------------------------------------------------------------------------
+# The ffmpeg backend (Task 6).
+#
+#   record_backend_fail   the backend against fake encoders: exit 1 with stderr, early exit 0, a stalled one released by
+#                         abort(), one that will not finish; stderr text bounded (POSIX only; skips elsewhere)
+#   record_ffmpeg_e2e     a lossless recording decodes to exactly the frames and audio the null backend hashed (needs ffmpeg)
+#   record_zero_frames    --frames 0 --record leaves no file
+add_executable(vj_record_backend_fail_test tests/record_backend_fail_test.cpp src/record/backend_ffmpeg.cpp
+    src/record/ffmpeg_args.cpp src/record/ffmpeg_probe.cpp src/record/mkv_stream.cpp src/record/proc.cpp)
+target_include_directories(vj_record_backend_fail_test PRIVATE src)
+target_link_libraries(vj_record_backend_fail_test PRIVATE ${VJ_SDL3_TARGET} Threads::Threads)
+vj_emu_thread_warnings(vj_record_backend_fail_test)
+add_test(NAME record_backend_fail COMMAND vj_record_backend_fail_test)
+set_tests_properties(record_backend_fail PROPERTIES TIMEOUT 120 LABELS record FAIL_REGULAR_EXPRESSION "FAIL " SKIP_RETURN_CODE 77)
+
+find_package(Python3 COMPONENTS Interpreter)
+if(Python3_FOUND)
+    add_test(NAME record_ffmpeg_e2e
+        COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tests/record_ffmpeg_e2e.py $<TARGET_FILE:virtualjaguar> ${VJ_ROMS}/yarc.j64)
+    set_tests_properties(record_ffmpeg_e2e PROPERTIES TIMEOUT 900 LABELS record FAIL_REGULAR_EXPRESSION "FAIL " SKIP_RETURN_CODE 77)
+endif()
+
+add_test(NAME record_zero_frames
+    COMMAND ${CMAKE_COMMAND} -DAPP=$<TARGET_FILE:virtualjaguar> -DROM=${VJ_ROMS}/yarc.j64
+            -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/record_zero_frames
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/record_zero_frames.cmake)
+set_tests_properties(record_zero_frames PROPERTIES TIMEOUT 120 LABELS record FAIL_REGULAR_EXPRESSION "FAIL "
+    SKIP_RETURN_CODE 77 SKIP_REGULAR_EXPRESSION "SKIP: ")
+
+add_test(NAME record_ffmpeg_two_contents
+    COMMAND ${CMAKE_COMMAND} -DAPP=$<TARGET_FILE:virtualjaguar> -DROM1=${VJ_ROMS}/yarc.j64 -DROM2=${VJ_ROMS}/jagniccc.j64
+            -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/record_ffmpeg_two_contents
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/record_two_contents.cmake)
+set_tests_properties(record_ffmpeg_two_contents PROPERTIES TIMEOUT 120 LABELS record FAIL_REGULAR_EXPRESSION "FAIL "
+    SKIP_RETURN_CODE 77 SKIP_REGULAR_EXPRESSION "SKIP: ")
