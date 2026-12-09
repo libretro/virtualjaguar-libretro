@@ -231,6 +231,34 @@ void startStopCounts()
     CHECK(st.durationNs == std::llround(10 * 1e9 / 60.0));
 }
 
+// Two presses of the pause key before the core's thread applied the first: a pause and a resume, not two pauses (the toggle
+// works on the requested state, which state() does not show until the next frame end).
+void doublePressPause()
+{
+    auto c = std::make_shared<Capture>();
+    Recorder r;
+    CHECK(startWith(r, c, params()));
+    vj::Frame f = makeFrame(4, 4, 2);
+    CHECK(runFrame(r, f) != 0);
+    CHECK(r.togglePause());                 // requested: paused
+    CHECK(r.state() == State::Recording);   // (not applied yet)
+    CHECK(!r.togglePause());                // the second press undoes it
+    CHECK(runFrame(r, f) != 0);             // so the next frame is recorded
+    CHECK(r.state() == State::Recording && !r.pauseRequested());
+    CHECK(r.togglePause());
+    CHECK(runFrame(r, f) == 0);             // a single press pauses at the next frame
+    CHECK(r.state() == State::Paused && r.pauseRequested());
+    CHECK(!r.togglePause());                // resume
+    CHECK(r.togglePause());                 // and pause again before a frame ran: still paused
+    CHECK(runFrame(r, f) == 0);
+    CHECK(r.state() == State::Paused);
+    CHECK(!r.togglePause());
+    CHECK(runFrame(r, f) != 0);
+    CHECK(r.state() == State::Recording);
+    CHECK(r.stop().ok);
+    CHECK(c->video.size() == 3);
+}
+
 void pauseClosesTimeline()
 {
     auto c = std::make_shared<Capture>();
@@ -248,6 +276,7 @@ void pauseClosesTimeline()
     for (int i = 0; i < 5; ++i)
         CHECK(runFrame(r, f) != 0);
     CHECK(r.state() == State::Recording);
+
     CHECK(r.stop().ok);
     CHECK(c->video.size() == 10);
     for (size_t i = 0; i < c->video.size(); ++i) {
@@ -636,6 +665,7 @@ int main()
 {
     startStopCounts();
     pauseClosesTimeline();
+    doublePressPause();
     repeatFrameResendsPixels();
     sizeChangeIsScaled();
     dropWhenFull();

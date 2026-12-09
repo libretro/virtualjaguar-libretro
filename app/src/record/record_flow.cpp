@@ -1,7 +1,11 @@
 #include "record/record_flow.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <cstdio>
+#include <string>
+#include <utility>
+#include <vector>
 
 namespace vj::rec {
 
@@ -24,7 +28,7 @@ const Candidate kHardware[] = {
     {"h264_videotoolbox", "H.264"}, {"h264_nvenc", "H.264"}, {"h264_qsv", "H.264"}, {"h264_amf", "H.264"},
     {"h264_vaapi", "H.264"},        {"h264_mf", "H.264"},    {"hevc_videotoolbox", "HEVC"}, {"hevc_nvenc", "HEVC"},
     {"hevc_qsv", "HEVC"},           {"hevc_amf", "HEVC"},    {"hevc_vaapi", "HEVC"},        {"av1_nvenc", "AV1"},
-    {"av1_qsv", "AV1"},             {"av1_amf", "AV1"},      {"av1_vaapi", "AV1"},
+    {"av1_qsv", "AV1"},             {"av1_amf", "AV1"},      {"av1_vaapi", "AV1"},   {"prores_videotoolbox", "ProRes"},
 };
 const Candidate kSoftware[] = {
     {"libx264", "H.264"},   {"libopenh264", "H.264"}, {"libx265", "HEVC"},   {"libsvtav1", "AV1"}, {"libvpx-vp9", "VP9"},

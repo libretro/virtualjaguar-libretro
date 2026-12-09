@@ -27,11 +27,13 @@ public:
 private:
     bool emit();                                  // sends buf_ to the sink; latches failure
     void beginCluster(int64_t tsUs);
+    void putBlockHeader(uint8_t track, int64_t tsUs, size_t size);   // into buf_
     bool writeBlock(uint8_t track, int64_t tsUs, const uint8_t* data, size_t size);
 
     ByteSink sink_;
     Format fmt_;
     std::vector<uint8_t> buf_;
+    std::vector<uint8_t> chunk_;   // writeVideo's 64 KiB conversion buffer, kept between frames
     bool headerDone_ = false;
     bool failed_ = false;
     bool clusterOpen_ = false;

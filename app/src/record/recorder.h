@@ -16,8 +16,11 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -49,6 +52,10 @@ public:
     // runs on the writer thread when the first frame arrives (Source::Game: its size is the format's size).
     bool start(std::unique_ptr<RecordBackend> b, const Preset& p, const StartParams& sp, std::string& err);
     void requestPause(bool paused);   // any thread; takes effect at the next onFrameEnd
+    // Flips the REQUESTED pause (not the applied one that state() reports, which lags until the next onFrameEnd), so a second press
+    // before the core thread applied the first undoes it.  Any thread.  Returns the new request.
+    bool togglePause();
+    bool pauseRequested() const { return pauseReq_.load(std::memory_order_relaxed); }
     // Any thread except the writer: drains the queues, closes the backend, joins.  Waits at most the stop timeout for
     // that, then calls backend->abort() and keeps waiting.  Returns the session's result, and
     // the same result again if called twice.  A session that already failed returns the failure.

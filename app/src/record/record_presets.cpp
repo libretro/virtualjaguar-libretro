@@ -8,6 +8,7 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <system_error>
 #include <vector>
 
 #include "config.h"
@@ -233,6 +234,10 @@ std::string safeFileStem(const std::string& gameName)
 bool applyContainerExtension(std::string& file, const Preset& p, std::string& err)
 {
     if (p.container == "images" || file.empty()) return true;
+    if (file.back() == '/' || file.back() == '\\') {   // a folder: the file's name comes from FILE, nothing is made up
+        err = "--record: " + file + " names a folder; give a file name";
+        return false;
+    }
     const std::string want = p.container;
     std::string name = file;
     const size_t slash = name.find_last_of("/\\");

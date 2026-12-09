@@ -213,13 +213,13 @@ void videoEncodeArgs(std::vector<std::string>& a, const Preset& p, const Format&
         } else if (vaapi) {
             push(a, {"-qp"});
             a.push_back(q);
+        } else if (encoder == "prores_ks" || encoder == "prores_videotoolbox") {   // 3 = 422 HQ in both; neither has a quality (the
+            push(a, {"-profile:v", "3"});                                           // VideoToolbox one refuses -q:v)
         } else if (endsWith(encoder, "_videotoolbox")) {
             push(a, {"-q:v"});
             a.push_back(std::to_string(std::clamp(100 - 2 * p.quality, 1, 100)));
         } else if (encoder == "ffv1") {
             push(a, {"-level", "3"});
-        } else if (encoder == "prores_ks") {
-            push(a, {"-profile:v", "3"});
         }
     }
     const std::string preset = presetFor(encoder, p.speed);

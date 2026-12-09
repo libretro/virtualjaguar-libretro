@@ -1,7 +1,8 @@
 // Recording what the player sees after the shader chain (#1261, Source::Shader).
 //
 // The UI thread blits the drawn texture (the chain's output, or the plain frame) into a fixed-size framebuffer
-// (linear filter, so a window resize or a shader change scales rather than changes the recording's size) and starts an
+// (linear filter, nearest when the plain picture is shown nearest; so a window resize or a shader change scales rather than
+// changes the recording's size) and starts an
 // asynchronous read into one of three pixel-buffer objects.  A frame or two later poll() finds the read finished (a fence
 // sync polled with a zero timeout: it never waits) and hands the pixels straight from the mapped buffer to
 // Recorder::pushShaderFrame.  Everything here runs on the UI thread with the GL context current.
@@ -34,8 +35,12 @@ public:
     ShaderCapture(const ShaderCapture&) = delete;
     ShaderCapture& operator=(const ShaderCapture&) = delete;
 
-    // The recording size for a present rectangle of `rectW` x `rectH` pixels: each dimension rounded down to even,
-    // at least 16.  False for a rectangle with no area.
+    // The most lines a recording of "what you see" holds: a 4K or Retina full screen is 44 MB a frame, copied on the UI thread.  A
+    // taller present rectangle is scaled down to this height by the blit, its width scaled to keep the aspect.
+    static constexpr unsigned kMaxLines = 1440;
+
+    // The recording size for a present rectangle of `rectW` x `rectH` pixels: at most kMaxLines high (the width scaled to match),
+    // each dimension rounded down to even, at least 16.  False for a rectangle with no area.
     static bool fitSize(unsigned rectW, unsigned rectH, unsigned& w, unsigned& h);
 
     // GL context current.  An FBO + colour texture of width x height, a read FBO, and 3 PBOs.  False (and nothing left
@@ -45,11 +50,12 @@ public:
     void shutdown();
     bool ready() const { return ready_; }
 
-    // Blit `srcTex` (srcW x srcH) into the recording-size framebuffer and start an async read.  Does nothing for
+    // Blit `srcTex` (srcW x srcH) into the recording-size framebuffer and start an async read: with the nearest filter when
+    // `nearest` (the present itself is nearest: shader off, no smoothing or integer scaling), else linear.  Does nothing for
     // recFrame == 0 or a number not above the last captured one.  When all three reads are in flight the oldest is
     // collected first by a blocking map and pushed to `r` (counted in overflowWaits()); with r == nullptr that frame is
     // dropped instead (counted in droppedReads()).
-    void capture(unsigned srcTex, unsigned srcW, unsigned srcH, uint64_t recFrame, Recorder* r = nullptr);
+    void capture(unsigned srcTex, unsigned srcW, unsigned srcH, uint64_t recFrame, Recorder* r = nullptr, bool nearest = false);
     // Hands the reads that have finished, oldest first, to r.pushShaderFrame.  Never waits.
     void poll(Recorder& r);
     // At stop: waits for every read in flight and hands it over.

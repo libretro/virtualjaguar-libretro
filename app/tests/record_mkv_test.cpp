@@ -131,6 +131,47 @@ static void unitTests()
     CHECK(!dead.writeAudio(0, pcm, 2));
     CHECK(!dead.writeHeader());
     CHECK(calls == seen);             // a dead sink is never called again
+
+    // A frame larger than the conversion chunk (20000 pixels > 16384) goes out as the block header and then the pixels, in several
+    // writes, and the bytes are those of one SimpleBlock: header (A3, size, track 1, time, flags), then B G R 0 for every pixel.
+    {
+        Format big = f;
+        big.width = 200;
+        big.height = 100;
+        std::vector<uint32_t> pix(size_t(big.width) * big.height);
+        for (size_t i = 0; i < pix.size(); ++i) pix[i] = 0xFF000000u | uint32_t(i * 2654435761u);
+        g_out.clear();
+        int writes = 0;
+        MkvStream bs([&](const void* d, size_t n) { ++writes; return collect(d, n); }, big);
+        CHECK(bs.writeHeader());
+        const int headerWrites = writes;
+        CHECK(bs.writeVideo(16652, pix.data()));
+        CHECK(writes - headerWrites >= 3);   // block header + two chunks (the cluster header is in the first)
+        const size_t payload = pix.size() * 4;
+        CHECK(g_out.size() > payload + 4);
+        if (g_out.size() > payload + 4) {
+            const size_t at = g_out.size() - payload;
+            Bytes want;
+            for (uint32_t p : pix) {
+                want.push_back(uint8_t(p));
+                want.push_back(uint8_t(p >> 8));
+                want.push_back(uint8_t(p >> 16));
+                want.push_back(0);
+            }
+            CHECK(std::memcmp(&g_out[at], want.data(), payload) == 0);
+            CHECK(g_out[at - 4] == 0x81 && g_out[at - 3] == 0x00 && g_out[at - 2] == 0x00 && g_out[at - 1] == 0x80);   // track 1, +0 us, keyframe
+            // The element's size counts the four header bytes and the pixels: 80004 as an EBML size of three bytes.
+            const unsigned char size[] = {0xA3, 0x20 | (80004 >> 16), uint8_t(80004 >> 8), uint8_t(80004 & 0xFF)};
+            CHECK(std::memcmp(&g_out[at - 4 - 3], &size[1], 3) == 0 && g_out[at - 4 - 4] == 0xA3);
+        }
+        // A reader that goes away between two chunks stops the frame and is never written to again.
+        int n = 0;
+        MkvStream cut([&](const void*, size_t) { return ++n < 4; }, big);   // header, block header, chunk 1 succeed (3 writes); chunk 2 fails
+        CHECK(cut.writeHeader());
+        CHECK(!cut.writeVideo(0, pix.data()));
+        const int after = n;
+        CHECK(!cut.writeVideo(1000, pix.data()) && n == after);
+    }
 }
 
 // 8x6 frame `n`: every pixel carries the frame number and its index, X byte 0xFF on input.

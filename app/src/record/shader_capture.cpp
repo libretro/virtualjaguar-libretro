@@ -4,6 +4,7 @@
 #include <SDL3/SDL.h>
 
 #include <cstddef>
+#include <cstdint>
 
 #include "record/recorder.h"
 
@@ -132,8 +133,13 @@ struct GlStateGuard {
 bool ShaderCapture::fitSize(unsigned rectW, unsigned rectH, unsigned& w, unsigned& h)
 {
     if (rectW == 0 || rectH == 0) return false;
-    w = rectW & ~1u;
-    h = rectH & ~1u;
+    uint64_t cw = rectW, ch = rectH;
+    if (ch > kMaxLines) {   // keep the aspect: width * kMaxLines / height, rounded to nearest
+        cw = (cw * kMaxLines + ch / 2) / ch;
+        ch = kMaxLines;
+    }
+    w = unsigned(cw) & ~1u;
+    h = unsigned(ch) & ~1u;
     if (w < 16) w = 16;
     if (h < 16) h = 16;
     return true;
@@ -252,7 +258,7 @@ bool ShaderCapture::collectOldest(Recorder* r, bool wait)
     return true;
 }
 
-void ShaderCapture::capture(unsigned srcTex, unsigned srcW, unsigned srcH, uint64_t recFrame, Recorder* r)
+void ShaderCapture::capture(unsigned srcTex, unsigned srcW, unsigned srcH, uint64_t recFrame, Recorder* r, bool nearest)
 {
     if (!ready_ || !srcTex || !srcW || !srcH || recFrame == 0 || recFrame <= lastCaptured_) return;
     Gl& g = *gl_;
@@ -267,7 +273,7 @@ void ShaderCapture::capture(unsigned srcTex, unsigned srcW, unsigned srcH, uint6
     g.framebufferTexture2D(kReadFramebuffer, kColorAttachment0, kTexture2D, srcTex, 0);
     g.bindFramebuffer(kDrawFramebuffer, fbo_);
     g.disable(kScissorTest);   // a blit honours it
-    g.blitFramebuffer(0, 0, (GLint_)srcW, (GLint_)srcH, 0, 0, (GLint_)w_, (GLint_)h_, kColorBufferBit, kLinear);
+    g.blitFramebuffer(0, 0, (GLint_)srcW, (GLint_)srcH, 0, 0, (GLint_)w_, (GLint_)h_, kColorBufferBit, nearest ? kNearest : kLinear);
     g.framebufferTexture2D(kReadFramebuffer, kColorAttachment0, kTexture2D, 0, 0);   // a shader change may delete srcTex
 
     Pending& p = ring_[(head_ + count_) % kRing];

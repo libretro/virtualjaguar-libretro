@@ -98,6 +98,7 @@ void VideoOut::upload(const Frame& f) {
 ImVec4 VideoOut::draw(ImDrawList* dl, ImVec2 pos, ImVec2 size, float coreAspect,
                       const PresentOptions& opt, float ps) {
     drawnTex_ = 0;
+    drawnNearest_ = false;   // (the shader chain's output is blitted smooth)
     if (!tex_ || !w_ || !h_ || size.x < 1 || size.y < 1) return ImVec4(pos.x, pos.y, 0, 0);
     if (ps < 0.5f) ps = 1.0f;
     // Work in framebuffer pixels from here on.
@@ -158,6 +159,7 @@ ImVec4 VideoOut::draw(ImDrawList* dl, ImVec2 pos, ImVec2 size, float coreAspect,
     // Dear ImGui 1.92.8's OpenGL backend binds a linear sampler by default,
     // overriding the texture filters. Scope the nearest callback to this image.
     const bool wantNearest = opt.integerScale || !opt.linearFilter;
+    drawnNearest_ = wantNearest;
     const ImGuiPlatformIO& renderer = ImGui::GetPlatformIO();
     if (wantNearest) dl->AddCallback(renderer.DrawCallback_SetSamplerNearest, nullptr);
     dl->AddImage(ImTextureRef((ImTextureID)(intptr_t)tex_), ImVec2(r.x / ps, r.y / ps),

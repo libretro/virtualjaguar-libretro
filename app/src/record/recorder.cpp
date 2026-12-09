@@ -1,8 +1,17 @@
 #include "record/recorder.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <cstring>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <utility>
+#include <vector>
 
 namespace vj::rec {
 namespace {
@@ -86,6 +95,14 @@ bool Recorder::start(std::unique_ptr<RecordBackend> b, const Preset& p, const St
 }
 
 void Recorder::requestPause(bool paused) { pauseReq_.store(paused, std::memory_order_relaxed); }
+
+bool Recorder::togglePause()
+{
+    bool cur = pauseReq_.load(std::memory_order_relaxed);
+    while (!pauseReq_.compare_exchange_weak(cur, !cur, std::memory_order_relaxed)) {
+    }
+    return !cur;
+}
 
 CloseResult Recorder::stop()
 {

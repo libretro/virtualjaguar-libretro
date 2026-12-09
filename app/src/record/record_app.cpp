@@ -3,8 +3,12 @@
 #include <SDL3/SDL.h>
 
 #include <cmath>
+#include <cstddef>
 #include <cstdio>
+#include <memory>
+#include <set>
 #include <string>
+#include <utility>
 
 #include "app.h"
 #include "record/ffmpeg_probe.h"
@@ -192,7 +196,7 @@ void App::shaderRecordFrame() {
     if (out.act == rec::ShaderPlanAct::Capture) {
         unsigned w = 0, h = 0;
         video.lastDrawnSize(w, h);
-        shaderCap_.capture(tex, w, h, out.frame, &recorder);
+        shaderCap_.capture(tex, w, h, out.frame, &recorder, video.lastDrawnNearest());
     }
     video.forgetDrawn();   // the next UI frame sees a texture only if draw() ran in it
     if (out.act == rec::ShaderPlanAct::Fail) {
@@ -242,7 +246,7 @@ void App::endRecordingSession(const rec::CloseResult& r) {
 
 void App::toggleRecordingPause() {
     if (!recFlow_.canPause()) return;   // not recording, or being finished
-    recorder.requestPause(recorder.state() != rec::State::Paused);
+    recorder.togglePause();   // the requested state, not the applied one: two quick presses are a pause and a resume
 }
 
 }  // namespace vj

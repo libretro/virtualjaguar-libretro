@@ -51,6 +51,8 @@ public:
     unsigned lastDrawnTexture() const { return w_ ? drawnTex_ : 0; }
     void forgetDrawn() { drawnTex_ = 0; }   // after the recording took it: a UI frame that does not draw leaves no stale name
     void lastDrawnSize(unsigned& w, unsigned& h) const { w = drawnW_; h = drawnH_; }
+    // The last draw() showed the plain picture with the nearest filter (the recording scales it the same way).
+    bool lastDrawnNearest() const { return drawnNearest_; }
     void lastPresentSize(unsigned& w, unsigned& h) const { w = presentW_; h = presentH_; }
 
     // RetroArch .slangp presets (librashader, loaded at runtime).  When it is
@@ -73,6 +75,7 @@ private:
     uint64_t serial_ = 0;
     float fps_ = 0.0f;
     uint64_t emuFrames_ = 0;   // distinct core frames seen (the shaders' FrameCount)
+    bool drawnNearest_ = false;
     unsigned drawnTex_ = 0, drawnW_ = 0, drawnH_ = 0;   // the last draw()'s texture and its size
     unsigned presentW_ = 0, presentH_ = 0;               // the last draw()'s rectangle, framebuffer pixels
 };

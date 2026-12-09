@@ -245,6 +245,35 @@ void exactCapture(Gl& gl, unsigned tex)
     (void)gl;
 }
 
+// A 2x enlargement: with `nearest` every pixel is one of the picture's own (byte for byte); the linear blit blends across the
+// 2x2 blocks' edges.  Both are checked, so the first is known to be a property of the filter and not of the picture.
+void nearestVsLinear(unsigned tex)
+{
+    for (bool nearest : {true, false}) {
+        auto cap = std::make_shared<Capture>();
+        Recorder r;
+        std::string err;
+        CHECK(r.start(std::make_unique<TestBackend>(cap), g_preset, shaderParams(128, 96), err));
+        assignFrames(r, 1);
+        ShaderCapture sc;
+        CHECK(sc.init(128, 96));
+        sc.capture(tex, 64, 48, 1, &r, nearest);
+        sc.flush(r);
+        r.stop();
+        sc.shutdown();
+        CHECK(cap->video.size() == 1);
+        if (cap->video.empty()) continue;
+        bool exact = true;
+        for (unsigned y = 0; y < 96 && exact; ++y)
+            for (unsigned x = 0; x < 128; ++x)
+                if (!closeTo(cap->video[0].px[size_t(y) * 128 + x], blockValue(x / 4, y / 4), 0)) {
+                    exact = false;
+                    break;
+                }
+        CHECK(exact == nearest);
+    }
+}
+
 void zeroAndGap(unsigned tex)
 {
     // recFrame 0 yields nothing; frames 1 then 4 are two packets and two skipped frames
@@ -379,6 +408,16 @@ void sizes()
     CHECK(ShaderCapture::fitSize(5, 9, w, h) && w == 16 && h == 16);
     CHECK(ShaderCapture::fitSize(16, 17, w, h) && w == 16 && h == 16);
     CHECK(!ShaderCapture::fitSize(0, 100, w, h));
+    // At most kMaxLines (1440) high, the width scaled to keep the aspect, both even.
+    CHECK(ShaderCapture::kMaxLines == 1440);
+    CHECK(ShaderCapture::fitSize(3840, 2880, w, h) && w == 1920 && h == 1440);   // a Retina full screen
+    CHECK(ShaderCapture::fitSize(1920, 1440, w, h) && w == 1920 && h == 1440);   // exactly at the cap: untouched
+    CHECK(ShaderCapture::fitSize(1280, 960, w, h) && w == 1280 && h == 960);     // below it: untouched
+    CHECK(ShaderCapture::fitSize(3841, 2881, w, h) && w == 1920 && h == 1440);   // odd: 1919.7 -> 1920, 1440
+    CHECK(ShaderCapture::fitSize(5120, 2880, w, h) && w == 2560 && h == 1440);   // 16:9
+    CHECK(ShaderCapture::fitSize(7681, 1441, w, h) && h == 1440 && w == 7676);   // one line over the cap (7676.2, even)
+    CHECK(ShaderCapture::fitSize(100, 4000, w, h) && h == 1440 && w == 36);       // tall and narrow: 36 (and >= 16)
+    CHECK(ShaderCapture::fitSize(10, 4000, w, h) && h == 1440 && w == 16);        // the floor still holds
 }
 
 }  // namespace
@@ -423,6 +462,7 @@ int main()
     const unsigned tex = makeTexture(gl, 64, 48, pic);
     scaledCapture(gl, tex);
     exactCapture(gl, tex);
+    nearestVsLinear(tex);
     zeroAndGap(tex);
     overflowAndNoRecorder(tex);
     stateRestored(gl, tex);

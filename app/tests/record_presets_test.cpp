@@ -11,6 +11,7 @@
 
 #include "record/ffmpeg_args.h"
 #include "record/record_presets.h"
+#include "record_test_dir.h"
 
 #ifndef VJ_TEST_FIXTURES
 #error VJ_TEST_FIXTURES must name the fixtures directory
@@ -32,11 +33,7 @@ using Args = std::vector<std::string>;
 
 static std::string tempDir(const char* leaf)
 {
-    fs::path d = fs::temp_directory_path() / (std::string("vj_record_presets_") + leaf);
-    std::error_code ec;
-    fs::remove_all(d, ec);
-    fs::create_directories(d);
-    return d.string();
+    return vj::rectest::makeTestDir("vj_record_presets", leaf).string();
 }
 
 static Args readLines(const std::string& path)
@@ -267,6 +264,9 @@ static void argsRules()
     CHECK(has(vt, "-q:v") && has(vt, "1"));
     Args pr = buildFfmpegArgs(builtin("Editing (ProRes 422 HQ, MOV)"), jag(), "prores_ks", "o.mov");
     CHECK(has(pr, "-profile:v") && has(pr, "3") && has(pr, "pcm_s16le") && !has(pr, "-b:a"));
+    // ProRes in VideoToolbox: the same profile, and no -q:v (it fails with "Error setting bitrate property").
+    Args prv = buildFfmpegArgs(builtin("Editing (ProRes 422 HQ, MOV)"), jag(), "prores_videotoolbox", "o.mov");
+    CHECK(has(prv, "prores_videotoolbox") && has(prv, "-profile:v") && has(prv, "3") && !has(prv, "-q:v") && !has(prv, "-preset"));
     CHECK(has(pr, "-movflags") && has(pr, "+empty_moov+default_base_moof") && has(pr, "-frag_duration") && has(pr, "1000000"));
     CHECK(!has(pr, "+frag_keyframe+empty_moov+default_base_moof"));   // all-intra: a fragment per frame
     Args mk = buildFfmpegArgs(builtin("Small (AV1 + Opus, MKV)"), jag(), "libsvtav1", "o.mkv");
@@ -407,6 +407,23 @@ static void extraArgsQuoted()
     CHECK(a[a.size() - 4] == "-metadata");
 }
 
+static void recordFileArgument()
+{
+    std::string err, f = "out/";
+    CHECK(!applyContainerExtension(f, builtin("Share (H.264 MP4)"), err));
+    CHECK(err == "--record: out/ names a folder; give a file name");
+    f = "C:\\clips\\";
+    err.clear();
+    CHECK(!applyContainerExtension(f, builtin("Lossless (FFV1 + FLAC, MKV)"), err));
+    CHECK(err == "--record: C:\\clips\\ names a folder; give a file name");
+    f = "seq/";   // an image sequence takes a folder
+    err.clear();
+    CHECK(applyContainerExtension(f, builtin("Image sequence (PNG + FLAC)"), err) && f == "seq/");
+    f = "dir.d/clip";   // a dot in a folder name is not an extension
+    err.clear();
+    CHECK(applyContainerExtension(f, builtin("Share (H.264 MP4)"), err) && f == "dir.d/clip.mp4");
+}
+
 static void safeFileStemCases()
 {
     CHECK(safeFileStem("Alien vs. Predator: Gold?") == "Alien vs. Predator Gold");
@@ -471,6 +488,7 @@ int main()
     bt709Tags();
     speedPerFamily();
     percentAndLocale();
+    recordFileArgument();
     safeFileStemCases();
     outputPathUnique();
     if (g_failures) {

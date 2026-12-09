@@ -2,9 +2,14 @@
 // tests/record_mkv_test.cpp --emit and cmake/record_mkv_ffmpeg.cmake).  The V_MS/VFW/FOURCC fallback was not needed.
 #include "record/mkv_stream.h"
 
+#include <algorithm>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace vj::rec {
 namespace {
@@ -177,8 +182,9 @@ void MkvStream::beginCluster(int64_t tsUs)
     clusterTsUs_ = tsUs;
 }
 
-// Appends a SimpleBlock (keyframe) to buf_; the caller has opened a cluster whose timestamp is within int16 range of tsUs.
-bool MkvStream::writeBlock(uint8_t track, int64_t tsUs, const uint8_t* data, size_t size)
+// Appends a SimpleBlock's header (keyframe, no lacing) for a payload of `size` bytes to buf_; the caller has opened a cluster
+// whose timestamp is within int16 range of tsUs.
+void MkvStream::putBlockHeader(uint8_t track, int64_t tsUs, size_t size)
 {
     int16_t rel = int16_t(tsUs - clusterTsUs_);
     putId(buf_, 0xA3);
@@ -187,6 +193,11 @@ bool MkvStream::writeBlock(uint8_t track, int64_t tsUs, const uint8_t* data, siz
     buf_.push_back(uint8_t(uint16_t(rel) >> 8));
     buf_.push_back(uint8_t(uint16_t(rel) & 0xFF));
     buf_.push_back(0x80);   // flags: keyframe, no lacing
+}
+
+bool MkvStream::writeBlock(uint8_t track, int64_t tsUs, const uint8_t* data, size_t size)
+{
+    putBlockHeader(track, tsUs, size);
     buf_.insert(buf_.end(), data, data + size);
     return emit();
 }
@@ -199,16 +210,31 @@ bool MkvStream::writeVideo(int64_t ptsNs, const uint32_t* pixels)
     int64_t tsUs = nsToUs(ptsNs);
     beginCluster(tsUs);
 
+    // The block header goes out on its own, then the pixels in chunks through one small buffer (a frame can be 44 MB: it is neither
+    // allocated nor copied whole).  The bytes on the wire are those of one SimpleBlock.
     const size_t count = size_t(fmt_.width) * fmt_.height;
-    Bytes frame(count * 4);
-    for (size_t i = 0; i < count; ++i) {
-        uint32_t p = pixels[i];
-        frame[i * 4 + 0] = uint8_t(p);         // B
-        frame[i * 4 + 1] = uint8_t(p >> 8);    // G
-        frame[i * 4 + 2] = uint8_t(p >> 16);   // R
-        frame[i * 4 + 3] = 0;                  // X
+    putBlockHeader(1, tsUs, count * 4);
+    if (!emit())
+        return false;
+    constexpr size_t kChunkPixels = 16384;   // 64 KiB
+    if (chunk_.size() != kChunkPixels * 4)
+        chunk_.assign(kChunkPixels * 4, 0);
+    for (size_t at = 0; at < count; at += kChunkPixels) {
+        const size_t n = std::min(kChunkPixels, count - at);
+        uint8_t* out = chunk_.data();
+        for (size_t i = 0; i < n; ++i) {
+            const uint32_t p = pixels[at + i];
+            out[i * 4 + 0] = uint8_t(p);         // B
+            out[i * 4 + 1] = uint8_t(p >> 8);    // G
+            out[i * 4 + 2] = uint8_t(p >> 16);   // R
+            out[i * 4 + 3] = 0;                  // X
+        }
+        if (!sink_ || !sink_(out, n * 4)) {
+            failed_ = true;
+            return false;
+        }
     }
-    return writeBlock(1, tsUs, frame.data(), frame.size());
+    return true;
 }
 
 bool MkvStream::writeAudio(int64_t ptsSamples, const int16_t* stereo, size_t frames)

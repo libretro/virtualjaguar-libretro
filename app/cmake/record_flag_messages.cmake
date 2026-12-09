@@ -15,6 +15,9 @@ expect_rejected("--record-source shader needs a window" --headless --record-sour
 expect_rejected("--record: clip.mkv ends in .mkv but the preset writes .mp4" --headless --record clip.mkv "${ROM}")
 expect_rejected("--record: clip.MOV ends in .MOV but the preset writes .mkv" --headless --record clip.MOV
     --record-preset "Lossless (FFV1 + FLAC, MKV)" "${ROM}")
+# A folder where a file is wanted (a non-image preset): said so, exit 2.  An image-sequence preset takes a folder (below).
+expect_rejected("--record: out/ names a folder; give a file name" --headless --record out/ "${ROM}")
+# (the trailing backslash is covered in record_presets_unit: cmake would read it as an escaped separator here)
 # No extension: the preset's is appended.  An image-sequence preset takes FILE as the folder name.  Both reach the run (exit 1 for
 # no frame, never 2).
 foreach(case "clip" "clip.MP4")
