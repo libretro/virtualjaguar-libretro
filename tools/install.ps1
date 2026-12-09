@@ -332,8 +332,9 @@ function Find-InstalledApp {
     }
     if ($hit) {
       $v = [string]$hit.DisplayVersion
-      # Nightlies carry the project version (4.0.0), not "nightly": the receipt knows.
-      if ($rc['kind'] -eq 'setup' -and $rc['version'] -eq 'nightly') { $v = 'nightly' }
+      # Nightlies and release candidates carry the project version (4.0.0), not their
+      # channel label ("nightly", "prerelease"): the receipt knows.
+      if ($rc['kind'] -eq 'setup' -and $rc['version'] -and -not (Test-IsVersion $rc['version'])) { $v = $rc['version'] }
       return @{ Kind = 'setup'; Path = [string]$hit.InstallLocation; Version = $v }
     }
   }
@@ -341,6 +342,11 @@ function Find-InstalledApp {
 }
 
 function Normalize-Version([string]$v) { if (-not $v) { return '' }; return ($v -replace '^v', '') -replace '-.*$', '' }
+
+# Is this a version number?  The rolling channels put a constant label where a release puts its
+# version ("VirtualJaguar-nightly-...", "VirtualJaguar-prerelease-..."): every build on that
+# channel carries the same label, so two of them are told apart by hash, never by it.
+function Test-IsVersion([string]$v) { return ($v -match '^v?[0-9]') }
 
 # ---------------------------------------------------------------------------
 # the core
@@ -581,7 +587,7 @@ function Install-App([string]$Work) {
     $action = 'update'
     $rc = Get-Receipt
     if ($rc['path'] -eq $installed.Path -and $rc['sha256'] -eq $hash) { $action = 'current' }
-    elseif ($ver -ne 'nightly' -and $installed.Version -and (Normalize-Version $installed.Version) -eq (Normalize-Version $ver)) { $action = 'current' }
+    elseif ((Test-IsVersion $ver) -and $installed.Version -and (Normalize-Version $installed.Version) -eq (Normalize-Version $ver)) { $action = 'current' }
     if ($Force -and $action -eq 'current') { $action = 'reinstall' }
   }
   switch ($action) {

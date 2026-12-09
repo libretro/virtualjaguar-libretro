@@ -873,11 +873,13 @@ app_detect() {
       esac
       ;;
   esac
-  # Nightlies and PR builds report the PROJECT version (4.0.0) in Info.plist / dpkg, the
-  # same string a release uses, so that string cannot tell them apart.  If our receipt
-  # says this install came from a nightly, it is "nightly" whatever the bundle claims.
-  if [ -n "$INST_KIND" ] && [ "$(rcpt_get path)" = "$INST_PATH" ] && [ "$(rcpt_get version)" = nightly ]; then
-    INST_VER=nightly
+  # Nightlies, release candidates and PR builds report the PROJECT version (4.0.0) in
+  # Info.plist / dpkg, the same string a release uses, so that string cannot tell them
+  # apart.  If our receipt says this install came from a rolling build (its label is
+  # "nightly" or "prerelease", not a version), that label wins whatever the bundle claims.
+  _rv=$(rcpt_get version)
+  if [ -n "$INST_KIND" ] && [ "$(rcpt_get path)" = "$INST_PATH" ] && [ -n "$_rv" ] && ! is_version "$_rv"; then
+    INST_VER=$_rv
   fi
   return 0
 }
@@ -887,6 +889,11 @@ app_has_receipt() { [ -r "$RCPT" ] && [ -n "$INST_KIND" ] && [ "$(rcpt_get kind)
 
 # Strip a Debian revision / leading v so "4.0.0-1" and "v4.0.0" compare to "4.0.0".
 norm_ver() { _x=${1#v}; printf '%s' "${_x%%-*}"; }
+
+# Is this a version number?  The rolling channels put a constant label where a release puts
+# its version ("VirtualJaguar-nightly-...", "VirtualJaguar-prerelease-..."): every build on
+# that channel carries the same label, so two of them are told apart by hash, never by it.
+is_version() { case "${1#v}" in [0-9]*) return 0 ;; esac; return 1; }
 
 app_status() {
   step "Virtual Jaguar app"
@@ -994,7 +1001,7 @@ app_install() {
     ACTION=update
     if [ "$(rcpt_get path)" = "$INST_PATH" ] && [ "$(rcpt_get sha256)" = "$AHASH" ]; then
       ACTION=current
-    elif [ "$AVER" != nightly ] && [ -n "$INST_VER" ] && [ "$(norm_ver "$INST_VER")" = "$(norm_ver "$AVER")" ]; then
+    elif is_version "$AVER" && [ -n "$INST_VER" ] && [ "$(norm_ver "$INST_VER")" = "$(norm_ver "$AVER")" ]; then
       ACTION=current
     fi
     [ "$FORCE" -eq 1 ] && [ "$ACTION" = current ] && ACTION=reinstall
