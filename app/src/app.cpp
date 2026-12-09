@@ -2881,6 +2881,9 @@ int App::runInteractive(const CliArgs& a) {
         else if (a.showWindow.rfind("settings-storage", 0) == 0) devSelectTab = "Storage";
         else if (a.showWindow.rfind("settings-interface", 0) == 0) devSelectTab = "Interface";
         else if (a.showWindow.rfind("settings-discord", 0) == 0) devSelectTab = "Discord";
+#ifndef VJ_MAC_APP_STORE
+        else if (a.showWindow.rfind("settings-recording", 0) == 0) devSelectTab = "Recording";
+#endif
 #ifdef VJ_HAVE_NEURO
         else if (a.showWindow.rfind("settings-neuro", 0) == 0) devSelectTab = "Neuro";
 #endif
