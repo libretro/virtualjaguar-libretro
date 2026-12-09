@@ -10,6 +10,7 @@
 #include "record/backend_ffmpeg.h"
 
 #include <atomic>
+#include <cstddef>
 #include <filesystem>
 #include <memory>
 #include <string>
@@ -19,6 +20,7 @@
 #include "record/ffmpeg_args.h"
 #include "record/ffmpeg_probe.h"
 #include "record/mkv_stream.h"
+#include "record/path_utf8.h"
 #include "record/proc.h"
 #include "record/record_presets.h"
 
@@ -64,7 +66,7 @@ public:
 
         std::error_code ec;
         if (p.container == "images") {
-            std::filesystem::create_directories(std::filesystem::path(path), ec);
+            std::filesystem::create_directories(pathFromUtf8(path), ec);
             if (ec) return fail(err, "Could not create the folder " + path + ": " + ec.message());
         }
 

@@ -1,4 +1,5 @@
 // Recording presets, output naming and ffmpeg arguments (#1261).  Pure logic: no process is spawned.
+#include <cstddef>
 #include <cstdio>
 #include <clocale>
 #include <cstdlib>
@@ -91,6 +92,11 @@ static void builtinsAreSixAndReadonly()
     CHECK(builtin("Share (H.264 MP4)").videoEncoder == "auto-h264");
     CHECK(builtin("Share (H.264 MP4)").quality == 20);
     CHECK(builtin("Share (H.264 MP4)").minLines == 1080);
+    // The live encode must not compete with the emulation: the two H.264 / HEVC presets ask for the fast speed.
+    CHECK(builtin("Share (H.264 MP4)").speed == "veryfast");
+    CHECK(builtin("High quality (HEVC MP4)").speed == "veryfast");
+    CHECK(builtin("Lossless (FFV1 + FLAC, MKV)").speed.empty());
+    CHECK(builtin("Editing (ProRes 422 HQ, MOV)").speed.empty());
     CHECK(builtin("High quality (HEVC MP4)").videoEncoder == "auto-hevc");
     CHECK(builtin("High quality (HEVC MP4)").audioKbps == 256);
     CHECK(builtin("Lossless (FFV1 + FLAC, MKV)").audioCodec == "flac");
@@ -196,6 +202,10 @@ static void argsGolden()
                    readLines(fx + "args_images.txt"), "images"));
     CHECK(sameArgs(buildFfmpegArgs(share, jag(327, 241), "libx264", "out.mp4"), readLines(fx + "args_share_x264_odd.txt"),
                    "x264 odd"));
+    CHECK(sameArgs(buildFfmpegArgs(builtin("High quality (HEVC MP4)"), jag(), "libx265", "out.mp4"),
+                   readLines(fx + "args_hevc_x265.txt"), "x265"));
+    CHECK(sameArgs(buildFfmpegArgs(builtin("Editing (ProRes 422 HQ, MOV)"), jag(), "prores_ks", "out.mov"),
+                   readLines(fx + "args_prores_mov.txt"), "prores mov"));
 }
 
 static void argsRules()
@@ -211,7 +221,7 @@ static void argsRules()
     CHECK(has(a, "-b:v") && has(a, "8000k"));
     CHECK(!has(a, "-crf"));
     CHECK(has(a, "-preset") && has(a, "slow"));
-    CHECK(has(a, "scale=iw*3:ih*3:flags=bilinear"));
+    CHECK(has(a, "scale=iw*3:ih*3:flags=bilinear,scale=out_color_matrix=bt709:out_range=tv,setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv"));
     CHECK(has(a, "50.000000"));
     // Per-encoder quality arguments.
     Preset q = builtin("Share (H.264 MP4)");
@@ -226,6 +236,9 @@ static void argsRules()
     // libopenh264 has no -crf and no -preset: the quality becomes a bitrate (halves every 6 steps, 500k..100000k).
     Args oh = buildFfmpegArgs(q, jag(), "libopenh264", "o.mp4");
     CHECK(has(oh, "-c:v") && has(oh, "libopenh264") && has(oh, "-b:v") && !has(oh, "-crf") && !has(oh, "-preset"));
+    // h264_mf: the same bitrate formula, and no -preset either.
+    Args mf = buildFfmpegArgs(q, jag(), "h264_mf", "o.mp4");
+    CHECK(has(mf, "-b:v") && !has(mf, "-crf") && !has(mf, "-preset"));
     auto kbpsOf = [](const Args& v) {
         for (size_t i = 0; i + 1 < v.size(); ++i)
             if (v[i] == "-b:v") return std::atoi(v[i + 1].c_str());
@@ -247,24 +260,105 @@ static void argsRules()
     Preset qb = q;
     qb.bitrateKbps = 4000;
     CHECK(kbpsOf(buildFfmpegArgs(qb, jag(), "libopenh264", "o.mp4")) == 4000);     // an explicit bitrate wins
+    CHECK(kbpsOf(buildFfmpegArgs(qb, jag(), "h264_mf", "o.mp4")) == 4000);
+    CHECK(kbpsOf(mf) == k20);                                                      // the same quality, the same bitrate
     q.quality = 70;   // 100 - 140 clamps to 1
     Args vt = buildFfmpegArgs(q, jag(), "hevc_videotoolbox", "o.mp4");
     CHECK(has(vt, "-q:v") && has(vt, "1"));
     Args pr = buildFfmpegArgs(builtin("Editing (ProRes 422 HQ, MOV)"), jag(), "prores_ks", "o.mov");
     CHECK(has(pr, "-profile:v") && has(pr, "3") && has(pr, "pcm_s16le") && !has(pr, "-b:a"));
-    CHECK(has(pr, "-movflags"));
+    CHECK(has(pr, "-movflags") && has(pr, "+empty_moov+default_base_moof") && has(pr, "-frag_duration") && has(pr, "1000000"));
+    CHECK(!has(pr, "+frag_keyframe+empty_moov+default_base_moof"));   // all-intra: a fragment per frame
     Args mk = buildFfmpegArgs(builtin("Small (AV1 + Opus, MKV)"), jag(), "libsvtav1", "o.mkv");
-    CHECK(has(mk, "libopus") && has(mk, "128k") && !has(mk, "-movflags"));
+    CHECK(has(mk, "libopus") && has(mk, "128k") && !has(mk, "-movflags") && !has(mk, "-frag_duration"));
+    CHECK(has(buildFfmpegArgs(q, jag(), "libx264", "o.mp4"), "+frag_keyframe+empty_moov+default_base_moof"));
     // 4:2:2 with an odd dimension pads; an even multiple of an odd source does not.
     Preset odd = builtin("Share (H.264 MP4)");
     odd.scaleMultiple = 2;
     odd.minLines = 0;
     CHECK(!has(buildFfmpegArgs(odd, jag(327, 241), "libx264", "o.mp4"), "pad=ceil(iw/2)*2:ceil(ih/2)*2"));
     CHECK(has(buildFfmpegArgs(builtin("Share (H.264 MP4)"), jag(327, 241), "libx264", "o.mp4"),
-              "scale=iw*5:ih*5:flags=neighbor,pad=ceil(iw/2)*2:ceil(ih/2)*2"));
-    // A source already tall enough is not scaled.
+              "scale=iw*5:ih*5:flags=neighbor,pad=ceil(iw/2)*2:ceil(ih/2)*2,scale=out_color_matrix=bt709:out_range=tv,setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv"));
+    // A source already tall enough is not scaled up; the colour conversion is all the chain holds.
     Args tall = buildFfmpegArgs(builtin("Share (H.264 MP4)"), jag(1920, 1080), "libx264", "o.mp4");
-    CHECK(!has(tall, "-vf"));
+    CHECK(has(tall, "-vf") && has(tall, "scale=out_color_matrix=bt709:out_range=tv,setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv"));
+}
+
+// HEVC in MP4 / MOV is tagged hvc1 (QuickTime and the browsers do not open hev1); other containers and codecs are not.
+static void hevcTag()
+{
+    Preset p = builtin("High quality (HEVC MP4)");
+    for (const char* enc : {"libx265", "hevc_videotoolbox", "hevc_nvenc", "hevc_qsv", "hevc_amf", "hevc_vaapi"}) {
+        Args a = buildFfmpegArgs(p, jag(), enc, "o.mp4");
+        bool tagged = false;
+        for (size_t i = 0; i + 1 < a.size(); ++i) tagged = tagged || (a[i] == "-tag:v" && a[i + 1] == "hvc1");
+        CHECK(tagged);
+    }
+    Preset mov = p;
+    mov.container = "mov";
+    CHECK(has(buildFfmpegArgs(mov, jag(), "libx265", "o.mov"), "hvc1"));
+    Preset mkv = p;
+    mkv.container = "mkv";
+    CHECK(!has(buildFfmpegArgs(mkv, jag(), "libx265", "o.mkv"), "-tag:v"));
+    CHECK(!has(buildFfmpegArgs(builtin("Share (H.264 MP4)"), jag(), "libx264", "o.mp4"), "-tag:v"));
+    CHECK(!has(buildFfmpegArgs(builtin("Share (H.264 MP4)"), jag(), "h264_videotoolbox", "o.mp4"), "hvc1"));
+}
+
+// YUV outputs are converted by BT.709 limited range and tagged so; RGB outputs are not touched.
+static void bt709Tags()
+{
+    const char* const tags[] = {"-colorspace", "-color_primaries", "-color_trc", "-color_range"};
+    for (const char* enc : {"libx264", "h264_videotoolbox", "h264_nvenc", "h264_vaapi"}) {
+        Args a = buildFfmpegArgs(builtin("Share (H.264 MP4)"), jag(), enc, "o.mp4");
+        for (const char* t : tags) CHECK(has(a, t));
+        CHECK(has(a, "bt709") && has(a, "tv"));
+        std::string vf;
+        for (size_t i = 0; i + 1 < a.size(); ++i)
+            if (a[i] == "-vf") vf = a[i + 1];
+        CHECK(vf.find("scale=out_color_matrix=bt709:out_range=tv,setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv") != std::string::npos);
+        // The conversion comes before the hardware upload.
+        if (std::string(enc) == "h264_vaapi") CHECK(vf.find("range=tv,format=nv12,hwupload") != std::string::npos);
+    }
+    Args pr = buildFfmpegArgs(builtin("Editing (ProRes 422 HQ, MOV)"), jag(), "prores_ks", "o.mov");
+    CHECK(has(pr, "-colorspace") && has(pr, "yuv422p10le"));
+    // RGB: the lossless FFV1 and the image sequence carry no matrix, range or tags.
+    for (const Args& a : {buildFfmpegArgs(builtin("Lossless (FFV1 + FLAC, MKV)"), jag(), "ffv1", "o.mkv"),
+                          buildFfmpegArgs(builtin("Image sequence (PNG + FLAC)"), jag(), "png", "outdir")}) {
+        for (const char* t : tags) CHECK(!has(a, t));
+        CHECK(!has(a, "-vf"));
+    }
+    Preset rgb = builtin("Share (H.264 MP4)");
+    rgb.pixFmt = "rgb24";
+    CHECK(!has(buildFfmpegArgs(rgb, jag(), "libx264", "o.mp4"), "-colorspace"));
+}
+
+// -preset is passed only where the encoder takes the word: x264 / x265 and QSV as they are, NVENC as its own p1..p7, none for the
+// encoders without the option (an unknown option or value makes ffmpeg refuse to start).
+static void speedPerFamily()
+{
+    const Preset& share = builtin("Share (H.264 MP4)");
+    auto presetOf = [&](const char* enc, const Preset& p = builtin("Share (H.264 MP4)")) {
+        Args a = buildFfmpegArgs(p, jag(), enc, "o.mp4");
+        for (size_t i = 0; i + 1 < a.size(); ++i)
+            if (a[i] == "-preset") return a[i + 1];
+        return std::string("(none)");
+    };
+    CHECK(presetOf("libx264") == "veryfast");
+    CHECK(presetOf("libx265", builtin("High quality (HEVC MP4)")) == "veryfast");
+    CHECK(presetOf("h264_qsv") == "veryfast");
+    CHECK(presetOf("h264_nvenc") == "p2");
+    CHECK(presetOf("libopenh264") == "(none)");
+    CHECK(presetOf("h264_mf") == "(none)");
+    CHECK(presetOf("h264_videotoolbox") == "(none)");
+    CHECK(presetOf("hevc_videotoolbox", builtin("High quality (HEVC MP4)")) == "(none)");
+    CHECK(presetOf("h264_vaapi") == "(none)");
+    CHECK(presetOf("h264_amf") == "(none)");
+    Preset slow = share;
+    slow.speed = "slow";
+    CHECK(presetOf("libx264", slow) == "slow");
+    CHECK(presetOf("h264_nvenc", slow) == "slow");   // valid NVENC words are not touched
+    slow.speed = "p5";
+    CHECK(presetOf("h264_nvenc", slow) == "p5");
 }
 
 static void percentAndLocale()
@@ -373,6 +467,9 @@ int main()
     argsGolden();
     argsRules();
     extraArgsQuoted();
+    hevcTag();
+    bt709Tags();
+    speedPerFamily();
     percentAndLocale();
     safeFileStemCases();
     outputPathUnique();

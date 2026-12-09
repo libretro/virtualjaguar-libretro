@@ -3,7 +3,12 @@
 #include <cctype>
 #include <cstdlib>
 #include <filesystem>
+#include <initializer_list>
+#include <string>
+#include <vector>
 
+#include "record/ffmpeg_args.h"
+#include "record/path_utf8.h"
 #include "record/proc.h"
 
 namespace vj::rec {
@@ -34,12 +39,6 @@ std::string lastNonEmptyLine(const std::string& s)
         end = start > 0 ? start - 1 : 0;
     }
     return {};
-}
-
-bool endsWith(const std::string& s, const char* suffix)
-{
-    const std::string x = suffix;
-    return s.size() >= x.size() && s.compare(s.size() - x.size(), x.size(), x) == 0;
 }
 
 const char* const kH264Order[] = {"h264_videotoolbox", "h264_nvenc", "h264_qsv", "h264_amf", "h264_vaapi", "libx264", "libopenh264", "h264_mf"};
@@ -129,14 +128,18 @@ std::vector<std::string> ffmpegSearchDirs()
     return {"/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin"};
 #elif defined(_WIN32)
     std::vector<std::string> d;
-    auto env = [](const char* n) { const char* v = std::getenv(n); return v ? std::string(v) : std::string(); };
-    const std::string local = env("LOCALAPPDATA"), profile = env("USERPROFILE"), choco = env("ChocolateyInstall");
-    if (!local.empty()) d.push_back((fs::path(local) / "Microsoft" / "WinGet" / "Links").string());
+    const std::string local = envUtf8("LOCALAPPDATA"), profile = envUtf8("USERPROFILE"), choco = envUtf8("ChocolateyInstall");
+    auto join = [](const std::string& base, std::initializer_list<const char*> parts) {
+        fs::path p = pathFromUtf8(base);
+        for (const char* part : parts) p /= part;
+        return pathToUtf8(p);
+    };
+    if (!local.empty()) d.push_back(join(local, {"Microsoft", "WinGet", "Links"}));
     d.push_back("C:\\Program Files\\WinGet\\Links");
-    const std::string scoop = env("SCOOP");
-    if (!scoop.empty()) d.push_back((fs::path(scoop) / "shims").string());
-    if (!profile.empty()) d.push_back((fs::path(profile) / "scoop" / "shims").string());
-    d.push_back(choco.empty() ? "C:\\ProgramData\\chocolatey\\bin" : (fs::path(choco) / "bin").string());
+    const std::string scoop = envUtf8("SCOOP");
+    if (!scoop.empty()) d.push_back(join(scoop, {"shims"}));
+    if (!profile.empty()) d.push_back(join(profile, {"scoop", "shims"}));
+    d.push_back(choco.empty() ? "C:\\ProgramData\\chocolatey\\bin" : join(choco, {"bin"}));
     return d;
 #else
     return {"/usr/bin", "/usr/local/bin", "/snap/bin"};
@@ -148,7 +151,7 @@ std::string findFfmpeg(const std::string& userPath, const std::string& exeDir, c
     if (!userPath.empty() && isExecutableFile(userPath)) return userPath;
     if (!exeDir.empty()) {
         // Next to the executable, and a macOS bundle's Resources folder (the executable is in Contents/MacOS).
-        const std::vector<std::string> near = {exeDir, (fs::path(exeDir) / ".." / "Resources").lexically_normal().string()};
+        const std::vector<std::string> near = {exeDir, pathToUtf8((pathFromUtf8(exeDir) / ".." / "Resources").lexically_normal())};
         const std::string hit = findExecutable("ffmpeg", near);
         if (!hit.empty()) return hit;
     }
@@ -186,20 +189,10 @@ void testHardwareEncoder(FfmpegInfo& info, const std::string& encoder)
         info.hw[encoder] = {HwState::Unusable, "not built into this ffmpeg"};
         return;
     }
-    std::vector<std::string> argv = {info.path, "-hide_banner", "-v", "error"};
-    const bool vaapi = endsWith(encoder, "_vaapi");
-    if (vaapi) {
-        argv.push_back("-vaapi_device");
-        argv.push_back("/dev/dri/renderD128");
-    }
-    for (const char* a : {"-f", "lavfi", "-i", "color=c=black:s=320x240:r=30"}) argv.push_back(a);
-    if (vaapi) {
-        argv.push_back("-vf");
-        argv.push_back("format=nv12,hwupload");
-    }
-    for (const char* a : {"-frames:v", "1", "-c:v"}) argv.push_back(a);
-    argv.push_back(encoder);
-    for (const char* a : {"-f", "null", "-"}) argv.push_back(a);
+    // The arguments a recording will pass (quality, pixel format, VAAPI device and filters ...), on a one-frame input: an encoder
+    // that rejects them (an x86 VideoToolbox without -q:v, a speed word it does not know) is Unusable here, not in the middle of a take.
+    std::vector<std::string> argv = {info.path};
+    for (std::string& a : buildProbeArgs(encoder)) argv.push_back(std::move(a));
 
     const ProcResult r = runCapture(argv, 10000);
     if (!r.started) {

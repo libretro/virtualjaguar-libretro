@@ -1,18 +1,24 @@
 #include "record/record_presets.h"
 
-#include <locale>
-#include <sstream>
+#include <cctype>
+#include <cstddef>
+#include <ctime>
 #include <filesystem>
+#include <locale>
 #include <set>
+#include <sstream>
+#include <string>
+#include <vector>
 
 #include "config.h"
+#include "record/path_utf8.h"
 
 namespace vj::rec {
 
 namespace {
 
 Preset makeBuiltin(const char* name, const char* container, const char* encoder, int quality, const char* pixFmt,
-                   int minLines, const char* audio, int audioKbps)
+                   int minLines, const char* speed, const char* audio, int audioKbps)
 {
     Preset p;
     p.name = name;
@@ -22,6 +28,7 @@ Preset makeBuiltin(const char* name, const char* container, const char* encoder,
     p.quality = quality;
     p.pixFmt = pixFmt;
     p.minLines = minLines;
+    p.speed = speed;
     p.audioCodec = audio;
     p.audioKbps = audioKbps;
     return p;
@@ -102,12 +109,14 @@ vj::Config loadConfig(const std::string& file)
 const std::vector<Preset>& builtinPresets()
 {
     static const std::vector<Preset> presets = {
-        makeBuiltin("Share (H.264 MP4)", "mp4", "auto-h264", 20, "yuv420p", 1080, "aac", 192),
-        makeBuiltin("High quality (HEVC MP4)", "mp4", "auto-hevc", 18, "yuv420p", 1080, "aac", 256),
-        makeBuiltin("Lossless (FFV1 + FLAC, MKV)", "mkv", "ffv1", 20, "bgr0", 0, "flac", 0),
-        makeBuiltin("Editing (ProRes 422 HQ, MOV)", "mov", "prores_ks", 20, "yuv422p10le", 1080, "pcm_s16le", 0),
-        makeBuiltin("Small (AV1 + Opus, MKV)", "mkv", "libsvtav1", 30, "yuv420p", 1080, "libopus", 128),
-        makeBuiltin("Image sequence (PNG + FLAC)", "images", "png", 20, "rgb24", 0, "flac", 0),
+        // "veryfast" for the two software-capable H.264 / HEVC presets: the encode runs live, next to the emulation, and must not
+        // compete with it.  (ffmpeg_args.cpp passes it only to the encoders that take such a word.)
+        makeBuiltin("Share (H.264 MP4)", "mp4", "auto-h264", 20, "yuv420p", 1080, "veryfast", "aac", 192),
+        makeBuiltin("High quality (HEVC MP4)", "mp4", "auto-hevc", 18, "yuv420p", 1080, "veryfast", "aac", 256),
+        makeBuiltin("Lossless (FFV1 + FLAC, MKV)", "mkv", "ffv1", 20, "bgr0", 0, "", "flac", 0),
+        makeBuiltin("Editing (ProRes 422 HQ, MOV)", "mov", "prores_ks", 20, "yuv422p10le", 1080, "", "pcm_s16le", 0),
+        makeBuiltin("Small (AV1 + Opus, MKV)", "mkv", "libsvtav1", 30, "yuv420p", 1080, "", "libopus", 128),
+        makeBuiltin("Image sequence (PNG + FLAC)", "images", "png", 20, "rgb24", 0, "", "flac", 0),
     };
     return presets;
 }
@@ -256,7 +265,7 @@ std::string outputPath(const std::string& folder, const std::string& gameName, c
     const std::string ext = p.container == "images" ? "" : "." + p.container;
     std::string path = base + ext;
     std::error_code ec;
-    for (int n = 2; std::filesystem::exists(path, ec); ++n) path = base + " (" + std::to_string(n) + ")" + ext;
+    for (int n = 2; std::filesystem::exists(pathFromUtf8(path), ec); ++n) path = base + " (" + std::to_string(n) + ")" + ext;
     return path;
 }
 

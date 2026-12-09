@@ -1,5 +1,6 @@
 // Finding and probing ffmpeg, install hints, and the process wrapper (#1261).
 // The tests that run fake executables (#!/bin/sh scripts) or a real child process are POSIX-only.
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -11,6 +12,7 @@
 #include <thread>
 #include <vector>
 
+#include "record/ffmpeg_args.h"
 #include "record/ffmpeg_probe.h"
 #include "record/install_hint.h"
 #include "record/proc.h"
@@ -513,6 +515,53 @@ static void probeWithFakeFfmpeg()
     // A hardware encoder that hangs is Unusable ("timed out"); skipped here, the 10 s limit would slow the suite.
 }
 
+// The hardware test encodes with the arguments a recording uses: an encoder that rejects one of them is Unusable, and `auto` goes on
+// to the software one.  An x86 VideoToolbox, for one, refuses -q:v ("qscale not available").
+static void hardwareTestUsesRealArguments()
+{
+    const std::string root = tempDir("realargs");
+    const std::string log = root + "/args.log";
+    const std::string enc =
+        "Encoders:\n V..... = Video\n ------\n V....D libx264              x\n V....D h264_videotoolbox    y\n V....D h264_vaapi           z\n";
+    // Logs every encode's arguments (one per line), and fails on -q:v like an x86 VideoToolbox.
+    const std::string body =
+        "case \"$1\" in\n"
+        "  -version) echo 'ffmpeg version 6.1.1'; exit 0;;\n"
+        "esac\n"
+        "for a in \"$@\"; do case \"$a\" in -encoders) printf '%s' '" + enc + "'; exit 0;; esac; done\n"
+        "printf '%s\\n' \"$@\" > '" + log + "'\n"
+        "for a in \"$@\"; do case \"$a\" in -q:v) echo 'Error: qscale not available for encoder' >&2; exit 1;; esac; done\n"
+        "exit 0";
+    const std::string ff = writeScript(root + "/ffmpeg", body);
+
+    FfmpegInfo info;
+    CHECK(probeFfmpeg(ff, info));
+    info.hw["h264_vaapi"] = {HwState::Unusable, "no render node here"};   // (tested on its own below)
+    testHardwareEncoder(info, "h264_videotoolbox");
+    CHECK(info.hw["h264_videotoolbox"].first == HwState::Unusable);
+    CHECK(info.hw["h264_videotoolbox"].second == "Error: qscale not available for encoder");
+    CHECK(resolveEncoder("auto-h264", info) == "libx264");   // the next candidate
+
+    // VAAPI: the device, the upload chain and the quality are in the test's command line.
+    info.hw.erase("h264_vaapi");
+    testHardwareEncoder(info, "h264_vaapi");
+    CHECK(info.hw["h264_vaapi"].first == HwState::Usable);
+    std::ifstream in(log);
+    std::vector<std::string> seen;
+    for (std::string line; std::getline(in, line);) seen.push_back(line);
+    auto has = [&](const std::string& a) { return std::find(seen.begin(), seen.end(), a) != seen.end(); };
+    CHECK(has("-vaapi_device") && has("/dev/dri/renderD128") && has("h264_vaapi") && has("-qp") && has("-frames:v"));
+    bool chain = false;
+    for (const std::string& a : seen) chain = chain || (a.find("format=nv12,hwupload") != std::string::npos);
+    CHECK(chain);
+    // Nothing of the file or the container: it encodes to nowhere.
+    CHECK(has("null") && !has("-movflags") && !has("-c:a"));
+
+    // The same argument list is what the free function builds.
+    const std::vector<std::string> built = buildProbeArgs("h264_vaapi");
+    CHECK(built == seen);
+}
+
 static void probeRealFfmpeg()
 {
     const std::string ff = findFfmpeg("", "", ffmpegSearchDirs());
@@ -557,6 +606,7 @@ int main()
     runCaptureCases();
     childCases();
     probeWithFakeFfmpeg();
+    hardwareTestUsesRealArguments();
     probeRealFfmpeg();
     packageManagers();
 #else

@@ -7,9 +7,13 @@
 #include <cstdlib>
 #include <filesystem>
 #include <functional>
+#include <string>
+#include <vector>
 #include <mutex>
 #include <system_error>
 #include <thread>
+
+#include "record/path_utf8.h"
 
 #if !defined(_WIN32)
 #include <csignal>
@@ -306,7 +310,7 @@ std::string Child::stderrTail(size_t maxLines) const
 bool isExecutableFile(const std::string& path)
 {
     std::error_code ec;
-    if (!fs::is_regular_file(fs::path(path), ec)) return false;   // follows symlinks
+    if (!fs::is_regular_file(pathFromUtf8(path), ec)) return false;   // follows symlinks
 #if defined(_WIN32)
     return true;
 #else
@@ -314,11 +318,22 @@ bool isExecutableFile(const std::string& path)
 #endif
 }
 
+std::string envUtf8(const char* name)
+{
+#if defined(_WIN32)
+    const char* v = SDL_GetEnvironmentVariable(SDL_GetEnvironment(), name);   // UTF-8; the C library's getenv is the ANSI code page
+#else
+    const char* v = std::getenv(name);
+#endif
+    return v ? std::string(v) : std::string();
+}
+
 std::vector<std::string> pathDirs()
 {
     std::vector<std::string> dirs;
-    const char* env = std::getenv("PATH");
-    if (!env) return dirs;
+    const std::string pathVar = envUtf8("PATH");
+    if (pathVar.empty()) return dirs;
+    const char* env = pathVar.c_str();
 #if defined(_WIN32)
     const char sep = ';';
 #else
@@ -347,7 +362,7 @@ std::string findExecutable(const std::string& name, const std::vector<std::strin
     for (const std::string& d : dirs) {
         if (d.empty()) continue;
         for (const char* ext : kExts) {
-            const std::string cand = (fs::path(d) / (name + ext)).string();
+            const std::string cand = pathToUtf8(pathFromUtf8(d) / (name + ext));
             if (isExecutableFile(cand)) return cand;
         }
     }

@@ -52,5 +52,8 @@ std::string findExecutable(const std::string& name, const std::vector<std::strin
 bool isExecutableFile(const std::string& path);
 // The directories of the PATH environment variable, in order.
 std::vector<std::string> pathDirs();
+// An environment variable as UTF-8, "" when unset.  Windows: SDL's environment (the wide API converted); elsewhere the C library's,
+// whose bytes are already what the app uses.
+std::string envUtf8(const char* name);
 
 }  // namespace vj::rec

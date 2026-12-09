@@ -12,4 +12,9 @@ namespace vj::rec {
 // `out` is the file, or for container "images" the folder, which the caller creates.
 std::vector<std::string> buildFfmpegArgs(const Preset& p, const Format& f, const std::string& encoder, const std::string& out);
 
+// The arguments (after the program) of the hardware test: one 320x240 frame of black through the same video-encode arguments
+// a recording with the built-in presets' settings uses (the codec, quality, speed, pixel format, colour tags, and the VAAPI
+// device and filters), to nowhere.  No container, audio or user arguments: an encoder that fails this fails the real run too.
+std::vector<std::string> buildProbeArgs(const std::string& encoder);
+
 }  // namespace vj::rec

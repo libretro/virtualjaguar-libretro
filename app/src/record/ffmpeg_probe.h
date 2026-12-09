@@ -37,7 +37,7 @@ std::vector<std::string> ffmpegSearchDirs();
 std::string findFfmpeg(const std::string& userPath, const std::string& exeDir, const std::vector<std::string>& dirs);
 // Runs `-version` and `-encoders`.  False when `path` cannot be run or fails.
 bool probeFfmpeg(const std::string& path, FfmpegInfo& out);
-// One-frame encode to nowhere with `encoder`; records Usable, or Unusable with the reason, in `info.hw`.
+// One-frame encode to nowhere with `encoder`, through the video arguments a recording uses (buildProbeArgs); records Usable, or Unusable with the reason, in `info.hw`.
 void testHardwareEncoder(FfmpegInfo& info, const std::string& encoder);
 // "auto-h264" / "auto-hevc" pick the first listed, not-Unusable candidate (hardware first, then software); a specific
 // name is returned only when listed and not Unusable.  "" means nothing usable.
