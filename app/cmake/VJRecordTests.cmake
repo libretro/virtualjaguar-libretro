@@ -1,0 +1,17 @@
+# Video recording (#1261).  Every test here carries the label `record`.
+#
+#   record_mkv_unit    MkvStream bytes: EBML header, track codecs, Cluster timestamps, zeroed X byte, a dead sink
+#   record_mkv_ffmpeg  a stream written by MkvStream demuxes in a real ffmpeg to the exact pixels and PCM (skips, 77, without ffmpeg)
+
+add_executable(vj_record_mkv_test tests/record_mkv_test.cpp src/record/mkv_stream.cpp)
+target_include_directories(vj_record_mkv_test PRIVATE src)
+vj_emu_thread_warnings(vj_record_mkv_test)
+add_test(NAME record_mkv_unit COMMAND vj_record_mkv_test)
+set_tests_properties(record_mkv_unit PROPERTIES TIMEOUT 60 LABELS record FAIL_REGULAR_EXPRESSION "FAIL " SKIP_RETURN_CODE 77)
+
+# A cmake -P script cannot choose its exit status, so its "no ffmpeg" path prints SKIP: which SKIP_REGULAR_EXPRESSION maps to skipped.
+add_test(NAME record_mkv_ffmpeg
+    COMMAND ${CMAKE_COMMAND} -DEMITTER=$<TARGET_FILE:vj_record_mkv_test> -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/record_mkv_ffmpeg
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/record_mkv_ffmpeg.cmake)
+set_tests_properties(record_mkv_ffmpeg PROPERTIES TIMEOUT 120 LABELS record FAIL_REGULAR_EXPRESSION "FAIL "
+    SKIP_RETURN_CODE 77 SKIP_REGULAR_EXPRESSION "SKIP: ")
