@@ -2,10 +2,13 @@ name: Release
 
 # Three publication paths share one build matrix:
 #   push tag v*        -> the `release` job: a real, permanent GitHub release
-#   push to develop    -> the `nightly` job, tag `nightly`, after a 10 minute
-#                         debounce (see the `guard` job) so a burst of merges
-#                         builds once, for the last one
-#   push to release/** -> the same job, tag `prerelease` (issue #507)
+#   push to develop    -> the `nightly` job, tag `nightly-build`, after a 10
+#                         minute debounce (see the `guard` job) so a burst of
+#                         merges builds once, for the last one
+#   push to release/** -> the same job, tag `release-candidate` (issue #507)
+# The rolling tags were `nightly` and `prerelease` until 2026-12-07, names
+# GitHub now refuses (see the `nightly` job's env).  The channel is still
+# called nightly and the package files are still named *-nightly-*.
 # The build/vita-build/switch-build jobs below are trigger-agnostic; only the
 # final publishing job differs.  Neither rolling tag is named v-anything, so a
 # CI-pushed tag can never re-enter the release path.
@@ -129,7 +132,7 @@ jobs:
           # TARGETS = 22 build configs + vita-build + switch-build = 24
           MSG="Run this workflow with the branch set to 'develop' or a 'release/*' branch."
           MSG="$MSG The publishing jobs are ref-gated (tags v* -> release,"
-          MSG="$MSG develop -> nightly, release/* -> prerelease), so a dispatch"
+          MSG="$MSG develop -> nightly-build, release/* -> release-candidate), so a dispatch"
           MSG="$MSG from '${GITHUB_REF_NAME}' would build all 24 targets and"
           MSG="$MSG publish nothing."
           MSG="$MSG To exercise the staging, signing and attestation pipeline on this branch"
@@ -862,6 +865,11 @@ jobs:
       id-token: write   # Windows signing logs in to Azure with OIDC (#1150)
     uses: ./.github/workflows/app-package.yml
     with:
+      # The label in the package FILE names, not the tag they are published
+      # under: develop packages are VirtualJaguar-nightly-* on the rolling
+      # `nightly-build` tag, release/** packages VirtualJaguar-prerelease-* on
+      # `release-candidate` (the `nightly` job's ASSET_LABEL must say the
+      # same).  app-package.yml derives the build CHANNEL from this value.
       release_tag: ${{ github.ref_type == 'tag' && github.ref_name || (github.ref == 'refs/heads/develop' && 'nightly' || 'prerelease') }}
       sign: true
     secrets: inherit
@@ -1199,7 +1207,7 @@ jobs:
             release/*
 
   # ----------------------------------------------------------------
-  # Nightly: same artifacts, published to a single rolling `nightly`
+  # Nightly: same artifacts, published to a single rolling `nightly-build`
   # prerelease that is moved onto each new develop tip, plus a pinned
   # tracking issue that always shows the current build.
   #
@@ -1255,17 +1263,60 @@ jobs:
       # forget, and cannot orphan tags when a release branch is renamed or
       # abandoned (issue #507).  Neither name matches the v* filter, so a
       # CI-pushed tag can never re-enter the release path.
-      TAG: ${{ github.ref == 'refs/heads/develop' && 'nightly' || 'prerelease' }}
+      #
+      # The tags were `nightly` (develop) and `prerelease` (release/**) until
+      # 2026-12-07.  GitHub's "immutable releases" repository setting froze
+      # both releases, they were deleted, and GitHub then refuses both names
+      # for good: no release ("tag_name was used by an immutable release") and
+      # no git tag either.  Do not go back to them, and never delete a frozen
+      # rolling release to "fix" it: that burns its tag name the same way.
+      # The first step below stops the job with the cause instead.
+      #
+      # Only the published tag moved.  The develop lane is still the `nightly`
+      # channel everywhere else: package file names, app-package.yml's
+      # release_tag and CHANNEL, the installers' --channel nightly, the
+      # per-build update tags (macos-nightly-<n>).  tools/install.sh,
+      # tools/install.ps1, scripts/build_site.py, nightly-staleness.yml and
+      # app/src/build_channel.h each name this tag once; change them together
+      # (docs/release-process.md, "The nightly's tag is `nightly-build`").
+      TAG: ${{ github.ref == 'refs/heads/develop' && 'nightly-build' || 'release-candidate' }}
+      # What app-package.yml put in the package file names (its release_tag
+      # input, see the app-packages job).  Not the tag on either lane.
+      ASSET_LABEL: ${{ github.ref == 'refs/heads/develop' && 'nightly' || 'prerelease' }}
       LANE: ${{ github.ref == 'refs/heads/develop' && 'Nightly' || 'Release candidate' }}
       # Must match issue #236's title exactly (including the emoji / [Release]
       # prefix added by hand). Label lookup is preferred; this is the
       # fallback if the nightly-tracker label is ever removed.
       ISSUE_TITLE: '🐈‍⬛  [Release] Nightly builds — download, install, and what they are'
     steps:
+      # Before anything is moved or edited.  An immutable release still accepts
+      # a new title, body and target and lets its tag move, and only then
+      # rejects the asset upload ("Cannot delete asset from an immutable
+      # release"), which leaves a release that names this commit and carries
+      # an older build's files.  So refuse up front and change nothing.
+      - name: Refuse a frozen rolling release
+        run: |
+          set -e
+          # A failed lookup is "no published release on the tag yet" (the
+          # first run of a lane), which the publish step handles.
+          if ! IMMUTABLE=$(gh api "repos/${REPO}/releases/tags/${TAG}" --jq '.immutable // false' 2>/dev/null); then
+            IMMUTABLE="no published release"
+          fi
+          if [ "$IMMUTABLE" = "true" ]; then
+            MSG="The rolling '${TAG}' release is IMMUTABLE, so its assets cannot be replaced and this job cannot publish."
+            MSG="$MSG Cause: the repository setting 'Enable release immutability' (Settings > General > Releases) was on when the release was last published."
+            MSG="$MSG Turning the setting off does not unfreeze an existing release."
+            MSG="$MSG Do NOT delete the release to fix this: GitHub then refuses the tag name '${TAG}' for good ('tag_name was used by an immutable release')."
+            MSG="$MSG Options: ask GitHub Support to lift immutability on this release, or move this lane to a new tag name (see docs/release-process.md, 'Immutable releases')."
+            echo "::error title=Rolling release '${TAG}' is immutable::$MSG"
+            exit 1
+          fi
+          echo "Rolling release '${TAG}': immutable=${IMMUTABLE}"
+
       - uses: actions/checkout@v7
         with:
           # Full history: the release body diffs against the commit the
-          # `nightly` tag pointed at on the previous run.
+          # rolling tag pointed at on the previous run.
           fetch-depth: 0
 
       # Exactly the files the stage job checksummed, signed and attested (the
@@ -1321,14 +1372,14 @@ jobs:
             P="$P It compiled on all 24 targets; it has **not** been through the"
             P="$P test suite or any manual QA. For a stable build use the"
             P="$P [latest release](${GITHUB_SERVER_URL}/${REPO}/releases/latest)."
-            if [ "${TAG}" = "prerelease" ]; then
+            if [ "${TAG}" = "release-candidate" ]; then
               P="$P This is a RELEASE CANDIDATE from a release branch, not a release:"
               P="$P it exists so the 24-platform matrix runs on the code about to"
               P="$P ship, instead of first meeting it at the tag."
             fi
             echo "$P"
             echo
-            bash scripts/release/body-downloads.sh release "$DOWNLOAD_URL" "$TAG" | sed 's/^## /### /'
+            bash scripts/release/body-downloads.sh release "$DOWNLOAD_URL" "$TAG" "$ASSET_LABEL" | sed 's/^## /### /'
             echo "The core logs its identity as \`${BASE_VERSION} ${SHORT_SHA}\` at startup — quote that line when reporting a bug against this build."
             echo
             echo "### Changes since the previous ${LANE,,}"
@@ -1346,14 +1397,10 @@ jobs:
           echo "short_sha=$SHORT_SHA" >> "$GITHUB_OUTPUT"
 
       - name: Move the rolling tag
-        run: |
-          set -e
-          # -F (typed) for force so it serialises as a JSON boolean; -f would
-          # send the string "true", which the refs API rejects with 422.
-          gh api "repos/${REPO}/git/refs/tags/${TAG}" \
-            -X PATCH -f sha="${GITHUB_SHA}" -F force=true >/dev/null 2>&1 || \
-          gh api "repos/${REPO}/git/refs" \
-            -X POST -f ref="refs/tags/${TAG}" -f sha="${GITHUB_SHA}" >/dev/null
+        # Moves the tag when it exists, creates it on a lane's first run, and
+        # reports each failure for what it was (the script has the cases;
+        # test/release/test_release_scripts.sh covers them).
+        run: bash scripts/release/move-rolling-tag.sh "$TAG" "$GITHUB_SHA"
 
       - name: Publish rolling prerelease
         run: |
@@ -1361,7 +1408,7 @@ jobs:
           TITLE="${LANE} ${{ steps.prep_body.outputs.short_sha }}"
           # Update in place rather than delete-and-recreate: asset names are
           # deterministic per platform, so --clobber replaces them without ever
-          # leaving /releases/tag/nightly 404ing mid-run, and the release keeps
+          # leaving the release page 404ing mid-run, and the release keeps
           # its id (so anyone watching it stays subscribed).
           if gh release view "${TAG}" --repo "${REPO}" >/dev/null 2>&1; then
             gh release edit "${TAG}" --repo "${REPO}" \
@@ -1381,12 +1428,20 @@ jobs:
             gh api -X PATCH "repos/${REPO}/releases/${REL_ID}" \
               -F draft=false -F prerelease=true >/dev/null
           else
-            gh release create "${TAG}" --repo "${REPO}" \
+            if ! gh release create "${TAG}" --repo "${REPO}" \
               --title "${TITLE}" \
               --notes-file "${{ steps.prep_body.outputs.body_file }}" \
               --prerelease \
               --target "${GITHUB_SHA}" \
-              release/*
+              release/* 2> "$RUNNER_TEMP/create.err"; then
+              cat "$RUNNER_TEMP/create.err" >&2
+              if grep -qi 'immutable' "$RUNNER_TEMP/create.err"; then
+                MSG="GitHub refuses to publish a release on the tag '${TAG}': an immutable release on that tag was deleted, and the name cannot be used again."
+                MSG="$MSG Nothing in this repository can undo that. Give this lane a new tag name (TAG in this job's env; docs/release-process.md, 'Immutable releases')."
+                echo "::error title=Tag name '${TAG}' is burned::$MSG"
+              fi
+              exit 1
+            fi
           fi
 
       - name: Update pinned tracking issue
@@ -1412,14 +1467,14 @@ jobs:
             echo "|---|---|"
             echo "| **Build** | [\`${SHORT_SHA}\`](${GITHUB_SERVER_URL}/${REPO}/commit/${GITHUB_SHA}) |"
             echo "| **Built** | $(date -u '+%Y-%m-%d %H:%M UTC') |"
-            echo "| **Download** | [\`nightly\` release](${GITHUB_SERVER_URL}/${REPO}/releases/tag/nightly) |"
+            echo "| **Download** | [nightly release](${GITHUB_SERVER_URL}/${REPO}/releases/tag/${TAG}) |"
             echo "| **CI run** | [build log](${GITHUB_SERVER_URL}/${REPO}/actions/runs/${GITHUB_RUN_ID}) |"
             if [ "$APP_BUILT" = "true" ]; then
               echo "| **App** | [Virtual Jaguar desktop app](#the-virtual-jaguar-app-nightly) (macOS, Windows, Linux) |"
             fi
             echo
             if [ "$APP_BUILT" = "true" ]; then
-              DL="${GITHUB_SERVER_URL}/${REPO}/releases/download/nightly"
+              DL="${GITHUB_SERVER_URL}/${REPO}/releases/download/${TAG}"
               RAW="https://raw.githubusercontent.com/${REPO}/master/tools"
               echo "### The Virtual Jaguar app (nightly)"
               echo
@@ -1463,7 +1518,7 @@ jobs:
             echo
             P="Every push to \`develop\` rebuilds the core for all 24 supported platforms"
             P="$P and replaces the single"
-            P="$P [\`nightly\`](${GITHUB_SERVER_URL}/${REPO}/releases/tag/nightly) prerelease."
+            P="$P [nightly](${GITHUB_SERVER_URL}/${REPO}/releases/tag/${TAG}) prerelease."
             P="$P There is only ever one nightly — the current tip."
             echo "$P"
             echo
@@ -1481,7 +1536,7 @@ jobs:
             echo
             echo "### Installing"
             echo
-            echo "1. Download \`virtualjaguar_libretro-<platform>.<ext>\` for your system from the [\`nightly\` release](${GITHUB_SERVER_URL}/${REPO}/releases/tag/nightly)."
+            echo "1. Download \`virtualjaguar_libretro-<platform>.<ext>\` for your system from the [nightly release](${GITHUB_SERVER_URL}/${REPO}/releases/tag/${TAG})."
             P="2. **Rename it**, dropping the \`-<platform>\` part —"
             P="$P \`virtualjaguar_libretro-linux-x86_64.so\` becomes"
             P="$P \`virtualjaguar_libretro.so\`. RetroArch pairs a core with its metadata"
@@ -1567,6 +1622,26 @@ jobs:
             echo "::warning::could not pin issue #${NUM} (already pinned, 3-pin cap, or permission)"
 
           echo "==> Tracking issue: ${GITHUB_SERVER_URL}/${REPO}/issues/${NUM}"
+
+      # Last, so the tracking issue above is already current.  A release
+      # published while the repository's immutability setting is on comes back
+      # frozen, and the NEXT run is the one that fails.  Go red now, while the
+      # cause is one setting and one release old.
+      - name: Check the rolling release was not frozen
+        run: |
+          set -e
+          # The build is published: a failed lookup must not turn that red.
+          if ! IMMUTABLE=$(gh api "repos/${REPO}/releases/tags/${TAG}" --jq '.immutable // false' 2>/dev/null); then
+            IMMUTABLE="unknown (lookup failed)"
+          fi
+          if [ "$IMMUTABLE" = "true" ]; then
+            MSG="The '${TAG}' release was just published IMMUTABLE: the repository setting 'Enable release immutability' (Settings > General > Releases) is on."
+            MSG="$MSG This build is out, but the next run cannot replace it."
+            MSG="$MSG Turn the setting off, then see docs/release-process.md, 'Immutable releases'. Do NOT delete the release."
+            echo "::error title=Rolling release '${TAG}' is now immutable::$MSG"
+            exit 1
+          fi
+          echo "Rolling release '${TAG}': immutable=${IMMUTABLE}"
 
   recover-signatures:
     name: Recheck an existing staged release

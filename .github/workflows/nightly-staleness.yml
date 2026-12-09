@@ -5,7 +5,8 @@ name: Nightly staleness check
 # nightly job lives inside release.yml, and when release.yml fails there is
 # no signal beyond a red mark on a commit page nobody revisits.
 #
-# This is the missing watchdog.  It compares the published `nightly` release
+# This is the missing watchdog.  It compares the published nightly release
+# (tag `nightly-build`, see NIGHTLY_TAG below)
 # against the tip of `develop` and fails loudly when they have drifted apart
 # for longer than the grace window.  A failing scheduled workflow mails the
 # repo owner, which is the whole point -- the alert has to arrive somewhere
@@ -37,6 +38,9 @@ jobs:
       # then a normal run takes well under an hour; 24 absorbs a transient runner
       # outage and a re-run without crying wolf.
       GRACE_HOURS: 24
+      # The tag release.yml's `nightly` job publishes under.  It was `nightly`
+      # until 2026-12-07, a name GitHub now refuses (see that job's env).
+      NIGHTLY_TAG: nightly-build
     steps:
       - name: Compare nightly against develop
         env:
@@ -51,8 +55,8 @@ jobs:
 
           # A missing nightly release is itself the fault condition -- that is
           # what "the nightly stopped publishing" looks like from outside.
-          if ! gh api "repos/${REPO}/releases/tags/nightly" >/dev/null 2>&1; then
-            echo "::error::No 'nightly' release exists. The nightly publish in release.yml is not running at all. See #508."
+          if ! gh api "repos/${REPO}/releases/tags/${NIGHTLY_TAG}" >/dev/null 2>&1; then
+            echo "::error::No '${NIGHTLY_TAG}' release exists. The nightly publish in release.yml is not running at all. See #508."
             exit 1
           fi
 
@@ -63,12 +67,12 @@ jobs:
           # move again -- comparing against them would make LAG_HOURS grow
           # forever and fail this check on every run after the first
           # GRACE_HOURS, regardless of how current the nightly actually is.
-          # The signal that DOES move every run is the `nightly` tag itself:
+          # The signal that DOES move every run is the rolling tag itself:
           # the preceding "Move the rolling tag" step force-updates
-          # refs/tags/nightly to point at GITHUB_SHA on every publish, so the
+          # refs/tags/<NIGHTLY_TAG> to point at GITHUB_SHA on every publish, so the
           # tag's target commit date is the true "last published" time.
-          if ! TAG_SHA=$(gh api "repos/${REPO}/git/refs/tags/nightly" --jq '.object.sha' 2>/dev/null) || [ -z "$TAG_SHA" ]; then
-            echo "::error::'nightly' release exists but its tag ref is missing. See #508."
+          if ! TAG_SHA=$(gh api "repos/${REPO}/git/refs/tags/${NIGHTLY_TAG}" --jq '.object.sha' 2>/dev/null) || [ -z "$TAG_SHA" ]; then
+            echo "::error::'${NIGHTLY_TAG}' release exists but its tag ref is missing. See #508."
             exit 1
           fi
           NIGHTLY_DATE=$(gh api "repos/${REPO}/commits/${TAG_SHA}" --jq '.commit.committer.date')

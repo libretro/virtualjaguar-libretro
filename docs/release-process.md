@@ -131,10 +131,10 @@ the wait. The build matrix is
 identical — the same 16 jobs (14 matrix entries + Vita + Switch) plus the jagcd-tools zips, the same split-debug packaging — but the
 publishing step is the `nightly` job instead of `release`:
 
-1. Moves the `nightly` git tag onto the pushed commit.
-2. Updates the single rolling `nightly` prerelease **in place**
+1. Moves the `nightly-build` git tag onto the pushed commit (creates it on the first run).
+2. Updates the single rolling `nightly-build` prerelease **in place**
    (`gh release edit` + `gh release upload --clobber`, not delete-and-recreate,
-   so `/releases/tag/nightly` never 404s mid-run and the release keeps its id).
+   so `/releases/tag/nightly-build` never 404s mid-run and the release keeps its id).
    After the upload it briefly toggles draft→published so GitHub rewrites
    `published_at` — plain `edit` leaves that stamp on the original create
    date and the Releases page looks abandoned under newer stable tags.
@@ -157,7 +157,7 @@ test-build an arbitrary branch, use `c-cpp.yml`, which has its own
 
 The two paths can't collide: the `release` job is gated on
 `startsWith(github.ref, 'refs/tags/v')`, the `nightly` job on
-`github.ref == 'refs/heads/develop'`, and the `nightly` tag deliberately sits
+`github.ref == 'refs/heads/develop'`, and the `nightly-build` tag deliberately sits
 outside the `v*` tag filter so a CI-pushed tag can never re-enter the release
 path.
 
@@ -173,6 +173,58 @@ land before any build minutes are spent. Tag pushes always run to completion. If
 queue contention ever becomes a problem, the lever is a `paths-ignore` for
 docs-only pushes — not a smaller matrix. (Test it carefully: path filters
 interact badly with tag pushes, and this workflow serves both.)
+
+#### The nightly's tag is `nightly-build`
+
+The channel is called nightly everywhere a user sees it: `--channel nightly`, the package names
+(`VirtualJaguar-nightly-windows-x64.zip`), the site's Nightly button, the app's build channel. Only
+the git tag and release it is published under are `nightly-build`, because GitHub refuses the name
+`nightly` since 2026-12-07 (see "Immutable releases" below). The tag is named once in each of these,
+and they must change together:
+
+| Where | What |
+|---|---|
+| `.github/workflows/release.yml` | `TAG` in the `nightly` job's env |
+| `tools/install.sh`, `tools/install.ps1` | `NIGHTLY_TAG` / `$script:NightlyTag`, the URL behind `--channel nightly` |
+| `scripts/build_site.py` | `NIGHTLY_TAG`: the API lookup and every "nightly build" link (`{{NIGHTLY_URL}}` in `site/pages/`) |
+| `.github/workflows/nightly-staleness.yml` | `NIGHTLY_TAG` in the job's env |
+| `app/src/build_channel.h` | `kNightlyReleaseUrl`, opened by Help > View Nightly Downloads in the Windows portable nightly |
+
+The installers are served from `master` (`raw.githubusercontent.com/.../master/tools/`), so a change
+to the tag reaches `--channel nightly` users only when it is on `master`. An app that is already
+installed keeps the link it was built with. The self-update feeds do not use this tag: their
+enclosures point at per-build tags (`macos-nightly-<n>`, `windows-direct-nightly-<n>`).
+
+#### Release candidates (`release/**` pushes)
+
+A push to a `release/**` branch runs the same job with no debounce and publishes the rolling
+**`release-candidate`** prerelease (same steps 1-2; no tracking issue). The signing gate is strict
+on this lane. Package files keep the `prerelease` label (`VirtualJaguar-prerelease-windows-x64.zip`)
+although the tag is `release-candidate`; `tools/install.sh --channel release-candidate` and
+`install.ps1 -Channel release-candidate` find them by pattern in `SHA256SUMS.txt`.
+
+The tag was `prerelease` until 2026-12-07 and can never be that again; see the next section.
+
+#### Immutable releases: do not turn the setting on, do not delete a frozen release
+
+GitHub's repository setting **Enable release immutability** (Settings > General > Releases) freezes
+every release published while it is on: assets cannot be replaced or deleted and the release cannot
+return to draft. That is incompatible with a rolling release, which is updated in place. Turning the
+setting off afterwards does **not** unfreeze releases already stamped (`"immutable": true` in
+`gh api repos/libretro/virtualjaguar-libretro/releases/tags/<tag>`).
+
+- A frozen rolling release still accepts a new title, body and target and lets its tag move, then
+  rejects the upload (`Cannot delete asset from an immutable release`). The job's first step,
+  **Refuse a frozen rolling release**, stops before any of that; its last step goes red if the
+  release it just published came back immutable.
+- **Deleting the frozen release burns the tag name.** GitHub then refuses every release on it
+  (`tag_name was used by an immutable release`), and once the git tag is deleted too it cannot be
+  created again (`Cannot create ref due to creations being restricted`, with no ruleset listed).
+  That is what happened to both `prerelease` and `nightly` on 2026-12-07.
+- The ways out are GitHub Support lifting immutability on that release, or a new tag name for the
+  lane (`TAG` in the `nightly` job). For the nightly lane a new name touches every place listed
+  under "The nightly's tag is `nightly-build`" above, and links to the old release page in apps
+  already shipped go dead.
 
 ### 3c. Standalone app packages (#839)
 
@@ -193,7 +245,8 @@ in place with `--clobber`, as before.
 | `VirtualJaguar-X.Y.Z-linux-x86_64.flatpak`, `...-linux-aarch64.flatpak` | Flatpak bundles (runtime from Flathub at install time) |
 
 `X.Y.Z` is the tag without its `v` (`v3.8.1-rc1` gives `3.8.1-rc1`). Nightlies use `nightly`
-(`VirtualJaguar-nightly-windows-x64.zip`) and the `release/**` lane uses `prerelease`.
+(`VirtualJaguar-nightly-windows-x64.zip`) and the `release/**` lane uses `prerelease`. Those are
+file labels only: the lanes' tags are `nightly-build` and `release-candidate`.
 
 - **Version guard.** The app has no version of its own: `app/CMakeLists.txt` reads the core's
   `CORE_BASE_VERSION` from the top-level `Makefile`, so bumping the core (the usual three places)

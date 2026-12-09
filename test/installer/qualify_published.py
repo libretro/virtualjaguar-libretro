@@ -165,8 +165,12 @@ for selection in ['core', 'app', 'both']:
         run([exe, '--headless', '--frames', '300', '--expect-hash', 'e33e2c61', repo/'test/roms/yarc.j64'], selection+'-updated-launch')
 if windows:
     # Exercise the downloaded Inno installer too, not just the portable updater.
-    asset_name = f'VirtualJaguar-{args.tag}-windows-x64-setup.exe'
-    asset = next(a for a in release['assets'] if a['name'] == asset_name)
+    # By shape, not by tag: the file label is the tag only on `nightly`
+    # (v3.14.0 ships 3.14.0, the rolling `release-candidate` ships prerelease).
+    asset = next(a for a in release['assets']
+                 if a['name'].startswith('VirtualJaguar-') and a['name'].endswith('-windows-x64-setup.exe')
+                 and not a['name'].endswith('-direct-setup.exe'))
+    asset_name = asset['name']
     setup = root/asset_name
     urllib.request.urlretrieve(asset['browser_download_url'], setup)
     with urllib.request.urlopen('https://github.com/libretro/virtualjaguar-libretro/releases/download/'+args.tag+'/SHA256SUMS.txt', timeout=60) as response:
