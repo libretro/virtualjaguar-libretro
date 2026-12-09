@@ -145,7 +145,6 @@ int main(int argc, char **argv)
     g.sclk_at = 2;
     g.window = 120;
     cfg.frames = 1200;
-    cfg.quiet = 1;
 
     /* Strip this tool's flags, hand the rest to the harness. */
     rest[n++] = argv[0];

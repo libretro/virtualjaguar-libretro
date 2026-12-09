@@ -1,0 +1,7 @@
+# Super Burnout (1995), CRC32 6F8B2547 (no copier header): set SCLK = 0 (#1259).
+# The game never writes SCLK ($F1A150). Its boot loop at $9945A6 clears RTXD with
+# move.l #0,$00F1A14C; pointing that store at $00F1A150 clears SCLK instead
+# (the fastest I2S word clock, ~415 kHz). Same instruction length, so nothing moves.
+# Needs virtualjaguar_enhancement_hooks=enabled and this directory as the system dir.
+crc=6F8B2547
+hook=sclk-zero 0x1945A6 23FC0000000000F1A14C 23FC0000000000F1A150
