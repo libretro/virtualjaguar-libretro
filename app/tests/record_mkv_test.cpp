@@ -87,7 +87,39 @@ static void unitTests()
     CHECK(find(g_out, expect.data(), expect.size(), before) >= 0);
 
     int16_t pcm[4] = {1, -2, 3, -4};
+    // Audio at sample 800 = 16666 us, 16650 us (0x410A) after the open cluster: a SimpleBlock on track 2, keyframe, no new cluster.
+    before = g_out.size();
     CHECK(s.writeAudio(800, pcm, 2));
+    const unsigned char aBlock[] = {0xA3, 0x8C, 0x82, 0x41, 0x0A, 0x80, 0x01, 0x00, 0xFE, 0xFF, 0x03, 0x00, 0xFC, 0xFF};
+    CHECK(g_out.size() - before == sizeof aBlock && std::memcmp(&g_out[before], aBlock, sizeof aBlock) == 0);
+
+    // Audio before the cluster's timestamp: a negative relative offset (-16 us = 0xFFF0), still the same cluster.
+    before = g_out.size();
+    CHECK(s.writeAudio(0, pcm, 2));
+    const unsigned char aNeg[] = {0xA3, 0x8C, 0x82, 0xFF, 0xF0, 0x80, 0x01, 0x00, 0xFE, 0xFF, 0x03, 0x00, 0xFC, 0xFF};
+    CHECK(g_out.size() - before == sizeof aNeg && std::memcmp(&g_out[before], aNeg, sizeof aNeg) == 0);
+
+    // More than 32.767 ms ahead: a new Cluster at 1 s (E7 83 0F 42 40) and the block at offset 0.
+    before = g_out.size();
+    CHECK(s.writeAudio(48000, pcm, 2));
+    const unsigned char ahead[] = {0x1F, 0x43, 0xB6, 0x75, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xE7, 0x83, 0x0F, 0x42, 0x40,
+                                   0xA3, 0x8C, 0x82, 0x00, 0x00, 0x80, 0x01, 0x00, 0xFE, 0xFF, 0x03, 0x00, 0xFC, 0xFF};
+    CHECK(g_out.size() - before == sizeof ahead && std::memcmp(&g_out[before], ahead, sizeof ahead) == 0);
+
+    // More than 32.768 ms behind that cluster: another new Cluster, at 0.
+    before = g_out.size();
+    CHECK(s.writeAudio(0, pcm, 2));
+    const unsigned char behind[] = {0x1F, 0x43, 0xB6, 0x75, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xE7, 0x81, 0x00,
+                                    0xA3, 0x8C, 0x82, 0x00, 0x00, 0x80, 0x01, 0x00, 0xFE, 0xFF, 0x03, 0x00, 0xFC, 0xFF};
+    CHECK(g_out.size() - before == sizeof behind && std::memcmp(&g_out[before], behind, sizeof behind) == 0);
+
+    // Audio with no cluster open yet starts one at its own time (sample 48000 = 1 s).
+    g_out.clear();
+    MkvStream first(collect, f);
+    CHECK(first.writeHeader());
+    before = g_out.size();
+    CHECK(first.writeAudio(48000, pcm, 2));
+    CHECK(g_out.size() - before == sizeof ahead && std::memcmp(&g_out[before], ahead, sizeof ahead) == 0);
 
     // A dead reader: the first failing write and everything after it return false.
     int calls = 0;
