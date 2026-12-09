@@ -24,6 +24,7 @@ inline std::vector<std::filesystem::path>& madeDirs()
 }
 
 struct DirCleaner {
+    DirCleaner() { (void)madeDirs(); }   // build the list first, so it is destroyed after this object
     ~DirCleaner()
     {
         for (const std::filesystem::path& d : madeDirs()) {

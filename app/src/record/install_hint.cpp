@@ -1,6 +1,9 @@
 #include "record/install_hint.h"
 
+#include <cstddef>
 #include <filesystem>
+#include <set>
+#include <string>
 #include <system_error>
 #include <vector>
 
