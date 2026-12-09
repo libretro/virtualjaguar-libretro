@@ -1,0 +1,54 @@
+// A small child-process wrapper over SDL's process API, and executable lookup (#1261).
+// `ffmpeg` is a user-installed program; the app only ever runs it, never an installer.
+#pragma once
+
+#include <cstddef>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace vj::rec {
+
+struct ProcResult {
+    bool started = false;    // the process was created
+    int exitCode = -1;       // valid when started && !timedOut
+    bool timedOut = false;   // killed (and reaped) because it ran past the timeout
+    std::string out, err;
+};
+
+// Runs `argv` with no stdin, captures stdout and stderr, and waits up to `timeoutMs`.  A chatty child cannot
+// deadlock on a full pipe: both streams are drained on their own threads while the process runs.
+ProcResult runCapture(const std::vector<std::string>& argv, int timeoutMs);
+
+// A long-running child with a piped stdin (the encoder is fed through it) and its stderr read continuously.
+// write(), closeInput() and the destructor belong to one thread (the feeding thread); abort() may be called from
+// any thread, including while that thread is blocked in write().
+class Child {
+public:
+    Child();
+    ~Child();  // kills and reaps a child that is still running; never leaves a zombie
+    Child(const Child&) = delete;
+    Child& operator=(const Child&) = delete;
+
+    bool spawn(const std::vector<std::string>& argv, std::string& err);   // stdin piped, stderr captured on a reader thread
+    bool write(const void* data, size_t size);                              // false once the child closed its end, died, or was aborted
+    void closeInput();                                                      // idempotent; write() afterwards returns false
+    bool wait(int timeoutMs, int& exitCode);                                // true once exited (then exitCode is set); a negative timeout waits forever
+    void kill();                                                            // kills and reaps
+    void abort();                                                           // kills so a blocked write() returns false; reaped later by wait()/kill()/~Child
+    std::string stderrTail(size_t maxLines = 12) const;                     // the last lines of stderr (thread-safe against the reader)
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+// Executable lookup shared by the ffmpeg search and the package-manager detection.  On Windows the names are tried
+// with .exe/.cmd/.bat appended.  Returns the full path, or "" when none of `dirs` holds an executable `name`.
+std::string findExecutable(const std::string& name, const std::vector<std::string>& dirs);
+// True if `path` names an existing regular file that can be executed (on Windows: that exists).
+bool isExecutableFile(const std::string& path);
+// The directories of the PATH environment variable, in order.
+std::vector<std::string> pathDirs();
+
+}  // namespace vj::rec

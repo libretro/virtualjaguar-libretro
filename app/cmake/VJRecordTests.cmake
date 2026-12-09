@@ -35,3 +35,12 @@ target_compile_definitions(vj_record_presets_test PRIVATE VJ_TEST_FIXTURES="${_r
 vj_emu_thread_warnings(vj_record_presets_test)
 add_test(NAME record_presets_unit COMMAND vj_record_presets_test)
 set_tests_properties(record_presets_unit PROPERTIES TIMEOUT 60 LABELS record FAIL_REGULAR_EXPRESSION "FAIL " SKIP_RETURN_CODE 77)
+
+# record_probe_unit  ffmpeg search order, version and encoder parsing, encoder choice, install hints, and the process wrapper
+add_executable(vj_record_probe_test tests/record_probe_test.cpp src/record/proc.cpp src/record/ffmpeg_probe.cpp src/record/install_hint.cpp)
+target_include_directories(vj_record_probe_test PRIVATE src)
+target_link_libraries(vj_record_probe_test PRIVATE ${VJ_SDL3_TARGET} Threads::Threads)
+target_compile_definitions(vj_record_probe_test PRIVATE VJ_TEST_FIXTURES="${_rec_fx}")
+vj_emu_thread_warnings(vj_record_probe_test)
+add_test(NAME record_probe_unit COMMAND vj_record_probe_test)
+set_tests_properties(record_probe_unit PROPERTIES TIMEOUT 120 LABELS record FAIL_REGULAR_EXPRESSION "FAIL " SKIP_RETURN_CODE 77)

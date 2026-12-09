@@ -1,0 +1,2 @@
+ffmpeg version n6.1.1 Copyright (c) 2000-2023 the FFmpeg developers
+built with gcc 13 (GCC)
