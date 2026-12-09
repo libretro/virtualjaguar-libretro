@@ -3,9 +3,14 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <string>
+#include <system_error>
 #include <utility>
 #include <vector>
+
+#include "record/path_utf8.h"
 
 namespace vj::rec {
 
@@ -34,6 +39,18 @@ const Candidate kSoftware[] = {
     {"libx264", "H.264"},   {"libopenh264", "H.264"}, {"libx265", "HEVC"},   {"libsvtav1", "AV1"}, {"libvpx-vp9", "VP9"},
     {"ffv1", "lossless"},   {"prores_ks", "ProRes"}, {"png", "images"},
 };
+
+// WebM (the Matroska subset browsers play) holds only these; ffmpeg's webm muxer refuses anything else.
+bool webmVideo(const std::string& e)
+{
+    return e.compare(0, 6, "libvpx") == 0 || e.find("vp8") != std::string::npos || e.find("vp9") != std::string::npos ||
+           e.find("av1") != std::string::npos;
+}
+
+bool webmAudio(const std::string& c)
+{
+    return c == "libopus" || c == "opus" || c == "libvorbis" || c == "vorbis";
+}
 
 bool inList(const std::vector<std::string>& v, const std::string& s)
 {
@@ -224,6 +241,11 @@ std::vector<std::string> presetErrors(const Preset& p)
     if (p.audioKbps < 0 || p.audioKbps > 640) e.push_back("Audio bitrate is a number from 0 to 640 kilobits per second.");
     if (p.container == "images" && p.imageFormat != "png" && p.imageFormat != "jpg" && p.imageFormat != "webp")
         e.push_back("Pick an image format: png, jpg or webp.");
+    if (p.container == "webm") {
+        if (!p.videoEncoder.empty() && !webmVideo(p.videoEncoder))
+            e.push_back("WebM holds only VP8, VP9 or AV1 video: pick one of those encoders, or another container.");
+        if (!webmAudio(p.audioCodec)) e.push_back("WebM holds only Opus or Vorbis audio: set the audio codec to libopus or libvorbis.");
+    }
     if (p.extraArgs.find('\n') != std::string::npos || p.extraArgs.find('\r') != std::string::npos)
         e.push_back("Extra arguments go on one line.");
     return e;
@@ -235,6 +257,24 @@ std::string recordingFolder(const std::string& configured, const std::string& vi
     if (!configured.empty()) return withSeparator(configured);
     if (!portable && !videos.empty()) return withSeparator(videos) + "Virtual Jaguar/";
     return withSeparator(root) + "recordings/";
+}
+
+bool folderWritable(const std::string& folder)
+{
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    for (int n = 0; n < 100; ++n) {
+        const std::string probe = folder + ".vj-write-test" + (n ? "-" + std::to_string(n) : std::string());
+        const fs::path path = pathFromUtf8(probe);
+        if (fs::exists(path, ec)) continue;   // somebody's file: not ours to open, truncate or remove
+        {
+            std::ofstream f(path, std::ios::binary);
+            if (!f) return false;
+        }
+        fs::remove(path, ec);
+        return true;
+    }
+    return false;
 }
 
 }  // namespace vj::rec

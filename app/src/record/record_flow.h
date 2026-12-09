@@ -90,7 +90,9 @@ std::vector<EncoderChoice> encoderChoices(const FfmpegInfo& info);
 std::vector<std::string> untestedHardware(const FfmpegInfo& info);
 
 // ---- presets ------------------------------------------------------------------------------------------------------------------
-// Why this preset cannot be saved or used, one plain sentence each.  Empty: fine.
+// Why this preset cannot be saved or used, one plain sentence each.  Empty: fine.  Includes the codecs a container cannot hold
+// where that is certain (WebM takes VP8 / VP9 / AV1 video and Opus / Vorbis audio only); run it on the preset as it will really
+// be used, after the encoder setting replaced the preset's own.
 std::vector<std::string> presetErrors(const Preset& p);
 const std::vector<std::string>& containerChoices();   // mp4 mkv mov webm images
 
@@ -98,5 +100,8 @@ const std::vector<std::string>& containerChoices();   // mp4 mkv mov webm images
 // The folder named in settings, else "<Videos>/Virtual Jaguar/", else (portable mode, or no Videos folder) "<root>recordings/".
 // Always ends with a separator.  `videos` is SDL_GetUserFolder(SDL_FOLDER_VIDEOS), "" when there is none; `root` ends with one.
 std::string recordingFolder(const std::string& configured, const std::string& videos, bool portable, const std::string& root);
+// Whether a file can be made in `folder` (which ends with a separator): makes and removes one.  A file that is already there
+// is never opened, truncated or removed: the probe takes the first ".vj-write-test", ".vj-write-test-1", ... that does not exist.
+bool folderWritable(const std::string& folder);
 
 }  // namespace vj::rec

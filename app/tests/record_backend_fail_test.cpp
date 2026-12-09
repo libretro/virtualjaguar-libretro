@@ -313,6 +313,104 @@ static void imagesFolder()
     CHECK(b->close().ok);
 }
 
+// An image-sequence recording never uses the preset's videoEncoder (the images container picks png / mjpeg / libwebp from the
+// image format), so an encoder this ffmpeg lacks there -- the "record.encoder" setting names one for every preset -- must not
+// stop it.  The encoder it does need is checked.
+static void imagesIgnoreTheVideoEncoder()
+{
+    const std::string fake = writeScript("imgs2", "cat >/dev/null\nexit 0");
+    auto b = makeFfmpegBackendWithTimeout(infoFor(fake), 5000);
+    Preset p = presetMkv();
+    p.container = "images";
+    p.videoEncoder = "libx265";   // not in infoFor()'s encoders
+    std::string err;
+    CHECK(b->open(format(64, 48), p, root + "/k2/frames", err));
+    CHECK(b->close().ok);
+
+    auto b2 = makeFfmpegBackendWithTimeout(infoFor(fake), 5000);
+    p.imageFormat = "webp";   // libwebp is not in the list either: that one is needed
+    CHECK(!b2->open(format(64, 48), p, root + "/k2/webp", err));
+    CHECK(err == "No usable encoder for libwebp");
+}
+
+// A second take into the folder of the first would overwrite its first frames and keep its tail: refused, nothing touched, no
+// encoder started.  An empty folder, or one with other files, is fine.
+static void imagesRefuseAnEarlierTake()
+{
+    const std::string ran = root + "/old_ran";
+    const std::string fake = writeScript("imgs3", "echo started > '" + ran + "'\ncat >/dev/null\nexit 0");
+    Preset p = presetMkv();
+    p.container = "images";
+    p.videoEncoder = "png";
+    for (const char* leaf : {"frame_000007.png", "audio.flac"}) {
+        const std::string dir = root + "/old_" + leaf;
+        fs::create_directories(dir);
+        const std::string old = dir + "/" + leaf;
+        {
+            std::ofstream f(old, std::ios::binary);
+            f << "an earlier take";
+        }
+        auto b = makeFfmpegBackendWithTimeout(infoFor(fake), 5000);
+        std::string err;
+        CHECK(!b->open(format(64, 48), p, dir, err));
+        CHECK(contains(err, leaf) && contains(err, "earlier recording"));
+        CHECK(!fs::exists(ran));
+        std::ifstream in(old, std::ios::binary);
+        std::string kept((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        CHECK(kept == "an earlier take");
+    }
+    // another image format's frames are not in the way; neither are unrelated files
+    fs::create_directories(root + "/old_other");
+    {
+        std::ofstream f(root + "/old_other/notes.txt");
+        f << "x";
+        std::ofstream g(root + "/old_other/frame_000001.jpg");
+        g << "x";
+    }
+    auto b = makeFfmpegBackendWithTimeout(infoFor(fake), 5000);
+    std::string err;
+    CHECK(b->open(format(64, 48), p, root + "/old_other", err));
+    CHECK(b->close().ok);
+}
+
+// A file name that starts with '-' is a name, not an ffmpeg option; one with a ':' early is not a protocol.  The backend hands
+// ffmpeg an absolute path (drive letters and UNC names already are).
+static void outputNameIsAnOperand()
+{
+    const std::string argsFile = root + "/args.txt";
+    const std::string fake = writeScript("argsdump", "printf '%s\\n' \"$@\" > '" + argsFile + "'\ncat >/dev/null\nexit 0");
+    const fs::path before = fs::current_path();
+    fs::current_path(root);
+    for (const char* name : {"-dash.mkv", "clip:1.mkv", "plain.mkv"}) {
+        auto b = makeFfmpegBackendWithTimeout(infoFor(fake), 5000);
+        const Preset p = presetMkv();
+        std::string err;
+        CHECK(b->open(format(64, 48), p, name, err));
+        CHECK(b->close().ok);
+        std::ifstream in(argsFile);
+        std::string line, last;
+        while (std::getline(in, line)) last = line;
+        CHECK(!last.empty() && last[0] == '/');   // absolute: cannot be read as an option or a protocol
+        const std::string tail = std::string("/") + name;
+        CHECK(last.size() >= tail.size() && last.compare(last.size() - tail.size(), tail.size(), tail) == 0);
+    }
+    // an image sequence's folder, the same way
+    {
+        const Preset p = [] { Preset q = presetMkv(); q.container = "images"; q.videoEncoder = "png"; return q; }();
+        auto b = makeFfmpegBackendWithTimeout(infoFor(fake), 5000);
+        std::string err;
+        CHECK(b->open(format(64, 48), p, "-seq", err));
+        CHECK(b->close().ok);
+        std::ifstream in(argsFile);
+        std::string line;
+        bool frames = false;
+        while (std::getline(in, line))
+            if (line.find("/-seq/frame_%06d.png") != std::string::npos) frames = line[0] == '/';
+        CHECK(frames);
+    }
+    fs::current_path(before);
+}
+
 // The Recorder's stop timeout against a healthy ffmpeg that needs a moment to finish after its input ends.  A timeout
 // shorter than that makes the Recorder abort a good encoder (the hazard); the App's (kRecorderStopTimeoutMs) is longer
 // than the backend's own finish wait, so it never does.
@@ -365,6 +463,9 @@ int main()
     stderrIsBoundedAndSafe();
     noUsableEncoder();
     imagesFolder();
+    imagesIgnoreTheVideoEncoder();
+    imagesRefuseAnEarlierTake();
+    outputNameIsAnOperand();
     recorderStopTimeout();
 
     fs::remove_all(root, ec);

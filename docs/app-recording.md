@@ -51,6 +51,10 @@ Details of the shader source:
 - It records what the window draws, once per screen refresh. When the game runs
   faster than the window draws (see fast-forward below), the pictures in between
   are never seen by it.
+- The file is tagged with the shape the picture has on screen, so a stretched
+  picture, or one with an aspect you chose, plays back the way you saw it.
+- If the window shows a still picture to the end, that picture is held until
+  the end of the sound.
 - Menus, toasts and other overlays are not recorded.
 - It needs a window with a picture on it. If nothing is drawn for half a
   second of game time, the recording ends with "Nothing was drawn to record".
@@ -97,6 +101,10 @@ and cannot be changed:
 
 Scaling is nearest-neighbour by whole numbers, so pixels stay sharp. A preset
 can instead scale by a fixed factor, or smooth the result.
+
+A WebM preset must use a VP8, VP9 or AV1 encoder and the `libopus` or
+`libvorbis` audio codec: the editor says so, and a recording will not start with
+a preset that breaks this (the encoder setting counts too).
 
 To make your own, choose **New**, or **Duplicate** a preset and then **Edit**.
 You can set the container (mp4, mkv, mov, webm, images), encoder, quality
@@ -162,7 +170,10 @@ and so on are added.
 
 With the images container the output is a folder with the same name, without
 an extension. It holds numbered pictures, `frame_000001.png`, `frame_000002.png`
-and so on (or `.jpg` / `.webp`), and one `audio.flac`.
+and so on (or `.jpg` / `.webp`), and one `audio.flac`. The folder must be new, or hold none of those files:
+a recording will not start in a folder that already has `frame_*` pictures of
+its format or an `audio.flac`, because a shorter take would leave the end of the
+earlier one behind. Nothing is deleted; choose another folder.
 
 ## Installing ffmpeg
 
@@ -227,6 +238,9 @@ are not sandboxed this way.
 - **A full queue.** If the encoder is slow, frames are dropped and counted in
   the indicator. If the sound queue fills, the recording ends as a failure.
   Try a faster preset or a hardware encoder.
+- **An encoder that stops reading** in a headless run. The run waits for it
+  instead of dropping frames, but for 40 seconds at the most: then the recording
+  ends as a failure ("The encoder stopped responding") and the run goes on.
 
 ## Command line
 
@@ -240,12 +254,15 @@ are not sandboxed this way.
 Headless: each game on the command line is recorded in turn, from its first
 frame to the end of the run. After the first game the file gets ` (2)`, ` (3)`
 before its extension. The app prints `record: OK <file> <details>` or
-`record: FAIL <reason>` and exits non-zero on failure. Headless runs find
+`record: FAIL <reason>` and exits non-zero on failure, also when a quit signal
+(SIGINT, SIGTERM) ended the run and the recording had failed. Headless runs find
 ffmpeg the same way a window does, so the file chosen in Settings (`record.ffmpeg`
 in `config.ini`) is used first.
 
 Windowed: recording starts once the game shows its first picture and
-stops with the game. These flags override Settings > Recording for that run
+stops with the game. Without `--record-preset` the file name is checked against
+the preset chosen in Settings, when the recording starts: a toast says so
+instead of the app exiting. These flags override Settings > Recording for that run
 and are not saved.
 
 ```sh

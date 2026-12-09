@@ -67,6 +67,11 @@ int main()
     CHECK(o.act == ShaderPlanAct::Fail);
     o = planShaderFrame(in(0, 40, 0, true, 0));
     CHECK(o.act == ShaderPlanAct::Capture && o.frame == 40);
+    // The tag: the core's aspect for the game; the picture's own shape for the shader capture (a stretched or overridden present)
+    CHECK(recordingDisplayAspect(Source::Game, 4.0f / 3.0f, 704, 480) == 4.0f / 3.0f);
+    CHECK(recordingDisplayAspect(Source::Shader, 4.0f / 3.0f, 1920, 1080) == 1920.0f / 1080.0f);   // stretched to a 16:9 window
+    CHECK(recordingDisplayAspect(Source::Shader, 4.0f / 3.0f, 1440, 1080) == 1440.0f / 1080.0f);   // the core's own aspect fitted
+    CHECK(recordingDisplayAspect(Source::Shader, 4.0f / 3.0f, 16, 0) == 0.0f);
     std::puts(g_failures ? "FAIL record_shader_plan" : "PASS record_shader_plan");
     return g_failures ? 1 : 0;
 }

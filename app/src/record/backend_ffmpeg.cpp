@@ -52,6 +52,21 @@ std::string sanitizedTail(const Child& c)
     return t;
 }
 
+// The name of a file in `dir` that an image-sequence recording would write over, or "".
+std::string earlierTake(const std::string& dir, const std::string& imageFormat)
+{
+    std::error_code ec;
+    std::filesystem::directory_iterator it(pathFromUtf8(dir), ec), end;
+    const std::string ext = "." + imageFormat;
+    for (; !ec && it != end; it.increment(ec)) {
+        const std::string name = pathToUtf8(it->path().filename());
+        if (name == "audio.flac") return name;
+        if (name.compare(0, 6, "frame_") == 0 && name.size() >= ext.size() && name.compare(name.size() - ext.size(), ext.size(), ext) == 0)
+            return name;
+    }
+    return std::string();
+}
+
 class FfmpegBackend : public RecordBackend {
 public:
     FfmpegBackend(const FfmpegInfo& info, int finishTimeoutMs) : info_(info), finishMs_(finishTimeoutMs) {}
@@ -63,18 +78,22 @@ public:
         path_ = path;
         if (aborted_.load()) return fail(err, "Recording was stopped before it started");
 
-        const std::string encoder = resolveEncoder(p.videoEncoder, info_);
-        if (encoder.empty()) return fail(err, "No usable encoder for " + p.videoEncoder);
+        const std::string encoder = resolveEncoder(videoEncoderFor(p), info_);
+        if (encoder.empty()) return fail(err, "No usable encoder for " + videoEncoderFor(p));
 
         std::error_code ec;
         if (p.container == "images") {
             std::filesystem::create_directories(pathFromUtf8(path), ec);
             if (ec) return fail(err, "Could not create the folder " + path + ": " + ec.message());
+            // A folder that holds an earlier take's frames or audio would be overwritten from the start and keep that take's
+            // tail, which no one could tell from this take's frames.  Nothing is deleted: the person picks another folder.
+            const std::string old = earlierTake(path, p.imageFormat);
+            if (!old.empty()) return fail(err, "The folder " + path + " already holds " + old + " from an earlier recording; pick another folder");
         }
 
         std::vector<std::string> argv;
         argv.push_back(info_.path);
-        for (std::string& a : buildFfmpegArgs(p, f, encoder, path)) argv.push_back(std::move(a));
+        for (std::string& a : buildFfmpegArgs(p, f, encoder, absoluteOperand(path))) argv.push_back(std::move(a));
 
         std::string why;
         if (!child_.spawn(argv, why)) return fail(err, "Could not start ffmpeg: " + why);

@@ -1,9 +1,14 @@
 // The pure side of the recording UI (#1261): the indicator text, the start / stop state machine, the encoder list, preset
 // validation and the default output folder.  No window, no GL, no App.  (The menu items are tested in platform_test.cpp.)
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
 #include <string>
 
+#include "record/path_utf8.h"
 #include "record/record_flow.h"
+#include "record_test_dir.h"
 
 using namespace vj::rec;
 
@@ -305,6 +310,35 @@ static void testPresetErrors()
     q = p;
     q.extraArgs = "-x\n-y";   // one line only
     CHECK(presetErrors(q).size() == 1);
+    // WebM holds only VP8 / VP9 / AV1 video and Opus / Vorbis audio.  The video and the audio are told apart; other containers
+    // are not judged.
+    q = p;
+    q.container = "webm";
+    q.videoEncoder = "libvpx-vp9";
+    q.audioCodec = "libopus";
+    CHECK(presetErrors(q).empty());
+    q.videoEncoder = "libsvtav1";
+    CHECK(presetErrors(q).empty());
+    q.videoEncoder = "av1_nvenc";
+    q.audioCodec = "libvorbis";
+    CHECK(presetErrors(q).empty());
+    q.videoEncoder = "prores_ks";   // the finding: WebM with ProRes
+    q.audioCodec = "libopus";
+    CHECK(presetErrors(q).size() == 1);
+    q.videoEncoder = "auto-h264";
+    CHECK(presetErrors(q).size() == 1);
+    q.videoEncoder = "libx264";   // what the encoder setting makes of a WebM preset
+    CHECK(presetErrors(q).size() == 1);
+    q.videoEncoder = "libvpx-vp9";
+    q.audioCodec = "aac";
+    CHECK(presetErrors(q).size() == 1);
+    q.videoEncoder = "libx264";
+    CHECK(presetErrors(q).size() == 2);
+    q.container = "mkv";   // Matroska and the rest hold these
+    CHECK(presetErrors(q).empty());
+    q.container = "mov";
+    q.videoEncoder = "prores_ks";
+    CHECK(presetErrors(q).empty());
     // Several problems: several lines.
     q = p;
     q.name = "";
@@ -325,8 +359,41 @@ static void testFolder()
     CHECK(recordingFolder("/media/clips", "", true, "/app/data/") == "/media/clips/");                     // a chosen folder wins
 }
 
+static std::string slurp(const std::filesystem::path& f)
+{
+    std::ifstream in(f, std::ios::binary);
+    std::ostringstream o;
+    o << in.rdbuf();
+    return o.str();
+}
+
+// The writable check makes and removes a file in the folder.  A file of the same name that was already there is somebody's: it
+// stays, with its contents (the check used to open it for writing, which truncates, and then delete it).
+static void testFolderWritable()
+{
+    namespace fs = std::filesystem;
+    const fs::path dir = vj::rectest::makeTestDir("vj_record_ui_smoke");
+    const std::string folder = pathToUtf8(dir) + "/";
+    CHECK(folderWritable(folder));
+    CHECK(fs::is_empty(dir));   // its own file is gone again
+
+    const fs::path mine = dir / ".vj-write-test";
+    {
+        std::ofstream f(mine, std::ios::binary);
+        f << "the user's notes";
+    }
+    CHECK(folderWritable(folder));
+    CHECK(fs::exists(mine) && slurp(mine) == "the user's notes");
+    CHECK(fs::directory_iterator(dir) != fs::directory_iterator() && std::distance(fs::directory_iterator(dir), fs::directory_iterator()) == 1);
+
+    CHECK(!folderWritable(folder + "no-such-folder/"));   // nothing can be made there
+    // a regular file where the folder should be
+    CHECK(!folderWritable(pathToUtf8(mine) + "/"));
+}
+
 int main()
 {
+    testFolderWritable();
     testIndicator();
     testFlow();
     testEncoderChoices();

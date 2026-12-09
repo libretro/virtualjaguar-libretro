@@ -11,6 +11,7 @@
 #include <utility>
 
 #include "app.h"
+#include "record/ffmpeg_args.h"
 #include "record/ffmpeg_probe.h"
 #include "record/record_backend.h"
 #include "record/record_flow.h"
@@ -96,14 +97,14 @@ bool App::startRecordingImpl(rec::Source source, unsigned shaderW, unsigned shad
             return false;
         }
         if (!windowedRecording()) {
-            if (rec::chooseEncoder(recordPreset_.videoEncoder, ffmpegInfo_).empty()) {
-                err = "No usable encoder for " + recordPreset_.videoEncoder;
+            if (rec::chooseEncoder(rec::videoEncoderFor(recordPreset_), ffmpegInfo_).empty()) {
+                err = "No usable encoder for " + rec::videoEncoderFor(recordPreset_);
                 return false;
             }
         } else {
-            const std::string e = rec::resolveEncoder(recordPreset_.videoEncoder, ffmpegInfo_);
+            const std::string e = rec::resolveEncoder(rec::videoEncoderFor(recordPreset_), ffmpegInfo_);
             if (e.empty() || (rec::isHardwareEncoder(e) && !ffmpegInfo_.hw.count(e))) {   // (the second: not tested yet, which the UI never lets through)
-                err = "No usable encoder for " + recordPreset_.videoEncoder;
+                err = "No usable encoder for " + rec::videoEncoderFor(recordPreset_);
                 return false;
             }
         }
@@ -116,7 +117,7 @@ bool App::startRecordingImpl(rec::Source source, unsigned shaderW, unsigned shad
     sp.shaderHeight = shaderH;
     sp.fps = host.fps();
     sp.sampleRate = (unsigned)std::llround(host.sampleRate());
-    sp.displayAspect = host.aspect();
+    sp.displayAspect = rec::recordingDisplayAspect(source, host.aspect(), shaderW, shaderH);
     sp.blockWhenFull = headless_;
     sp.path = recordOutPath_;
     if (!recorder.start(std::move(backend), recordPreset_, sp, err)) return false;

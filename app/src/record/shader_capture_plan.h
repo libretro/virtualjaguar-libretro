@@ -3,6 +3,8 @@
 
 #include <cstdint>
 
+#include "record/record_types.h"
+
 namespace vj::rec {
 
 struct ShaderPlanIn {
@@ -40,6 +42,15 @@ inline ShaderPlanOut planShaderFrame(const ShaderPlanIn& in)
         o.frame = f;
     }
     return o;
+}
+
+// The display aspect ratio to tag the file with.  A game recording is the core's picture, shown at the core's aspect.  A shader
+// recording is already what the player sees: the blit scaled the picture to the presented rectangle (the core's aspect, an
+// override, or stretched to the window), so its own shape is the display shape; the core's aspect would stretch it a second time.
+inline float recordingDisplayAspect(Source source, float coreAspect, unsigned width, unsigned height)
+{
+    if (source == Source::Shader) return height ? float(width) / float(height) : 0.0f;
+    return coreAspect;
 }
 
 }  // namespace vj::rec

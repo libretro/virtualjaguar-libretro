@@ -54,6 +54,7 @@
 #include "paths.h"
 #include "platform/file_access.h"
 #include "platform/platform.h"
+#include "record/ffmpeg_args.h"
 #include "record/ffmpeg_probe.h"
 #include "record/install_hint.h"
 #include "record/record_flow.h"
@@ -216,7 +217,7 @@ App::RecReady App::recordReadiness()
     if (!ffmpegChecked_) return RecReady::NeedCheck;
     if (!ffmpegProbed_) return RecReady::NoFfmpeg;
     if (ffmpegInfo_.tooOld) return RecReady::TooOld;
-    const std::string e = rec::resolveEncoder(effectiveRecordPreset().videoEncoder, ffmpegInfo_);
+    const std::string e = rec::resolveEncoder(rec::videoEncoderFor(effectiveRecordPreset()), ffmpegInfo_);
     if (e.empty()) return RecReady::NoEncoder;
     if (rec::isHardwareEncoder(e) && !ffmpegInfo_.hw.count(e)) return RecReady::NeedCheck;   // not tested yet: the job tests it
     return RecReady::Ready;
@@ -279,7 +280,7 @@ void App::startRecordingFromUi()
     case RecReady::NoFfmpeg:
     case RecReady::TooOld: showRecordingSettings(true); break;   // the install panel says what to do
     case RecReady::NoEncoder:
-        toast("No usable encoder for " + effectiveRecordPreset().videoEncoder + ". Pick another in Settings > Recording.", 6.0, 2);
+        toast("No usable encoder for " + rec::videoEncoderFor(effectiveRecordPreset()) + ". Pick another in Settings > Recording.", 6.0, 2);
         showRecordingSettings();
         break;
     case RecReady::Ready:
@@ -300,22 +301,32 @@ bool App::beginRecordingNow()
     u.useCliPath = false;
     // Nothing may touch recordPreset_ while a session or a helper-thread stop holds a pointer to it: phase Idle means neither does.
     recordPreset_ = effectiveRecordPreset();
+    // The preset as it will really be used (the encoder setting has replaced its own encoder): a container that cannot hold the
+    // codec, say, is said now, not after ffmpeg has failed to start.
+    {
+        const std::vector<std::string> bad = rec::presetErrors(recordPreset_);
+        if (!bad.empty()) {
+            toast("Cannot record with the preset \"" + recordPreset_.name + "\": " + bad.front(), 8.0, 2);
+            showRecordingSettings();
+            return false;
+        }
+    }
     if (cli) {
+        // --record FILE against the preset this window really uses (Settings, unless --record-preset named one): a name with
+        // no extension gets the container's, one with another container's is refused.
         recordPath_ = recCliPath_;
+        if (recordBackend_ != "null" && !rec::applyContainerExtension(recordPath_, recordPreset_, err)) {   // (null writes nothing: any name)
+            toast(err, 8.0, 2);
+            u.failureDetail = err;
+            return false;
+        }
     } else {
         const char* videos = SDL_GetUserFolder(SDL_FOLDER_VIDEOS);
         const std::string folder = rec::recordingFolder(recFolder_, videos ? videos : "", paths.portable, paths.root);
         std::error_code ec;
         std::filesystem::create_directories(rec::pathFromUtf8(folder), ec);
-        // create_directories succeeds on a folder that exists, writable or not: try to make a file in it.  (SDL opens UTF-8 names.)
-        const std::string probe = folder + ".vj-write-test";
-        bool writable = false;
-        if (SDL_IOStream* f = SDL_IOFromFile(probe.c_str(), "wb")) {
-            writable = true;
-            SDL_CloseIO(f);
-            std::filesystem::remove(rec::pathFromUtf8(probe), ec);
-        }
-        if (!writable) {
+        // create_directories succeeds on a folder that exists, writable or not: try to make a file in it.
+        if (!rec::folderWritable(folder)) {
             toast("Cannot save recordings to " + folder + ". Pick another folder in Settings > Recording.", 7.0, 2);
             showRecordingSettings();
             return false;
@@ -350,7 +361,7 @@ void App::startRecordingJob(bool sweep)
     const char* base = SDL_GetBasePath();
     const std::string exeDir = base ? base : "";
     const std::string userPath = recFfmpegUser_;
-    const std::string wanted = effectiveRecordPreset().videoEncoder;
+    const std::string wanted = rec::videoEncoderFor(effectiveRecordPreset());
     rec::FfmpegInfo seed = ffmpegProbed_ ? ffmpegInfo_ : rec::FfmpegInfo();
     RecordUiState::Job& j = u.job;
     j.done.store(false);

@@ -241,6 +241,8 @@ void videoEncodeArgs(std::vector<std::string>& a, const Preset& p, const Format&
 
 }  // namespace
 
+std::string videoEncoderFor(const Preset& p) { return p.container == "images" ? imageEncoder(p.imageFormat) : p.videoEncoder; }
+
 std::vector<std::string> buildFfmpegArgs(const Preset& p, const Format& f, const std::string& encoder, const std::string& out)
 {
     const bool images = p.container == "images";

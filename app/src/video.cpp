@@ -138,7 +138,7 @@ ImVec4 VideoOut::draw(ImDrawList* dl, ImVec2 pos, ImVec2 size, float coreAspect,
             drawnTex_ = out;
             drawnW_ = sf.outW;
             drawnH_ = sf.outH;
-            presentW_ = (unsigned)rw;
+            presentW_ = (unsigned)rw;   // (rw / rh were rounded above, as in the plain path below: the cast adds no second rounding)
             presentH_ = (unsigned)rh;
             // librashader writes the output texture in the same row order as its
             // input (row 0 = top of the picture), so the UVs are the plain ones.

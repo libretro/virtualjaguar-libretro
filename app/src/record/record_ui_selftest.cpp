@@ -102,6 +102,30 @@ bool App::recordUiSelfTest(const CliArgs& a)
     const std::string second = recordOutPath_;
     if (ffmpeg && second == first) return fail("the second recording reused the first one's file name");
 
+    // 4b. --record FILE in a window, with a preset saved in Settings that is not the default's: the file name is checked and
+    // completed against THAT preset (a bare name gets .mkv, not .mp4; a name of another container is refused, nothing starts).
+    if (ffmpeg) {
+        const std::string mkvPreset = "Lossless (FFV1 + FLAC, MKV)";   // (FFV1 is built into every ffmpeg)
+        const std::string saved = recPresetName_;
+        const std::string cliBase = rec::pathToUtf8(rec::pathFromUtf8(a.recordUiTest) / "cli-clip");
+        recPresetName_ = mkvPreset;
+        recCliPath_ = cliBase;
+        recUi().useCliPath = true;
+        toggleRecording();
+        if (recFlow_.phase() != rec::Phase::Recording) return fail("--record with a saved preset did not start");
+        if (recordPath_ != cliBase + ".mkv") return fail("--record FILE did not take the saved preset's extension: " + recordPath_);
+        frames(16);
+        stopRecording();
+        recCliPath_ = cliBase + ".mp4";   // the saved preset writes .mkv
+        recUi().useCliPath = true;
+        toggleRecording();
+        if (recFlow_.phase() != rec::Phase::Idle || recordSession_) return fail("a --record name of another container still started");
+        recCliPath_.clear();
+        recUi().useCliPath = false;
+        recPresetName_ = saved;
+        recordLast_ = rec::CloseResult();
+    }
+
     // 5. A folder that cannot be written: said so, nothing started.
     const std::string good = recFolder_;
     {   // a regular file stands where the folder's parent should be: no platform can make a folder under it

@@ -375,12 +375,15 @@ int main(int argc, char** argv) {
     }
 #ifndef VJ_MAC_APP_STORE
     if (!a.record.empty() || a.recordPresetGiven) {
+        // The name of the file is checked against the preset the run will use.  A window uses --record-preset or else the preset
+        // saved in Settings, which is not known here: it checks when the recording starts (record_ui.cpp).
+        const bool checkName = a.headless || a.recordPresetGiven;
         bool known = false;
         for (const vj::rec::Preset& p : vj::rec::builtinPresets()) {
             if (p.name != a.recordPreset) continue;
             known = true;
             std::string err;   // the null backend writes nothing: any name will do
-            if (!a.record.empty() && a.recordBackend != "null" && !vj::rec::applyContainerExtension(a.record, p, err)) {
+            if (checkName && !a.record.empty() && a.recordBackend != "null" && !vj::rec::applyContainerExtension(a.record, p, err)) {
                 std::fprintf(stderr, "%s\n", err.c_str());
                 return 2;
             }
