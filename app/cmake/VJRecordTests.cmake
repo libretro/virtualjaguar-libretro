@@ -61,6 +61,9 @@ add_test(NAME record_null_threaded
     COMMAND virtualjaguar --headless --frames 300 --emu-thread on --record-backend null --record x.null "${VJ_ROMS}/yarc.j64")
 set_tests_properties(record_null_inline record_null_threaded PROPERTIES
     TIMEOUT 300 LABELS record PASS_REGULAR_EXPRESSION "${_rec_line}" FAIL_REGULAR_EXPRESSION "FAIL |owner violation")
+# The threaded twin must really have run on the emulation thread (the OK line says so only then; it follows the record: line).
+set_tests_properties(record_null_threaded PROPERTIES
+    PASS_REGULAR_EXPRESSION "${_rec_line}.*headless: OK \\([0-9]+ load\\(s\\), emulation thread\\)")
 # Each content gets its own recording and its own record: line.
 add_test(NAME record_null_two_contents
     COMMAND virtualjaguar --headless --frames 60 --allow-blank --record-backend null --record x.null "${VJ_ROMS}/yarc.j64" "${VJ_ROMS}/jagniccc.j64")

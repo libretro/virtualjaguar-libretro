@@ -1744,6 +1744,9 @@ bool App::openNoContent() {
 #ifdef VJ_WINDOWS_DIRECT_UPDATES
     if (!windows_updates::setCanInstall(false)) return false;
 #endif
+#ifndef VJ_MAC_APP_STORE
+    stopRecording();   // a BIOS boot replaces the running game: its recording ends with it
+#endif
     syncHardcoreLock();   // the load below settles which options are locked
     if (tvShell().menuOpen()) tvShell().closeMenu();   // the menu belongs to the game it was opened on
     input.clearHolds();                   // a hold or tap pulse in flight belongs to the previous game
@@ -2776,7 +2779,9 @@ int App::run(const CliArgs& a) {
         host.setSaveFallbackDir(paths.savesShared);
         std::fprintf(stderr, "[app] instance %d (saves in %s)\n", paths.instance, paths.saves.c_str());
     }
+#ifndef VJ_MAC_APP_STORE
     configureRecording(a);
+#endif
     wireHost();
     ach.init(*this, a);   // with the emulation thread on, rc_client_do_frame runs there (Achievements::emuFrame)
     cheatsInit(*this, a);
