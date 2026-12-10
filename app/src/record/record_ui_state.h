@@ -13,6 +13,8 @@
 
 #include "record/ffmpeg_probe.h"
 #include "record/install_hint.h"
+#include "record/overlay_editor.h"
+#include "record/overlay_store.h"
 #include "record/record_presets.h"
 #include "record/record_types.h"
 
@@ -59,6 +61,14 @@ struct RecordUiState {
     // Settings > Recording
     std::unique_ptr<rec::PresetStore> store;
     PresetEditor ed;
+    std::unique_ptr<rec::OverlayStore> overlays;   // (#1272) created on first use
+    rec::OverlayEditor ovl;                        // Settings > Recording > Overlays: the editor's working state (overlay_ui.cpp)
+    unsigned ovlPreviewTex = 0;                    // its preview picture (a GL texture; UI thread)
+    uint64_t ovlPreviewGen = 0;                    // the editor revision the texture shows
+    int ovlPreviewW = 0, ovlPreviewH = 0;
+    double ovlPreviewAt = 0;
+    int ovlLastFrame = -10;                        // the ImGui frame the section last drew in
+    std::vector<std::string> ovlNotes;             // what the preview could not draw
     char folderBuf[512] = {};
     bool folderEdited = false;
     char vaapiBuf[256] = {};

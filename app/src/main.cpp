@@ -97,6 +97,7 @@ static void usage(const char* argv0) {
         "  --stream URL          stream the game (video + audio, H.264 + AAC) to an ingest address: rtmp://, rtmps://, srt:// or https:// (WHIP; windowed: starts once the game shows a picture).\n"
         "                        No key in the address: put it in Settings > Recording > Streaming, or in the VJ_STREAM_KEY environment variable\n"
         "  --record-source game|shader   record the core's picture or the shader chain's output (shader needs a window)\n"
+        "  --record-overlay NAME|none   draw the overlay set NAME (text, stats, images from <data folder>/recording-overlays.ini) on the recording or the stream\n"
         "  --tv-test-script FILE replay FILE's key / pad / focus events against the TV menu (format: tests/tv_menu_headless.txt.in).\n"
         "                        --headless: instead of running content, --frames N = settle for N frame times at the end.\n"
         "                        Windowed: the lines run between frames, `expect` only prints a mismatch (for a --screenshot of the menu)\n"
@@ -354,6 +355,7 @@ int main(int argc, char** argv) {
                 return 2;
             }
         }
+        else if (!std::strcmp(s, "--record-overlay")) { a.recordOverlay = need(s); a.recordOverlayGiven = true; }
         else if (!std::strcmp(s, "--record-source")) {
             a.recordSource = need(s);
             a.recordSourceGiven = true;
@@ -461,7 +463,7 @@ int main(int argc, char** argv) {
         return 2;
     }
     if (!a.exportFiles.empty()) {
-        if (!a.record.empty() || !a.stream.empty() || a.recordPresetGiven || a.recordSourceGiven || !a.recordUiTest.empty() || !a.content.empty() || a.noContent) {
+        if (!a.record.empty() || !a.stream.empty() || a.recordPresetGiven || a.recordSourceGiven || a.recordOverlayGiven || !a.recordUiTest.empty() || !a.content.empty() || a.noContent) {
             std::fprintf(stderr, "--export runs on its own: give it no game and no --record or --stream flags\n");
             return 2;
         }
@@ -476,6 +478,14 @@ int main(int argc, char** argv) {
     }
     if (!a.recordUiTest.empty() && (!a.headless || !a.record.empty())) {
         std::fprintf(stderr, "--record-ui-test is a headless check and does not go with --record\n");
+        return 2;
+    }
+    if (a.recordOverlayGiven && a.recordOverlay.empty()) {
+        std::fprintf(stderr, "--record-overlay needs the name of an overlay set, or none\n");
+        return 2;
+    }
+    if (a.recordOverlayGiven && a.record.empty() && a.stream.empty()) {
+        std::fprintf(stderr, "--record-overlay goes with --record or --stream\n");
         return 2;
     }
     if (a.recordSource == "shader" && a.headless) {

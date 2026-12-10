@@ -31,11 +31,18 @@ void StreamPacer::pushVideo(int64_t nowNs, const uint32_t* px, size_t count)
     Pending p;
     p.pic = std::make_shared<const std::vector<uint32_t>>(px, px + count);
     p.audioEnd = writePos_;
+    pendingBytes_ += p.pic->size() * sizeof(uint32_t);
     pending_.push_back(std::move(p));
-    while (pending_.size() > kMaxPending) {
-        pending_.pop_front();
+    while (pending_.size() > kMaxPending || (cfg_.maxPendingBytes > 0 && pendingBytes_ > cfg_.maxPendingBytes && pending_.size() > 1)) {
+        popPending();
         ++st_.pictureDrops;
     }
+}
+
+void StreamPacer::popPending()
+{
+    pendingBytes_ -= pending_.front().pic->size() * sizeof(uint32_t);
+    pending_.pop_front();
 }
 
 void StreamPacer::pushAudio(int64_t nowNs, const int16_t* stereo, size_t frames)
@@ -64,6 +71,7 @@ void StreamPacer::tick(int64_t nowNs, PacerSink& sink)
             head_ = 0;
             readPos_ = writePos_;
             pending_.clear();
+            pendingBytes_ = 0;
             playing_ = false;
             phase_ = 0;
             audioOut_ = audioTarget(nextSlot_);
@@ -150,12 +158,12 @@ void StreamPacer::emitSlot(int64_t k, PacerSink& sink)
     uint64_t consumed = 0;
     while (!pending_.empty() && pending_.front().audioEnd <= readPos_) {
         shown = pending_.front().pic;
-        pending_.pop_front();
+        popPending();
         ++consumed;
     }
     if (!shown && !pending_.empty()) {
         shown = pending_.front().pic;
-        pending_.pop_front();
+        popPending();
         consumed = 1;
     }
     if (consumed > 1) st_.pictureDrops += consumed - 1;

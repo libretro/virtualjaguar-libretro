@@ -205,6 +205,39 @@ static void argsGolden()
                    readLines(fx + "args_prores_mov.txt"), "prores mov"));
 }
 
+// Overlays (#1272): the writer scales the picture up itself, so a Format that says so (prescaled) gets no scale step of the preset's own, and
+// everything that follows from the size (the odd-size pad, the quality-to-bitrate step) is judged on the picture as it is.
+static void argsPrescaled()
+{
+    const std::string fx = std::string(VJ_TEST_FIXTURES) + "/record/";
+    const Preset& share = builtin("Share (H.264 MP4)");
+    CHECK(presetScale(share, 240) == 5 && presetScale(share, 241) == 5 && presetScale(share, 1080) == 1 && presetScale(share, 0) == 1);
+    CHECK(presetScale(builtin("Lossless (FFV1 + FLAC, MKV)"), 240) == 1);
+    Preset x = share;
+    x.scaleMultiple = 3;
+    CHECK(presetScale(x, 240) == 3 && presetScale(x, 2000) == 3);
+    Format pf = jag(326 * 5, 240 * 5);
+    pf.prescaled = true;
+    CHECK(sameArgs(buildFfmpegArgs(share, pf, "libx264", "out.mp4"), readLines(fx + "args_share_x264_prescaled.txt"), "x264 prescaled"));
+    Format po = jag(327 * 5, 241 * 5);
+    po.prescaled = true;
+    CHECK(sameArgs(buildFfmpegArgs(share, po, "libx264", "out.mp4"), readLines(fx + "args_share_x264_odd_prescaled.txt"), "x264 odd prescaled"));
+    // The same bitrate for the picture the encoder would have scaled itself.
+    Preset q = share;
+    q.bitrateKbps = 0;
+    auto kbps = [](const Args& v) {
+        for (size_t i = 0; i + 1 < v.size(); ++i)
+            if (v[i] == "-b:v") return std::atoi(v[i + 1].c_str());
+        return -1;
+    };
+    CHECK(kbps(buildFfmpegArgs(q, jag(), "libopenh264", "o.mp4")) == kbps(buildFfmpegArgs(q, pf, "libopenh264", "o.mp4")));
+    CHECK(kbps(buildFfmpegArgs(q, jag(), "libopenh264", "o.mp4")) > 500);
+    // A prescaled Format changes nothing when the preset does not scale.
+    Format lf = jag();
+    lf.prescaled = true;
+    CHECK(sameArgs(buildFfmpegArgs(builtin("Lossless (FFV1 + FLAC, MKV)"), lf, "ffv1", "out.mkv"), readLines(fx + "args_lossless.txt"), "lossless prescaled"));
+}
+
 // A re-encode of a file (#1273): the live recording's encoder arguments with a file for input.
 static InputInfo masterIn()
 {
@@ -719,6 +752,7 @@ int main()
     argsGolden();
     exportArgsGolden();
     argsRules();
+    argsPrescaled();
     extraArgsQuoted();
     hevcTag();
     bt709Tags();

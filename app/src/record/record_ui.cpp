@@ -172,6 +172,7 @@ void App::loadRecordingSettings()
     recEncoder_ = cfg.get("record.encoder", "");
     recFolder_ = cfg.get("record.folder", "");
     recFfmpegUser_ = cfg.get("record.ffmpeg", "");
+    recOverlayName_ = cfg.get("record.overlay", "");
     recVaapiDevice_ = cfg.get("record.vaapi_device", "");
     rec::recordKeysFromSettings(cfg.get(rec::kRecordToggleKeySetting, ""), cfg.get(rec::kRecordPauseKeySetting, ""), recKeyToggle_, recKeyPause_);
     loadStreamSettings();   // (#1275; after the keys: the stream key may not equal either)
@@ -186,7 +187,8 @@ void App::setRecordingSetting(const char* key, const std::string& value)
     else if (k == "record.folder") recFolder_ = value;
     else if (k == "record.ffmpeg") recFfmpegUser_ = value;
     else if (k == "record.vaapi_device") recVaapiDevice_ = value;
-    if (value.empty() && (k == "record.encoder" || k == "record.folder" || k == "record.ffmpeg" || k == "record.vaapi_device" ||
+    else if (k == "record.overlay") recOverlayName_ = value;
+    if (value.empty() && (k == "record.encoder" || k == "record.folder" || k == "record.ffmpeg" || k == "record.vaapi_device" || k == "record.overlay" ||
                           k == rec::kRecordToggleKeySetting || k == rec::kRecordPauseKeySetting || k == rec::kRecordStreamKeySetting))
         cfg.erase(key);   // unset = the default
     else cfg.set(key, value);
@@ -435,6 +437,8 @@ bool App::beginRecordingNow()
     if (!ok) {
         toast("Could not start recording: " + err, 6.0, 2);
         u.failureDetail = err;
+    } else if (windowedRecording()) {
+        reportOverlayNotes(overlayNotes_);
     }
     return ok;
 }
@@ -634,6 +638,8 @@ void App::recordingFrame()
     }
     if (u.job.running && u.job.done.load(std::memory_order_acquire)) finishRecordingJob();
     if (u.finishThr.joinable() && u.finishDone.load(std::memory_order_acquire)) joinRecordingFinish();
+    publishOverlayValues(false);   // (a session with overlays: fps, speed, title...)
+    pollOverlayProblems(false);
     streamFrame();   // a stream that gave up (a paused game never reaches the Recorder, so the Recorder cannot say)
     if (recFlow_.phase() == rec::Phase::Recording) {
         rec::CloseResult f;
@@ -977,6 +983,8 @@ void App::drawRecordingTab()
             ImGui::TextDisabled("Load a game to record.");
         }
     }
+
+    drawOverlaysSection();   // (overlay_ui.cpp)
 
     // ---- the keys, and (Linux) the VAAPI device ---------------------------------------------------------------------------------------------
     {

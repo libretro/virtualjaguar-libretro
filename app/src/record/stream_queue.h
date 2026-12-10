@@ -27,8 +27,11 @@ public:
     // maxItems: the most packets of both kinds together.  maxVideo / maxAudioFrames (0 = no limit of its own): each kind is also held to its own
     // length, so a backlog never holds more than that much of either (video is shed first when the total is over, which alone would leave room
     // for nearly twice the audio once the pictures are gone).
-    explicit SendQueue(size_t maxItems, size_t maxVideo = 0, size_t maxAudioFrames = 0)
-        : max_(maxItems < 2 ? 2 : maxItems), maxVideo_(maxVideo), maxAudioFrames_(maxAudioFrames) {}
+    // maxVideoBytes (0 = none): the queued pictures together are also held to this many bytes (oldest shed first, the newest always stays): with
+    // overlays a picture is the full output size, and a count alone would allow a gigabyte.
+    explicit SendQueue(size_t maxItems, size_t maxVideo = 0, size_t maxAudioFrames = 0, size_t maxVideoBytes = 0)
+        : max_(maxItems < 2 ? 2 : maxItems), maxVideo_(maxVideo), maxAudioFrames_(maxAudioFrames), maxVideoBytes_(maxVideoBytes) {}
+    size_t videoBytes() const;   // bytes of the pictures queued now
     void pushVideo(int64_t streamNs, const Picture& pic);
     void pushAudio(int64_t audioPts, std::vector<int16_t>&& pcm);
     // Waits up to timeoutMs for an item; false when none came (or the queue is closed and empty).
@@ -43,7 +46,9 @@ public:
 private:
     void shedLocked();
     void shedKindLocked(bool video);
-    const size_t max_, maxVideo_, maxAudioFrames_;
+    const size_t max_, maxVideo_, maxAudioFrames_, maxVideoBytes_;
+    size_t videoBytes_ = 0;
+    static size_t bytesOf(const StreamItem& i) { return i.pic ? i.pic->size() * sizeof(uint32_t) : 0; }
     size_t audioFrames_ = 0;
     mutable std::mutex m_;
     std::condition_variable cv_;

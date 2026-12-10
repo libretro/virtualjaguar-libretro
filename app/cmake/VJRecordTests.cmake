@@ -24,7 +24,7 @@ set_tests_properties(record_mkv_ffmpeg PROPERTIES TIMEOUT 120 LABELS record FAIL
 
 add_executable(vj_record_recorder_test tests/record_recorder_test.cpp src/record/recorder.cpp src/record/backend_null.cpp)
 target_include_directories(vj_record_recorder_test PRIVATE src)
-target_link_libraries(vj_record_recorder_test PRIVATE Threads::Threads)
+target_link_libraries(vj_record_recorder_test PRIVATE vj_record_overlay Threads::Threads)
 vj_emu_thread_warnings(vj_record_recorder_test)
 add_test(NAME record_recorder_unit COMMAND vj_record_recorder_test)
 set_tests_properties(record_recorder_unit PROPERTIES TIMEOUT 60 LABELS record FAIL_REGULAR_EXPRESSION "FAIL " SKIP_RETURN_CODE 77)
@@ -89,7 +89,26 @@ if(VJ_SMOKE_YARC_HASH)
                 --record-backend null --record x.null "${VJ_ROMS}/yarc.j64")
     set_tests_properties(record_does_not_change_emulation PROPERTIES
         TIMEOUT 300 LABELS record PASS_REGULAR_EXPRESSION "record: video=[0-9]+ " FAIL_REGULAR_EXPRESSION "FAIL ")
+    # The same with an overlay drawn on every recorded picture (#1272): the emulator still computes the same frame.
+    file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/record_overlay_data")
+    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/record_overlay_data/recording-overlays.ini"
+"overlay.HUD.items=1
+overlay.HUD.item.0.text=F\${frame}
+overlay.HUD.item.0.background=#FF00FFFF
+")
+    add_test(NAME record_overlay_does_not_change_emulation
+        COMMAND virtualjaguar --headless --frames ${VJ_SMOKE_FRAMES} ${_yarc_hash_args}
+                --record-backend null --record x.null --data-dir "${CMAKE_CURRENT_BINARY_DIR}/record_overlay_data" --record-overlay HUD "${VJ_ROMS}/yarc.j64")
+    set_tests_properties(record_overlay_does_not_change_emulation PROPERTIES
+        TIMEOUT 300 LABELS record PASS_REGULAR_EXPRESSION "record: video=[0-9]+ " FAIL_REGULAR_EXPRESSION "FAIL ")
 endif()
+
+# Overlays (#1272), the real app: a set with items changes the hash (the same on every run, with the emulation thread on too), an empty
+# set and --record-overlay none change nothing, a name that is not there is refused.
+add_test(NAME record_overlay_null
+    COMMAND ${CMAKE_COMMAND} -DAPP=$<TARGET_FILE:virtualjaguar> -DROM=${VJ_ROMS}/yarc.j64 -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/record_overlay_null
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/record_overlay_null.cmake)
+set_tests_properties(record_overlay_null PROPERTIES TIMEOUT 600 LABELS record FAIL_REGULAR_EXPRESSION "FAIL ")
 
 add_test(NAME record_shader_headless_rejected
     COMMAND virtualjaguar --record-source shader --headless --record-backend null --record x.null "${VJ_ROMS}/yarc.j64")
@@ -112,7 +131,7 @@ endif()
 add_executable(vj_record_backend_fail_test tests/record_backend_fail_test.cpp src/record/backend_ffmpeg.cpp src/record/recorder.cpp
     src/record/ffmpeg_args.cpp src/record/ffmpeg_probe.cpp src/record/mkv_stream.cpp src/record/proc.cpp)
 target_include_directories(vj_record_backend_fail_test PRIVATE src)
-target_link_libraries(vj_record_backend_fail_test PRIVATE ${VJ_SDL3_TARGET} Threads::Threads)
+target_link_libraries(vj_record_backend_fail_test PRIVATE vj_record_overlay ${VJ_SDL3_TARGET} Threads::Threads)
 vj_emu_thread_warnings(vj_record_backend_fail_test)
 add_test(NAME record_backend_fail COMMAND vj_record_backend_fail_test)
 set_tests_properties(record_backend_fail PROPERTIES TIMEOUT 120 LABELS record FAIL_REGULAR_EXPRESSION "FAIL " SKIP_RETURN_CODE 77)
@@ -152,7 +171,7 @@ endif()
 add_executable(vj_record_shader_capture_test tests/record_shader_capture_test.cpp src/record/shader_capture.cpp
     src/record/recorder.cpp)
 target_include_directories(vj_record_shader_capture_test PRIVATE src)
-target_link_libraries(vj_record_shader_capture_test PRIVATE ${VJ_SDL3_TARGET} Threads::Threads)
+target_link_libraries(vj_record_shader_capture_test PRIVATE vj_record_overlay ${VJ_SDL3_TARGET} Threads::Threads)
 if(WIN32)
     target_sources(vj_record_shader_capture_test PRIVATE src/platform/software_gl_windows.cpp)
 endif()
@@ -294,7 +313,7 @@ if(NOT VJ_MAC_APP_STORE AND VJ_SHADERS_AVAILABLE)
         src/record/ffmpeg_probe.cpp src/record/record_flow.cpp src/record/record_presets.cpp src/record/proc.cpp src/record/vaapi_device.cpp
         src/record/recorder.cpp src/video.cpp src/gl_context.cpp src/shaders.cpp src/present_util.cpp src/paths.cpp src/config.cpp)
     target_include_directories(vj_record_export_shader_gl_test PRIVATE src tests ${VJ_CORE_INCLUDES})
-    target_link_libraries(vj_record_export_shader_gl_test PRIVATE vj_file_access vj_imgui ${VJ_SDL3_TARGET} Threads::Threads)
+    target_link_libraries(vj_record_export_shader_gl_test PRIVATE vj_record_overlay vj_file_access vj_imgui ${VJ_SDL3_TARGET} Threads::Threads)
     if(WIN32)
         target_sources(vj_record_export_shader_gl_test PRIVATE src/platform/software_gl_windows.cpp)
     endif()
@@ -325,3 +344,56 @@ if(NOT VJ_MAC_APP_STORE AND Python3_FOUND)
         COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tests/record_export_e2e.py $<TARGET_FILE:virtualjaguar> ${VJ_ROMS}/yarc.j64)
     set_tests_properties(record_export_e2e PROPERTIES TIMEOUT 600 LABELS record FAIL_REGULAR_EXPRESSION "FAIL " SKIP_RETURN_CODE 77)
 endif()
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Overlays (#1272).
+#
+#   record_overlay_unit      substitution, layout, the exact alpha blend, the watched file, the store, images (PNG, animated GIF, SVG),
+#                            font checks and text bounds, and the engine's rectangles (no glyph hashes anywhere)
+add_executable(vj_record_overlay_test tests/record_overlay_test.cpp src/config.cpp src/paths.cpp)
+target_include_directories(vj_record_overlay_test PRIVATE src tests)
+target_link_libraries(vj_record_overlay_test PRIVATE vj_record_overlay ${VJ_SDL3_TARGET} Threads::Threads)
+vj_emu_thread_warnings(vj_record_overlay_test)
+add_test(NAME record_overlay_unit COMMAND vj_record_overlay_test)
+set_tests_properties(record_overlay_unit PROPERTIES TIMEOUT 300 LABELS record FAIL_REGULAR_EXPRESSION "FAIL ")
+
+#   record_overlay_pipeline  the Recorder's writer with the real engine: nothing changes with an empty set (the same pictures as no overlay),
+#                            items draw only inside their rectangles, the whole-step upscale is replication, a shader picture is not
+#                            upscaled, an overlay that throws is dropped, a size change keeps the format.  `--bench` measures the cost.
+add_executable(vj_record_overlay_pipeline_test tests/record_overlay_pipeline_test.cpp src/record/recorder.cpp src/record/backend_null.cpp)
+target_include_directories(vj_record_overlay_pipeline_test PRIVATE src)
+target_link_libraries(vj_record_overlay_pipeline_test PRIVATE vj_record_overlay Threads::Threads)
+vj_emu_thread_warnings(vj_record_overlay_pipeline_test)
+add_test(NAME record_overlay_pipeline COMMAND vj_record_overlay_pipeline_test)
+set_tests_properties(record_overlay_pipeline PROPERTIES TIMEOUT 120 LABELS record FAIL_REGULAR_EXPRESSION "FAIL ")
+
+#   record_overlay_ffmpeg    with a real ffmpeg (skips, 77, without one): the writer's upscale decodes to the same bytes as ffmpeg's own
+#                            nearest-neighbour scale, and a text + image overlay lands on the exact pixels (lossless)
+add_executable(vj_record_overlay_ffmpeg_test tests/record_overlay_ffmpeg_test.cpp src/record/recorder.cpp src/record/backend_ffmpeg.cpp
+    src/record/ffmpeg_args.cpp src/record/ffmpeg_probe.cpp src/record/mkv_stream.cpp src/record/proc.cpp src/record/record_presets.cpp
+    src/config.cpp src/paths.cpp)
+target_include_directories(vj_record_overlay_ffmpeg_test PRIVATE src)
+target_link_libraries(vj_record_overlay_ffmpeg_test PRIVATE vj_record_overlay ${VJ_SDL3_TARGET} Threads::Threads)
+vj_emu_thread_warnings(vj_record_overlay_ffmpeg_test)
+add_test(NAME record_overlay_ffmpeg COMMAND vj_record_overlay_ffmpeg_test)
+set_tests_properties(record_overlay_ffmpeg PROPERTIES TIMEOUT 300 LABELS record FAIL_REGULAR_EXPRESSION "FAIL " SKIP_RETURN_CODE 77)
+
+#   record_overlay_stream    the stream backend gets the composited pictures: a run of the overlay's magenta reaches the (fake) ffmpeg
+add_executable(vj_record_overlay_stream_test tests/record_overlay_stream_test.cpp src/record/recorder.cpp src/record/backend_stream.cpp
+    src/record/stream_session.cpp src/record/stream_queue.cpp src/record/stream_pacer.cpp src/record/stream_redact.cpp src/record/stream_args.cpp
+    src/record/stream_config.cpp src/record/mkv_stream.cpp src/record/proc.cpp src/record/ffmpeg_probe.cpp src/record/ffmpeg_args.cpp
+    src/record/vaapi_device.cpp src/record/record_presets.cpp src/config.cpp src/paths.cpp)
+target_include_directories(vj_record_overlay_stream_test PRIVATE src)
+target_link_libraries(vj_record_overlay_stream_test PRIVATE vj_record_overlay ${VJ_SDL3_TARGET} Threads::Threads)
+vj_emu_thread_warnings(vj_record_overlay_stream_test)
+add_test(NAME record_overlay_stream COMMAND vj_record_overlay_stream_test)
+set_tests_properties(record_overlay_stream PROPERTIES TIMEOUT 120 LABELS record FAIL_REGULAR_EXPRESSION "FAIL ")
+
+#   record_overlay_safety    hostile input and memory bounds: crafted fonts (the review's two crashes), a deterministic mutation loop over the bundled font,
+#                            FIFOs and folders as image or font paths, the glyph cache and resize bounds, the asset budget, negative offsets, the stream's byte budgets
+add_executable(vj_record_overlay_safety_test tests/record_overlay_safety_test.cpp src/record/stream_pacer.cpp src/record/stream_queue.cpp src/config.cpp src/paths.cpp)
+target_include_directories(vj_record_overlay_safety_test PRIVATE src tests)
+target_link_libraries(vj_record_overlay_safety_test PRIVATE vj_record_overlay ${VJ_SDL3_TARGET} Threads::Threads)
+vj_emu_thread_warnings(vj_record_overlay_safety_test)
+add_test(NAME record_overlay_safety COMMAND vj_record_overlay_safety_test)
+set_tests_properties(record_overlay_safety PROPERTIES TIMEOUT 600 LABELS record FAIL_REGULAR_EXPRESSION "FAIL ")

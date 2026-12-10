@@ -40,6 +40,20 @@ void Config::overlay(const std::string& path) {
     for (const auto& kv : o.map_) map_[kv.first] = kv.second;
 }
 
+size_t Config::serializedBytes() const {
+    size_t n = std::string("# Virtual Jaguar settings\n").size();
+    for (const auto& kv : map_) {
+        if (!savePrefixes_.empty()) {
+            bool ok = false;
+            for (const std::string& p : savePrefixes_)
+                if (kv.first.compare(0, p.size(), p) == 0) { ok = true; break; }
+            if (!ok) continue;
+        }
+        n += kv.first.size() + 1 + kv.second.size() + 1;
+    }
+    return n;
+}
+
 bool Config::save() {
     if (!dirty_ || path_.empty()) return true;
     std::string out = "# Virtual Jaguar settings\n";

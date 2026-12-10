@@ -213,12 +213,7 @@ void videoEncodeArgs(std::vector<std::string>& a, const Preset& p, const Format&
 
     // Video filter chain.
     std::vector<std::string> chain;
-    unsigned scale = 1;
-    if (p.scaleMultiple > 0) {
-        scale = unsigned(p.scaleMultiple);
-    } else if (p.minLines > 0 && f.height > 0) {
-        while (f.height * scale < unsigned(p.minLines)) ++scale;
-    }
+    const unsigned scale = f.prescaled ? 1u : presetScale(p, f.height);
     if (scale > 1) {
         const std::string n = std::to_string(scale);
         chain.push_back("scale=iw*" + n + ":ih*" + n + ":flags=" + (p.scaleSmooth ? "bilinear" : "neighbor"));
@@ -316,6 +311,17 @@ void audioEncodeArgs(std::vector<std::string>& a, const Preset& p)
 }  // namespace
 
 const char* const kDefaultVaapiDevice = "/dev/dri/renderD128";
+
+unsigned presetScale(const Preset& p, unsigned height)
+{
+    unsigned scale = 1;
+    if (p.scaleMultiple > 0) {
+        scale = unsigned(p.scaleMultiple);
+    } else if (p.minLines > 0 && height > 0) {
+        while (height * scale < unsigned(p.minLines)) ++scale;
+    }
+    return scale;
+}
 
 std::vector<std::string> splitExtraArgs(const std::string& s)
 {

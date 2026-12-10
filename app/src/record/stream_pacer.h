@@ -38,6 +38,7 @@ struct PacerConfig {
     int64_t discontinuityNs = 4000000000;   // later than this behind the clock (the machine slept, the process was stopped): a discontinuity, see takeDiscontinuity()
     double maxRateAdjust = 0.005;        // the resampler's ratio stays within 1 +- this
     double rateTauSeconds = 3.0;         // how fast the ratio pulls the buffer level back to the target
+    size_t maxPendingBytes = size_t(64) << 20;   // pictures waiting for their audio are also held to this many bytes (oldest dropped first; the newest always stays); 0 = no limit
     double deadBandMs = 3.0;             // level errors inside +-this leave the ratio at exactly 1
 };
 
@@ -111,6 +112,8 @@ private:
     int64_t readPos_ = 0, writePos_ = 0;   // audio positions of the head and the tail, in sample frames
     bool playing_ = false;
     std::deque<Pending> pending_;
+    size_t pendingBytes_ = 0;
+    void popPending();
     Picture held_;
     PacerStats st_;
 };
