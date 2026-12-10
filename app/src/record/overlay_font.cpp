@@ -7,7 +7,7 @@
 #include <iterator>
 #include <limits>
 
-#include "record/path_utf8.h"
+#include "record/overlay_file.h"
 
 // Dear ImGui's copy of stb_truetype, a second time and static, exactly as imgui_draw.cpp does it.
 #if defined(_MSC_VER)
@@ -111,22 +111,33 @@ std::string validateFontBytes(const unsigned char* d, size_t size)
     // cmap: the subtables the library walks.
     const uint32_t nsub = be16(d + cmap.off + 2);
     if (nsub > 64 || 4 + size_t(nsub) * 8 > cmap.len) return "The font's character map is damaged.";
+    int chosenFmt = -1;   // the subtable stb_truetype will use: the LAST record that is Microsoft Unicode (3, 1 or 10) or any Unicode platform (0)
     for (uint32_t i = 0; i < nsub; ++i) {
         const size_t so = be32(d + cmap.off + 4 + size_t(i) * 8 + 4);
         if (so > cmap.len || cmap.len - so < 4) return "The font's character map is damaged.";
         const unsigned char* s = d + cmap.off + so;
         const uint32_t fmt = be16(s);
+        const uint32_t plat = be16(d + cmap.off + 4 + size_t(i) * 8), enc = be16(d + cmap.off + 4 + size_t(i) * 8 + 2);
+        if ((plat == 3 && (enc == 1 || enc == 10)) || plat == 0) chosenFmt = int(fmt);
         const size_t room = cmap.len - so;
         if (fmt == 4) {
             if (room < 16) return "The font's character map is damaged.";
             const size_t segX2 = be16(s + 6);
             if (16 + segX2 * 4 > room) return "The font's character map is damaged.";
+        } else if (fmt == 0) {
+            if (room < 262) return "The font's character map is damaged.";
+        } else if (fmt == 6) {
+            if (room < 10 || 10 + size_t(be16(s + 8)) * 2 > room) return "The font's character map is damaged.";
+        } else if (fmt == 2) {
+            return "The font's character map uses an old format (2) that is not supported.";
         } else if (fmt == 12 || fmt == 13) {
             if (room < 16) return "The font's character map is damaged.";
             const size_t groups = be32(s + 12);
             if (groups > (room - 16) / 12) return "The font's character map is damaged.";
         }
     }
+    if (chosenFmt < 0) return "The font has no Unicode character map.";
+    if (chosenFmt != 0 && chosenFmt != 4 && chosenFmt != 6 && chosenFmt != 12 && chosenFmt != 13) return "The font's Unicode character map is in a format that is not supported.";
     return std::string();
 }
 
@@ -135,41 +146,149 @@ struct FontFace::Impl {
     const unsigned char* data = nullptr;    // own, or the bundled bytes
     stbtt_fontinfo info;
     uint32_t numGlyphs = 0;
-    std::vector<uint8_t> unsafeGlyph;       // composite glyphs that name anything but a plain glyph
+    std::vector<uint8_t> unsafeGlyph;       // glyphs stb_truetype must not be given (scanGlyphs)
     std::map<uint64_t, Glyph> cache;
+    size_t cacheBytes = 0;
+    uint64_t rasterized = 0;
     Glyph tmp;
 };
 
 FontFace::FontFace(std::unique_ptr<Impl> i) : impl_(std::move(i)) {}
 FontFace::~FontFace() = default;
 
-static void markUnsafeComposites(const unsigned char* d, uint32_t numTables, uint32_t numGlyphs, std::vector<uint8_t>& unsafe)
-{
-    const Table head = findTable(d, 0, numTables, "head"), loca = findTable(d, 0, numTables, "loca"), glyf = findTable(d, 0, numTables, "glyf");
-    const uint32_t locaFmt = be16(d + head.off + 50);
-    auto off = [&](uint32_t i) { return locaFmt ? size_t(be32(d + loca.off + size_t(i) * 4)) : size_t(be16(d + loca.off + size_t(i) * 2)) * 2; };
-    auto isComposite = [&](uint32_t g) {
+// Which glyphs stb_truetype may be asked to draw.  stb trusts the glyph data completely, so every glyph is walked here, the way stb walks it
+// (imstb_truetype.h, stbtt__GetGlyphShapeTT), and a glyph that stb would mishandle is marked unsafe: the font still loads, that glyph is drawn
+// as the fallback box and stb never sees its bytes.
+//   simple glyph:    the header, the end points (strictly rising), the instructions, the flags with their repeats, and every x and y
+//                    coordinate must lie inside the glyph's bytes; at most kMaxPoints points; a contour that starts on an off-curve point
+//                    needs a second point (stb reads one past it).
+//   composite glyph: every component needs ARGS_ARE_XY_VALUES (without it stb does not skip the arguments and walks the wrong bytes: the
+//                    glyph can then name itself); it must lie inside the glyph's bytes and name an existing, safe glyph; at most 16 components
+//                    and kMaxDepth levels of composites (stb recurses without a limit); a cycle is unsafe.
+// A glyph is safe only when everything it reaches is.  The walk has a step budget so a hostile font cannot make loading slow.
+constexpr int kMaxPoints = 12000, kMaxDepth = 3, kMaxComponents = 16;
+constexpr long kScanBudget = 400000;
+
+struct GlyphScan {
+    const unsigned char* d;
+    uint32_t numGlyphs;
+    uint32_t locaFmt;
+    Table loca, glyf;
+    std::vector<uint8_t> state;   // 0 unknown, 1 safe, 2 unsafe, 3 being walked
+    std::vector<uint8_t> height;  // composite levels below a safe glyph
+    long budget = kScanBudget;
+
+    size_t off(uint32_t i) const { return locaFmt ? size_t(be32(d + loca.off + size_t(i) * 4)) : size_t(be16(d + loca.off + size_t(i) * 2)) * 2; }
+
+    bool simple(const unsigned char* g, size_t len, int nc) const
+    {
+        if (nc == 0) return true;
+        if (10 + size_t(nc) * 2 + 2 > len) return false;
+        const unsigned char* endPts = g + 10;
+        uint32_t prev = be16(endPts);
+        for (int i = 1; i < nc; ++i) {
+            const uint32_t e = be16(endPts + size_t(i) * 2);
+            if (e <= prev) return false;
+            prev = e;
+        }
+        const size_t n = size_t(prev) + 1;
+        if (n > size_t(kMaxPoints)) return false;
+        const size_t ins = be16(g + 10 + size_t(nc) * 2);
+        size_t p = 10 + size_t(nc) * 2 + 2 + ins;
+        if (p > len) return false;
+        std::vector<uint8_t> fl(n);
+        uint8_t flags = 0;
+        int repeat = 0;
+        for (size_t i = 0; i < n; ++i) {
+            if (repeat == 0) {
+                if (p >= len) return false;
+                flags = g[p++];
+                if (flags & 8) {
+                    if (p >= len) return false;
+                    repeat = g[p++];
+                }
+            } else {
+                --repeat;
+            }
+            fl[i] = flags;
+        }
+        for (size_t i = 0; i < n; ++i) p += (fl[i] & 2) ? 1 : ((fl[i] & 16) ? 0 : 2);
+        if (p > len) return false;
+        for (size_t i = 0; i < n; ++i) p += (fl[i] & 4) ? 1 : ((fl[i] & 32) ? 0 : 2);
+        if (p > len) return false;
+        size_t start = 0;
+        for (int c = 0; c < nc; ++c) {
+            const size_t end = be16(endPts + size_t(c) * 2);
+            if (!(fl[start] & 1) && end - start + 1 < 2) return false;   // an off-curve start needs the next point
+            start = end + 1;
+        }
+        return true;
+    }
+
+    bool composite(const unsigned char* g, size_t len, int depth, int& level)
+    {
+        size_t p = 10;
+        bool more = true;
+        int parts = 0;
+        level = 0;
+        while (more) {
+            if (p + 4 > len || ++parts > kMaxComponents) return false;
+            const uint32_t flags = be16(g + p), comp = be16(g + p + 2);
+            p += 4;
+            if (!(flags & 2)) return false;
+            p += (flags & 1) ? 4 : 2;
+            if (flags & 8) p += 2;
+            else if (flags & 0x40) p += 4;
+            else if (flags & 0x80) p += 8;
+            if (p > len || comp >= numGlyphs) return false;
+            if (!walk(comp, depth + 1)) return false;
+            level = std::max(level, int(height[comp]) + 1);
+            if (level > kMaxDepth) return false;
+            more = (flags & 0x20) != 0;
+        }
+        return true;
+    }
+
+    bool walk(uint32_t g, int depth)
+    {
+        if (state[g] == 1) return true;
+        if (state[g] == 2 || state[g] == 3) return false;
+        if (depth > kMaxDepth + 1 || --budget < 0) return false;   // (not remembered: another route may reach it more shallowly)
+        state[g] = 3;
         const size_t a = off(g), b = off(g + 1);
-        return b - a >= 10 && (int16_t)be16(d + glyf.off + a) < 0;
-    };
+        bool ok = true;
+        int level = 0;
+        if (b > a) {
+            const size_t len = b - a;
+            const unsigned char* gd = d + glyf.off + a;
+            if (len < 10) ok = false;
+            else {
+                const int nc = int16_t(be16(gd));
+                if (nc >= 0) ok = simple(gd, len, nc);
+                else ok = composite(gd, len, depth, level);
+            }
+        }
+        state[g] = ok ? 1 : 2;
+        height[g] = uint8_t(ok ? level : 0);
+        return ok;
+    }
+};
+
+static void scanGlyphs(const unsigned char* d, uint32_t numTables, uint32_t numGlyphs, std::vector<uint8_t>& unsafe)
+{
+    GlyphScan sc;
+    const Table head = findTable(d, 0, numTables, "head");
+    sc.d = d;
+    sc.numGlyphs = numGlyphs;
+    sc.locaFmt = be16(d + head.off + 50);
+    sc.loca = findTable(d, 0, numTables, "loca");
+    sc.glyf = findTable(d, 0, numTables, "glyf");
+    sc.state.assign(numGlyphs, 0);
+    sc.height.assign(numGlyphs, 0);
     unsafe.assign(numGlyphs, 0);
     for (uint32_t g = 0; g < numGlyphs; ++g) {
-        if (!isComposite(g)) continue;
-        const size_t a = off(g), b = off(g + 1);
-        size_t p = a + 10;
-        bool more = true, bad = false;
-        int parts = 0;
-        while (more && !bad) {
-            if (p + 4 > b || ++parts > 64) { bad = true; break; }
-            const uint32_t flags = be16(d + glyf.off + p), comp = be16(d + glyf.off + p + 2);
-            if (comp >= numGlyphs || comp == g || isComposite(comp)) { bad = true; break; }
-            p += 4 + ((flags & 1) ? 4 : 2);                 // ARG_1_AND_2_ARE_WORDS
-            if (flags & 8) p += 2;                          // WE_HAVE_A_SCALE
-            else if (flags & 0x40) p += 4;                  // X_AND_Y_SCALE
-            else if (flags & 0x80) p += 8;                  // TWO_BY_TWO
-            more = (flags & 0x20) != 0;                     // MORE_COMPONENTS
-        }
-        if (bad) unsafe[g] = 1;
+        if (sc.state[g] == 0) sc.walk(g, 0);
+        if (sc.state[g] != 1) unsafe[g] = 1;
     }
 }
 
@@ -207,27 +326,35 @@ std::unique_ptr<FontFace> FontFace::fromBytes(const std::vector<unsigned char>& 
     const uint32_t numTables = be16(impl->data + 4);
     const Table maxp = findTable(impl->data, bytes.size(), numTables, "maxp");
     impl->numGlyphs = be16(impl->data + maxp.off + 4);
-    markUnsafeComposites(impl->data, numTables, impl->numGlyphs, impl->unsafeGlyph);
+    scanGlyphs(impl->data, numTables, impl->numGlyphs, impl->unsafeGlyph);
     return std::unique_ptr<FontFace>(new FontFace(std::move(impl)));
 }
 
 std::unique_ptr<FontFace> FontFace::fromFile(const std::string& path, std::string& err)
 {
-    std::ifstream f(pathFromUtf8(path), std::ios::binary);
-    if (!f) {
-        err = "The font file cannot be opened.";
-        return nullptr;
-    }
     std::vector<unsigned char> bytes;
-    char buf[1 << 14];
-    while (f.read(buf, sizeof buf) || f.gcount() > 0) {
-        bytes.insert(bytes.end(), buf, buf + f.gcount());
-        if (bytes.size() > kFontMaxBytes) {
-            err = "That font file is bigger than 16 MiB.";
-            return nullptr;
-        }
-    }
+    if (!readRegularFile(path, kFontMaxBytes, "font", bytes, err)) return nullptr;
     return fromBytes(bytes, err);
+}
+
+size_t FontFace::cacheBytes() const { return impl_->cacheBytes; }
+uint64_t FontFace::rasterized() const { return impl_->rasterized; }
+
+size_t FontFace::unsafeGlyphCount() const
+{
+    size_t n = 0;
+    for (uint8_t u : impl_->unsafeGlyph) n += u;
+    return n;
+}
+
+int FontFace::advance(uint32_t cp, int emPx)
+{
+    emPx = std::max(1, std::min(emPx, kFontMaxEm));
+    if (!hasGlyph(cp)) return std::max(2, int(std::lround(emPx * 0.62)));
+    const float s = stbtt_ScaleForMappingEmToPixels(&impl_->info, float(emPx));
+    int adv = 0, lsb = 0;
+    stbtt_GetGlyphHMetrics(&impl_->info, stbtt_FindGlyphIndex(&impl_->info, int(cp)), &adv, &lsb);
+    return int(std::lround(adv * s));
 }
 
 FontFace::VMetrics FontFace::metrics(int emPx) const
@@ -254,29 +381,59 @@ bool FontFace::hasGlyph(uint32_t cp) const
 
 const FontFace::Glyph& FontFace::glyph(uint32_t cp, int emPx)
 {
-    emPx = std::max(1, std::min(emPx, 4096));
+    emPx = std::max(1, std::min(emPx, kFontMaxEm));
     const uint64_t key = (uint64_t(emPx) << 32) | cp;
     auto it = impl_->cache.find(key);
     if (it != impl_->cache.end()) return it->second;
-    if (impl_->cache.size() > 6000) impl_->cache.clear();   // bounded: a text full of different characters cannot grow it for ever
+    if (impl_->cacheBytes > kGlyphCacheBytes) {   // bounded by size: a text full of different characters, or a huge em, cannot grow it
+        impl_->cache.clear();
+        impl_->cacheBytes = 0;
+    }
     Glyph g;
+    ++impl_->rasterized;
     const float s = stbtt_ScaleForMappingEmToPixels(&impl_->info, float(emPx));
     if (hasGlyph(cp)) {
         const int gi = stbtt_FindGlyphIndex(&impl_->info, int(cp));
         int adv = 0, lsb = 0;
         stbtt_GetGlyphHMetrics(&impl_->info, gi, &adv, &lsb);
         g.advance = int(std::lround(adv * s));
-        int x0, y0, x1, y1;
-        stbtt_GetGlyphBitmapBox(&impl_->info, gi, s, s, &x0, &y0, &x1, &y1);
-        const long long w = (long long)x1 - x0, h = (long long)y1 - y0;
-        if (w > 0 && h > 0 && w <= 4 * emPx + 64 && h <= 4 * emPx + 64) {
-            g.x0 = x0;
-            g.y0 = y0;
-            g.w = int(w);
-            g.h = int(h);
-            g.cov.assign(size_t(w) * size_t(h), 0);
-            stbtt_MakeGlyphBitmap(&impl_->info, g.cov.data(), g.w, g.h, g.w, s, s, gi);
+        // The box comes from the points themselves, never from the header's bounding box: stb draws into the bitmap without checking that the
+        // outline stays inside it, so a header that lies (a fuzzed font) would have it write outside the bitmap.
+        stbtt_vertex* verts = nullptr;
+        const int nv = stbtt_GetGlyphShape(&impl_->info, gi, &verts);
+        if (nv > 0 && verts) {
+            int minx = 32767, miny = 32767, maxx = -32768, maxy = -32768;
+            for (int i = 0; i < nv; ++i) {
+                const stbtt_vertex& v = verts[i];
+                minx = std::min<int>(minx, v.x);
+                maxx = std::max<int>(maxx, v.x);
+                miny = std::min<int>(miny, v.y);
+                maxy = std::max<int>(maxy, v.y);
+                if (v.type == STBTT_vcurve) {
+                    minx = std::min<int>(minx, v.cx);
+                    maxx = std::max<int>(maxx, v.cx);
+                    miny = std::min<int>(miny, v.cy);
+                    maxy = std::max<int>(maxy, v.cy);
+                }
+            }
+            const int x0 = int(std::floor(minx * s)) - 1, x1 = int(std::ceil(maxx * s)) + 1;
+            const int y0 = int(std::floor(-maxy * s)) - 1, y1 = int(std::ceil(-miny * s)) + 1;
+            const long long w = (long long)x1 - x0, h = (long long)y1 - y0;
+            if (w > 0 && h > 0 && w <= 4 * emPx + 64 && h <= 4 * emPx + 64) {
+                g.x0 = x0;
+                g.y0 = y0;
+                g.w = int(w);
+                g.h = int(h);
+                g.cov.assign(size_t(w) * size_t(h), 0);
+                stbtt__bitmap bm;
+                bm.w = g.w;
+                bm.h = g.h;
+                bm.stride = g.w;
+                bm.pixels = g.cov.data();
+                stbtt_Rasterize(&bm, 0.35f, verts, nv, s, s, 0.0f, 0.0f, x0, y0, 1, nullptr);
+            }
         }
+        if (verts) stbtt_FreeShape(&impl_->info, verts);
     } else {
         // The fallback: a hollow box on the baseline, for a character the font does not have.
         g.box = true;
@@ -292,6 +449,7 @@ const FontFace::Glyph& FontFace::glyph(uint32_t cp, int emPx)
             for (int x = 0; x < bw; ++x)
                 if (y < t || y >= bh - t || x < t || x >= bw - t) g.cov[size_t(y) * size_t(bw) + size_t(x)] = 255;
     }
+    impl_->cacheBytes += g.cov.size() + sizeof(Glyph) + 48;
     return impl_->cache.emplace(key, std::move(g)).first->second;
 }
 

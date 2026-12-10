@@ -557,7 +557,7 @@ string(LENGTH "${_vj_ovl_hex}" _vj_ovl_hexlen)
 math(EXPR _vj_ovl_size "${_vj_ovl_hexlen} / 2")
 string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," _vj_ovl_bytes "${_vj_ovl_hex}")
 file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/generated/overlay_font_data.cpp" CONTENT
-"// Generated at configure time from Cousine-Regular.ttf (SIL OFL 1.1, see packaging/THIRD-PARTY-NOTICES.txt).
+"// Generated at configure time from Cousine-Regular.ttf (SIL OFL 1.1; the licence text is third_party/fonts/Cousine-OFL.txt and the end of packaging/THIRD-PARTY-NOTICES.txt).
 #include <cstddef>
 namespace vj::rec {
 extern const unsigned char kBundledFontData[];
@@ -569,7 +569,7 @@ const size_t kBundledFontSize = ${_vj_ovl_size};
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_vj_ovl_font}")
 add_library(vj_record_overlay STATIC
     src/record/overlay_types.cpp src/record/overlay_vars.cpp src/record/overlay_blend.cpp src/record/overlay_layout.cpp
-    src/record/overlay_font.cpp src/record/overlay_text.cpp src/record/overlay_image.cpp src/record/overlay_engine.cpp
+    src/record/overlay_file.cpp src/record/overlay_font.cpp src/record/overlay_text.cpp src/record/overlay_image.cpp src/record/overlay_engine.cpp
     src/record/overlay_store.cpp src/record/overlay_editor.cpp "${CMAKE_BINARY_DIR}/generated/overlay_font_data.cpp")
 target_include_directories(vj_record_overlay PUBLIC src)
 target_include_directories(vj_record_overlay PRIVATE third_party)

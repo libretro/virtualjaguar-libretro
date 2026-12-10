@@ -2,10 +2,15 @@
 // so the two copies cannot clash) over the bundled font or a TrueType file the user picked.
 //
 // UNTRUSTED FONTS.  stb_truetype's own header says it must not read untrusted fonts: it trusts offsets and counts in the file.  A user font
-// therefore goes through validateFontBytes() first, which checks every table, the loca table against the glyf table, the cmap subtables the
-// library reads (formats 4, 12 and 13), and rejects composite glyphs that name anything but a plain glyph, and the font is held in a buffer
-// followed by 640 KiB of zeros, which is more than the library can read past any table it was shown.  Not guaranteed: it is not FreeType,
-// not fuzzed.  PostScript-outline OpenType (.otf with CFF), collections (.ttc) and files over 16 MiB are refused with a plain message.
+// therefore goes through three layers before stb sees a byte of it:
+//   1. validateFontBytes(): the table directory, every table inside the file, the loca table against glyf, hmtx, and the cmap subtables
+//      the library reads (formats 0, 4, 6, 12, 13; format 2 is refused);
+//   2. a glyph scan (overlay_font.cpp, scanGlyphs) that walks every glyph the way stb does and marks the ones stb would mishandle (composites
+//      without ARGS_ARE_XY_VALUES, cycles, nesting beyond 3 levels, point and flag data that runs past the glyph, a lone off-curve start
+//      point).  Such a glyph is drawn as the fallback box; stb is never given it;
+//   3. the font is held in a copy followed by 640 KiB of zeros, so a read past a table lands in zeros.
+// This is a hand-written check, not a proof: it is fuzzed (record_overlay_fuzz, a deterministic mutation loop, and once under ASan + UBSan) but
+// it is not FreeType.  PostScript-outline OpenType (.otf with CFF), collections (.ttc) and files over 16 MiB are refused with a plain message.
 // The bundled font is ours and is not checked.
 //
 // A FontFace is not thread safe (it caches glyph bitmaps): one thread at a time.
@@ -22,6 +27,8 @@ namespace vj::rec {
 
 constexpr size_t kFontMaxBytes = 16u << 20;
 constexpr size_t kFontPadBytes = 640u << 10;
+constexpr int kFontMaxEm = 2400;                       // a glyph is never drawn larger than this many pixels high
+constexpr size_t kGlyphCacheBytes = 24u << 20;         // the glyph cache is emptied when it holds more than this
 
 // "" when `data` is a TrueType font the library may read, else why not.
 std::string validateFontBytes(const unsigned char* data, size_t size);
@@ -49,6 +56,12 @@ public:
     static std::unique_ptr<FontFace> fromBytes(const std::vector<unsigned char>& bytes, std::string& err);   // validated
 
     VMetrics metrics(int emPx) const;
+    // The advance (pixels to the next glyph) without drawing the glyph: the same value glyph(cp, emPx).advance has.
+    int advance(uint32_t cp, int emPx);
+    size_t cacheBytes() const;       // what the glyph cache holds now (never more than kGlyphCacheBytes plus one glyph)
+    uint64_t rasterized() const;     // glyph bitmaps made so far (cache misses), for tests
+    // Glyphs the scan refused (they are drawn as the fallback box).
+    size_t unsafeGlyphCount() const;
     bool hasGlyph(uint32_t cp) const;
     // The glyph for `cp` at an em height of emPx pixels: its coverage and advance, or the fallback box when the font has none (or the
     // glyph was refused).  The reference stays valid until the next call.

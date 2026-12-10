@@ -50,7 +50,7 @@ void renderText(FontFace& font, const std::string& text, const TextStyle& st, Bi
 {
     out = Bitmap();
     if (text.find_first_not_of(" \t\r\n") == std::string::npos) return;
-    const int em = std::max(1, std::min(st.emPx, 4096));
+    const int em = std::max(1, std::min(st.emPx, kFontMaxEm));
     const FontFace::VMetrics vm = font.metrics(em);
     const int lineH = std::max(1, vm.lineHeight());
 
@@ -68,7 +68,7 @@ void renderText(FontFace& font, const std::string& text, const TextStyle& st, Bi
     int maxLine = 0;
     for (Line& l : lines) {
         long long w = 0;
-        for (uint32_t cp : l.cps) w += font.glyph(cp, em).advance;
+        for (uint32_t cp : l.cps) w += font.advance(cp, em);   // metrics only: nothing is drawn to measure
         l.width = int(std::min<long long>(w, 1 << 20));
         maxLine = std::max(maxLine, l.width);
     }
@@ -80,8 +80,10 @@ void renderText(FontFace& font, const std::string& text, const TextStyle& st, Bi
     if (colA == 0) return;
     for (size_t li = 0; li < lines.size(); ++li) {
         const int base = pad + int(li) * lineH + vm.ascent;
+        if (pad + (long long)li * lineH >= bh) break;   // this line and the rest are cut off: draw none of them
         long long pen = pad;
         for (uint32_t cp : lines[li].cps) {
+            if (pen >= bw) break;                       // the rest of the line is cut off
             const FontFace::Glyph& g = font.glyph(cp, em);
             const long long gx = pen + g.x0, gy = (long long)base + g.y0;
             pen += g.advance;

@@ -134,46 +134,59 @@ void resizeBitmap(const Bitmap& src, int dw, int dh, Bitmap& dst)
         dst.px = src.px;
         return;
     }
-    // Horizontal pass into premultiplied rows (dw x sh), then the vertical pass.
-    std::vector<Pm> mid(size_t(dw) * size_t(sh));
-    std::vector<uint64_t> midDiv(size_t(dw), 1);
+    // The horizontal pass makes ONE premultiplied row (dw values) at a time from a source row, and the vertical pass combines the few rows an
+    // output row needs (two for growing, the covered range for shrinking), so the working memory is a handful of rows, not dw x sh.
+    struct Hx {
+        int a0 = 0, a1 = 0;     // growing: the two source columns; shrinking: [a0, a1)
+        long long f = 0;        // growing: the weight of a1 out of 256
+        uint64_t div = 1;
+    };
+    std::vector<Hx> hx(static_cast<size_t>(dw));
     for (int x = 0; x < dw; ++x) {
+        Hx& h = hx[size_t(x)];
         if (dw >= sw) {   // bilinear, sample centres
             const long long pos = ((2LL * x + 1) * sw - dw) * 128 / dw;   // (x + 0.5) * sw / dw - 0.5, in 1/256
             long long x0 = pos >= 0 ? pos / 256 : -((-pos + 255) / 256);   // floor
-            const long long f = pos - x0 * 256;
+            h.f = pos - x0 * 256;
             long long x1 = x0 + 1;
-            x0 = std::max<long long>(0, std::min<long long>(sw - 1, x0));
-            x1 = std::max<long long>(0, std::min<long long>(sw - 1, x1));
-            for (int y = 0; y < sh; ++y) {
-                const Pm a = premul(src.px[size_t(y) * sw + size_t(x0)]), b = premul(src.px[size_t(y) * sw + size_t(x1)]);
-                Pm m;
-                m.a = a.a * (256 - f) + b.a * f;
-                m.r = a.r * (256 - f) + b.r * f;
-                m.g = a.g * (256 - f) + b.g * f;
-                m.b = a.b * (256 - f) + b.b * f;
-                mid[size_t(y) * dw + size_t(x)] = m;
-            }
-            midDiv[size_t(x)] = 256;
+            h.a0 = int(std::max<long long>(0, std::min<long long>(sw - 1, x0)));
+            h.a1 = int(std::max<long long>(0, std::min<long long>(sw - 1, x1)));
+            h.div = 256;
         } else {          // box average over the source columns this one covers
-            const int a0 = int(int64_t(x) * sw / dw), a1 = std::max(a0 + 1, int((int64_t(x + 1) * sw + dw - 1) / dw));
-            for (int y = 0; y < sh; ++y) {
-                Pm m;
-                for (int i = a0; i < std::min(a1, sw); ++i) {
-                    const Pm p = premul(src.px[size_t(y) * sw + size_t(i)]);
+            h.a0 = int(int64_t(x) * sw / dw);
+            h.a1 = std::min(std::max(h.a0 + 1, int((int64_t(x + 1) * sw + dw - 1) / dw)), sw);
+            h.div = uint64_t(std::max(1, h.a1 - h.a0));
+        }
+    }
+    const bool bilX = dw >= sw;
+    auto hrow = [&](int y, std::vector<Pm>& out) {
+        const uint32_t* row = src.px.data() + size_t(y) * size_t(sw);
+        for (int x = 0; x < dw; ++x) {
+            const Hx& h = hx[size_t(x)];
+            Pm m;
+            if (bilX) {
+                const Pm a = premul(row[h.a0]), b = premul(row[h.a1]);
+                m.a = a.a * uint64_t(256 - h.f) + b.a * uint64_t(h.f);
+                m.r = a.r * uint64_t(256 - h.f) + b.r * uint64_t(h.f);
+                m.g = a.g * uint64_t(256 - h.f) + b.g * uint64_t(h.f);
+                m.b = a.b * uint64_t(256 - h.f) + b.b * uint64_t(h.f);
+            } else {
+                for (int i = h.a0; i < h.a1; ++i) {
+                    const Pm p = premul(row[i]);
                     m.a += p.a;
                     m.r += p.r;
                     m.g += p.g;
                     m.b += p.b;
                 }
-                mid[size_t(y) * dw + size_t(x)] = m;
             }
-            midDiv[size_t(x)] = uint64_t(std::max(1, std::min(a1, sw) - a0));
+            out[size_t(x)] = m;
         }
-    }
+    };
+    const bool bil = dh >= sh;
+    std::vector<Pm> rowA(static_cast<size_t>(dw)), rowB(static_cast<size_t>(dw)), tmp(static_cast<size_t>(dw));
+    int haveA = -1, haveB = -1;   // the source rows rowA / rowB hold (bilinear)
     for (int y = 0; y < dh; ++y) {
         long long y0, y1, f = 0;
-        bool bil = dh >= sh;
         if (bil) {
             const long long pos = ((2LL * y + 1) * sh - dh) * 128 / dh;
             y0 = pos >= 0 ? pos / 256 : -((-pos + 255) / 256);
@@ -181,33 +194,46 @@ void resizeBitmap(const Bitmap& src, int dw, int dh, Bitmap& dst)
             y1 = y0 + 1;
             y0 = std::max<long long>(0, std::min<long long>(sh - 1, y0));
             y1 = std::max<long long>(0, std::min<long long>(sh - 1, y1));
+            if (haveA != y0) {
+                if (haveB == y0) {
+                    rowA.swap(rowB);
+                    haveA = haveB;
+                    haveB = -1;
+                } else {
+                    hrow(int(y0), rowA);
+                    haveA = int(y0);
+                }
+            }
+            if (haveB != y1) {
+                hrow(int(y1), rowB);
+                haveB = int(y1);
+            }
+            for (int x = 0; x < dw; ++x) {
+                const Pm& a = rowA[size_t(x)];
+                const Pm& b = rowB[size_t(x)];
+                Pm m;
+                m.a = a.a * uint64_t(256 - f) + b.a * uint64_t(f);
+                m.r = a.r * uint64_t(256 - f) + b.r * uint64_t(f);
+                m.g = a.g * uint64_t(256 - f) + b.g * uint64_t(f);
+                m.b = a.b * uint64_t(256 - f) + b.b * uint64_t(f);
+                dst.px[size_t(y) * size_t(dw) + size_t(x)] = unpremul(m, hx[size_t(x)].div * 256);
+            }
         } else {
             y0 = int64_t(y) * sh / dh;
             y1 = std::max<long long>(y0 + 1, (int64_t(y + 1) * sh + dh - 1) / dh);
             y1 = std::min<long long>(y1, sh);
-        }
-        for (int x = 0; x < dw; ++x) {
-            Pm m;
-            uint64_t div;
-            if (bil) {
-                const Pm& a = mid[size_t(y0) * dw + size_t(x)];
-                const Pm& b = mid[size_t(y1) * dw + size_t(x)];
-                m.a = a.a * (256 - f) + b.a * f;
-                m.r = a.r * (256 - f) + b.r * f;
-                m.g = a.g * (256 - f) + b.g * f;
-                m.b = a.b * (256 - f) + b.b * f;
-                div = midDiv[size_t(x)] * 256;
-            } else {
-                for (long long r = y0; r < y1; ++r) {
-                    const Pm& a = mid[size_t(r) * dw + size_t(x)];
-                    m.a += a.a;
-                    m.r += a.r;
-                    m.g += a.g;
-                    m.b += a.b;
+            std::fill(rowA.begin(), rowA.end(), Pm());
+            for (long long r = y0; r < y1; ++r) {
+                hrow(int(r), tmp);
+                for (int x = 0; x < dw; ++x) {
+                    rowA[size_t(x)].a += tmp[size_t(x)].a;
+                    rowA[size_t(x)].r += tmp[size_t(x)].r;
+                    rowA[size_t(x)].g += tmp[size_t(x)].g;
+                    rowA[size_t(x)].b += tmp[size_t(x)].b;
                 }
-                div = midDiv[size_t(x)] * uint64_t(std::max<long long>(1, y1 - y0));
             }
-            dst.px[size_t(y) * dw + size_t(x)] = unpremul(m, div);
+            const uint64_t rows = uint64_t(std::max<long long>(1, y1 - y0));
+            for (int x = 0; x < dw; ++x) dst.px[size_t(y) * size_t(dw) + size_t(x)] = unpremul(rowA[size_t(x)], hx[size_t(x)].div * rows);
         }
     }
 }
