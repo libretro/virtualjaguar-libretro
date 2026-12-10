@@ -645,10 +645,12 @@ void drawMenuBar(App& app) {
         if (app.recordingAvailable()) {   // twins of File > Start Recording etc. in platform/commands.cpp
             ImGui::Separator();
             const rec::Phase ph = app.recordPhase();
-            const bool isRec = ph == rec::Phase::Recording, busy = ph == rec::Phase::Finishing;
-            if (ImGui::MenuItem(isRec ? "Stop recording" : "Start recording", rec::hotKeyLabel(app.recordToggleKey()).c_str(), false, isRec ? !busy : host.isLoaded() && !busy)) app.toggleRecording();
+            const bool live = app.streamingLive();   // a stream is the session: the recording items wait (one session at a time)
+            const bool isRec = ph == rec::Phase::Recording && !live, busy = ph == rec::Phase::Finishing;
+            if (ImGui::MenuItem(isRec ? "Stop recording" : "Start recording", rec::hotKeyLabel(app.recordToggleKey()).c_str(), false, isRec ? !busy : host.isLoaded() && !busy && !live)) app.toggleRecording();
             const bool paused = app.recordingPauseShown();   // the pause asked for, not the one the core has applied yet
-            if (ImGui::MenuItem(paused ? "Resume recording" : "Pause recording", rec::hotKeyLabel(app.recordPauseKey()).c_str(), false, isRec && !busy)) app.toggleRecordingPause();
+            if (ImGui::MenuItem(paused ? (live ? "Resume stream hold" : "Resume recording") : (live ? "Hold stream picture" : "Pause recording"), rec::hotKeyLabel(app.recordPauseKey()).c_str(), false, (isRec || live) && !busy)) app.toggleRecordingPause();
+            if (ImGui::MenuItem(live ? "Stop streaming" : "Start streaming", app.recordStreamKey().valid() ? rec::hotKeyLabel(app.recordStreamKey()).c_str() : nullptr, false, live ? !busy : host.isLoaded() && !busy && !isRec)) app.toggleStreaming();
             if (ImGui::MenuItem("Recording settings...")) app.showRecordingSettings();
             if (ImGui::MenuItem(app.exportBusy() ? "Export recordings... (running)" : "Export recordings...")) app.showExportRecordings();
         }

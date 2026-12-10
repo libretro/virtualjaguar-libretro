@@ -201,6 +201,57 @@ set_tests_properties(record_headless_ffmpeg_setting PROPERTIES TIMEOUT 120 LABEL
 endif()
 
 # ---------------------------------------------------------------------------------------------------------------------
+# Live streaming (#1275).  The pure pieces first, each with its own executable; the backend against a fake ffmpeg; then the loopback
+# end-to-end tests (skip without ffmpeg or its rtmp protocol).
+#
+#   record_stream_redact   the stream key in every form (plain, percent-encoded, in URLs, query strings, bearer tokens, argument lists)
+#   record_stream_pacer    the real-time slots: 1x with jitter, pause, fast-forward, a stalled emulator, a stalled caller (fake clock)
+#   record_stream_unit     argument fixtures per encoder family and protocol, settings, the key file, protocol / muxer parsers, indicator
+#   record_stream_session  send queue drop order, reconnect backoff, the sender and the backend against a fake ffmpeg
+set(_rec_fx2 "${CMAKE_CURRENT_LIST_DIR}/../tests/fixtures")
+get_filename_component(_rec_fx2 "${_rec_fx2}" ABSOLUTE)
+
+add_executable(vj_record_stream_redact_test tests/record_stream_redact_test.cpp src/record/stream_redact.cpp)
+target_include_directories(vj_record_stream_redact_test PRIVATE src)
+vj_emu_thread_warnings(vj_record_stream_redact_test)
+add_test(NAME record_stream_redact COMMAND vj_record_stream_redact_test)
+set_tests_properties(record_stream_redact PROPERTIES TIMEOUT 60 LABELS record FAIL_REGULAR_EXPRESSION "FAIL " SKIP_RETURN_CODE 77)
+
+add_executable(vj_record_stream_pacer_test tests/record_stream_pacer_test.cpp src/record/stream_pacer.cpp)
+target_include_directories(vj_record_stream_pacer_test PRIVATE src)
+vj_emu_thread_warnings(vj_record_stream_pacer_test)
+add_test(NAME record_stream_pacer COMMAND vj_record_stream_pacer_test)
+set_tests_properties(record_stream_pacer PROPERTIES TIMEOUT 60 LABELS record FAIL_REGULAR_EXPRESSION "FAIL " SKIP_RETURN_CODE 77)
+
+add_executable(vj_record_stream_unit_test tests/record_stream_unit_test.cpp src/record/stream_args.cpp src/record/stream_config.cpp
+    src/record/stream_redact.cpp src/record/record_flow.cpp src/record/record_presets.cpp src/record/ffmpeg_probe.cpp src/record/ffmpeg_args.cpp
+    src/record/proc.cpp src/record/vaapi_device.cpp src/config.cpp src/paths.cpp)
+target_include_directories(vj_record_stream_unit_test PRIVATE src)
+target_link_libraries(vj_record_stream_unit_test PRIVATE ${VJ_SDL3_TARGET} Threads::Threads)
+target_compile_definitions(vj_record_stream_unit_test PRIVATE VJ_TEST_FIXTURES="${_rec_fx2}")
+vj_emu_thread_warnings(vj_record_stream_unit_test)
+add_test(NAME record_stream_unit COMMAND vj_record_stream_unit_test)
+set_tests_properties(record_stream_unit PROPERTIES TIMEOUT 60 LABELS record FAIL_REGULAR_EXPRESSION "FAIL " SKIP_RETURN_CODE 77)
+
+add_executable(vj_record_stream_session_test tests/record_stream_session_test.cpp src/record/backend_stream.cpp src/record/stream_session.cpp
+    src/record/stream_queue.cpp src/record/stream_pacer.cpp src/record/stream_redact.cpp src/record/stream_args.cpp src/record/stream_config.cpp
+    src/record/mkv_stream.cpp src/record/proc.cpp src/record/ffmpeg_probe.cpp src/record/ffmpeg_args.cpp src/record/vaapi_device.cpp src/record/record_presets.cpp src/config.cpp src/paths.cpp)
+target_include_directories(vj_record_stream_session_test PRIVATE src)
+target_link_libraries(vj_record_stream_session_test PRIVATE ${VJ_SDL3_TARGET} Threads::Threads)
+vj_emu_thread_warnings(vj_record_stream_session_test)
+add_test(NAME record_stream_session COMMAND vj_record_stream_session_test)
+set_tests_properties(record_stream_session PROPERTIES TIMEOUT 120 LABELS record FAIL_REGULAR_EXPRESSION "FAIL " SKIP_RETURN_CODE 77)
+
+# Streaming end to end over loopback (#1275): a second ffmpeg is the ingest.  Skips (77) without ffmpeg or its rtmp protocol.
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if(Python3_Interpreter_FOUND AND NOT VJ_MAC_APP_STORE AND EXISTS "${VJ_ROMS}/yarc.j64")
+    add_test(NAME record_stream_loopback
+        COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_LIST_DIR}/../tests/stream_loopback_test.py"
+                $<TARGET_FILE:virtualjaguar> "${VJ_ROMS}/yarc.j64")
+    set_tests_properties(record_stream_loopback PROPERTIES TIMEOUT 240 LABELS record FAIL_REGULAR_EXPRESSION "FAIL " SKIP_RETURN_CODE 77)
+endif()
+
+
 # Batch export (#1273): the queue, the planning and the ffmpeg job.  None of it touches the Recorder or the emulator.
 #
 #   record_export_unit  input and progress parsers, job naming, preset choices, the queue (order, cancel, a quit mid-job), the

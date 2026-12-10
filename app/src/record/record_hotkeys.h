@@ -74,6 +74,12 @@ inline bool captureRoutesFirst(bool recordingKeyWaiting, bool otherBindingCaptur
 // The config keys and what they hold: the string form of the key, "" meaning the default.
 extern const char* const kRecordToggleKeySetting;   // "record.key.toggle"
 extern const char* const kRecordPauseKeySetting;    // "record.key.pause"
+// The stream key (#1275): "record.key.stream".  No default: a free key is not known on every layout, so streaming starts from the File
+// menu until the user picks one.
+extern const char* const kRecordStreamKeySetting;
+// The key a setting value stands for, or none (key 0) for "", for a value that cannot be read or may not be used, and for the toggle or
+// pause key itself.
+HotKey streamKeyFromSetting(const std::string& value, const HotKey& toggle, const HotKey& pause);
 // The key a setting value stands for: the default for "" and for a value that cannot be read or may not be used.
 HotKey recordKeyFromSetting(const std::string& value, const HotKey& fallback);
 

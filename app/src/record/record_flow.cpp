@@ -97,6 +97,22 @@ std::string formatIndicator(const Stats& s, bool paused)
     return std::string(paused ? "PAUSED " : "REC ") + indicatorTail(s);
 }
 
+std::string streamIndicatorText(StreamState state, int64_t ns, int attempt, int maxAttempts, uint64_t dropped)
+{
+    std::string t;
+    switch (state) {
+    case StreamState::Starting: t = "CONNECTING\xE2\x80\xA6"; break;
+    case StreamState::Live: t = "LIVE " + formatDuration(ns); break;
+    case StreamState::Reconnecting:
+        t = "RECONNECTING\xE2\x80\xA6";
+        if (attempt > 0) t += " " + std::to_string(attempt) + "/" + std::to_string(maxAttempts);
+        break;
+    default: return {};
+    }
+    if (dropped > 0) t += "  " + std::to_string((unsigned long long)dropped) + " dropped";
+    return t;
+}
+
 std::string chooseEncoder(const std::string& wanted, FfmpegInfo& info, const std::atomic<bool>* cancel)
 {
     for (;;) {
@@ -122,24 +138,28 @@ std::string indicatorText(Phase phase, const Stats& s, bool paused)
 }
 
 // ---- the state machine -------------------------------------------------------------------------------------------------
-FlowAct Flow::toggle(bool gameLoaded, bool ready)
+FlowAct Flow::toggle(bool gameLoaded, bool ready, bool stream)
 {
     switch (phase_) {
     case Phase::Finishing: return FlowAct::Ignored;
     case Phase::Recording:
         phase_ = Phase::Finishing;
         wantStart_ = false;
+        stream_ = false;
         return FlowAct::StopNow;
     case Phase::Checking:
         if (!gameLoaded) {
             wantStart_ = false;
+            stream_ = false;
             return FlowAct::NeedGame;
         }
         wantStart_ = !wantStart_;
+        stream_ = wantStart_ && stream;   // armed by this toggle: its own mode; cancelled: nothing is left behind
         return wantStart_ ? FlowAct::None : FlowAct::CancelStart;
     case Phase::Idle: break;
     }
     if (!gameLoaded) return FlowAct::NeedGame;
+    stream_ = stream;
     if (!ready) {
         phase_ = Phase::Checking;
         wantStart_ = true;
@@ -162,6 +182,7 @@ bool Flow::checkDone(bool gameLoaded)
     phase_ = Phase::Idle;
     const bool go = wantStart_ && gameLoaded;
     wantStart_ = false;
+    if (!go) stream_ = false;   // (when go, stream() still says what to start until the next toggle)
     return go;
 }
 

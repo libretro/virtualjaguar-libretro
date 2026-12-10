@@ -69,10 +69,17 @@ struct RecordUiState {
     std::string cmdBuf;
 
     // Settings > Recording > Keys: which recording key is waiting for the user's key press ("" = none), and what the last try said.
-    enum class KeyWait { None, Toggle, Pause };
+    enum class KeyWait { None, Toggle, Pause, Stream };
     KeyWait keyWait = KeyWait::None;
     std::string keyNote;
     int keyWaitFrame = 0;   // ImGui frame count when the Keys section last drew with a wait active: a wait nobody draws any more (the tab was left) is dropped
+
+    // Settings > Recording > Streaming (stream_ui.cpp).  The key is typed into keyBuf and wiped as soon as it is saved: the stored key is never read back into the screen.
+    char streamServerBuf[256] = {};
+    bool streamServerEdited = false;
+    char streamKeyBuf[512] = {};
+    bool streamKeyShown = false;
+    std::string streamNote;               // what the last key save said
 
     ~RecordUiState()
     {

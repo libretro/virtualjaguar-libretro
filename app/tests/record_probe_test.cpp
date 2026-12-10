@@ -452,6 +452,27 @@ static void childCases()
         CHECK(c.wait(0, again) && again == 3);            // wait is repeatable
     }
 
+    // stderr past the buffer's cap (64 KB): the buffer is cut mid-line, and the fragment that is left of that line (it could be the end of an
+    // address with a key in it, which nothing downstream could recognise) is not in the tail.
+    {
+        const std::string loud = writeScript(root + "/loud", "head -c 70000 /dev/zero | tr '\\0' x >&2\necho >&2\necho 'last line' >&2\nexit 0");
+        Child c;
+        CHECK(c.spawn({loud}, err));
+        int code = -1;
+        CHECK(c.wait(5000, code) && code == 0);
+        CHECK(c.stderrTail() == "last line");
+        CHECK(c.stderrTail(5) == "last line");
+    }
+    // ... and a buffer that was never cut keeps its first line whole
+    {
+        const std::string quiet = writeScript(root + "/quiet", "echo 'rtmp://h/app/KEY refused' >&2\nexit 0");
+        Child c;
+        CHECK(c.spawn({quiet}, err));
+        int code = -1;
+        CHECK(c.wait(5000, code));
+        CHECK(c.stderrTail() == "rtmp://h/app/KEY refused");
+    }
+
     // A child that exits while we are still writing a pipe-full.
     {
         const std::string early = writeScript(root + "/early", "head -c 1000 >/dev/null\nexit 0");

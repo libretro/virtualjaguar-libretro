@@ -1106,6 +1106,7 @@ the Mac App Store build. The guide, with the install commands and the known limi
 | `--record-preset NAME` | a built-in preset by name (default `Share (H.264 MP4)`) |
 | `--record-source game\|shader` | the game's picture, or the shader chain's output (needs a window) |
 | `--record-backend ffmpeg\|null` | `null` counts and hashes the frames and audio, writes nothing |
+| `--stream URL` | stream the game live to an ingest address (`rtmp://`, `rtmps://`, `srt://` or `https://` for WHIP), without the key: the key is `VJ_STREAM_KEY` or the one saved in Settings > Recording > Streaming. Headless runs in real time. Refused in the Mac App Store build and together with `--record`; see [Recording](../docs/app-recording.md#streaming) |
 | `--export FILE` | batch export, no game and no visible window (headless; a hidden GL context with `--export-shader`): re-encode FILE (repeatable) with each `--export-preset`; reads your data folder (presets, ffmpeg setting; or `--data-dir`) and writes nothing in it; one `export: OK` / `export: FAIL` line per job, exit 1 if any failed |
 | `--export-preset NAME` | a preset to export with, built-in or yours (repeatable; default `Share (H.264 MP4)`) |
 | `--export-dir DIR` | where the exports go (default: beside each input) |

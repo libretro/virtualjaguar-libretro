@@ -28,7 +28,7 @@ enum class Cmd : int {
     NewWindow, Library,
     CloseGame, RevealGame, Quit,
     // Recording (#1261; absent from the Mac App Store build: MenuState::recordingAvailable is false there)
-    RecordToggle, RecordPause, RecordSettings, RecordExport /*batch export of existing recordings (#1273)*/,
+    RecordToggle, RecordPause, RecordSettings, StreamToggle /*#1275*/, RecordExport /*batch export of existing recordings (#1273)*/,
     // Emulation
     Pause, Reset, FastForward, SaveState, LoadState, SetSlot /*arg = 0..9*/, StateManager, Cheats,
     DiscTray, DiscSelect /*arg = disc index*/, DiscAdd,
@@ -77,6 +77,7 @@ struct MenuState {
     bool libraryOpen = false;      // the library window (or the home screen) is what is showing
     // Video recording (#1261).  recordingAvailable is false in the Mac App Store build, which has no recording at all.
     bool recordingAvailable = false, recording = false, recordingPaused = false;
+    bool streaming = false;        // a stream is live (then `recording` is false: one session at a time)
     bool recordingBusy = false;    // a recording is being finished (ffmpeg is closing the file): Start, Stop and Pause wait
     DiscState disc;
     std::vector<std::string> recents;   // full paths, newest first
@@ -139,6 +140,7 @@ struct Actions {
     virtual void quit() = 0;
     virtual void toggleRecording() = 0;
     virtual void toggleRecordingPause() = 0;
+    virtual void toggleStreaming() = 0;
     virtual void showRecordingSettings() = 0;
     virtual void showExportRecordings() = 0;
     virtual void togglePause() = 0;

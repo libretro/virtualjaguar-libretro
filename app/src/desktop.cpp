@@ -45,7 +45,8 @@ platform::MenuState App::menuState() {
     s.recents = recents;
 #ifndef VJ_MAC_APP_STORE
     s.recordingAvailable = recordingAvailable();
-    s.recording = recFlow_.phase() == rec::Phase::Recording;
+    s.streaming = streamingLive();
+    s.recording = recFlow_.phase() == rec::Phase::Recording && !s.streaming;
     s.recordingPaused = recordingPauseShown();   // the pause asked for, not the one the core has applied yet
     s.recordingBusy = recFlow_.phase() == rec::Phase::Finishing;
 #endif
@@ -99,11 +100,13 @@ void App::runNativeCommand(platform::Cmd cmd, int arg) {
 #ifndef VJ_MAC_APP_STORE
         void toggleRecording() override { a.toggleRecording(); }
         void toggleRecordingPause() override { a.toggleRecordingPause(); }
+        void toggleStreaming() override { a.toggleStreaming(); }
         void showRecordingSettings() override { a.showRecordingSettings(); }
         void showExportRecordings() override { a.showExportRecordings(); }
 #else
         void toggleRecording() override {}
         void toggleRecordingPause() override {}
+        void toggleStreaming() override {}
         void showRecordingSettings() override {}
         void showExportRecordings() override {}
 #endif

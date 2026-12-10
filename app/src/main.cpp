@@ -12,6 +12,7 @@
 #include "platform/platform.h"
 #include "record/export_cli.h"
 #include "record/record_presets.h"
+#include "record/stream_config.h"
 
 static void usage(const char* argv0) {
     std::printf(
@@ -93,6 +94,8 @@ static void usage(const char* argv0) {
         "                        window is made; not with --headless).  Like --export it reads your data folder (presets, ffmpeg setting)\n"
         "  --export-shader-size N   the shaded picture's size: a multiple of the input such as 4x (default), or a height such as 1080\n"
         "  --record-ui-test DIR  dev, headless: drive the window's start / pause / stop code into DIR, then check it (use with --record-backend)\n"
+        "  --stream URL          stream the game (video + audio, H.264 + AAC) to an ingest address: rtmp://, rtmps://, srt:// or https:// (WHIP; windowed: starts once the game shows a picture).\n"
+        "                        No key in the address: put it in Settings > Recording > Streaming, or in the VJ_STREAM_KEY environment variable\n"
         "  --record-source game|shader   record the core's picture or the shader chain's output (shader needs a window)\n"
         "  --tv-test-script FILE replay FILE's key / pad / focus events against the TV menu (format: tests/tv_menu_headless.txt.in).\n"
         "                        --headless: instead of running content, --frames N = settle for N frame times at the end.\n"
@@ -326,11 +329,16 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "recording is not available in the Mac App Store build\n");
             return 2;
         }
+        else if (!std::strcmp(s, "--stream")) {
+            std::fprintf(stderr, "streaming is not available in the Mac App Store build\n");
+            return 2;
+        }
         else if (!std::strncmp(s, "--export", 8)) {
             std::fprintf(stderr, "exporting recordings is not available in the Mac App Store build\n");
             return 2;
         }
 #else
+        else if (!std::strcmp(s, "--stream")) a.stream = need(s);   // the ingest address WITHOUT a key: the key is VJ_STREAM_KEY or the stored one
         else if (!std::strcmp(s, "--export")) a.exportFiles.emplace_back(need(s));
         else if (!std::strcmp(s, "--export-preset")) a.exportPresets.emplace_back(need(s));
         else if (!std::strcmp(s, "--export-dir")) a.exportDir = need(s);
@@ -412,6 +420,20 @@ int main(int argc, char** argv) {
             return 2;
         }
     }
+    if (!a.stream.empty()) {
+        // The address is checked here, and the message never repeats it (it may have been pasted with a key in it).
+        const std::string why = vj::rec::serverProblem(a.stream);
+        if (!why.empty()) {
+            std::fprintf(stderr, "--stream: %s\n", why.c_str());
+            return 2;
+        }
+        const std::string warn = vj::rec::serverWarning(a.stream);
+        if (!warn.empty()) std::fprintf(stderr, "warning: --stream: %s\n", warn.c_str());   // (never repeats the address)
+        if (!a.record.empty()) {
+            std::fprintf(stderr, "--stream does not go with --record: one session at a time\n");
+            return 2;
+        }
+    }
     if (a.exportFiles.empty() && (!a.exportPresets.empty() || !a.exportDir.empty())) {
         std::fprintf(stderr, "--export-preset and --export-dir need --export FILE\n");
         return 2;
@@ -439,8 +461,8 @@ int main(int argc, char** argv) {
         return 2;
     }
     if (!a.exportFiles.empty()) {
-        if (!a.record.empty() || a.recordPresetGiven || a.recordSourceGiven || !a.recordUiTest.empty() || !a.content.empty() || a.noContent) {
-            std::fprintf(stderr, "--export runs on its own: give it no game and no --record flags\n");
+        if (!a.record.empty() || !a.stream.empty() || a.recordPresetGiven || a.recordSourceGiven || !a.recordUiTest.empty() || !a.content.empty() || a.noContent) {
+            std::fprintf(stderr, "--export runs on its own: give it no game and no --record or --stream flags\n");
             return 2;
         }
         // The flags of a game run would be dropped without a word: say so instead.

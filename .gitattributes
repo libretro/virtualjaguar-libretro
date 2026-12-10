@@ -1,3 +1,4 @@
 tools/cheat-import/** text eol=lf
 site/cheats/**        text eol=lf
 app/tests/fixtures/community/** -text
+app/tests/fixtures/record/** -text
