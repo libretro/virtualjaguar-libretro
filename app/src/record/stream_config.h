@@ -61,6 +61,9 @@ std::string streamSettingsProblem(const StreamSettings& s);
 // path (a local ingest takes rtmp://127.0.0.1:PORT/live/name).  Settings moves such a name into the key file
 // (splitStreamNameFromAddress); the command line keeps the address and serverWarning says so.
 std::string serverProblem(const std::string& server);
+// The authority of an address ("host", "host:port", "[::1]:port") is this machine: localhost, a dotted-quad 127.x.y.z, or [::1] (the only
+// hosts a plain http:// WHIP address may name).  Strict: no userinfo, trailing dot, decimal / hex / octal single-number forms or DNS names.
+bool isLoopbackAuthority(const std::string& authority);
 
 // For an rtmp / rtmps address with a stream name after the application (rtmp://host/app/NAME): true, with `base` = rtmp://host/app and
 // `name` = NAME.  Settings uses it to move the name into the key file.
