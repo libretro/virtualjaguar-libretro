@@ -56,6 +56,7 @@
 #include "record/backend_ffmpeg.h"
 #include "record/ffmpeg_probe.h"
 #include "record/record_flow.h"
+#include "record/record_hotkeys.h"
 #include "record/record_presets.h"
 #include "record/recorder.h"
 #include "record/shader_capture.h"
@@ -407,7 +408,11 @@ public:
     // frame or two of the next present (record_app.cpp, "Where the first capture is guaranteed").
     bool startShaderRecording(std::string& err);
     void stopRecording();                        // UI thread; a no-op without a session.  Headless: prints "record: <detail>"
-    void toggleRecordingPause();                 // UI thread; only while recording (F12's twin: Shift+F12)
+    void toggleRecordingPause();                 // UI thread; only while recording (the toggle key's twin: Shift+F12 unless rebound)
+    const rec::HotKey& recordToggleKey() const { return recKeyToggle_; }   // F12 unless rebound (Settings > Recording)
+    const rec::HotKey& recordPauseKey() const { return recKeyPause_; }     // Shift+F12 unless rebound
+    bool recordingPauseShown() const;            // the Pause / Resume menu item says Resume: the pause was asked for (before the core applies it)
+    bool recordingKeyHandled(const SDL_KeyboardEvent& k);   // handleHotkey: true when k is a recording key and was acted on
     // ---- the windowed side (record_ui.cpp): menu, hotkeys, indicator, Settings > Recording ----
     // The state machine and which thread performs each transition are written at the top of record_ui.cpp.
     bool recordingAvailable() const;             // false in the Mac App Store build and in a headless run (except --record-ui-test)
@@ -717,6 +722,9 @@ private:
     std::shared_ptr<RecordUiState> recUi_;   // threads, preset store, editor: made on first use (record_ui.cpp)
     RecordUiState& recUi();
     std::string recSource_ = "game", recPresetName_, recEncoder_, recFolder_, recFfmpegUser_;   // record.source / .preset / .encoder / .folder / .ffmpeg
+    std::string recVaapiDevice_;               // record.vaapi_device: the VAAPI render node ("" = the first one this user can open)
+    rec::HotKey recKeyToggle_ = rec::defaultRecordToggleKey(), recKeyPause_ = rec::defaultRecordPauseKey();   // record.key.toggle / .pause
+    bool recordingKeyCaptured(const SDL_KeyboardEvent& k);   // a key pressed while Settings waits for a new recording key: true when taken
     std::string recCliSource_, recCliPreset_, recCliPath_;   // --record-source / --record-preset / --record FILE ("" = not given)
     bool recUiTest_ = false;                   // --record-ui-test: headless, but the windowed rules (cached ffmpeg, async stop, toasts)
     bool windowedRecording() const { return !headless_ || recUiTest_; }

@@ -18,6 +18,7 @@
 #include "record/record_presets.h"
 #include "record/shader_capture.h"
 #include "record/shader_capture_plan.h"
+#include "record/vaapi_device.h"
 
 namespace vj {
 
@@ -84,7 +85,15 @@ bool App::startRecordingImpl(rec::Source source, unsigned shaderW, unsigned shad
                     return false;
                 }
                 ffmpegInfo_ = std::move(info);
+                ffmpegInfo_.vaapiDevice = rec::vaapiDeviceFor(recVaapiDevice_);
                 ffmpegProbed_ = true;
+            }
+            // The preset as it will really be used, held to the rules the window holds it to: a speed the encoder refuses or an unclosed
+            // quote in the extra arguments is said now, not after ffmpeg has failed to start.
+            const std::vector<std::string> bad = rec::presetErrors(recordPreset_);
+            if (!bad.empty()) {
+                err = "Cannot record with the preset \"" + recordPreset_.name + "\": " + bad.front();
+                return false;
             }
         } else if (!ffmpegProbed_) {
             // A window never probes here: this runs on the core's thread while the UI thread waits for it.  The UI found and

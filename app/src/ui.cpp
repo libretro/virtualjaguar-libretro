@@ -574,6 +574,9 @@ void drawAbout(App& app) {
     ImGui::Text("SDL:     %d.%d.%d", SDL_VERSIONNUM_MAJOR(sdl), SDL_VERSIONNUM_MINOR(sdl), SDL_VERSIONNUM_MICRO(sdl));
     ImGui::Text("Dear ImGui: %s", ImGui::GetVersion());
     ImGui::Separator();
+#ifndef VJ_MAC_APP_STORE
+    const std::string recKeys = rec::hotKeyLabel(app.recordToggleKey()) + " / " + rec::hotKeyLabel(app.recordPauseKey());
+#endif
     const char* const keys[][2] = {
         {"F1", app.fullscreen && app.fullscreenAutoHideMenu ? "show or pin the menu bar" :
                    (platform::nativeMenuActive() ? "show the in-window menu bar as well" : "show or pin the menu bar (fullscreen)")},
@@ -581,7 +584,7 @@ void drawAbout(App& app) {
         {"F6", "next state slot (Shift: previous)"},
         {"F8", "pause"},
 #ifndef VJ_MAC_APP_STORE
-        {"F12", "start / stop recording (Shift: pause)"},
+        {recKeys.c_str(), "start / stop recording / pause"},
 #endif
         {"F11, Alt+Enter", "fullscreen"},
         {"Tab (hold)", "fast-forward"},
@@ -643,9 +646,9 @@ void drawMenuBar(App& app) {
             ImGui::Separator();
             const rec::Phase ph = app.recordPhase();
             const bool isRec = ph == rec::Phase::Recording, busy = ph == rec::Phase::Finishing;
-            if (ImGui::MenuItem(isRec ? "Stop recording" : "Start recording", "F12", false, isRec ? !busy : host.isLoaded() && !busy)) app.toggleRecording();
-            const bool paused = isRec && app.recorder.state() == rec::State::Paused;
-            if (ImGui::MenuItem(paused ? "Resume recording" : "Pause recording", "Shift+F12", false, isRec && !busy)) app.toggleRecordingPause();
+            if (ImGui::MenuItem(isRec ? "Stop recording" : "Start recording", rec::hotKeyLabel(app.recordToggleKey()).c_str(), false, isRec ? !busy : host.isLoaded() && !busy)) app.toggleRecording();
+            const bool paused = app.recordingPauseShown();   // the pause asked for, not the one the core has applied yet
+            if (ImGui::MenuItem(paused ? "Resume recording" : "Pause recording", rec::hotKeyLabel(app.recordPauseKey()).c_str(), false, isRec && !busy)) app.toggleRecordingPause();
             if (ImGui::MenuItem("Recording settings...")) app.showRecordingSettings();
         }
 #endif

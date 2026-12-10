@@ -10,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+#include "record/ffmpeg_args.h"
 #include "record/path_utf8.h"
 
 namespace vj::rec {
@@ -96,12 +97,13 @@ std::string formatIndicator(const Stats& s, bool paused)
     return std::string(paused ? "PAUSED " : "REC ") + indicatorTail(s);
 }
 
-std::string chooseEncoder(const std::string& wanted, FfmpegInfo& info)
+std::string chooseEncoder(const std::string& wanted, FfmpegInfo& info, const std::atomic<bool>* cancel)
 {
     for (;;) {
         const std::string e = resolveEncoder(wanted, info);
         if (e.empty() || !isHardwareEncoder(e) || info.hw.count(e)) return e;
-        testHardwareEncoder(info, e);   // records Usable / Unusable: the next resolve either keeps e or moves on
+        if (cancel && cancel->load()) return {};
+        testHardwareEncoder(info, e, cancel);   // records Usable / Unusable: the next resolve either keeps e or moves on
     }
 }
 
@@ -246,9 +248,52 @@ std::vector<std::string> presetErrors(const Preset& p)
             e.push_back("WebM holds only VP8, VP9 or AV1 video: pick one of those encoders, or another container.");
         if (!webmAudio(p.audioCodec)) e.push_back("WebM holds only Opus or Vorbis audio: set the audio codec to libopus or libvorbis.");
     }
-    if (p.extraArgs.find('\n') != std::string::npos || p.extraArgs.find('\r') != std::string::npos)
+    // The speed goes to the encoder as its -preset; an auto pick may be any H.264 / HEVC encoder, and every one of them takes the x264 words.
+    if (p.container != "images" && !p.videoEncoder.empty()) {
+        const bool autoPick = p.videoEncoder == "auto-h264" || p.videoEncoder == "auto-hevc";
+        const std::string bad = speedError(autoPick ? std::string("libx264") : p.videoEncoder, p.speed);
+        if (!bad.empty()) e.push_back(bad);
+    }
+    if (p.extraArgs.find('\n') != std::string::npos || p.extraArgs.find('\r') != std::string::npos) {
         e.push_back("Extra arguments go on one line.");
+    } else {
+        std::vector<std::string> parts;
+        std::string why;
+        if (!splitExtraArgs(p.extraArgs, parts, why)) e.push_back(why);
+    }
     return e;
+}
+
+std::string presetBlockReason(const Preset& p)
+{
+    const std::vector<std::string> e = presetErrors(p);
+    return e.empty() ? std::string() : e.front();
+}
+
+std::string presetChoiceLabel(const Preset& p)
+{
+    if (!presetBlockReason(p).empty()) return p.name + "  (needs fixing)";
+    return p.name + (p.builtin ? "  (built in)" : "");
+}
+
+// ---- small decisions the screens make ---------------------------------------------------------------------------------------------
+bool pauseRequestShown(Phase phase, bool pauseRequested) { return phase == Phase::Recording && pauseRequested; }
+
+std::string savedToastText(const std::string& path, bool tvMode)
+{
+    const size_t cut = path.find_last_of("/\\");
+    const std::string name = cut == std::string::npos ? path : path.substr(cut + 1);
+    if (!tvMode || cut == std::string::npos) return "Saved " + name;
+    return "Saved " + name + " in " + folderToOpen(path.substr(0, cut + 1));
+}
+
+double savedToastSeconds(bool tvMode) { return tvMode ? 10.0 : 5.0; }
+
+std::string folderToOpen(const std::string& folder)
+{
+    std::string f = folder;
+    while (f.size() > 1 && (f.back() == '/' || f.back() == '\\') && !(f.size() == 3 && f[1] == ':')) f.pop_back();
+    return f;
 }
 
 // ---- folder -------------------------------------------------------------------------------------------------------------------

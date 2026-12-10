@@ -32,7 +32,9 @@ struct RecordUiState {
     // thread writes `info` / `found` and then sets `done`.  The UI thread reads them only after seeing `done`.
     struct Job {
         std::thread th;
-        std::atomic<bool> done{false}, cancel{false};
+        // `cancel`: the sweep of the other hardware encoders gives way (a start only needs the chosen one).  `abort`: stop everything now
+        // -- the app is quitting, or the answer is stale: the child in flight (a probe or an encoder test) is killed, not waited for.
+        std::atomic<bool> done{false}, cancel{false}, abort{false};
         bool running = false, sweep = false;
         bool recheck = false;            // Check again was pressed while it ran: its answer is dropped and a fresh job follows
         uint64_t gen = 0;
@@ -59,14 +61,23 @@ struct RecordUiState {
     PresetEditor ed;
     char folderBuf[512] = {};
     bool folderEdited = false;
+    char vaapiBuf[256] = {};
+    bool vaapiEdited = false;
     bool scrollToInstall = false;
     rec::InstallHint hint;
     bool haveHint = false;
     std::string cmdBuf;
 
+    // Settings > Recording > Keys: which recording key is waiting for the user's key press ("" = none), and what the last try said.
+    enum class KeyWait { None, Toggle, Pause };
+    KeyWait keyWait = KeyWait::None;
+    std::string keyNote;
+    int keyWaitFrame = 0;   // ImGui frame count when the Keys section last drew with a wait active: a wait nobody draws any more (the tab was left) is dropped
+
     ~RecordUiState()
     {
         job.cancel.store(true);
+        job.abort.store(true);
         if (job.th.joinable()) job.th.join();
         if (finishThr.joinable()) finishThr.join();   // (App::recordingShutdown did this earlier; this is the backstop)
     }

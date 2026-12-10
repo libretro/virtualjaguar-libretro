@@ -1091,8 +1091,8 @@ reattachment and decoration-less backends without opening a window.
 
 ## Recording
 
-**F12** starts and stops a video recording of the running game, **Shift+F12** pauses it, and the File
-menu does the same. The app pipes the picture and sound into `ffmpeg` (5.1 or newer), which you install
+**F12** starts and stops a video recording of the running game, **Shift+F12** pauses it (both can be
+rebound in Settings > Recording), and the File menu does the same. The app pipes the picture and sound into `ffmpeg` (5.1 or newer), which you install
 yourself; it is not bundled. Files go to `<Videos>/Virtual Jaguar/` by default. There are six built-in
 presets (H.264 MP4, HEVC MP4, lossless MKV, ProRes MOV, AV1 MKV, PNG image sequence), hardware encoders
 where ffmpeg has them, and a choice of the game's picture or the picture with shaders. Not available in

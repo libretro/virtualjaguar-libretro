@@ -2385,6 +2385,11 @@ void App::handleHotkey(const SDL_KeyboardEvent& k) {
     bool mod = (k.mod & (SDL_KMOD_GUI | SDL_KMOD_CTRL)) != 0 && !platform::nativeMenuActive();
     bool alt = (k.mod & SDL_KMOD_ALT) != 0;
     bool shift = (k.mod & SDL_KMOD_SHIFT) != 0;
+#ifndef VJ_MAC_APP_STORE
+    // Recording: start / stop (F12) and pause (Shift+F12) unless rebound in Settings > Recording.  (Steam's overlay also takes F12 for
+    // screenshots, and a core's keyboard may map it.)  The user's keys come first: they are checked against the fixed ones when chosen.
+    if (recordingKeyHandled(k)) return;
+#endif
     switch (k.key) {
     case SDLK_F11: setFullscreen(!fullscreen); break;
     case SDLK_RETURN:
@@ -2408,12 +2413,6 @@ void App::handleHotkey(const SDL_KeyboardEvent& k) {
         toast("State slot " + std::to_string(stateSlot), 1.2);
         break;
     case SDLK_F8: togglePause(); break;
-#ifndef VJ_MAC_APP_STORE
-    case SDLK_F12:   // recording: start / stop, Shift pauses.  (Steam's overlay also takes F12 for screenshots, and a core's keyboard may map it)
-        if (shift) toggleRecordingPause();
-        else toggleRecording();
-        break;
-#endif
     case SDLK_F9:   // debugger: continue when halted, otherwise break at the next instruction
         if (debug.halted()) debug.resume();
         else if (debug.enabled()) debug.breakNow();
@@ -2578,6 +2577,9 @@ void App::handleEvent(const SDL_Event& e, bool headless) {
     case SDL_EVENT_KEY_DOWN:
     case SDL_EVENT_KEY_UP: {
         bool captured = imguiUp_ && ImGui::GetIO().WantCaptureKeyboard;
+#ifndef VJ_MAC_APP_STORE
+        if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && recordingKeyCaptured(e.key)) break;   // Settings > Recording is waiting for a key
+#endif
         if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && !captured) handleHotkey(e.key);
         // (a key-down under the TV menu is the menu's, not the game's; a key-up always goes through, or a key pressed
         // before the menu opened would stay down in the core)
