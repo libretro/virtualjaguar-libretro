@@ -107,6 +107,7 @@ std::string pathLabel(const std::string& path)
     return path.substr(s + 1) + "  (" + path.substr(0, s + 1) + ")";
 }
 
+#if VJ_RECORD_FFMPEG
 rec::Os thisOs()
 {
 #if defined(__APPLE__)
@@ -117,6 +118,7 @@ rec::Os thisOs()
     return rec::Os::Linux;
 #endif
 }
+#endif   // VJ_RECORD_FFMPEG
 
 }  // namespace
 
@@ -303,6 +305,7 @@ rec::BackendChoice App::recordChoice()
                : !ffmpegProbed_ ? rec::FfmpegState::Missing
                : ffmpegInfo_.tooOld ? rec::FfmpegState::TooOld
                                     : rec::FfmpegState::Usable;
+    f.explicitRequest = !recordBackend_.empty();
     f.osAvailable = rec::osBackendCompiled();
     f.osName = rec::osCaps().name;
     if (f.osAvailable) {
@@ -851,7 +854,9 @@ void App::drawRecordingTab()
 
 #if VJ_RECORD_FFMPEG
     // ---- ffmpeg: looked for the first time this tab is shown ------------------------------------------------------------------------------
-    if (!u.job.running && recFlow_.phase() == rec::Phase::Idle && recordBackend_ != "null") {
+    // Not at all when the setting is the OS encoder (nothing here needs ffmpeg); once for automatic (the choice needs the answer).
+    const bool wantsFfmpegLook = rec::parseBackendSetting(effectiveBackendSetting()) != rec::BackendSetting::Os || !rec::osBackendCompiled();
+    if (wantsFfmpegLook && !u.job.running && recFlow_.phase() == rec::Phase::Idle && recordBackend_ != "null") {
         if (!ffmpegChecked_) {
             recFlow_.beginBackgroundCheck();
             startRecordingJob(true);
@@ -910,11 +915,16 @@ void App::drawRecordingTab()
         const rec::Preset* cur = &curCopy;
         ImGui::SetNextItemWidth(ui::fitWidth(0.6f, 14.0f, 28.0f));
         if (ImGui::BeginCombo("Preset", rec::presetChoiceLabel(*cur, recEncoder_, choice.kind).c_str())) {
-            for (const rec::Preset& p : all)
+            for (const rec::Preset& p : all) {
+#if !VJ_RECORD_FFMPEG
+                // The built-ins this edition cannot write (needing ffmpeg) are not offered.
+                if (p.builtin && p.name != cur->name && !rec::presetBlockReason(rec::withEncoderOverride(p, recEncoder_), choice.kind).empty()) continue;
+#endif
                 if (ImGui::Selectable(rec::presetChoiceLabel(p, recEncoder_, choice.kind).c_str(), p.name == cur->name)) {
                     recCliPreset_.clear();
                     setRecordingSetting("record.preset", p.name);
                 }
+            }
             ImGui::EndCombo();
         }
         if (!recCliPreset_.empty()) ui::hint("--record-preset sets this for now. It is not saved.");
@@ -923,6 +933,8 @@ void App::drawRecordingTab()
         {
             const rec::Preset used = rec::withEncoderOverride(*cur, recEncoder_);
             for (const std::string& m : rec::presetErrors(used, choice.kind)) ui::coloredWrapped(ui::vec4(ui::pal().error), m.c_str());
+            if (choice.decided && choice.kind == rec::BackendKind::Os)
+                for (const std::string& m : rec::osPresetNotes(used, rec::osCaps())) ui::hint("%s", m.c_str());
         }
         const bool user = !cur->builtin;
         // Changes go to the next recording only: a recording in progress keeps the preset it started with.
@@ -1117,6 +1129,11 @@ void App::drawRecordingTab()
 #if VJ_RECORD_FFMPEG
         ImGui::SetNextItemWidth(ui::fitWidth(1.0f, 14.0f, 60.0f));
         ImGui::InputText("Extra ffmpeg arguments", e.extra, sizeof e.extra);
+#else
+        if (e.extra[0]) {   // a preset made where ffmpeg is used: kept as it is, not used here, and the person may clear it
+            ui::hint("This preset has extra ffmpeg arguments. They are kept in the preset and not used here.");
+            if (ImGui::Button("Clear the extra arguments")) e.extra[0] = '\0';
+        }
 #endif
         for (const std::string& m : e.errors) ui::coloredWrapped(ui::vec4(ui::pal().error), m.c_str());
         if (ImGui::Button("Save")) {

@@ -1,5 +1,5 @@
 # record_os_e2e (#1271): the OS encoder through the real app, headless, with no ffmpeg in play.  Inputs: APP, ROM, WORK_DIR, FRAMES, and
-# optionally FFPROBE (a cross-check of the file by a second reader).
+# optionally FFPROBE and AVF_TEST (the record_avf binary: AVFoundation as a second reader).
 #   1. --record-backend os writes a file: "record: OK", every frame and the audio counted, and the file is there and not empty.
 #   2. The emulation is not changed by recording: the HASH line of the run equals the --record-backend null run's.
 #   3. A preset the OS encoder cannot write is refused with its own sentence at the start, and leaves no file.
@@ -62,7 +62,13 @@ if(FFPROBE AND EXISTS "${FFPROBE}")
         message(FATAL_ERROR "FAIL ffprobe does not see H.264 + AAC, yuv420p, BT.709 limited, ${FRAMES} frames, 48000 Hz\n${probe}")
     endif()
     message(STATUS "OK ffprobe agrees")
-else()
-    message(STATUS "no ffprobe: the AVFoundation test (record_avf) checks the file instead")
+endif()
+# The second reader that is always there: AVFoundation (the record_avf test binary in its `check` mode).
+if(AVF_TEST AND EXISTS "${AVF_TEST}")
+    execute_process(COMMAND ${AVF_TEST} check "${WORK_DIR}/clip.mp4" ${FRAMES} OUTPUT_VARIABLE avfOut RESULT_VARIABLE arc)
+    if(NOT arc EQUAL 0 OR avfOut MATCHES "FAIL ")
+        message(FATAL_ERROR "FAIL AVFoundation does not see H.264 + AAC 48000 Hz, BT.709 limited, ${FRAMES} pictures\n${avfOut}")
+    endif()
+    message(STATUS "OK AVFoundation agrees")
 endif()
 file(REMOVE_RECURSE "${WORK_DIR}")

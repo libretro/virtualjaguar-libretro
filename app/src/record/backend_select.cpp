@@ -51,6 +51,7 @@ BackendChoice chooseBackend(const BackendFacts& f)
         c.why = "Using ffmpeg: it is chosen in Settings.";
         return c;
     case BackendSetting::Os:
+        if (!f.osAvailable && !f.explicitRequest) break;   // a saved "os" on a system without one: the automatic choice, which says so below
         c.kind = BackendKind::Os;
         if (!f.osAvailable) {
             c.error = "This system has no built-in video encoder to record with. Set the recording backend to ffmpeg or auto.";
@@ -63,7 +64,8 @@ BackendChoice chooseBackend(const BackendFacts& f)
     }
     if (!f.osAvailable) {   // nothing to fall back on: the ffmpeg flow says what is missing
         c.kind = BackendKind::Ffmpeg;
-        c.why = f.ffmpeg == FfmpegState::Usable ? "Using ffmpeg: it was found." : "Using ffmpeg: this system has no built-in encoder.";
+        c.why = f.setting == BackendSetting::Os ? "Using ffmpeg: this system has no built-in encoder, so the saved choice of one is not used."
+                : f.ffmpeg == FfmpegState::Usable ? "Using ffmpeg: it was found." : "Using ffmpeg: this system has no built-in encoder.";
         return c;
     }
     switch (f.ffmpeg) {

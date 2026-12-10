@@ -86,6 +86,8 @@ const OsCaps& avfCaps();
 // says what to change or that the ffmpeg backend does it.  The speed and the pixel format are ignored (they are ffmpeg's
 // encoder words), not reported.  Format problems that no backend could take (a bad container name) are presetErrors' job.
 std::vector<std::string> osPresetErrors(const Preset& p, const OsCaps& caps);
+// What the OS backend ignores in a preset that it otherwise writes (not errors): the sentences to show beside the choice.
+std::vector<std::string> osPresetNotes(const Preset& p, const OsCaps& caps);
 // Whether the sentences may offer "set the recording backend to ffmpeg" as the way out: false in an edition that has no ffmpeg (the Mac App
 // Store).  Set once at start; true until then.
 void setFfmpegAlternative(bool available);

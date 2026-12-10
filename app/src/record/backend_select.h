@@ -48,6 +48,9 @@ struct BackendFacts {
     // The first reason the OS backend cannot record the preset (osPresetErrors), "" when it can.  Used only to word the error of
     // an auto choice that has nothing else to fall back on.
     std::string osPresetProblem;
+    // The setting came from the command line (--record-backend os): asked for by name, so a system without one says so.  From a saved
+    // setting (a config.ini written elsewhere) "os" on such a system means "automatic".
+    bool explicitRequest = false;
 };
 
 BackendChoice chooseBackend(const BackendFacts& f);

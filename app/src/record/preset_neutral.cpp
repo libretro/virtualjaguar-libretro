@@ -1,6 +1,7 @@
 #include "record/preset_neutral.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <string>
@@ -195,7 +196,7 @@ const OsCaps& avfCaps()
 }
 
 namespace {
-bool g_ffmpegAlternative = true;
+std::atomic<bool> g_ffmpegAlternative{true};   // set once at start, read from the UI and the headless run
 }  // namespace
 
 void setFfmpegAlternative(bool available) { g_ffmpegAlternative = available; }
@@ -258,10 +259,17 @@ std::vector<std::string> osPresetErrors(const Preset& p, const OsCaps& caps)
         e.push_back(who + " records at the game's own frame rate: set the preset's frame rate to 0" + orFfmpeg + ".");
     if (n.scaleSmooth && !caps.smoothScale)
         e.push_back(who + " scales up in whole steps without smoothing: turn off Smooth scaling" + orFfmpeg + ".");
-    if (n.hasExtraArgs)
-        e.push_back(g_ffmpegAlternative ? "Extra ffmpeg arguments only work with the ffmpeg backend: clear them" + orFfmpeg + "."
-                                        : std::string("Extra encoder arguments are not used here: clear them."));
     return e;
+}
+
+// Not errors: what this backend leaves out of the preset.  The extra ffmpeg arguments are an expert field of the ffmpeg backend; a preset
+// shared between editions keeps them (nothing is stripped from the file), and the OS backend ignores them and says so.
+std::vector<std::string> osPresetNotes(const Preset& p, const OsCaps& caps)
+{
+    std::vector<std::string> n;
+    if (describePreset(p).hasExtraArgs)
+        n.push_back(std::string("The extra ffmpeg arguments of this preset are not used by ") + caps.name + ".");
+    return n;
 }
 
 }  // namespace vj::rec

@@ -108,7 +108,8 @@ static void noFfmpegAlternative()
     CHECK(mentions(e, "MKV"));
     Preset p = builtin("Share (H.264 MP4)");
     p.extraArgs = "-x";
-    for (const std::string& m : osPresetErrors(p, avfCaps())) CHECK(m.find("ffmpeg") == std::string::npos);
+    CHECK(osPresetErrors(p, avfCaps()).empty());   // ignored, with a note: a preset shared with an edition that has ffmpeg still records
+    CHECK(osPresetNotes(p, avfCaps()).size() == 1);
     setFfmpegAlternative(true);
     CHECK(mentions(osPresetErrors(builtin("Lossless (FFV1 + FLAC, MKV)"), avfCaps()), "ffmpeg"));
 }
@@ -166,7 +167,10 @@ static void osCapabilityChecks()
     CHECK(mentions(osPresetErrors(p, caps), "Smooth scaling"));
     p.scaleSmooth = false;
     p.extraArgs = "-vf negate";
-    CHECK(mentions(osPresetErrors(p, caps), "Extra ffmpeg arguments"));
+    CHECK(osPresetErrors(p, caps).empty());
+    CHECK(mentions(osPresetNotes(p, caps), "extra ffmpeg arguments"));
+    p.extraArgs = "  ";
+    CHECK(osPresetNotes(p, caps).empty());
     p.extraArgs.clear();
     p.videoEncoder = "libx264";   // a named software encoder is a hardware preference, not an error
     CHECK(osPresetErrors(p, caps).empty());
@@ -203,7 +207,10 @@ static void osLabels()
         return;
     }
     CHECK(presetChoiceLabel(builtin("Share (H.264 MP4)"), "", BackendKind::Os) == "Share (H.264 MP4)  (built in)");
-    CHECK(presetChoiceLabel(builtin("Lossless (FFV1 + FLAC, MKV)"), "", BackendKind::Os) == "Lossless (FFV1 + FLAC, MKV)  (needs fixing)");
+    CHECK(presetChoiceLabel(builtin("Lossless (FFV1 + FLAC, MKV)"), "", BackendKind::Os) == "Lossless (FFV1 + FLAC, MKV)  (needs ffmpeg)");
+    Preset userLossless = builtin("Lossless (FFV1 + FLAC, MKV)");
+    userLossless.builtin = false;   // a preset of the user's that the OS encoder cannot write is the user's to fix
+    CHECK(presetChoiceLabel(userLossless, "", BackendKind::Os) == "Lossless (FFV1 + FLAC, MKV)  (needs fixing)");
     CHECK(presetChoiceLabel(builtin("Lossless (FFV1 + FLAC, MKV)"), "", BackendKind::Ffmpeg) == "Lossless (FFV1 + FLAC, MKV)  (built in)");
     CHECK(presetBlockReason(builtin("Small (AV1 + Opus, MKV)"), BackendKind::Os).find("AV1") != std::string::npos ||
           presetBlockReason(builtin("Small (AV1 + Opus, MKV)"), BackendKind::Os).find("MKV") != std::string::npos);
@@ -309,8 +316,13 @@ static void backendChoice()
     c = chooseBackend(f);
     CHECK(c.decided && c.kind == BackendKind::Os && c.error.empty() && c.why.find("chosen in Settings") != std::string::npos);
     f.osAvailable = false;
+    f.explicitRequest = true;   // --record-backend os on such a system: a plain error
     c = chooseBackend(f);
     CHECK(c.kind == BackendKind::Os && !c.error.empty());
+    f.explicitRequest = false;  // a saved "os" (config.ini from a Mac) there: the automatic choice, with its reason
+    f.ffmpeg = FfmpegState::Missing;
+    c = chooseBackend(f);
+    CHECK(c.decided && c.kind == BackendKind::Ffmpeg && c.error.empty() && c.why.find("no built-in encoder") != std::string::npos);
     f.setting = BackendSetting::Auto;   // Linux: ffmpeg or nothing
     f.ffmpeg = FfmpegState::Missing;
     c = chooseBackend(f);

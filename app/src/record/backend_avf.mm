@@ -26,12 +26,14 @@
 #import <CoreVideo/CoreVideo.h>
 #import <Foundation/Foundation.h>
 #import <VideoToolbox/VideoToolbox.h>
+#include <dispatch/dispatch.h>
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <map>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
@@ -40,6 +42,7 @@
 #include <string>
 #include <system_error>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "record/backend_select.h"
@@ -71,7 +74,10 @@ std::string describeError(NSError* e)
     if (!e) return "unknown error";
     std::string d = stdString(e.localizedDescription);
     const std::string r = stdString(e.localizedFailureReason);
-    if (!r.empty() && d.find(r) == std::string::npos) d += " " + r;
+    if (!r.empty() && d.find(r) == std::string::npos) {
+        while (!d.empty() && (d.back() == '.' || d.back() == ' ')) d.pop_back();
+        d += ". " + r;   // "Cannot Save. Not enough disk space."
+    }
     return d;
 }
 
@@ -86,30 +92,51 @@ void keepForever(AVAssetWriter* w, AVAssetWriterInput* v, AVAssetWriterInput* a)
     if (a) [graveyard addObject:a];
 }
 
-// What VideoToolbox would use for this codec and size under the same preference: "hardware", "software" or "unknown".  AVAssetWriter
-// does not say which encoder it picked, so this asks a throw-away compression session for the same encoder specification.
-const char* probeEncoder(CMVideoCodecType codec, unsigned w, unsigned h, HwPref pref)
+// What VideoToolbox would use for this codec under the same preference: "hardware", "software" or "unknown".  AVAssetWriter does not say
+// which encoder it picked, so this asks a throw-away compression session (small and fixed in size, made once per codec and preference per
+// process) for the same encoder specification.  It is a diagnostic for the "encoder=" line of the result, nothing more.
+const char* probeEncoder(CMVideoCodecType codec, HwPref pref)
 {
+    static std::mutex mu;
+    static std::map<std::pair<unsigned, int>, const char*> cache;
+    const std::pair<unsigned, int> key{unsigned(codec), int(pref)};
+    {
+        std::lock_guard<std::mutex> lk(mu);
+        const auto it = cache.find(key);
+        if (it != cache.end()) return it->second;
+    }
     NSDictionary* spec = nil;
     if (pref == HwPref::Hardware) spec = @{(__bridge NSString*)kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder : @YES};
     else if (pref == HwPref::Software) spec = @{(__bridge NSString*)kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder : @NO};
+    const char* what = "unknown";
     VTCompressionSessionRef s = nullptr;
-    if (VTCompressionSessionCreate(kCFAllocatorDefault, (int32_t)w, (int32_t)h, codec, (__bridge CFDictionaryRef)spec, nullptr, kCFAllocatorDefault,
-                                   nullptr, nullptr, &s) != noErr ||
-        !s)
-        return "unknown";
-    // The software encoders do not have the property at all (measured on macOS 27: the copy fails for the H.264 software encoder), so a
-    // session that exists and does not claim hardware is the software one.
-    const char* what = "software";
-    CFTypeRef v = nullptr;
-    if (VTSessionCopyProperty(s, kVTCompressionPropertyKey_UsingHardwareAcceleratedVideoEncoder, kCFAllocatorDefault, &v) == noErr && v) {
-        what = CFBooleanGetValue((CFBooleanRef)v) ? "hardware" : "software";
-        CFRelease(v);
+    if (VTCompressionSessionCreate(kCFAllocatorDefault, 640, 360, codec, (__bridge CFDictionaryRef)spec, nullptr, kCFAllocatorDefault, nullptr,
+                                   nullptr, &s) == noErr &&
+        s) {
+        // The software encoders do not have the property at all (measured on macOS 27: the copy fails for the H.264 software encoder), so a
+        // session that exists and does not claim hardware is the software one.
+        what = "software";
+        CFTypeRef v = nullptr;
+        if (VTSessionCopyProperty(s, kVTCompressionPropertyKey_UsingHardwareAcceleratedVideoEncoder, kCFAllocatorDefault, &v) == noErr && v) {
+            what = CFBooleanGetValue((CFBooleanRef)v) ? "hardware" : "software";
+            CFRelease(v);
+        }
+        VTCompressionSessionInvalidate(s);
+        CFRelease(s);
     }
-    VTCompressionSessionInvalidate(s);
-    CFRelease(s);
+    std::lock_guard<std::mutex> lk(mu);
+    cache[key] = what;
     return what;
 }
+
+// State shared with the block that starts the writer: it may outlive open() when the start never answers.
+struct OpenState {
+    std::mutex m;
+    std::condition_variable cv;
+    bool done = false, started = false;
+    std::string error;
+    const char* encoder = "unknown";
+};
 
 class AvfBackend : public RecordBackend {
 public:
@@ -122,7 +149,48 @@ public:
 
     const char* id() const override { return "os"; }
 
+    // AVFoundation raises Objective-C exceptions for settings it does not like; on the Recorder's std::thread that would be std::terminate.
+    // Every entry point below is a guard around its Impl: an exception becomes the backend's plain failure.
     bool open(const Format& f, const Preset& p, const std::string& path, std::string& err) override
+    {
+        @try {
+            return openImpl(f, p, path, err);
+        } @catch (NSException* ex) {
+            return fail(err, "The macOS encoder refused the recording settings: " + stdString(ex.reason));
+        }
+    }
+
+    bool writeVideo(const VideoPacket& v) override
+    {
+        @try {
+            return writeVideoImpl(v);
+        } @catch (NSException* ex) {
+            return failWith("The macOS encoder raised an error: " + stdString(ex.reason));
+        }
+    }
+
+    bool writeAudio(const AudioPacket& a) override
+    {
+        @try {
+            return writeAudioImpl(a);
+        } @catch (NSException* ex) {
+            return failWith("The macOS encoder raised an error: " + stdString(ex.reason));
+        }
+    }
+
+    CloseResult close() override
+    {
+        @try {
+            return closeImpl();
+        } @catch (NSException* ex) {
+            CloseResult r;
+            r.ok = false;
+            r.error = "The macOS encoder raised an error while finishing: " + stdString(ex.reason) + (partialLeft() ? "; any partial output was left at " + path_ : std::string());
+            return r;
+        }
+    }
+
+    bool openImpl(const Format& f, const Preset& p, const std::string& path, std::string& err)
     {
         path_ = path;
         if (aborted_.load()) return fail(err, "Recording was stopped before it started");
@@ -136,9 +204,19 @@ public:
             neutralSize(n, f.width, f.height, outW_, outH_);
             frameNs_ = std::llround(1e9 / fmt_.fps);
 
-            // ffmpeg is run with -y: a file in the way is written over.  AVAssetWriter refuses it.
-            std::error_code ec;
-            std::filesystem::remove(pathFromUtf8(path), ec);
+            // ffmpeg is run with -y: a plain file in the way is written over, and so it is here (AVAssetWriter refuses to).  A folder is not
+            // ours to remove, as it is not ffmpeg's: that is an error.  A symbolic link is replaced, not followed.
+            {
+                std::error_code ec;
+                const auto st = std::filesystem::symlink_status(pathFromUtf8(path), ec);
+                if (!ec && std::filesystem::exists(st)) {
+                    if (std::filesystem::is_directory(st)) return fail(err, "Cannot record to " + path + ": it is a folder, not a file");
+                    if (!std::filesystem::is_regular_file(st) && !std::filesystem::is_symlink(st))
+                        return fail(err, "Cannot record to " + path + ": it is not a regular file");
+                    std::filesystem::remove(pathFromUtf8(path), ec);
+                    if (ec) return fail(err, "Cannot replace " + path + ": " + ec.message());
+                }
+            }
 
             NSError* e = nil;
             NSURL* url = [NSURL fileURLWithPath:ns(path)];
@@ -171,6 +249,10 @@ public:
                 AVVideoPixelAspectRatioHorizontalSpacingKey : @(parNum),
                 AVVideoPixelAspectRatioVerticalSpacingKey : @(parDen),
             };
+            if (n.codec == CodecFamily::H264) comp[AVVideoProfileLevelKey] = AVVideoProfileLevelH264HighAutoLevel;   // the ffmpeg path's libx264 default
+            if (n.codec == CodecFamily::HEVC) comp[@"ComponentRange"] = @"VideoRange";   // limited range, as the ffmpeg path writes: the software HEVC encoder otherwise tags and encodes full range (an undocumented VideoToolbox key, measured; ignored by encoders without it)
+            if (n.codec == CodecFamily::HEVC) comp[AVVideoProfileLevelKey] = (__bridge NSString*)kVTProfileLevel_HEVC_Main_AutoLevel;   // 8-bit Main: the software encoder's own default is Main 10
+            if (n.codec == CodecFamily::ProRes && n.lossless4444) comp[(__bridge NSString*)kVTCompressionPropertyKey_PreserveAlphaChannel] = @NO;   // the game picture has no alpha
             if (n.codec == CodecFamily::H264 || n.codec == CodecFamily::HEVC) {
                 const long long kbps = n.bitrateKbps > 0 ? n.bitrateKbps : neutralBitrateKbps(n, f.width, f.height, fmt_.fps);
                 comp[AVVideoAverageBitRateKey] = @(kbps * 1000);
@@ -183,6 +265,9 @@ public:
                 vs[AVVideoEncoderSpecificationKey] =
                     @{(__bridge NSString*)kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder : @(n.hw == HwPref::Hardware)};
             }
+            if (opt_.testInvalidVideoSettings) vs[AVVideoWidthKey] = @(-16);
+            if (!opt_.testSkipValidation && ![writer_ canApplyOutputSettings:vs forMediaType:AVMediaTypeVideo])
+                return fail(err, "The macOS encoder cannot write " + std::string(codecName(n.codec)) + " video with these settings (" + std::to_string(outW_) + "x" + std::to_string(outH_) + ")");
             video_ = [AVAssetWriterInput assetWriterInputWithMediaType:AVMediaTypeVideo outputSettings:vs];
             video_.expectsMediaDataInRealTime = YES;
             video_.mediaTimeScale = 60000;   // the writer's own default (600) rounds 60.05 fps stamps onto the same tick twice
@@ -214,7 +299,9 @@ public:
             layout.mChannelLayoutTag = kAudioChannelLayoutTag_Stereo;
             NSData* layoutData = [NSData dataWithBytes:&layout length:sizeof layout];
             NSMutableDictionary* as = [NSMutableDictionary dictionary];
-            as[AVSampleRateKey] = @(kOutputAudioRate);
+            // Lossless audio is the core's own samples at the core's own rate (as the ffmpeg path writes it); only AAC has no 48044 Hz and is
+            // converted to 48000, the sample times kept.
+            as[AVSampleRateKey] = @(n.audio == AudioFamily::AAC ? kOutputAudioRate : rate_);
             as[AVNumberOfChannelsKey] = @2;
             as[AVChannelLayoutKey] = layoutData;
             if (n.audio == AudioFamily::PCM) {
@@ -231,15 +318,59 @@ public:
                 const int kbps = n.audioKbps > 0 ? std::clamp(n.audioKbps, 64, 320) : 192;
                 as[AVEncoderBitRateKey] = @(kbps * 1000);
             }
+            if (!opt_.testSkipValidation && ![writer_ canApplyOutputSettings:as forMediaType:AVMediaTypeAudio])
+                return fail(err, "The macOS encoder cannot write " + std::string(audioName(n.audio)) + " audio at " + std::to_string(rate_) + " Hz");
             audio_ = [AVAssetWriterInput assetWriterInputWithMediaType:AVMediaTypeAudio outputSettings:as sourceFormatHint:afd_];
             audio_.expectsMediaDataInRealTime = YES;
             if (![writer_ canAddInput:audio_]) return fail(err, "The macOS encoder cannot write " + std::string(audioName(n.audio)) + " audio");
             [writer_ addInput:audio_];
 
             writer_.movieFragmentInterval = CMTimeMakeWithSeconds(kFragmentSeconds, 1000);   // a crash leaves a file that plays up to the last fragment
-            encoder_ = probeEncoder(vtCodec, outW_, outH_, n.hw);
             if (aborted_.load()) return fail(err, "Recording was stopped before it started");
-            if (![writer_ startWriting]) return fail(err, "The macOS encoder could not start: " + describeError(writer_.error));
+
+            // startWriting (and the encoder probe) run on a helper thread that open() waits for in 1 ms steps: a start that never answers
+            // cannot hold the Recorder's writer thread past abort() (which Recorder::stop() calls after its timeout) or openTimeoutMs.
+            auto st = std::make_shared<OpenState>();
+            AVAssetWriter* w = writer_;
+            const int hang = opt_.testOpenHangMs;
+            const CMVideoCodecType c = vtCodec;
+            const HwPref hw = n.hw;
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+                @autoreleasepool {
+                    std::string error;
+                    const char* enc = "unknown";
+                    BOOL ok = NO;
+                    @try {
+                        enc = probeEncoder(c, hw);
+                        if (hang > 0) std::this_thread::sleep_for(std::chrono::milliseconds(hang));
+                        ok = [w startWriting];
+                        if (!ok) error = describeError(w.error);
+                    } @catch (NSException* ex) {
+                        error = stdString(ex.reason);
+                    }
+                    std::lock_guard<std::mutex> lk(st->m);
+                    st->encoder = enc;
+                    st->started = ok;
+                    st->error = error;
+                    st->done = true;
+                    st->cv.notify_all();
+                }
+            });
+            {
+                const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(opt_.openTimeoutMs);
+                std::unique_lock<std::mutex> lk(st->m);
+                while (!st->done) {
+                    if (aborted_.load() || std::chrono::steady_clock::now() >= deadline) {
+                        const bool wasAborted = aborted_.load();
+                        lk.unlock();
+                        keepForever(writer_, video_, audio_);   // the helper may still be inside startWriting: nothing may free the writer under it
+                        return fail(err, wasAborted ? "Recording was stopped before it started" : "The macOS encoder did not start");
+                    }
+                    st->cv.wait_for(lk, std::chrono::milliseconds(1));
+                }
+                if (!st->started) return fail(err, "The macOS encoder could not start: " + (st->error.empty() ? std::string("unknown error") : st->error));
+                encoder_ = st->encoder;
+            }
             [writer_ startSessionAtSourceTime:kCMTimeZero];
             started_ = true;
             rowBuf_.assign(size_t(outW_), 0u);
@@ -247,10 +378,12 @@ public:
         return true;
     }
 
-    bool writeVideo(const VideoPacket& v) override
+    bool writeVideoImpl(const VideoPacket& v)
     {
         if (!started_ || failed_ || aborted_.load()) return false;
         @autoreleasepool {
+            if (opt_.testCancelWriterAfterFrames >= 0 && video_n_ == uint64_t(opt_.testCancelWriterAfterFrames) && writer_.status == AVAssetWriterStatusWriting)
+                [writer_ cancelWriting];
             if (!waitReady(video_, opt_.testStallAfterFrames >= 0 && video_n_ >= uint64_t(opt_.testStallAfterFrames))) return false;
             CVPixelBufferRef pb = nullptr;
             CVPixelBufferPoolRef pool = adaptor_.pixelBufferPool;
@@ -267,14 +400,14 @@ public:
             CVBufferSetAttachment(pb, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_709_2, kCVAttachmentMode_ShouldPropagate);
             const BOOL ok = [adaptor_ appendPixelBuffer:pb withPresentationTime:CMTimeMake(v.ptsNs, 1000000000)];
             CVPixelBufferRelease(pb);
-            if (!ok) return failWith(describeError(writer_.error));
+            if (!ok) return failWith(writerWhy());
             ++video_n_;
             lastVideoNs_ = v.ptsNs;
         }
         return true;
     }
 
-    bool writeAudio(const AudioPacket& a) override
+    bool writeAudioImpl(const AudioPacket& a)
     {
         if (!started_ || failed_ || aborted_.load()) return false;
         if (a.frames == 0) return true;
@@ -292,13 +425,13 @@ public:
             if (st != noErr || !sb) return failWith("The macOS encoder could not make an audio buffer");
             const BOOL ok = [audio_ appendSampleBuffer:sb];
             CFRelease(sb);
-            if (!ok) return failWith(describeError(writer_.error));
+            if (!ok) return failWith(writerWhy());
             audioFrames_ += a.frames;
         }
         return true;
     }
 
-    CloseResult close() override
+    CloseResult closeImpl()
     {
         CloseResult r;
         if (!started_) {
@@ -347,7 +480,7 @@ public:
                 r.error = "The macOS encoder stopped responding" + (partialLeft() ? "; any partial output was left at " + path_ : std::string());
                 return r;
             }
-            if (failed_ || status == AVAssetWriterStatusFailed) {
+            if (failed_ || status == AVAssetWriterStatusFailed || status == AVAssetWriterStatusCancelled) {
                 r.ok = false;
                 r.error = "The macOS encoder failed: " + (failMsg_.empty() ? describeError(writer_.error) : failMsg_) + (partialLeft() ? "; any partial output was left at " + path_ : std::string());
                 return r;
@@ -384,6 +517,14 @@ private:
         return false;
     }
 
+    // Why the writer stopped taking samples, when it says.
+    std::string writerWhy() const
+    {
+        if (writer_.error) return describeError(writer_.error);
+        if (writer_.status == AVAssetWriterStatusCancelled) return "the file writer was cancelled";
+        return "the file writer stopped taking data";
+    }
+
     bool partialLeft() const
     {
         std::error_code ec;
@@ -397,7 +538,7 @@ private:
         for (;;) {
             if (aborted_.load()) return false;
             if (!neverReady && in.readyForMoreMediaData) return true;
-            if (writer_.status == AVAssetWriterStatusFailed) return failWith(describeError(writer_.error));
+            if (writer_.status == AVAssetWriterStatusFailed || writer_.status == AVAssetWriterStatusCancelled) return failWith(writerWhy());
             if (std::chrono::steady_clock::now() >= deadline) {
                 stalled_ = true;
                 failed_ = true;

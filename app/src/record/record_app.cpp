@@ -113,6 +113,7 @@ bool App::startRecordingImpl(rec::Source source, unsigned shaderW, unsigned shad
                 err = "Cannot record with the preset \"" + recordPreset_.name + "\": " + bad.front();
                 return false;
             }
+            for (const std::string& note : rec::osPresetNotes(recordPreset_, rec::osCaps())) std::fprintf(stderr, "record: note: %s\n", note.c_str());
             backend = rec::makeOsBackend();
             if (!backend) {
                 err = "This build has no operating-system encoder";

@@ -78,7 +78,7 @@ vj_emu_thread_warnings(vj_record_avf_test)
 # The OS encoder through the real app, headless (no ffmpeg anywhere on the path): a file, the same emulation, a refused preset, ffprobe if present.
 find_program(VJ_FFPROBE ffprobe HINTS /opt/homebrew/bin /usr/local/bin)
 add_test(NAME record_os_e2e
-    COMMAND ${CMAKE_COMMAND} -DAPP=$<TARGET_FILE:virtualjaguar> -DROM=${VJ_ROMS}/yarc.j64 -DFRAMES=300 "-DFFPROBE=${VJ_FFPROBE}"
+    COMMAND ${CMAKE_COMMAND} -DAPP=$<TARGET_FILE:virtualjaguar> -DROM=${VJ_ROMS}/yarc.j64 -DFRAMES=300 "-DFFPROBE=${VJ_FFPROBE}" -DAVF_TEST=$<TARGET_FILE:vj_record_avf_test>
             -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/record_os_e2e -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/record_os_e2e.cmake)
 set_tests_properties(record_os_e2e PROPERTIES TIMEOUT 120 LABELS record FAIL_REGULAR_EXPRESSION "FAIL ")
 add_test(NAME record_avf COMMAND vj_record_avf_test basic)

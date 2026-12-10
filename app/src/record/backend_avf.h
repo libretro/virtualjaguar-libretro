@@ -23,6 +23,13 @@ struct AvfOptions {
     // Tests: after this many video frames the video input never reports itself ready again (0: from the start, -1: never), which
     // is what a stalled encoder looks like from outside.
     int testStallAfterFrames = -1;
+    // open(): how long building and starting the writer may take before the encoder counts as not responding (abort() ends it sooner).
+    int openTimeoutMs = 15000;
+    // Tests only.
+    bool testInvalidVideoSettings = false;   // an impossible video size: canApplyOutputSettings refuses it
+    bool testSkipValidation = false;         // ... and with this the check is skipped, so AVFoundation itself raises NSInvalidArgumentException
+    int testOpenHangMs = 0;                  // startWriting "takes" this long (a hung encoder start)
+    int testCancelWriterAfterFrames = -1;    // the writer is cancelled behind the backend's back after this many pictures
 };
 
 std::unique_ptr<RecordBackend> makeAvfBackend(const AvfOptions& options);

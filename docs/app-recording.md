@@ -193,10 +193,13 @@ who writes the file:
 | --- | --- |
 | `auto` (default) | ffmpeg when a usable one is found, otherwise the macOS encoder. |
 | `ffmpeg` | Always ffmpeg. Without it, recording says so and nothing is written. |
-| `os` | Always the macOS encoder. ffmpeg is never looked for. |
+| `os` | Always the macOS encoder. Settings > Recording does not look for ffmpeg at all (`auto` looks once, because the choice needs the answer). |
 
 The tab says which one will be used and why ("Using the macOS encoder: ffmpeg was
-not found."). Windows and Linux have no setting: ffmpeg is the only encoder.
+not found."). Windows and Linux have no macOS encoder and show no setting: ffmpeg is
+the only encoder there, and a `record.backend = os` copied into `config.ini` from a Mac
+is treated as `auto` (the tab says so in one line). `--record-backend os` on such a
+system is an error.
 
 What the macOS encoder writes, per built-in preset:
 
@@ -214,15 +217,27 @@ fix, for example "The macOS encoder cannot write MKV files. Pick MP4 or MOV, or
 set the recording backend to ffmpeg." Your own presets are held to the same
 rules. Settings the macOS encoder does not use are ignored: the speed word, the
 pixel format (the file is 4:2:0, BT.709, limited range, as ffmpeg's is, apart from
-ProRes) and extra ffmpeg arguments (a preset that has them is refused).
+ProRes) and extra ffmpeg arguments. The arguments stay in the preset (a preset shared
+with an edition that has ffmpeg keeps working there); the tab, and a headless run,
+say they are not used. In the Mac App Store edition, which has no ffmpeg, the preset
+editor offers to clear them. The built-in presets the macOS encoder cannot write are
+labelled "(needs ffmpeg)", and the Store edition does not list them.
+
+H.264 is written as High profile and HEVC as Main (8-bit, 4:2:0, limited range) with
+the level chosen by the encoder (a 352x240 picture gets H.264 level 2.1 and HEVC level
+2.1; ffprobe prints HEVC levels as 30 times the level, so `level=63` is level 2.1, not
+6.3). Without those settings the software HEVC encoder writes 10-bit Main 10 and
+full-range colour.
 
 The presets say what they want (a codec, hardware or software, a container, a
 quality, a size), not how ffmpeg spells it; an old preset file keeps working and
 means the same thing on both. The macOS encoder makes the picture the same size
 as ffmpeg's does (whole-number scaling, no smoothing, odd sizes padded with
 black), writes the same pixel aspect, and converts colour as BT.709 limited range.
-It resamples the core's 48044 Hz sound to 48000 Hz (as ffmpeg's AAC does), keeping
-each sample at the same moment.
+AAC cannot be 48044 Hz, so AAC sound is converted to 48000 Hz (as ffmpeg's AAC is),
+each sample kept at the same moment. PCM and ALAC sound is the core's own samples at
+the core's own rate (48044 Hz): nothing is resampled, and PCM is bit-for-bit what the
+core made.
 
 Checks on a real recording (yarc, 1800 frames, 1600x1200): the file holds all
 1800 pictures, the picture is tagged BT.709 limited, 4:2:0 H.264 High, AAC 48000 Hz;
@@ -302,9 +317,9 @@ earlier one behind. Nothing is deleted; choose another folder.
 ## Mac App Store
 
 The Mac App Store build records with the macOS encoder only. It has no ffmpeg, no
-child processes, no ffmpeg check, no streaming and no export that needs ffmpeg
-(none of that code is compiled in): `--export*`, `--stream` and
-`--record-backend ffmpeg` say so and exit with status 2. `--record*` works, with
+child processes, no ffmpeg check and no export that needs ffmpeg
+(none of that code is compiled in): `--export*` and `--record-backend ffmpeg`
+say so and exit with status 2. `--record*` works, with
 the presets above; presets the macOS encoder cannot write (MKV, FFV1, AV1,
 pictures) are refused with a sentence that does not mention ffmpeg.
 

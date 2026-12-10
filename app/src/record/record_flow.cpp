@@ -242,7 +242,12 @@ std::vector<std::string> presetErrors(const Preset& p) { return presetErrors(p, 
 
 std::vector<std::string> presetErrors(const Preset& p, BackendKind backend)
 {
-    const bool ff = VJ_RECORD_FFMPEG && backend == BackendKind::Ffmpeg;   // the ffmpeg rules (an edition without ffmpeg holds every preset to the OS rules): its containers, its encoder names, its speed words
+#if VJ_RECORD_FFMPEG
+    const bool ff = backend == BackendKind::Ffmpeg;
+#else
+    const bool ff = false;
+#endif
+    // ff: the ffmpeg rules (an edition without ffmpeg holds every preset to the OS rules): its containers, its encoder names, its speed words
     std::vector<std::string> e;
     if (p.name.empty()) e.push_back("Give the preset a name.");
     if (!inList(containerChoices(), p.container)) e.push_back("Pick a container.");
@@ -304,7 +309,15 @@ std::string presetChoiceLabel(const Preset& p, const std::string& encoderOverrid
 std::string presetChoiceLabel(const Preset& p, const std::string& encoderOverride, BackendKind backend)
 {
     const Preset used = withEncoderOverride(p, encoderOverride);
-    if (!presetBlockReason(used, backend).empty()) return p.name + "  (needs fixing)";
+    if (!presetBlockReason(used, backend).empty()) {
+        // A built-in the OS encoder cannot write is not broken: it needs ffmpeg (which an edition without it does not have).
+#if VJ_RECORD_FFMPEG
+        if (p.builtin && backend == BackendKind::Os) return p.name + "  (needs ffmpeg)";
+#else
+        if (p.builtin && backend == BackendKind::Os) return p.name + "  (not available here)";
+#endif
+        return p.name + "  (needs fixing)";
+    }
     return p.name + (p.builtin ? "  (built in)" : "");
 }
 

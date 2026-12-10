@@ -75,6 +75,7 @@ struct Run {
     std::chrono::milliseconds stopTimeout = std::chrono::seconds(60);
     bool shader = false;
     std::string path;
+    std::function<void(unsigned, Recorder&)> each;   // called after frame n has been given to the Recorder
 };
 
 // Red, green, blue and grey quadrants, and a white square that moves, so every frame differs.
@@ -139,6 +140,7 @@ static Outcome runSession(Run& r)
             frame.pixels = px;
             rec.onFrameEnd(frame, false);
         }
+        if (r.each) r.each(n, rec);
         if (!rec.active()) break;   // the session failed
     }
     const auto t0 = Clock::now();
@@ -297,6 +299,55 @@ static std::string ffprobeField(const std::string& file, const char* entries, co
     return cmdOutput(std::string(bin) + " -v error -select_streams " + select + " -show_entries stream=" + entries + " -of default=nw=1:nk=0 '" + file + "' 2>&1");
 }
 
+// A sample-description atom ("avcC", "hvcC") of the first video track, as bytes.
+static std::vector<uint8_t> codecAtom(const std::string& path, const char* name)
+{
+    std::vector<uint8_t> out;
+    @autoreleasepool {
+        AVURLAsset* a = [AVURLAsset URLAssetWithURL:[NSURL fileURLWithPath:[NSString stringWithUTF8String:path.c_str()]] options:nil];
+        NSArray<AVAssetTrack*>* v = [a tracksWithMediaType:AVMediaTypeVideo];
+        if (!v.count) return out;
+        CMFormatDescriptionRef fd = (__bridge CMFormatDescriptionRef)v[0].formatDescriptions.firstObject;
+        NSDictionary* atoms = (__bridge NSDictionary*)CMFormatDescriptionGetExtension(fd, kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms);
+        NSData* d = atoms[[NSString stringWithUTF8String:name]];
+        if (d) out.assign((const uint8_t*)d.bytes, (const uint8_t*)d.bytes + d.length);
+    }
+    return out;
+}
+
+// The decoded 16-bit stereo samples of the first audio track (LPCM out of PCM or ALAC).
+static std::vector<int16_t> readSamples(const std::string& path)
+{
+    std::vector<int16_t> out;
+    @autoreleasepool {
+        AVURLAsset* a = [AVURLAsset URLAssetWithURL:[NSURL fileURLWithPath:[NSString stringWithUTF8String:path.c_str()]] options:nil];
+        NSArray<AVAssetTrack*>* au = [a tracksWithMediaType:AVMediaTypeAudio];
+        if (!au.count) return out;
+        NSError* e = nil;
+        AVAssetReader* rd = [AVAssetReader assetReaderWithAsset:a error:&e];
+        NSDictionary* st = @{AVFormatIDKey : @(kAudioFormatLinearPCM), AVLinearPCMBitDepthKey : @16, AVLinearPCMIsFloatKey : @NO,
+                             AVLinearPCMIsBigEndianKey : @NO, AVLinearPCMIsNonInterleaved : @NO, AVNumberOfChannelsKey : @2};
+        AVAssetReaderTrackOutput* o = [AVAssetReaderTrackOutput assetReaderTrackOutputWithTrack:au[0] outputSettings:st];
+        if (!rd || ![rd canAddOutput:o]) return out;
+        [rd addOutput:o];
+        if (![rd startReading]) return out;
+        for (;;) {
+            CMSampleBufferRef sb = [o copyNextSampleBuffer];
+            if (!sb) break;
+            CMBlockBufferRef bb = CMSampleBufferGetDataBuffer(sb);
+            size_t len = CMBlockBufferGetDataLength(bb);
+            const size_t at = out.size();
+            out.resize(at + len / 2);
+            CMBlockBufferCopyDataBytes(bb, 0, len, out.data() + at);
+            CFRelease(sb);
+        }
+    }
+    return out;
+}
+
+// What paint() / runSession() feed in: sample i of the left channel.
+static int16_t expectedLeft(uint64_t i, unsigned rate) { return int16_t(std::sin(double(i) * 2.0 * M_PI * 440.0 / double(rate)) * 8000.0); }
+
 // ---- tests ---------------------------------------------------------------------------------------------------------------------------
 static void h264Mp4()
 {
@@ -431,11 +482,227 @@ static void hardwarePreference()
     hw.frames = 30;
     const Outcome b = runSession(hw);
     CHECK(b.result.ok);   // on a machine with no hardware encoder this is the software one: still a good file
-    CHECK(b.result.detail.find("encoder=hardware") != std::string::npos || b.result.detail.find("encoder=software") != std::string::npos ||
-          b.result.detail.find("encoder=unknown") != std::string::npos);
+    CHECK(b.result.detail.find("encoder=hardware") != std::string::npos || b.result.detail.find("encoder=software") != std::string::npos);
     std::printf("encoder reports: hardware preset -> '%s'\n", b.result.detail.c_str());
     CHECK(inspect(hw.path).videoSamples == 30);
     CHECK(inspect(sw.path).videoSamples == 30);
+}
+
+// H.264 is High profile and HEVC is Main (8-bit 4:2:0), on the hardware encoder, the software one and the default: the software HEVC
+// encoder's own default is Main 10 (10-bit), which the ffmpeg path never writes.  Read back with AVFoundation (the avcC / hvcC atoms) and ffprobe.
+static void profilesAndLevels()
+{
+    const struct { const char* leaf; const char* encoder; bool hevc; } cases[] = {
+        {"p264auto.mp4", "auto-h264", false}, {"p264sw.mp4", "libx264", false}, {"p264hw.mp4", "h264_videotoolbox", false},
+        {"phevcauto.mp4", "auto-hevc", true}, {"phevcsw.mp4", "libx265", true}, {"phevchw.mp4", "hevc_videotoolbox", true},
+    };
+    for (const auto& c : cases) {
+        Run r;
+        r.preset = plain("mp4", c.encoder);
+        r.path = path(c.leaf);
+        r.frames = 20;
+        const Outcome o = runSession(r);
+        CHECK(o.result.ok);
+        if (!o.result.ok) { std::printf("  %s error: %s\n", c.leaf, o.result.error.c_str()); continue; }
+        checkQuadrants(r.path, 352, 240, 12);   // the colours are right whichever encoder wrote them
+        const std::vector<uint8_t> atom = codecAtom(r.path, c.hevc ? "hvcC" : "avcC");
+        CHECK(atom.size() > 13);
+        if (atom.size() > 18) {
+            if (c.hevc) {
+                CHECK((atom[1] & 0x1F) == 1);       // general_profile_idc 1 = Main (2 = Main 10)
+                CHECK((atom[17] & 7) + 8 == 8);     // luma bit depth
+                CHECK((atom[18] & 7) + 8 == 8);     // chroma bit depth
+                CHECK((atom[16] & 3) == 1);         // 4:2:0
+                std::printf("%s: HEVC profile_idc %d level_idc %d (level %.1f) [%s]\n", c.leaf, atom[1] & 0x1F, atom[12], atom[12] / 30.0, o.result.detail.c_str());
+            } else {
+                CHECK(atom[1] == 100);              // profile_idc 100 = High
+                std::printf("%s: H.264 profile_idc %d level_idc %d [%s]\n", c.leaf, atom[1], atom[3], o.result.detail.c_str());
+            }
+        }
+        if (haveFfprobe()) {
+            const std::string v = ffprobeField(r.path, "profile,pix_fmt,level,color_range,color_space", "v:0");
+            CHECK(v.find("pix_fmt=yuv420p\n") != std::string::npos);
+            CHECK(v.find("color_range=tv") != std::string::npos);
+            CHECK(v.find(c.hevc ? "profile=Main\n" : "profile=High\n") != std::string::npos);
+            std::printf("  ffprobe: %s\n", v.c_str());
+        }
+    }
+}
+
+// Lossless audio is the core's samples: PCM and ALAC keep the real rate (48044), and PCM is bit-exact; AAC alone is converted to 48000.
+static void losslessAudioKeepsTheCoreRate()
+{
+    for (const char* codec : {"pcm_s16le", "alac"}) {
+        Run r;
+        r.preset = presetNamed("Editing (ProRes 422 HQ, MOV)");
+        r.preset.minLines = 0;
+        r.preset.audioCodec = codec;
+        r.path = path((std::string("lossless-") + codec + ".mov").c_str());
+        r.frames = 40;
+        const Outcome o = runSession(r);
+        CHECK(o.result.ok);
+        if (!o.result.ok) { std::printf("  %s error: %s\n", codec, o.result.error.c_str()); continue; }
+        const Info i = inspect(r.path);
+        CHECK(i.sampleRate == 48044);
+        const std::vector<int16_t> got = readSamples(r.path);
+        CHECK(got.size() == size_t(r.frames) * r.audioPerFrame * 2);
+        size_t bad = 0;
+        for (size_t k = 0; k < got.size() / 2 && k < size_t(r.frames) * r.audioPerFrame; ++k)
+            if (got[2 * k] != expectedLeft(k, r.rate) || got[2 * k + 1] != int16_t(-expectedLeft(k, r.rate))) ++bad;
+        std::printf("%s: rate %.0f, %zu samples, %zu differ\n", codec, i.sampleRate, got.size() / 2, bad);
+        CHECK(bad == 0);
+        if (haveFfprobe()) {
+            const std::string a = ffprobeField(r.path, "sample_rate,nb_frames,codec_name", "a:0");
+            CHECK(a.find("sample_rate=48044") != std::string::npos);
+        }
+    }
+}
+
+// ProRes 4444 for a game picture has no alpha plane: pix_fmt yuv444p12le (what ffmpeg's prores_ks writes for 4:4:4 without alpha), not yuva444p12le.
+static void prores4444HasNoAlpha()
+{
+    Run r;
+    r.preset = presetNamed("Editing (ProRes 422 HQ, MOV)");
+    r.preset.minLines = 0;
+    r.preset.pixFmt = "yuv444p10le";
+    r.path = path("p4444.mov");
+    r.frames = 20;
+    const Outcome o = runSession(r);
+    CHECK(o.result.ok);
+    if (haveFfprobe()) {
+        const std::string v = ffprobeField(r.path, "codec_name,profile,pix_fmt", "v:0");
+        std::printf("4444 ffprobe: %s\n", v.c_str());
+        CHECK(v.find("profile=4444") != std::string::npos);
+        CHECK(v.find("yuva") == std::string::npos);
+    }
+}
+
+// A folder at the output path is an error (as with ffmpeg), left alone; a plain file is replaced (ffmpeg -y).
+static void outputPathRules()
+{
+    const std::string dir = path("is-a-folder.mp4");
+    fs::create_directories(dir);
+    Run r;
+    r.path = dir;
+    r.frames = 5;
+    const Outcome o = runSession(r);
+    CHECK(!o.result.ok);
+    CHECK(o.result.error.find("folder") != std::string::npos);
+    CHECK(fs::is_directory(dir) && fs::is_empty(dir));
+    fs::remove(dir);
+    // a symlink to somewhere: the link is replaced, its target is not touched
+    const std::string target = path("link-target.txt");
+    { std::FILE* f = std::fopen(target.c_str(), "w"); std::fputs("keep", f); std::fclose(f); }
+    const std::string link = path("link.mp4");
+    fs::create_symlink(target, link);
+    Run r2;
+    r2.path = link;
+    r2.frames = 5;
+    CHECK(runSession(r2).result.ok);
+    CHECK(!fs::is_symlink(link) && fs::file_size(target) == 4);
+}
+
+// What AVFoundation refuses or raises is a plain failure, never an exception out of the writer thread.
+static void settingsThatThrow()
+{
+    for (int skip = 0; skip < 2; ++skip) {
+        Run r;
+        r.path = path(skip ? "badsettings-raise.mp4" : "badsettings.mp4");
+        r.frames = 5;
+        r.opt.testInvalidVideoSettings = true;
+        r.opt.testSkipValidation = skip != 0;   // 1: no canApplyOutputSettings check, so AVFoundation raises NSInvalidArgumentException
+        const Outcome o = runSession(r);
+        CHECK(!o.result.ok || !o.started);
+        const std::string e = o.started ? o.result.error : o.startErr;
+        std::printf("invalid settings (skip validation %d): '%s'\n", skip, e.c_str());
+        CHECK(!e.empty());
+        CHECK(e.find("NSInvalidArgument") == std::string::npos);
+    }
+}
+
+// An open() that never comes back (a hung startWriting) is ended by abort(): Recorder::stop()'s timeout, then the writer thread returns.
+static void hungOpen()
+{
+    Run r;
+    r.path = path("hungopen.mp4");
+    r.frames = 5;
+    r.opt.testOpenHangMs = 120000;
+    r.stopTimeout = std::chrono::milliseconds(800);
+    const auto t0 = Clock::now();
+    const Outcome o = runSession(r);
+    const long ms = msSince(t0);
+    CHECK(!o.result.ok);
+    CHECK(ms < 20000);
+    std::printf("hung open: session ended in %ld ms: %s\n", ms, o.result.error.c_str());
+}
+
+// The writer fails mid-recording (cancelled behind our back): a clean failure, and the pictures before it are not lost to a crash.
+static void writerFailsMidSession()
+{
+    Run r;
+    r.path = path("midfail.mp4");
+    r.frames = 100;
+    r.opt.testCancelWriterAfterFrames = 30;
+    const Outcome o = runSession(r);
+    CHECK(!o.result.ok);
+    CHECK(!o.result.error.empty() && o.result.error.find("macOS encoder") != std::string::npos);
+    std::printf("writer failed mid-session: %s\n", o.result.error.c_str());
+}
+
+// A folder that cannot be written fails at the start with a plain sentence.
+static void unwritableFolder()
+{
+    const std::string dir = path("readonly");
+    fs::create_directories(dir);
+    fs::permissions(dir, fs::perms::owner_read | fs::perms::owner_exec);
+    Run r;
+    r.path = dir + "/x.mp4";
+    r.frames = 5;
+    const Outcome o = runSession(r);
+    const std::string e = o.started ? o.result.error : o.startErr;
+    CHECK(!o.result.ok || !o.started);
+    CHECK(!e.empty());
+    std::printf("unwritable folder: %s\n", e.c_str());
+    fs::permissions(dir, fs::perms::owner_all);
+    CHECK(!fs::exists(r.path));
+}
+
+// Pause and resume: the pictures taken while paused are not written, and the picture and sound stay together.
+static void pauseResume()
+{
+    Run r;
+    r.path = path("pause.mp4");
+    r.frames = 120;
+    r.each = [](unsigned n, Recorder& rec) {
+        if (n == 40) rec.requestPause(true);
+        if (n == 80) rec.requestPause(false);
+    };
+    const Outcome o = runSession(r);
+    CHECK(o.result.ok);
+    const Info i = inspect(r.path);
+    std::printf("pause: written video %llu, audio %.3f s, video %.3f s\n", (unsigned long long)i.videoSamples, i.audioSec, i.videoSec);
+    CHECK(i.videoSamples < 120 && i.videoSamples >= 60);
+    CHECK(std::fabs(i.videoSec - i.audioSec) < 0.08);
+}
+
+// PAL: 50.08013 Hz, 48000 Hz audio.
+static void palRun()
+{
+    Run r;
+    r.fps = 50.08013;
+    r.rate = 48000;
+    r.audioPerFrame = 958;
+    r.h = 288;
+    r.path = path("pal.mp4");
+    r.frames = 500;
+    const Outcome o = runSession(r);
+    CHECK(o.result.ok);
+    const Info i = inspect(r.path);
+    CHECK(i.videoSamples == 500);
+    CHECK(std::fabs(i.videoSec - 500 / 50.08013) < 0.05);
+    CHECK(std::fabs(i.audioSec - 500.0 * 958 / 48000) < 0.06);
+    CHECK(std::fabs(i.videoSec - i.audioSec) < 0.06);
+    std::printf("PAL: video %.3f s audio %.3f s\n", i.videoSec, i.audioSec);
 }
 
 static void shaderSource()
@@ -592,8 +859,24 @@ static void longRun()
     CHECK(std::fabs(i.videoSec - i.audioSec) < 0.05);
 }
 
+// `check FILE FRAMES`: the e2e test's second reader where there is no ffprobe: H.264 + AAC 48000 Hz, BT.709 limited, FRAMES pictures.
+static int checkFile(const char* file, unsigned frames)
+{
+    const Info i = inspect(file);
+    CHECK(i.readable && i.videoTracks == 1 && i.audioTracks == 1);
+    CHECK(i.vcodec == kCMVideoCodecType_H264 && i.acodec == kAudioFormatMPEG4AAC);
+    CHECK(i.sampleRate == 48000);
+    CHECK(i.videoSamples == frames);
+    CHECK(i.primaries.find("709") != std::string::npos && i.transfer.find("709") != std::string::npos && i.matrix.find("709") != std::string::npos && !i.fullRange);
+    CHECK(std::fabs(i.videoSec - i.audioSec) < 0.06);
+    if (g_failures) return 1;
+    std::printf("record_avf check: ok (%u pictures)\n", frames);
+    return 0;
+}
+
 int main(int argc, char** argv)
 {
+    if (argc > 3 && std::string(argv[1]) == "check") return checkFile(argv[2], unsigned(std::atoi(argv[3])));
     @autoreleasepool {
         root = vj::rectest::makeTestDir("vj_record_avf", "files").string();
         const std::string mode = argc > 1 ? argv[1] : "basic";
@@ -609,6 +892,16 @@ int main(int argc, char** argv)
             shaderSource();
             existingFileIsReplaced();
             refusesWhatItCannotWrite();
+            profilesAndLevels();
+            losslessAudioKeepsTheCoreRate();
+            prores4444HasNoAlpha();
+            outputPathRules();
+            settingsThatThrow();
+            hungOpen();
+            writerFailsMidSession();
+            unwritableFolder();
+            pauseResume();
+            palRun();
             backendEdges();
             stalledEncoder();
             abortInsideAWrite();
