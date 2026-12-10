@@ -1,13 +1,23 @@
 // The pure side of the recording UI (#1261): the indicator text, the start / stop state machine, the encoder list, preset
 // validation and the default output folder.  No window, no GL, no App.  (The menu items are tested in platform_test.cpp.)
+#include <SDL3/SDL.h>
+
+#include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <thread>
+
+#if !defined(_WIN32)
+#include <sys/stat.h>
+#endif
 
 #include "record/path_utf8.h"
 #include "record/record_flow.h"
+#include "record/record_hotkeys.h"
 #include "record_test_dir.h"
 
 using namespace vj::rec;
@@ -347,6 +357,210 @@ static void testPresetErrors()
     CHECK(containerChoices().size() == 5 && containerChoices().front() == "mp4");
 }
 
+// The speed word and the extra arguments are judged like the other fields (#1277).
+static void testSpeedAndExtraErrors()
+{
+    Preset p = builtinPresets().front();
+    p.name = "Mine";
+    p.builtin = false;
+    Preset q = p;
+    q.speed = "p3";   // NVENC's word, on an encoder that is not known yet (the auto pick may become x264)
+    CHECK(presetErrors(q).size() == 1 && presetErrors(q)[0].find("p3") != std::string::npos);
+    q.videoEncoder = "h264_nvenc";
+    CHECK(presetErrors(q).empty());
+    q.speed = "p9";
+    CHECK(presetErrors(q).size() == 1);
+    q.videoEncoder = "libsvtav1";
+    q.speed = "8";
+    CHECK(presetErrors(q).empty());
+    q.speed = "14";
+    CHECK(presetErrors(q).size() == 1);
+    q.videoEncoder = "libx265";
+    q.speed = "5";
+    CHECK(presetErrors(q).size() == 1);
+    q.videoEncoder = "h264_videotoolbox";   // takes no speed: the word is not passed, and not an error
+    q.speed = "bogus";
+    CHECK(presetErrors(q).empty());
+    q.container = "images";   // an image sequence has no speed at all
+    q.videoEncoder = "libx264";
+    CHECK(presetErrors(q).empty());
+
+    q = p;
+    q.extraArgs = "-metadata title=\"Two Words\" -shortest";
+    CHECK(presetErrors(q).empty());
+    q.extraArgs = "-metadata title=\"Two Words";   // an unclosed quote is not an error
+    CHECK(presetErrors(q).empty());
+    q.extraArgs = "-metadata artist=O'Brien -i C:\\dir\\";
+    CHECK(presetErrors(q).empty());
+    q.extraArgs = "-a\n-b";   // the one-line rule says so once, not twice
+    CHECK(presetErrors(q).size() == 1);
+}
+
+// A preset read from the user's file is held to the rules of an edited one: listed, but it says why it cannot start (#1277).
+static void testLoadedPresetsAreChecked()
+{
+    namespace fs = std::filesystem;
+    const fs::path dir = vj::rectest::makeTestDir("vj_record_ui_smoke", "loaded");
+    const std::string file = pathToUtf8(dir) + "/recording-presets.ini";
+    {
+        PresetStore st(file);
+        Preset good = builtinPresets().front();
+        good.name = "Fine";
+        good.builtin = false;
+        Preset bad = good;
+        bad.name = "Hand edited";
+        bad.quality = 99;        // out of range
+        bad.container = "webm";   // with H.264 and AAC
+        std::string err;
+        CHECK(st.save(good, err) && st.save(bad, err));   // the store keeps whatever it is given; the screens check
+    }
+    PresetStore again(file);   // "loaded from disk"
+    const Preset* good = again.find("Fine");
+    const Preset* bad = again.find("Hand edited");
+    CHECK(good && bad);
+    if (!good || !bad) return;
+    CHECK(presetBlockReason(*good).empty() && presetChoiceLabel(*good) == "Fine");
+    CHECK(!presetBlockReason(*bad).empty() && presetChoiceLabel(*bad) == "Hand edited  (needs fixing)");
+    CHECK(presetBlockReason(*bad) == presetErrors(*bad).front());
+    CHECK(presetChoiceLabel(builtinPresets().front()) == builtinPresets().front().name + "  (built in)");
+    CHECK(again.all().size() == builtinPresets().size() + 2);   // both stay listed (and so editable)
+    // Fixing it in the editor and saving makes it usable.
+    Preset fixed = *bad;
+    fixed.quality = 20;
+    fixed.container = "mp4";
+    std::string err;
+    CHECK(presetErrors(fixed).empty() && again.save(fixed, err));
+    CHECK(presetBlockReason(*again.find("Hand edited")).empty());
+}
+
+// The menu says Resume the moment the pause was asked for; the saved-notice and folder helpers.
+static void testSmallDecisions()
+{
+    CHECK(pauseRequestShown(Phase::Recording, true) && !pauseRequestShown(Phase::Recording, false));
+    CHECK(!pauseRequestShown(Phase::Idle, true) && !pauseRequestShown(Phase::Finishing, true) && !pauseRequestShown(Phase::Checking, true));
+
+    CHECK(savedToastText("/home/u/Videos/Virtual Jaguar/Zool 2026-01-02 03.04.05.mp4", false) == "Saved Zool 2026-01-02 03.04.05.mp4");
+    CHECK(savedToastText("/home/u/Videos/Virtual Jaguar/Zool.mp4", true) == "Saved Zool.mp4 in /home/u/Videos/Virtual Jaguar");
+    CHECK(savedToastText("C:\\Users\\u\\Videos\\Zool.mkv", true) == "Saved Zool.mkv in C:\\Users\\u\\Videos");
+    CHECK(savedToastText("Zool.mkv", true) == "Saved Zool.mkv");   // no folder part to name
+    CHECK(savedToastText("/", true).find("Saved") == 0);
+    CHECK(savedToastSeconds(true) > savedToastSeconds(false) && savedToastSeconds(false) > 0);
+
+    CHECK(folderToOpen("/home/u/Videos/Virtual Jaguar/") == "/home/u/Videos/Virtual Jaguar");
+    CHECK(folderToOpen("C:\\Clips\\") == "C:\\Clips");
+    CHECK(folderToOpen("/") == "/" && folderToOpen("C:\\") == "C:\\" && folderToOpen("") == "");
+    CHECK(folderToOpen("/a/b") == "/a/b");
+}
+
+// Quitting does not wait for a hardware test (#1277): the cancel flag ends the test in flight and the choice with it.
+#if !defined(_WIN32)
+static void testChooseEncoderCancel()
+{
+    namespace fs = std::filesystem;
+    const fs::path dir = vj::rectest::makeTestDir("vj_record_ui_smoke", "cancel");
+    const std::string ff = pathToUtf8(dir) + "/ffmpeg";
+    { std::ofstream(ff) << "#!/bin/sh\nexec sleep 30\n"; }
+    ::chmod(ff.c_str(), 0755);
+    FfmpegInfo info;
+    info.path = ff;
+    info.encoders = {"h264_nvenc", "libx264"};
+    std::atomic<bool> cancel{false};
+    std::thread setter([&] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        cancel = true;
+    });
+    const auto t0 = std::chrono::steady_clock::now();
+    CHECK(chooseEncoder("auto-h264", info, &cancel).empty());   // not libx264: the answer is "stopped", not "next one"
+    setter.join();
+    CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(3));
+    CHECK(!info.hw.count("h264_nvenc"));   // no verdict was recorded
+    // Already cancelled: no child is started at all.
+    FfmpegInfo again;
+    again.path = ff;
+    again.encoders = {"h264_nvenc", "libx264"};
+    CHECK(chooseEncoder("auto-h264", again, &cancel).empty() && !again.hw.count("h264_nvenc"));
+    // Software needs no test, so it still resolves under a set flag.
+    CHECK(chooseEncoder("libx264", again, &cancel) == "libx264");
+}
+#endif
+
+// The recording keys (#1277): F12 and Shift+F12 by default, rebindable; read from and written to the config as text.
+static void testHotKeys()
+{
+    const HotKey f12 = defaultRecordToggleKey(), sf12 = defaultRecordPauseKey();
+    CHECK(f12.key == SDLK_F12 && f12.mods == 0 && sf12.key == SDLK_F12 && sf12.mods == kHotShift);
+    CHECK(hotKeyToString(f12) == "F12" && hotKeyToString(sf12) == "Shift+F12" && hotKeyToString(HotKey{}).empty());
+    // Matching is exact on modifiers: F12 is not Shift+F12, and the left / right keys count alike; Caps Lock and Num Lock are not modifiers.
+    CHECK(hotKeyMatches(f12, SDLK_F12, 0) && !hotKeyMatches(f12, SDLK_F12, SDL_KMOD_LSHIFT) && !hotKeyMatches(f12, SDLK_F11, 0));
+    CHECK(hotKeyMatches(sf12, SDLK_F12, SDL_KMOD_LSHIFT) && hotKeyMatches(sf12, SDLK_F12, SDL_KMOD_RSHIFT) &&
+          hotKeyMatches(sf12, SDLK_F12, SDL_KMOD_SHIFT) && !hotKeyMatches(sf12, SDLK_F12, SDL_KMOD_LSHIFT | SDL_KMOD_LCTRL));
+    CHECK(hotKeyMatches(f12, SDLK_F12, SDL_KMOD_CAPS | SDL_KMOD_NUM) && !hotKeyMatches(HotKey{}, 0, 0));
+    CHECK(hotModsFromSdl(SDL_KMOD_LCTRL | SDL_KMOD_RALT | SDL_KMOD_LGUI) == (kHotCtrl | kHotAlt | kHotGui));
+
+    // Text form: round trip, case, other spellings, and what is refused.
+    HotKey k;
+    for (const char* text : {"F12", "Shift+F12", "Ctrl+R", "Ctrl+Alt+F9", "Shift+Ctrl+Alt+Gui+F5", "Alt+Return", "Ctrl+Space", "F1", "Ctrl+Shift+Home"}) {
+        CHECK(parseHotKey(text, k));
+        const std::string back = hotKeyToString(k);
+        HotKey again;
+        CHECK(parseHotKey(back, again) && again == k);
+    }
+    CHECK(parseHotKey("shift+f12", k) && k == sf12);
+    CHECK(parseHotKey("Control+Shift+F2", k) && k.mods == (kHotCtrl | kHotShift) && k.key == SDLK_F2);
+    CHECK(parseHotKey("Cmd+F7", k) && k.mods == kHotGui);
+    CHECK(parseHotKey("Ctrl+r", k) && hotKeyToString(k) == "Ctrl+R");
+    CHECK(hotKeyToString(HotKey{SDLK_F12, kHotGui | kHotCtrl | kHotAlt | kHotShift}) == "Shift+Ctrl+Alt+Gui+F12");   // fixed order
+    const HotKey keep{SDLK_F3, 0};
+    k = keep;
+    CHECK(!parseHotKey("", k) && !parseHotKey("Shift+", k) && !parseHotKey("Bogus+F12", k) && !parseHotKey("Shift+Shift+F12", k) &&
+          !parseHotKey("F99x", k) && !parseHotKey("Shift", k) && !parseHotKey("Ctrl+Alt", k) && !parseHotKey("+F12", k));
+    CHECK(k == keep);   // untouched on failure
+
+    // What may be a recording key: a function key, or a key with Ctrl / Alt / Cmd; not one the app uses; not the other recording key.
+    const HotKey none{};
+    CHECK(hotKeyProblem(f12, sf12).empty() && hotKeyProblem(sf12, f12).empty());   // the defaults pass
+    CHECK(hotKeyProblem(HotKey{SDLK_F13, 0}, none).empty() && hotKeyProblem(HotKey{SDLK_F12, kHotCtrl | kHotShift}, none).empty());
+    CHECK(hotKeyProblem(HotKey{SDLK_J, kHotCtrl}, none).empty() && hotKeyProblem(HotKey{SDLK_J, kHotAlt}, none).empty());
+    CHECK(!hotKeyProblem(none, none).empty());
+    CHECK(!hotKeyProblem(HotKey{SDLK_R, 0}, none).empty());                  // a plain letter is typed into the game
+    CHECK(!hotKeyProblem(HotKey{SDLK_R, kHotShift}, none).empty());          // Shift alone does not help
+    CHECK(!hotKeyProblem(HotKey{SDLK_LSHIFT, 0}, none).empty());             // a modifier by itself
+    CHECK(hotKeyProblem(HotKey{SDLK_F11, 0}, none).find("fullscreen") != std::string::npos);
+    CHECK(hotKeyProblem(HotKey{SDLK_F8, 0}, none).find("pause") != std::string::npos);
+    CHECK(!hotKeyProblem(HotKey{SDLK_F5, 0}, none).empty() && !hotKeyProblem(HotKey{SDLK_ESCAPE, 0}, none).empty());
+    CHECK(!hotKeyProblem(HotKey{SDLK_R, kHotCtrl}, none).empty() && !hotKeyProblem(HotKey{SDLK_O, kHotGui}, none).empty());
+    CHECK(!hotKeyProblem(HotKey{SDLK_RETURN, kHotAlt}, none).empty());
+    CHECK(!hotKeyProblem(f12, f12).empty());   // the same as the other
+    // Reserved as handleHotkey matches: its Ctrl/Cmd shortcuts fire with any extra modifier, its F-keys whatever is held.
+    CHECK(!hotKeyProblem(HotKey{SDLK_R, kHotCtrl | kHotShift}, none).empty() && !hotKeyProblem(HotKey{SDLK_O, kHotCtrl | kHotAlt}, none).empty());
+    CHECK(!hotKeyProblem(HotKey{SDLK_N, kHotGui | kHotShift | kHotAlt}, none).empty() && !hotKeyProblem(HotKey{SDLK_T, kHotCtrl | kHotShift | kHotAlt}, none).empty());
+    CHECK(!hotKeyProblem(HotKey{SDLK_F5, kHotCtrl}, none).empty() && !hotKeyProblem(HotKey{SDLK_F11, kHotShift | kHotAlt}, none).empty());
+    CHECK(!hotKeyProblem(HotKey{SDLK_RETURN, kHotAlt | kHotCtrl}, none).empty());
+    CHECK(hotKeyProblem(HotKey{SDLK_F12, kHotCtrl}, none).empty());   // Ctrl+F12 is its own key (the match is exact on modifiers)
+    // The library zoom, and the native menu's equivalents (read from platform/commands.cpp): cmd+p, cmd+s, cmd+alt+l, cmd+ctrl+f ...
+    CHECK(!hotKeyProblem(HotKey{SDLK_0, kHotCtrl}, none).empty() && !hotKeyProblem(HotKey{SDLK_EQUALS, kHotGui}, none).empty() &&
+          !hotKeyProblem(HotKey{SDLK_MINUS, kHotCtrl | kHotShift}, none).empty());
+    CHECK(!hotKeyProblem(HotKey{SDLK_P, kHotGui}, none).empty() && !hotKeyProblem(HotKey{SDLK_S, kHotCtrl}, none).empty());
+    CHECK(!hotKeyProblem(HotKey{SDLK_L, kHotGui | kHotAlt}, none).empty() && !hotKeyProblem(HotKey{SDLK_F, kHotGui | kHotCtrl}, none).empty());
+    CHECK(!hotKeyProblem(HotKey{SDLK_Q, kHotGui}, none).empty() && !hotKeyProblem(HotKey{SDLK_W, kHotGui}, none).empty());
+    CHECK(hotKeyProblem(HotKey{SDLK_P, kHotAlt}, none).empty() && hotKeyProblem(HotKey{SDLK_J, kHotCtrl}, none).empty());
+
+    // From the settings: "" and anything unreadable or no longer allowed are the defaults; two equal keys give both defaults.
+    HotKey t, p;
+    recordKeysFromSettings("", "", t, p);
+    CHECK(t == f12 && p == sf12);
+    recordKeysFromSettings("Ctrl+F13", "Alt+F13", t, p);
+    CHECK(t.key == SDLK_F13 && t.mods == kHotCtrl && p.key == SDLK_F13 && p.mods == kHotAlt);
+    recordKeysFromSettings("nonsense", "F5", t, p);   // F5 is save state
+    CHECK(t == f12 && p == sf12);
+    recordKeysFromSettings("Ctrl+F13", "Ctrl+F13", t, p);
+    CHECK(t == f12 && p == sf12);
+    recordKeysFromSettings("Ctrl+J", "", t, p);
+    CHECK(t.key == SDLK_J && p == sf12);
+    CHECK(std::string(kRecordToggleKeySetting) == "record.key.toggle" && std::string(kRecordPauseKeySetting) == "record.key.pause");
+    CHECK(!hotKeyLabel(f12).empty() && hotKeyLabel(HotKey{}) == "none");
+}
+
 static void testFolder()
 {
     CHECK(recordingFolder("/media/clips", "/home/u/Videos/", false, "/data/") == "/media/clips/");
@@ -400,6 +614,13 @@ int main()
     testChooseEncoder();
     testContainerExtension();
     testPresetErrors();
+    testSpeedAndExtraErrors();
+    testLoadedPresetsAreChecked();
+    testSmallDecisions();
+#if !defined(_WIN32)
+    testChooseEncoderCancel();
+#endif
+    testHotKeys();
     testFolder();
     if (g_failures) {
         std::printf("record_ui_smoke: %d of %d checks FAILED\n", g_failures, g_checks);

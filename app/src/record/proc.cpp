@@ -85,7 +85,7 @@ SDL_IOStream* stderrOf(SDL_Process* p)
 
 }  // namespace
 
-ProcResult runCapture(const std::vector<std::string>& argv, int timeoutMs)
+ProcResult runCapture(const std::vector<std::string>& argv, int timeoutMs, const std::atomic<bool>* cancel)
 {
     ProcResult r;
     std::string err;
@@ -110,13 +110,17 @@ ProcResult runCapture(const std::vector<std::string>& argv, int timeoutMs)
             exited = true;
             break;
         }
+        if (cancel && cancel->load(std::memory_order_relaxed)) {
+            r.cancelled = true;
+            break;
+        }
         if (timeoutMs >= 0 && std::chrono::steady_clock::now() >= deadline) break;
         sleepMs(5);
     }
     if (!exited) {
         SDL_KillProcess(p, true);
         SDL_WaitProcess(p, true, &code);   // reap: no zombie
-        r.timedOut = true;
+        r.timedOut = !r.cancelled;
     } else {
         r.exitCode = code;
     }

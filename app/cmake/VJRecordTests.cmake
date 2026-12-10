@@ -43,7 +43,7 @@ set_tests_properties(record_presets_unit PROPERTIES TIMEOUT 60 LABELS record FAI
 
 # record_probe_unit  ffmpeg search order, version and encoder parsing, encoder choice, install hints, and the process wrapper
 add_executable(vj_record_probe_test tests/record_probe_test.cpp src/record/proc.cpp src/record/ffmpeg_probe.cpp src/record/ffmpeg_args.cpp
-    src/record/install_hint.cpp)
+    src/record/install_hint.cpp src/record/vaapi_device.cpp)
 target_include_directories(vj_record_probe_test PRIVATE src)
 target_link_libraries(vj_record_probe_test PRIVATE ${VJ_SDL3_TARGET} Threads::Threads)
 target_compile_definitions(vj_record_probe_test PRIVATE VJ_TEST_FIXTURES="${_rec_fx}")
@@ -169,7 +169,7 @@ set_tests_properties(record_shader_plan PROPERTIES TIMEOUT 60 LABELS record FAIL
 
 # record_ui_smoke  the parts of the recording UI that need no window (record/record_flow.cpp); the menu items are in platform_unit
 add_executable(vj_record_ui_smoke tests/record_ui_smoke.cpp src/record/record_flow.cpp src/record/record_presets.cpp
-    src/record/ffmpeg_probe.cpp src/record/ffmpeg_args.cpp src/record/proc.cpp src/config.cpp src/paths.cpp)
+    src/record/ffmpeg_probe.cpp src/record/ffmpeg_args.cpp src/record/proc.cpp src/record/record_hotkeys.cpp src/platform/commands.cpp src/config.cpp src/paths.cpp)
 target_include_directories(vj_record_ui_smoke PRIVATE src)
 target_link_libraries(vj_record_ui_smoke PRIVATE ${VJ_SDL3_TARGET} Threads::Threads)
 vj_emu_thread_warnings(vj_record_ui_smoke)

@@ -2408,12 +2408,6 @@ void App::handleHotkey(const SDL_KeyboardEvent& k) {
         toast("State slot " + std::to_string(stateSlot), 1.2);
         break;
     case SDLK_F8: togglePause(); break;
-#ifndef VJ_MAC_APP_STORE
-    case SDLK_F12:   // recording: start / stop, Shift pauses.  (Steam's overlay also takes F12 for screenshots, and a core's keyboard may map it)
-        if (shift) toggleRecordingPause();
-        else toggleRecording();
-        break;
-#endif
     case SDLK_F9:   // debugger: continue when halted, otherwise break at the next instruction
         if (debug.halted()) debug.resume();
         else if (debug.enabled()) debug.breakNow();
@@ -2578,10 +2572,17 @@ void App::handleEvent(const SDL_Event& e, bool headless) {
     case SDL_EVENT_KEY_DOWN:
     case SDL_EVENT_KEY_UP: {
         bool captured = imguiUp_ && ImGui::GetIO().WantCaptureKeyboard;
-        if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && !captured) handleHotkey(e.key);
+#ifndef VJ_MAC_APP_STORE
+        if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && recordingKeyCaptured(e.key)) break;   // Settings > Recording is waiting for a key
+#endif
+        bool recordingKey = false;   // a recording key (F12 / Shift+F12 unless rebound) acted: the press is the app's, the game does not also get it
+#ifndef VJ_MAC_APP_STORE
+        if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && !captured && recordingKeyHandled(e.key)) recordingKey = true;
+#endif
+        if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && !captured && !recordingKey) handleHotkey(e.key);
         // (a key-down under the TV menu is the menu's, not the game's; a key-up always goes through, or a key pressed
         // before the menu opened would stay down in the core)
-        if (!captured && host.isLoaded() && (e.type == SDL_EVENT_KEY_UP || !tvShell().menuOpen())) {
+        if (!captured && !(recordingKey) && host.isLoaded() && (e.type == SDL_EVENT_KEY_UP || !tvShell().menuOpen())) {
             unsigned rk = InputManager::retroKey(e.key.scancode);
             if (rk && !(e.type == SDL_EVENT_KEY_DOWN && input.withholdsKey((int)e.key.scancode)))
                 host.sendKeyEvent(e.type == SDL_EVENT_KEY_DOWN, rk, 0, 0);

@@ -1,4 +1,4 @@
-// Video recording, the windowed side (#1261): File menu and hotkeys (F12 start / stop, Shift+F12 pause), the indicator on the
+// Video recording, the windowed side (#1261): File menu and hotkeys (F12 start / stop, Shift+F12 pause by default), the indicator on the
 // picture, Settings > Recording (presets, encoder, folder, ffmpeg and its install help), and the threads that keep ffmpeg off
 // the UI thread.  The Recorder, the backends and the headless path are in record_app.cpp and the rest of src/record/.
 //
@@ -61,6 +61,7 @@
 #include "record/path_utf8.h"
 #include "record/record_presets.h"
 #include "record/record_ui_state.h"
+#include "record/vaapi_device.h"
 #include "tv/tv_shell.h"
 #include "tv_more_settings.h"
 #include "ui_util.h"
@@ -76,6 +77,7 @@ const char* const kRevealLabel = "Show in File Explorer";
 #else
 const char* const kRevealLabel = "Show in file manager";
 #endif
+const char* const kRevealFolderLabel = "Show folder";
 
 // File dialogs answer on whatever thread SDL likes: the answer waits here for the UI thread (recordingFrame).
 std::mutex g_mailMu;
@@ -170,6 +172,8 @@ void App::loadRecordingSettings()
     recEncoder_ = cfg.get("record.encoder", "");
     recFolder_ = cfg.get("record.folder", "");
     recFfmpegUser_ = cfg.get("record.ffmpeg", "");
+    recVaapiDevice_ = cfg.get("record.vaapi_device", "");
+    rec::recordKeysFromSettings(cfg.get(rec::kRecordToggleKeySetting, ""), cfg.get(rec::kRecordPauseKeySetting, ""), recKeyToggle_, recKeyPause_);
 }
 
 void App::setRecordingSetting(const char* key, const std::string& value)
@@ -180,7 +184,10 @@ void App::setRecordingSetting(const char* key, const std::string& value)
     else if (k == "record.encoder") recEncoder_ = value;
     else if (k == "record.folder") recFolder_ = value;
     else if (k == "record.ffmpeg") recFfmpegUser_ = value;
-    if (value.empty() && (k == "record.encoder" || k == "record.folder" || k == "record.ffmpeg")) cfg.erase(key);   // unset = the default
+    else if (k == "record.vaapi_device") recVaapiDevice_ = value;
+    if (value.empty() && (k == "record.encoder" || k == "record.folder" || k == "record.ffmpeg" || k == "record.vaapi_device" ||
+                          k == rec::kRecordToggleKeySetting || k == rec::kRecordPauseKeySetting))
+        cfg.erase(key);   // unset = the default
     else cfg.set(key, value);
     cfg.save();
 }
@@ -198,6 +205,52 @@ rec::Preset App::effectiveRecordPreset()
 }
 
 // ---- menu, hotkeys ---------------------------------------------------------------------------------------------------------------------
+
+bool App::recordingPauseShown() const { return rec::pauseRequestShown(recFlow_.phase(), recorder.pauseRequested()); }
+
+// handleHotkey's share: the two recording keys (F12 and Shift+F12 unless rebound in Settings > Recording).
+bool App::recordingKeyHandled(const SDL_KeyboardEvent& k)
+{
+    if (rec::hotKeyMatches(recKeyToggle_, k.key, k.mod)) {
+        toggleRecording();
+        return true;
+    }
+    if (rec::hotKeyMatches(recKeyPause_, k.key, k.mod)) {
+        toggleRecordingPause();
+        return true;
+    }
+    return false;
+}
+
+// A key pressed while Settings > Recording waits for a new recording key.  True: the press was for the capture (it is not a hotkey and
+// does not reach the game).  Escape cancels; a modifier alone keeps waiting; a key the rules refuse says why and keeps waiting.
+bool App::recordingKeyCaptured(const SDL_KeyboardEvent& k)
+{
+    if (!recUi_ || recUi_->keyWait == RecordUiState::KeyWait::None) return false;
+    RecordUiState& u = *recUi_;
+    if (ImGui::GetFrameCount() - u.keyWaitFrame > 2) {   // the Keys section stopped drawing (the tab or window was closed): its wait is over, the key is a normal one
+        u.keyWait = RecordUiState::KeyWait::None;
+        u.keyNote.clear();
+        return false;
+    }
+    const rec::HotKey got{k.key, rec::hotModsFromSdl(k.mod)};
+    if (k.key == SDLK_ESCAPE && got.mods == 0) {
+        u.keyWait = RecordUiState::KeyWait::None;
+        u.keyNote.clear();
+        return true;
+    }
+    if (k.key == SDLK_LSHIFT || k.key == SDLK_RSHIFT || k.key == SDLK_LCTRL || k.key == SDLK_RCTRL || k.key == SDLK_LALT || k.key == SDLK_RALT ||
+        k.key == SDLK_LGUI || k.key == SDLK_RGUI)
+        return true;   // the modifier of a chord; wait for the key
+    const bool toggle = u.keyWait == RecordUiState::KeyWait::Toggle;
+    u.keyNote = rec::hotKeyProblem(got, toggle ? recKeyPause_ : recKeyToggle_);
+    if (!u.keyNote.empty()) return true;
+    const rec::HotKey def = toggle ? rec::defaultRecordToggleKey() : rec::defaultRecordPauseKey();
+    (toggle ? recKeyToggle_ : recKeyPause_) = got;
+    setRecordingSetting(toggle ? rec::kRecordToggleKeySetting : rec::kRecordPauseKeySetting, got == def ? std::string() : rec::hotKeyToString(got));
+    u.keyWait = RecordUiState::KeyWait::None;
+    return true;
+}
 
 void App::showRecordingSettings(bool installPanel)
 {
@@ -361,34 +414,37 @@ void App::startRecordingJob(bool sweep)
     const char* base = SDL_GetBasePath();
     const std::string exeDir = base ? base : "";
     const std::string userPath = recFfmpegUser_;
+    const std::string vaapiUser = recVaapiDevice_;
     const std::string wanted = rec::videoEncoderFor(effectiveRecordPreset());
     rec::FfmpegInfo seed = ffmpegProbed_ ? ffmpegInfo_ : rec::FfmpegInfo();
     RecordUiState::Job& j = u.job;
     j.done.store(false);
     j.cancel.store(false);
+    j.abort.store(false);
     j.sweep = sweep;
     j.gen = ffmpegGen_;
     j.found = false;
     j.info = rec::FfmpegInfo();
     j.running = true;
     try {
-        j.th = std::thread([&j, seed, exeDir, userPath, wanted, sweep]() mutable {
+        j.th = std::thread([&j, seed, exeDir, userPath, vaapiUser, wanted, sweep]() mutable {
             rec::FfmpegInfo info = std::move(seed);
             bool found = !info.path.empty();
             if (!found) {
                 const std::string path = rec::findFfmpeg(userPath, exeDir, rec::ffmpegSearchDirs());
                 rec::FfmpegInfo probed;
-                if (!path.empty() && rec::probeFfmpeg(path, probed)) {
+                if (!path.empty() && rec::probeFfmpeg(path, probed, &j.abort)) {
                     info = std::move(probed);
                     found = true;
                 }
             }
             if (found && !info.tooOld) {
-                rec::chooseEncoder(wanted, info);   // the chain the start will walk: tested here, never on the UI or core thread
+                rec::chooseVaapiDevice(info, vaapiUser);   // the setting, else the first render node this user can open
+                rec::chooseEncoder(wanted, info, &j.abort);   // the chain the start will walk: tested here, never on the UI or core thread
                 if (sweep)
                     for (const std::string& e : rec::untestedHardware(info)) {
-                        if (j.cancel.load()) break;
-                        rec::testHardwareEncoder(info, e);
+                        if (j.cancel.load() || j.abort.load()) break;
+                        rec::testHardwareEncoder(info, e, &j.abort);
                     }
             }
             j.info = std::move(info);
@@ -432,8 +488,9 @@ void App::discardFfmpegCache()
     ffmpegInfo_ = rec::FfmpegInfo();
     ffmpegGen_++;
     u.haveHint = false;
-    if (u.job.running) {   // never joined here: one step can take seconds.  It stops at its next step; its answer is dropped.
+    if (u.job.running) {   // never joined here: one step can take seconds.  The child in flight is killed; its answer is dropped.
         u.job.cancel.store(true);
+        u.job.abort.store(true);
         u.job.recheck = true;
     } else {
         if (recFlow_.phase() == rec::Phase::Idle) recFlow_.beginBackgroundCheck();
@@ -492,7 +549,7 @@ void App::reportRecording(const rec::CloseResult& r)
         u.failureDetail.clear();
         u.lastPath = recordOutPath_;
         u.revealUntil = now() + 12.0;
-        toast("Saved " + baseName(recordOutPath_), 5.0);
+        toast(rec::savedToastText(recordOutPath_, tvMode.active()), rec::savedToastSeconds(tvMode.active()));   // TV mode: names the folder too (no file manager to open)
     }
     u.failureToasted = false;
     recordTick_ = true;
@@ -501,7 +558,8 @@ void App::reportRecording(const rec::CloseResult& r)
 void App::recordingShutdown()
 {
     if (!recUi_) return;
-    recUi_->job.cancel.store(true);   // a hardware test in flight finishes (10 s at the most); no further step starts
+    recUi_->job.cancel.store(true);
+    recUi_->job.abort.store(true);   // the probe or encoder test in flight is killed (the join below takes milliseconds, not the 10 s a test may run)
     if (recUi_->job.th.joinable()) recUi_->job.th.join();
     recUi_->job.running = false;
     joinRecordingFinish();
@@ -600,7 +658,7 @@ void App::drawRecordingIndicator(ImDrawList* dl, float areaX, float areaY, float
     }
     // After a save: a button for the file manager (the toast itself cannot be clicked).
     RecordUiState& u = recUi();
-    if (!u.lastPath.empty() && u.revealUntil > now()) {
+    if (!tvMode.active() && !u.lastPath.empty() && u.revealUntil > now()) {   // (TV mode: the toast names the folder, and Settings > Recording shows the file with a focusable button)
         ImGui::SetNextWindowPos(ImVec2(areaX + areaW - 8.0f, areaY + 6.0f + ImGui::GetFontSize() * 2.2f), ImGuiCond_Always, ImVec2(1.0f, 0.0f));
         ImGui::SetNextWindowBgAlpha(0.85f);
         if (ImGui::Begin("##recreveal", nullptr,
@@ -702,7 +760,8 @@ void App::drawRecordingTab()
 {
     RecordUiState& u = recUi();
     rec::PresetStore& store = *u.store;
-    ImGui::TextWrapped("Record the game to a video file. F12 starts and stops, Shift+F12 pauses. The File menu does the same.");
+    ImGui::TextWrapped("Record the game to a video file. %s starts and stops, %s pauses. The File menu does the same.",
+                       rec::hotKeyLabel(recKeyToggle_).c_str(), rec::hotKeyLabel(recKeyPause_).c_str());
     ImGui::TextWrapped("Recording needs ffmpeg, a free program. Virtual Jaguar does not include it.");
     ImGui::Spacing();
 
@@ -744,15 +803,22 @@ void App::drawRecordingTab()
         const rec::Preset curCopy = *found;   // (the store's own entry is gone after a save, duplicate or delete below)
         const rec::Preset* cur = &curCopy;
         ImGui::SetNextItemWidth(ui::fitWidth(0.6f, 14.0f, 28.0f));
-        if (ImGui::BeginCombo("Preset", (cur->name + (cur->builtin ? "  (built in)" : "")).c_str())) {
+        if (ImGui::BeginCombo("Preset", rec::presetChoiceLabel(*cur).c_str())) {
             for (const rec::Preset& p : all)
-                if (ImGui::Selectable((p.name + (p.builtin ? "  (built in)" : "")).c_str(), p.name == cur->name)) {
+                if (ImGui::Selectable(rec::presetChoiceLabel(p).c_str(), p.name == cur->name)) {
                     recCliPreset_.clear();
                     setRecordingSetting("record.preset", p.name);
                 }
             ImGui::EndCombo();
         }
         if (!recCliPreset_.empty()) ui::hint("--record-preset sets this for now. It is not saved.");
+        // A preset read from the user's file is held to the rules an edited one is: it stays here, and Edit opens it, but it cannot start
+        // a recording until it is fixed.  (Judged as it will be used: the Encoder setting below replaces the preset's own.)
+        {
+            rec::Preset used = *cur;
+            if (!recEncoder_.empty()) used.videoEncoder = recEncoder_;
+            for (const std::string& m : rec::presetErrors(used)) ui::coloredWrapped(ui::vec4(ui::pal().error), m.c_str());
+        }
         const bool user = !cur->builtin;
         // Changes go to the next recording only: a recording in progress keeps the preset it started with.
         if (ImGui::Button("Duplicate")) {
@@ -823,15 +889,23 @@ void App::drawRecordingTab()
             recordTick_ = true;   // the answer comes on another thread: recordingFrame() must run to take it
             files::openFolder(folderPicked, nullptr, window(), eff.c_str(), false);
         }
+        if (!tvMode.active() && ImGui::Button(kRevealFolderLabel)) {   // the file manager on the recordings (made first when it is not there yet)
+            std::error_code ec;
+            std::filesystem::create_directories(rec::pathFromUtf8(eff), ec);
+            platform::openFolder(rec::folderToOpen(eff));
+        }
         ui::hint("Files are named after the game and the time. The folder is made when the first recording starts.");
     }
     // Start / stop
     {
         const rec::Phase ph = recFlow_.phase();
         const char* label = ph == rec::Phase::Recording ? "Stop recording" : "Start recording";
-        ImGui::BeginDisabled(ph == rec::Phase::Finishing || (ph == rec::Phase::Idle && !host.isLoaded()));
+        const rec::Preset used = effectiveRecordPreset();
+        const std::string blocked = ph == rec::Phase::Idle ? rec::presetBlockReason(used) : std::string();
+        ImGui::BeginDisabled(ph == rec::Phase::Finishing || (ph == rec::Phase::Idle && (!host.isLoaded() || !blocked.empty())));
         if (ImGui::Button(label)) toggleRecording();
         ImGui::EndDisabled();
+        if (!blocked.empty()) ui::hint("The preset needs fixing first (see above).");
         const std::string t = recordIndicatorText();
         if (ph != rec::Phase::Idle) {
             ImGui::SameLine();
@@ -840,6 +914,61 @@ void App::drawRecordingTab()
             ImGui::SameLine();
             ImGui::TextDisabled("Load a game to record.");
         }
+    }
+
+    // ---- the keys, and (Linux) the VAAPI device ---------------------------------------------------------------------------------------------
+    {
+        const char* const waitLabel = "Press a key\xE2\x80\xA6 (Esc cancels)";
+        auto keyRow = [&](const char* id, const char* what, const rec::HotKey& key, RecordUiState::KeyWait me) {
+            const bool waiting = u.keyWait == me;
+            if (waiting) u.keyWaitFrame = ImGui::GetFrameCount();
+            ImGui::TextUnformatted(what);
+            ImGui::SameLine(ui::em(12));
+            const std::string label = (waiting ? std::string(waitLabel) : rec::hotKeyLabel(key)) + "###" + id;
+            // While waiting, only a mouse click cancels: with keyboard navigation on (More settings from TV mode) an Enter or Space meant for
+            // the capture would otherwise "press" this focused button and end the wait.
+            const bool pressed = ImGui::Button(label.c_str(), ImVec2(ui::em(11), 0));
+            if (pressed && (!waiting || ImGui::IsMouseReleased(ImGuiMouseButton_Left))) {
+                u.keyWait = waiting ? RecordUiState::KeyWait::None : me;
+                u.keyWaitFrame = ImGui::GetFrameCount();
+                u.keyNote.clear();
+            }
+        };
+        ImGui::Spacing();
+        ImGui::SeparatorText("Keys");
+        keyRow("rectoggle", "Start / stop", recKeyToggle_, RecordUiState::KeyWait::Toggle);
+        keyRow("recpause", "Pause / resume", recKeyPause_, RecordUiState::KeyWait::Pause);
+        if (!u.keyNote.empty() && u.keyWait != RecordUiState::KeyWait::None) ui::coloredWrapped(ui::vec4(ui::pal().error), u.keyNote.c_str());
+        const bool isDefault = recKeyToggle_ == rec::defaultRecordToggleKey() && recKeyPause_ == rec::defaultRecordPauseKey();
+        if (!isDefault) {
+            if (ImGui::Button("Use F12 and Shift+F12")) {
+                recKeyToggle_ = rec::defaultRecordToggleKey();
+                recKeyPause_ = rec::defaultRecordPauseKey();
+                setRecordingSetting(rec::kRecordToggleKeySetting, "");
+                setRecordingSetting(rec::kRecordPauseKeySetting, "");
+                u.keyWait = RecordUiState::KeyWait::None;
+            }
+        }
+        ui::hint("Use a function key, or hold Ctrl, Alt or the system key with another key.");
+#if !defined(_WIN32) && !defined(__APPLE__)
+        {
+            ImGui::Spacing();
+            // What would be used with the box empty: found once (it lists /dev/dri), not every frame.
+            static const std::string vaapiHint = rec::vaapiDeviceFor("");
+            if (!u.vaapiEdited) std::snprintf(u.vaapiBuf, sizeof u.vaapiBuf, "%s", recVaapiDevice_.c_str());
+            ImGui::SetNextItemWidth(ui::fitWidth(0.6f, 14.0f, 28.0f));
+            ImGui::InputTextWithHint("VAAPI device", vaapiHint.c_str(), u.vaapiBuf, sizeof u.vaapiBuf);
+            if (ImGui::IsItemEdited()) u.vaapiEdited = true;
+            if (ImGui::IsItemDeactivatedAfterEdit()) {
+                u.vaapiEdited = false;
+                if (recVaapiDevice_ != u.vaapiBuf) {
+                    setRecordingSetting("record.vaapi_device", u.vaapiBuf);
+                    discardFfmpegCache();   // the hardware encoders are tested again on the new device
+                }
+            }
+            ui::hint("The graphics device the h264_vaapi, hevc_vaapi and av1_vaapi encoders use. Blank: the first one you can open.");
+        }
+#endif
     }
 
     // ---- the preset editor -----------------------------------------------------------------------------------------------------------------
@@ -964,7 +1093,7 @@ void App::drawRecordingTab()
         ImGui::SeparatorText("Last recording");
         if (!u.lastPath.empty()) {
             ImGui::TextWrapped("%s", pathLabel(u.lastPath).c_str());
-            if (ImGui::Button(kRevealLabel)) platform::revealFile(u.lastPath);
+            if (!tvMode.active() && ImGui::Button(kRevealLabel)) platform::revealFile(u.lastPath);
         }
         if (!u.failureDetail.empty() && ImGui::CollapsingHeader("Details", ImGuiTreeNodeFlags_DefaultOpen)) {
             std::string d = u.failureDetail;

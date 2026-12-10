@@ -46,7 +46,7 @@ platform::MenuState App::menuState() {
 #ifndef VJ_MAC_APP_STORE
     s.recordingAvailable = recordingAvailable();
     s.recording = recFlow_.phase() == rec::Phase::Recording;
-    s.recordingPaused = s.recording && recorder.state() == rec::State::Paused;
+    s.recordingPaused = recordingPauseShown();   // the pause asked for, not the one the core has applied yet
     s.recordingBusy = recFlow_.phase() == rec::Phase::Finishing;
 #endif
     s.achAvailable = ach.available();

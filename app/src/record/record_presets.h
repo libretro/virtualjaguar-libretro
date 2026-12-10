@@ -49,14 +49,24 @@ private:
 };
 
 // Strips / \ : * ? " < > | and control characters, trims dots and spaces from both ends, caps at 120 bytes on a
-// UTF-8 boundary; "" -> "Virtual Jaguar".
+// UTF-8 boundary; "" -> "Virtual Jaguar".  (A game called "CON" is not a problem: the name is always followed by the date and time.)
 std::string safeFileStem(const std::string& gameName);
 // "<folder>/<stem> YYYY-MM-DD HH.MM.SS.<ext>" in local time; container "images" has no extension (it is a folder).
 // A path that already exists gets " (2)", " (3)", ... before the extension.
 // --record FILE against the preset: FILE with no extension gets the container's appended; one that names another container is an error
 // ("--record: FILE ends in .x but the preset writes .y"); a FILE that ends in / or \\ names a folder ("--record: FILE names a folder;
 // give a file name"), which only an image-sequence preset takes.  An image-sequence preset takes FILE as the folder name: no check.
-bool applyContainerExtension(std::string& file, const Preset& p, std::string& err);
+// `windowsNames`: also refuse a file name Windows reads as a device ("--record: NUL is a reserved file name on Windows; pick another
+// name"); on by default only where the app runs on Windows.
+#ifdef _WIN32
+constexpr bool kHostIsWindows = true;
+#else
+constexpr bool kHostIsWindows = false;
+#endif
+bool applyContainerExtension(std::string& file, const Preset& p, std::string& err, bool windowsNames = kHostIsWindows);
+// True for a file name Windows reads as a device, not a file: CON, PRN, AUX, NUL, COM0-9, LPT0-9 (and COM¹ COM² COM³ and LPT¹ LPT² LPT³),
+// CONIN$ and CONOUT$, in any case, with or without an extension ("nul.txt"), trailing spaces ignored.
+bool isWindowsReservedName(const std::string& fileName);
 std::string outputPath(const std::string& folder, const std::string& gameName, const Preset& p, std::time_t now);
 
 }  // namespace vj::rec

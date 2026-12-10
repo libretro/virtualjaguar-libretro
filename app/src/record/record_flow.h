@@ -3,6 +3,7 @@
 // record_ui.cpp (the App's side and the ImGui drawing) is built on these; tests/record_ui_smoke.cpp tests them.
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -18,7 +19,8 @@ bool isHardwareEncoder(const std::string& encoder);
 
 // The encoder the preset will use, with every hardware candidate on the way tested once (the probe's one-frame encode)
 // and the result kept in `info`.  "" = nothing usable.  Blocks: up to 10 s per hardware encoder tested, so never on the UI thread.
-std::string chooseEncoder(const std::string& wanted, FfmpegInfo& info);
+// `cancel` (optional): set from another thread, the test in flight is killed and "" is returned at once (quitting).
+std::string chooseEncoder(const std::string& wanted, FfmpegInfo& info, const std::atomic<bool>* cancel = nullptr);
 
 // ---- the indicator ---------------------------------------------------------------------------------------------------
 // "MM:SS", or "H:MM:SS" from one hour on.  Negative times read as zero.
@@ -95,6 +97,24 @@ std::vector<std::string> untestedHardware(const FfmpegInfo& info);
 // be used, after the encoder setting replaced the preset's own.
 std::vector<std::string> presetErrors(const Preset& p);
 const std::vector<std::string>& containerChoices();   // mp4 mkv mov webm images
+// What stops a preset from starting a recording, as one sentence (the first of presetErrors); "" when it can start.  A preset read
+// from the user's file is held to the same rules as one being edited: it stays in the list and can be opened and fixed, and this is
+// the reason the screen shows beside it and the start refuses with.
+std::string presetBlockReason(const Preset& p);
+// How the preset is listed: its name, then "  (built in)" or, for one that cannot start a recording, "  (needs fixing)".
+std::string presetChoiceLabel(const Preset& p);
+
+// ---- small decisions the screens make -----------------------------------------------------------------------------------------
+// The Pause / Resume menu item says "Resume" from the moment the pause was asked for, not from the core's next frame end, when the
+// Recorder applies it: two presses in a row then read right, and the item never lags the key.
+bool pauseRequestShown(Phase phase, bool pauseRequested);
+// What the screen says after a take is saved.  The desktop: "Saved <file>" (a button beside it shows the file in the file manager).
+// TV mode has no file manager to open: "Saved <file> in <folder>", and the toast stays longer.
+std::string savedToastText(const std::string& path, bool tvMode);
+double savedToastSeconds(bool tvMode);
+// The folder "Show folder" opens: `folder` (as recordingFolder gives it, with its trailing separator) without that separator, which a
+// shell may read as part of a name; a lone root ("/", "C:\") is left as it is.
+std::string folderToOpen(const std::string& folder);
 
 // ---- the output folder -----------------------------------------------------------------------------------------------------
 // The folder named in settings, else "<Videos>/Virtual Jaguar/", else (portable mode, or no Videos folder) "<root>recordings/".

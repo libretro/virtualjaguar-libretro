@@ -93,7 +93,7 @@ public:
 
         std::vector<std::string> argv;
         argv.push_back(info_.path);
-        for (std::string& a : buildFfmpegArgs(p, f, encoder, absoluteOperand(path))) argv.push_back(std::move(a));
+        for (std::string& a : buildFfmpegArgs(p, f, encoder, absoluteOperand(path), info_.vaapiDevice)) argv.push_back(std::move(a));
 
         std::string why;
         if (!child_.spawn(argv, why)) return fail(err, "Could not start ffmpeg: " + why);

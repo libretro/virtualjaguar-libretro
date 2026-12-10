@@ -227,6 +227,41 @@ void scaledCapture(Gl& gl, unsigned tex)
     CHECK(cap->fmt.width == 32 && cap->fmt.height == 24);
 }
 
+// poll() reads the GL state only when it has something to collect (#1277): a poll that finds the oldest read unfinished asks the fence
+// and nothing else.  Counted through stateReads(); whether the GPU is done by a given poll is up to the driver, so the check is the
+// relation that holds either way: one state read per capture, one per poll that delivered, none for a poll that did not.
+void pollReadsStateOnlyToCollect(unsigned tex)
+{
+    auto cap = std::make_shared<Capture>();
+    Recorder r;
+    std::string err;
+    CHECK(r.start(std::make_unique<TestBackend>(cap), g_preset, shaderParams(32, 24), err));
+    assignFrames(r, 4);
+    ShaderCapture sc;
+    CHECK(sc.init(32, 24));
+    const uint64_t afterInit = sc.stateReads();
+    CHECK(afterInit == 1);
+    sc.poll(r);   // nothing in flight: no reads at all
+    CHECK(sc.stateReads() == afterInit);
+    uint64_t captures = 0, collectingPolls = 0;
+    for (uint64_t f = 1; f <= 4; ++f) {
+        sc.capture(tex, 64, 48, f, &r);
+        ++captures;
+        for (int i = 0; i < 20; ++i) {
+            const uint64_t before = sc.stateReads(), delivered = sc.delivered();
+            sc.poll(r);
+            const bool did = sc.delivered() != delivered;
+            if (did) ++collectingPolls;
+            CHECK(sc.stateReads() == before + (did ? 1 : 0));
+        }
+    }
+    CHECK(sc.stateReads() == afterInit + captures + collectingPolls);
+    sc.flush(r);
+    r.stop();
+    sc.shutdown();
+    CHECK(sc.delivered() == 4);
+}
+
 void exactCapture(Gl& gl, unsigned tex)
 {
     // same size in and out: a 1:1 blit is the picture, byte for byte
@@ -496,6 +531,7 @@ int main()
     const unsigned tex = makeTexture(gl, 64, 48, pic);
     scaledCapture(gl, tex);
     exactCapture(gl, tex);
+    pollReadsStateOnlyToCollect(tex);
     nearestVsLinear(tex);
     zeroAndGap(tex);
     overflowAndNoRecorder(gl, tex);

@@ -1,6 +1,7 @@
 // Finding the user's ffmpeg and learning what it can do (#1261).  ffmpeg is never bundled.
 #pragma once
 
+#include <atomic>
 #include <map>
 #include <set>
 #include <string>
@@ -28,17 +29,26 @@ struct FfmpegInfo {
     bool tooOld = false;   // known to be older than 5.1; an unknown version is never too old
     std::set<std::string> encoders;
     std::map<std::string, std::pair<HwState, std::string>> hw;   // encoder -> state and, when unusable, the reason
+    std::vector<std::string> vaapiAlternatives;   // the render nodes found when no device was configured: a failed VAAPI test tries them in turn
+    std::string vaapiDevice;   // the render node a VAAPI encoder opens ("" = ffmpeg_args.h's default); set by the caller, used by the tests and the recording
 };
 
+// Where WinGet puts ffmpeg under `wingetRoot` (%LOCALAPPDATA%\Microsoft\WinGet, or %ProgramFiles%\WinGet for a machine-wide install):
+// its Links folder (the alias WinGet makes for a portable package; Gyan.FFmpeg's ffmpeg.exe is reached through it), then the bin folder
+// of every FFmpeg package in Packages\ (Gyan.FFmpeg_*\ffmpeg-<version>-full_build\bin, BtbN.FFmpeg*\ffmpeg-*\bin), newest version
+// first, for when the alias was not made.  Only folders that exist are returned.  Pure file-system reads: no program is run.
+std::vector<std::string> wingetFfmpegDirs(const std::string& wingetRoot);
 // The per-platform install locations searched after PATH (a GUI app on macOS does not inherit the shell's PATH).
 std::vector<std::string> ffmpegSearchDirs();
 // In order: `userPath` (when it names an executable file), next to the app (`exeDir`, and the bundle's Resources),
 // PATH, then `dirs`.  "" when nothing is found.
 std::string findFfmpeg(const std::string& userPath, const std::string& exeDir, const std::vector<std::string>& dirs);
-// Runs `-version` and `-encoders`.  False when `path` cannot be run or fails.
-bool probeFfmpeg(const std::string& path, FfmpegInfo& out);
+// Runs `-version` and `-encoders`.  False when `path` cannot be run or fails.  `cancel` (optional): set by another thread, it kills the
+// child that is running and makes the call return false at once (the app is quitting).
+bool probeFfmpeg(const std::string& path, FfmpegInfo& out, const std::atomic<bool>* cancel = nullptr);
 // One-frame encode to nowhere with `encoder`, through the video arguments a recording uses (buildProbeArgs); records Usable, or Unusable with the reason, in `info.hw`.
-void testHardwareEncoder(FfmpegInfo& info, const std::string& encoder);
+// `cancel` (optional) as in probeFfmpeg: a test that is cancelled is not recorded at all (the encoder stays untested).
+void testHardwareEncoder(FfmpegInfo& info, const std::string& encoder, const std::atomic<bool>* cancel = nullptr);
 // "auto-h264" / "auto-hevc" pick the first listed, not-Unusable candidate (hardware first, then software); a specific
 // name is returned only when listed and not Unusable.  "" means nothing usable.
 std::string resolveEncoder(const std::string& wanted, const FfmpegInfo& info);

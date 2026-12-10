@@ -361,6 +361,115 @@ static void speedPerFamily()
     CHECK(presetOf("h264_nvenc", slow) == "p5");
 }
 
+// A speed word an encoder does not take is refused in words (#1277), not passed on for ffmpeg to refuse at the start of a take.  The
+// valid sets were checked against ffmpeg 9.1 (libx264, libx265: the ten x264 words; libsvtav1: 0..13); NVENC's p1..p7 and Quick
+// Sync's seven names are from ffmpeg's source (nvenc_h264.c, qsvenc.h; read 2026-12), no such encoder being here to ask.
+static void speedValidation()
+{
+    for (const char* w : {"ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow", "placebo"}) {
+        CHECK(speedError("libx264", w).empty());
+        CHECK(speedError("libx265", w).empty());
+        CHECK(speedError("h264_nvenc", w).empty());
+        CHECK(speedError("hevc_qsv", w).empty());
+        CHECK(speedError("libsvtav1", w).empty());
+    }
+    CHECK(speedError("libx264", "").empty() && speedError("libsvtav1", "").empty());
+    // x264 / x265 take only the ten words: not NVENC's, not a number, not a typo, not another case.
+    CHECK(!speedError("libx264", "p3").empty() && !speedError("libx265", "5").empty() && !speedError("libx264", "Fast").empty());
+    CHECK(!speedError("libx264", "veryfast ").empty() && !speedError("libx264", "bogus").empty());
+    // NVENC: p1..p7, not p0 / p8 or the words of another encoder.
+    for (const char* w : {"p1", "p4", "p7"}) CHECK(speedError("h264_nvenc", w).empty());
+    CHECK(!speedError("h264_nvenc", "p0").empty() && !speedError("hevc_nvenc", "p8").empty() && !speedError("av1_nvenc", "turbo").empty());
+    // SVT-AV1: a number 0..13.
+    CHECK(speedError("libsvtav1", "0").empty() && speedError("libsvtav1", "13").empty() && speedError("libsvtav1", "08").empty());
+    CHECK(!speedError("libsvtav1", "14").empty() && !speedError("libsvtav1", "-2").empty() && !speedError("libsvtav1", "1.5").empty() &&
+          !speedError("libsvtav1", "fastest").empty() && !speedError("libsvtav1", "123").empty());
+    // Quick Sync: the seven names; p3 and numbers are not among them.
+    CHECK(!speedError("h264_qsv", "p3").empty() && !speedError("hevc_qsv", "bogus").empty());
+    // Encoders with no speed to give, and ones this code does not know, are not checked.
+    for (const char* e : {"h264_videotoolbox", "h264_vaapi", "h264_amf", "h264_mf", "libopenh264", "ffv1", "prores_ks", "someday_codec"})
+        CHECK(speedError(e, "bogus").empty());
+    CHECK(speedError("libx264", "p3").find("p3") != std::string::npos);   // the sentence names the word
+
+    // What reaches ffmpeg: the words mapped onto each family's scale; nothing the encoder would refuse.
+    auto presetOf = [&](const char* enc, const char* speed) {
+        Preset p = builtin("Share (H.264 MP4)");
+        p.speed = speed;
+        Args a = buildFfmpegArgs(p, jag(), enc, "o.mp4");
+        for (size_t i = 0; i + 1 < a.size(); ++i)
+            if (a[i] == "-preset") return a[i + 1];
+        return std::string("(none)");
+    };
+    CHECK(presetOf("libsvtav1", "veryfast") == "10" && presetOf("libsvtav1", "medium") == "6" && presetOf("libsvtav1", "7") == "7");
+    CHECK(presetOf("libsvtav1", "bogus") == "(none)" && presetOf("libsvtav1", "14") == "(none)");
+    CHECK(presetOf("libx264", "p3") == "(none)" && presetOf("libx265", "bogus") == "(none)");
+    for (const char* w : {"default", "hq", "hp", "bd", "ll", "llhq", "llhp", "lossless", "losslesshp"})
+        CHECK(presetOf("h264_nvenc", w) == w && speedError("hevc_nvenc", w).empty());   // the legacy names pass through
+    CHECK(presetOf("h264_nvenc", "placebo") == "p7" && presetOf("h264_nvenc", "bogus") == "(none)" && presetOf("h264_nvenc", "p3") == "p3");
+    CHECK(presetOf("h264_qsv", "ultrafast") == "veryfast" && presetOf("h264_qsv", "placebo") == "veryslow" && presetOf("h264_qsv", "slow") == "slow");
+    CHECK(presetOf("libvpx-vp9", "veryfast") == "(none)");   // libvpx has no -preset (ffmpeg ignores it): never passed
+    auto cpuUsedOf = [&](const char* enc, const char* speed) {
+        Preset p = builtin("Share (H.264 MP4)");
+        p.speed = speed;
+        Args a = buildFfmpegArgs(p, jag(), enc, "o.webm");
+        for (size_t i = 0; i + 1 < a.size(); ++i)
+            if (a[i] == "-cpu-used") return a[i + 1];
+        return std::string("(none)");
+    };
+    CHECK(cpuUsedOf("libvpx-vp9", "veryfast") == "4" && cpuUsedOf("libvpx-vp9", "placebo") == "0" && cpuUsedOf("libvpx-vp9", "ultrafast") == "5");
+    CHECK(cpuUsedOf("libvpx-vp9", "-3") == "-3" && cpuUsedOf("libvpx-vp9", "8") == "8" && cpuUsedOf("libvpx-vp9", "0") == "0");
+    CHECK(cpuUsedOf("libvpx-vp9", "9") == "(none)" && cpuUsedOf("libvpx-vp9", "-9") == "(none)" && cpuUsedOf("libvpx-vp9", "bogus") == "(none)");
+    CHECK(cpuUsedOf("libx264", "veryfast") == "(none)");
+    CHECK(speedError("libvpx-vp9", "bogus").size() > 0 && speedError("libvpx-vp9", "9").size() > 0 && speedError("libvpx-vp9", "-8").empty() && speedError("libvpx-vp9", "fast").empty());
+    CHECK(presetOf("somenew_encoder", "whatever") == "whatever");
+}
+
+// Extra arguments: blanks separate, double quotes group, everything else is literal (the old whitespace split, plus grouping) (#1277).
+static void extraArgsSplit()
+{
+    auto split = [](const std::string& s) { return splitExtraArgs(s); };
+    CHECK(split("") == Args{} && split("   \t ") == Args{});
+    CHECK(split("-a b  -c") == (Args{"-a", "b", "-c"}));
+    CHECK(split("-metadata title=\"My Game\"") == (Args{"-metadata", "title=My Game"}));
+    CHECK(split("-metadata title=\"My Game 1994\" -shortest") == (Args{"-metadata", "title=My Game 1994", "-shortest"}));
+    CHECK(split("\"a b\"\"c d\"") == (Args{"a b\"c d"}));   // "" inside quotes is a quote, not a close and a reopen
+    CHECK(split("\"say \"\"hi\"\"\"") == (Args{"say \"hi\""}));            // "" inside quotes is one "
+    // What the old splitter gave, still given: backslashes and single quotes are literal.
+    CHECK(split("-i \\\\srv\\share\\a.png") == (Args{"-i", "\\\\srv\\share\\a.png"}));
+    CHECK(split("-i C:\\clips\\a.png") == (Args{"-i", "C:\\clips\\a.png"}));
+    CHECK(split("-vf subtitles=C\\:/x.srt") == (Args{"-vf", "subtitles=C\\:/x.srt"}));
+    CHECK(split("drawtext=text=It\\'s") == (Args{"drawtext=text=It\\'s"}));
+    CHECK(split("-metadata t=\"C:\\dir\\\"") == (Args{"-metadata", "t=C:\\dir\\"}));   // a quote after a backslash still closes
+    CHECK(split("-metadata artist=O'Brien") == (Args{"-metadata", "artist=O'Brien"}));
+    CHECK(split("'a b'") == (Args{"'a", "b'"}));                                    // single quotes do not group
+    CHECK(split("trailing\\") == (Args{"trailing\\"}));
+    CHECK(split("-metadata title=\"oops no end") == (Args{"-metadata", "title=oops no end"}));   // unclosed: runs to the end
+    CHECK(split("\"\" x") == (Args{"x"}));                                          // an empty "" adds nothing
+    CHECK(split("-a\n-b\r") == (Args{"-a", "-b"}));
+    // buildFfmpegArgs uses it: a space inside an argument survives, and an unclosed quote adds nothing.
+    Preset p = builtin("Lossless (FFV1 + FLAC, MKV)");
+    p.extraArgs = "-metadata \"title=Two Words\"";
+    Args a = buildFfmpegArgs(p, jag(), "ffv1", "out.mkv");
+    CHECK(a.size() >= 3 && a[a.size() - 2] == "title=Two Words" && a[a.size() - 3] == "-metadata");
+}
+
+// The VAAPI render node is an argument, not a constant (#1277).
+static void vaapiDeviceArgument()
+{
+    const Preset& share = builtin("Share (H.264 MP4)");
+    auto deviceOf = [](const Args& a) {
+        for (size_t i = 0; i + 1 < a.size(); ++i)
+            if (a[i] == "-vaapi_device") return a[i + 1];
+        return std::string("(none)");
+    };
+    CHECK(deviceOf(buildFfmpegArgs(share, jag(), "h264_vaapi", "o.mp4")) == "/dev/dri/renderD128");   // the default, as before
+    CHECK(deviceOf(buildFfmpegArgs(share, jag(), "h264_vaapi", "o.mp4", "/dev/dri/renderD129")) == "/dev/dri/renderD129");
+    CHECK(deviceOf(buildProbeArgs("hevc_vaapi", "/dev/dri/renderD130")) == "/dev/dri/renderD130");
+    CHECK(deviceOf(buildProbeArgs("hevc_vaapi")) == "/dev/dri/renderD128");
+    CHECK(deviceOf(buildFfmpegArgs(share, jag(), "libx264", "o.mp4", "/dev/dri/renderD129")) == "(none)");   // only VAAPI opens it
+    CHECK(deviceOf(buildProbeArgs("h264_nvenc", "/dev/dri/renderD129")) == "(none)");
+}
+
 static void percentAndLocale()
 {
     // '%' in the folder part is doubled for image2; audio.flac is a plain file name.
@@ -448,6 +557,43 @@ static void safeFileStemCases()
     CHECK(safeFileStem("x" + cjk).size() == 118);
 }
 
+// Windows device names are not file names (#1277): CON, PRN, AUX, NUL, COM0-9, LPT0-9 (and the superscript digits), CONIN$ and CONOUT$,
+// in any case, with or without an extension, with trailing spaces or dots Windows trims.
+static void reservedNames()
+{
+    for (const char* n : {"CON", "con", "Nul", "PRN", "aux", "COM1", "com9", "LPT1", "lpt9", "COM0", "LPT0", "CONIN$", "conout$",
+                          "NUL.txt", "con.mp4", "aux.tar.gz", "COM1.mkv", "NUL ", "CON.", "COM\xC2\xB9", "LPT\xC2\xB3.mp4", "CON .mp4"})
+        CHECK(isWindowsReservedName(n));
+    for (const char* n : {"", "CONSOLE", "CONN", "COM10", "COM", "LPT", "LPT10", "NULL", "xCON", "CON1", "PRN2", "AUXX", "a.CON", "COM1x", "Conan.mp4"})
+        CHECK(!isWindowsReservedName(n));
+
+    // The game's name is left alone: the output name is "<stem> <date> <time>.<ext>", never a bare device name.
+    CHECK(safeFileStem("CON") == "CON" && safeFileStem("nul") == "nul" && safeFileStem("COM3") == "COM3");
+    CHECK(!isWindowsReservedName(std::string("Con") + " 2026-01-02 03.04.05.mp4"));
+    // --record FILE: refused where Windows would open a device (every folder part is not a concern: only the file's name).
+    const Preset& share = builtin("Share (H.264 MP4)");
+    std::string err, f = "NUL";
+    CHECK(!applyContainerExtension(f, share, err, true) && err == "--record: NUL is a reserved file name on Windows; pick another name");
+    f = "clips/con.mp4";
+    err.clear();
+    CHECK(!applyContainerExtension(f, share, err, true) && err.find("reserved") != std::string::npos);
+    f = "C:\\clips\\Aux";
+    err.clear();
+    CHECK(!applyContainerExtension(f, share, err, true));
+    f = "con";   // an image sequence's folder is a name too
+    err.clear();
+    CHECK(!applyContainerExtension(f, builtin("Image sequence (PNG + FLAC)"), err, true));
+    f = "NUL";   // elsewhere it is an ordinary file
+    err.clear();
+    CHECK(applyContainerExtension(f, share, err, false) && f == "NUL.mp4");
+    f = "console/out";
+    err.clear();
+    CHECK(applyContainerExtension(f, share, err, true) && f == "console/out.mp4");   // only the file's own name matters
+    f = "con/out.mp4";
+    err.clear();
+    CHECK(applyContainerExtension(f, share, err, true));
+}
+
 static void outputPathUnique()
 {
 #ifdef _WIN32
@@ -487,9 +633,13 @@ int main()
     hevcTag();
     bt709Tags();
     speedPerFamily();
+    speedValidation();
+    extraArgsSplit();
+    vaapiDeviceArgument();
     percentAndLocale();
     recordFileArgument();
     safeFileStemCases();
+    reservedNames();
     outputPathUnique();
     if (g_failures) {
         std::printf("FAIL %d check(s) failed\n", g_failures);

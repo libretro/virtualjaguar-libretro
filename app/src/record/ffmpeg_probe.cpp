@@ -1,11 +1,14 @@
 #include "record/ffmpeg_probe.h"
+#include "record/vaapi_device.h"
 
+#include <algorithm>
 #include <cctype>
 #include <cstddef>
 #include <cstdlib>
 #include <filesystem>
 #include <initializer_list>
 #include <set>
+#include <system_error>
 #include <string>
 #include <utility>
 #include <vector>
@@ -125,6 +128,63 @@ std::set<std::string> parseEncoders(const std::string& encodersOutput)
     return out;
 }
 
+std::vector<std::string> wingetFfmpegDirs(const std::string& wingetRoot)
+{
+    std::vector<std::string> out;
+    if (wingetRoot.empty()) return out;
+    std::error_code ec;
+    auto isDir = [&](const fs::path& p) { return fs::is_directory(p, ec); };
+    const fs::path root = pathFromUtf8(wingetRoot);
+    if (isDir(root / "Links")) out.push_back(pathToUtf8(root / "Links"));
+    auto lower = [](std::string s) {
+        for (char& c : s) c = (char)std::tolower((unsigned char)c);
+        return s;
+    };
+    // Names in natural order: a run of digits compares as a number, so ffmpeg-10.0 comes after ffmpeg-8.0 and ffmpeg-9.1.
+    auto naturalLess = [](const fs::path& pa, const fs::path& pb) {
+        const std::string a = pathToUtf8(pa.filename()), b = pathToUtf8(pb.filename());
+        size_t i = 0, j = 0;
+        while (i < a.size() && j < b.size()) {
+            if (std::isdigit((unsigned char)a[i]) && std::isdigit((unsigned char)b[j])) {
+                size_t ie = i, je = j;
+                while (ie < a.size() && std::isdigit((unsigned char)a[ie])) ++ie;
+                while (je < b.size() && std::isdigit((unsigned char)b[je])) ++je;
+                std::string x = a.substr(i, ie - i), y = b.substr(j, je - j);
+                x.erase(0, std::min(x.find_first_not_of('0'), x.size()));
+                y.erase(0, std::min(y.find_first_not_of('0'), y.size()));
+                if (x.size() != y.size()) return x.size() < y.size();
+                if (x != y) return x < y;
+                i = ie;
+                j = je;
+            } else {
+                if (a[i] != b[j]) return a[i] < b[j];
+                ++i;
+                ++j;
+            }
+        }
+        return a.size() - i < b.size() - j;
+    };
+    // Every directory of `dir`, by name in natural order, newest last (names carry the version) -- walked backwards by the callers.
+    auto subdirs = [&](const fs::path& dir) {
+        std::vector<fs::path> v;
+        fs::directory_iterator it(dir, ec), end;
+        for (; !ec && it != end; it.increment(ec))
+            if (fs::is_directory(it->path(), ec)) v.push_back(it->path());
+        std::sort(v.begin(), v.end(), naturalLess);
+        return v;
+    };
+    const fs::path packages = root / "Packages";
+    std::vector<fs::path> pkgs = subdirs(packages);
+    for (auto p = pkgs.rbegin(); p != pkgs.rend(); ++p) {
+        if (lower(pathToUtf8(p->filename())).find("ffmpeg") == std::string::npos) continue;
+        std::vector<fs::path> inner = subdirs(*p);
+        for (auto q = inner.rbegin(); q != inner.rend(); ++q)   // <package>\ffmpeg-<version>-full_build\bin
+            if (isDir(*q / "bin")) out.push_back(pathToUtf8(*q / "bin"));
+        if (isDir(*p / "bin")) out.push_back(pathToUtf8(*p / "bin"));   // a package with ffmpeg.exe in its own bin
+    }
+    return out;
+}
+
 std::vector<std::string> ffmpegSearchDirs()
 {
 #if defined(__APPLE__)
@@ -137,8 +197,11 @@ std::vector<std::string> ffmpegSearchDirs()
         for (const char* part : parts) p /= part;
         return pathToUtf8(p);
     };
-    if (!local.empty()) d.push_back(join(local, {"Microsoft", "WinGet", "Links"}));
-    d.push_back("C:\\Program Files\\WinGet\\Links");
+    // WinGet: the Links alias, and the packages' own bin folders when the alias is missing (user install, then machine-wide).
+    if (!local.empty())
+        for (std::string& w : wingetFfmpegDirs(join(local, {"Microsoft", "WinGet"}))) d.push_back(std::move(w));
+    const std::string programFiles = envUtf8("ProgramFiles");
+    for (std::string& w : wingetFfmpegDirs(join(programFiles.empty() ? "C:\\Program Files" : programFiles, {"WinGet"}))) d.push_back(std::move(w));
     const std::string scoop = envUtf8("SCOOP");
     if (!scoop.empty()) d.push_back(join(scoop, {"shims"}));
     if (!profile.empty()) d.push_back(join(profile, {"scoop", "shims"}));
@@ -163,9 +226,9 @@ std::string findFfmpeg(const std::string& userPath, const std::string& exeDir, c
     return findExecutable("ffmpeg", dirs);
 }
 
-bool probeFfmpeg(const std::string& path, FfmpegInfo& out)
+bool probeFfmpeg(const std::string& path, FfmpegInfo& out, const std::atomic<bool>* cancel)
 {
-    const ProcResult ver = runCapture({path, "-version"}, 8000);
+    const ProcResult ver = runCapture({path, "-version"}, 8000, cancel);
     if (!ver.started || ver.timedOut || ver.exitCode != 0) return false;
     // A user-chosen program that is not ffmpeg must not probe as OK.
     {
@@ -173,7 +236,7 @@ bool probeFfmpeg(const std::string& path, FfmpegInfo& out)
         while (b < ver.out.size() && std::isspace(static_cast<unsigned char>(ver.out[b]))) ++b;
         if (ver.out.compare(b, 14, "ffmpeg version") != 0) return false;
     }
-    const ProcResult enc = runCapture({path, "-hide_banner", "-encoders"}, 15000);
+    const ProcResult enc = runCapture({path, "-hide_banner", "-encoders"}, 15000, cancel);
     if (!enc.started || enc.timedOut || enc.exitCode != 0) return false;
 
     FfmpegInfo info;
@@ -186,7 +249,7 @@ bool probeFfmpeg(const std::string& path, FfmpegInfo& out)
     return true;
 }
 
-void testHardwareEncoder(FfmpegInfo& info, const std::string& encoder)
+void testHardwareEncoder(FfmpegInfo& info, const std::string& encoder, const std::atomic<bool>* cancel)
 {
     if (!info.encoders.count(encoder)) {
         info.hw[encoder] = {HwState::Unusable, "not built into this ffmpeg"};
@@ -194,21 +257,52 @@ void testHardwareEncoder(FfmpegInfo& info, const std::string& encoder)
     }
     // The arguments a recording will pass (quality, pixel format, VAAPI device and filters ...), on a one-frame input: an encoder
     // that rejects them (an x86 VideoToolbox without -q:v, a speed word it does not know) is Unusable here, not in the middle of a take.
-    std::vector<std::string> argv = {info.path};
-    for (std::string& a : buildProbeArgs(encoder)) argv.push_back(std::move(a));
+    // Returns whether the encoder works on `device`; `why` is the reason when not.  `stop` is set by a cancel.
+    bool stop = false;
+    auto attempt = [&](const std::string& device, std::string& why) {
+        std::vector<std::string> argv = {info.path};
+        for (std::string& a : buildProbeArgs(encoder, device)) argv.push_back(std::move(a));
+        const ProcResult r = runCapture(argv, 10000, cancel);
+        if (r.cancelled) {
+            stop = true;
+            return false;
+        }
+        if (!r.started) why = "could not run ffmpeg";
+        else if (r.timedOut) why = "timed out";
+        else if (r.exitCode != 0) {
+            why = lastNonEmptyLine(r.err);
+            if (why.empty()) why = "ffmpeg exited with status " + std::to_string(r.exitCode);
+        } else {
+            return true;
+        }
+        return false;
+    };
 
-    const ProcResult r = runCapture(argv, 10000);
-    if (!r.started) {
-        info.hw[encoder] = {HwState::Unusable, "could not run ffmpeg"};
-    } else if (r.timedOut) {
-        info.hw[encoder] = {HwState::Unusable, "timed out"};
-    } else if (r.exitCode != 0) {
-        std::string why = lastNonEmptyLine(r.err);
-        if (why.empty()) why = "ffmpeg exited with status " + std::to_string(r.exitCode);
-        info.hw[encoder] = {HwState::Unusable, why};
-    } else {
-        info.hw[encoder] = {HwState::Usable, std::string()};
+    // VAAPI with no configured device: the first node found may not be the one with an encoder (an integrated and a discrete GPU), so
+    // the others are tried in turn and the one that works is kept for the recording.  A configured device is tried alone.
+    std::string firstWhy;
+    if (encoder.size() >= 6 && encoder.compare(encoder.size() - 6, 6, "_vaapi") == 0 && !info.vaapiAlternatives.empty()) {
+        const std::vector<std::string> order = vaapiTryOrder(info.vaapiDevice, info.vaapiAlternatives);
+        bool first = true;
+        const std::string good = firstWorkingNode(order, [&](const std::string& node) {
+            std::string why;
+            const bool ok = attempt(node, why);
+            if (!ok && first) firstWhy = why;
+            first = false;
+            return ok && !stop;
+        });
+        if (stop) return;   // not a verdict on the encoder
+        if (!good.empty()) {
+            info.vaapiDevice = good;
+            info.hw[encoder] = {HwState::Usable, std::string()};
+        } else {
+            info.hw[encoder] = {HwState::Unusable, firstWhy};
+        }
+        return;
     }
+    std::string why;
+    if (attempt(info.vaapiDevice, why)) info.hw[encoder] = {HwState::Usable, std::string()};
+    else if (!stop) info.hw[encoder] = {HwState::Unusable, why};
 }
 
 std::string resolveEncoder(const std::string& wanted, const FfmpegInfo& info)

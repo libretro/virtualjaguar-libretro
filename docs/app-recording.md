@@ -19,7 +19,9 @@ the picture reads "Checking ffmpeg…" for a moment, then the recording begins.
 While you record, the indicator reads `REC 01:42`. When the file is closed a
 toast says "Saved <name>" and a **Show in Finder** button (**Show in File
 Explorer** on Windows, **Show in file manager** on Linux) appears for a few
-seconds.
+seconds. In TV mode there is no file manager to open, so the toast is longer
+and names the folder too ("Saved <name> in <folder>"); Settings > Recording
+shows the last file under **Last recording**.
 
 | Action | Hotkey | File menu |
 | --- | --- | --- |
@@ -27,8 +29,21 @@ seconds.
 | pause / resume | Shift+F12 | Pause Recording / Resume Recording |
 | settings | | Recording Settings… (opens Settings > Recording) |
 
-The hotkeys are fixed. They cannot be rebound yet. F12 is also Steam's
-screenshot key, so inside Steam the overlay may take it.
+F12 and Shift+F12 are the defaults. Settings > Recording > **Keys** rebinds
+them: press the button, then the new key (Esc cancels). A recording key must be
+a function key, or a key held with Ctrl, Alt or Cmd (Win / Super), so a key the
+game uses is not taken. The match is exact on modifiers: F12 does not fire on
+Ctrl+F12 or Shift+F12. A press that starts or pauses a recording is the app's;
+the game does not also receive it. (F12 was passed on to the game before.) Keys the app already uses are refused, with the reason:
+F1 to F11, Esc and Tab with any modifier, Alt+Enter, Ctrl/Cmd with O, R, L, N, comma,
+0, + or - (with any extra modifier, as the app itself matches them), Ctrl/Cmd+Shift+T,
+the native menu's shortcuts, and the other recording key. The choice is saved as
+`record.key.toggle` and `record.key.pause` in
+`config.ini` (for example `Ctrl+J`, `Shift+Ctrl+Alt+Gui+F12`); a missing or
+unusable value means the default. **Use F12 and Shift+F12** puts them back. The
+menu items show the keys in use. F12 is also Steam's screenshot key, so inside
+Steam the overlay may take it. (The game controls' remapping cannot hold a key
+with Shift, so the recording keys are kept apart from it.)
 
 A recording ends with its game. Closing the game, loading another one,
 booting a BIOS, or quitting the app stops and saves it.
@@ -74,7 +89,9 @@ Recording follows the game's own clock, not the wall clock.
   frames it stands for and looks choppy. Those frames are counted in `N dropped`.
 - **Pausing the game** does not leave a gap. No frames run, so none are recorded.
 - **Pausing the recording** (Shift+F12) drops the frames and sound made while
-  paused. The video and audio stay the same length.
+  paused. The video and audio stay the same length. The menu item reads
+  "Resume Recording" as soon as the pause is asked for, a frame before the core
+  applies it; the indicator on the picture changes when it does.
 - **Mute** silences your speakers but not the recording. The file gets what
   the game makes.
 
@@ -106,16 +123,56 @@ A WebM preset must use a VP8, VP9 or AV1 encoder and the `libopus` or
 `libvorbis` audio codec: the editor says so, and a recording will not start with
 a preset that breaks this (the encoder setting counts too).
 
+A preset in `recording-presets.ini` that you edited by hand is checked with the
+same rules as one saved in the editor. If it breaks one, it stays in the list,
+marked "(needs fixing)", with the reasons in red under **Preset**; **Edit** opens
+it and **Start recording** stays greyed (and F12 and the menu say the first
+reason) until it is fixed. The same goes for `--record-preset` and the encoder
+setting: the preset as it will really be used is what is checked, headless runs
+too.
+
 To make your own, choose **New**, or **Duplicate** a preset and then **Edit**.
 You can set the container (mp4, mkv, mov, webm, images), encoder, quality
 (0 best to 63 smallest), bitrate, encoder speed, pixel format, scaling, frame
 rate, audio codec and bitrate, image format (png, jpg, webp), and extra
-ffmpeg arguments. Your presets are saved in `recording-presets.ini` in the app's
+ffmpeg arguments (see below). Your presets are saved in `recording-presets.ini` in the app's
 data folder (next to `config.ini`) as `preset.<name>.<field>` lines. MP4 and MOV
 files are written in fragments, so a file that was cut off by a crash still plays.
 
 Share and High quality ask the software encoders for the `veryfast` speed, so
-the encode does not compete with the emulation for the CPU. Colour is converted
+the encode does not compete with the emulation for the CPU.
+
+**Encoder speed.** The words are x264's: `ultrafast`, `superfast`, `veryfast`,
+`faster`, `fast`, `medium`, `slow`, `slower`, `veryslow`, `placebo`. Each encoder
+takes them its own way, and a word it does not take is refused in the editor
+(and when a recording would start) instead of making ffmpeg fail:
+
+| Encoder | What is passed as `-preset` |
+| --- | --- |
+| libx264, libx265 | the word, as it is. Nothing else is valid. |
+| NVENC (`*_nvenc`) | `p1` (fastest) to `p7` are valid as they are, and so are NVENC's older names (`default`, `hq`, `hp`, `bd`, `ll`, `llhq`, `llhp`, `lossless`, `losslesshp`), passed on unchanged for the ffmpeg builds that take them. The x264 words are mapped: ultrafast and superfast `p1`, veryfast `p2`, faster `p3`, slower `p6`, veryslow and placebo `p7`; `fast`, `medium` and `slow` go on as they are. |
+| Quick Sync (`*_qsv`) | `veryfast`, `faster`, `fast`, `medium`, `slow`, `slower`, `veryslow`. ultrafast and superfast become `veryfast`, placebo `veryslow`. |
+| SVT-AV1 (`libsvtav1`) | a number from 0 (slowest) to 13 (13 needs a recent SVT-AV1 library), or a word: ultrafast 12, superfast 11, veryfast 10, faster 9, fast 8, medium 6, slow 4, slower 2, veryslow 1, placebo 0. |
+| VP9 (`libvpx-vp9`) | no `-preset`; the speed goes to `-cpu-used` (-8 to 8): ultrafast and superfast 5, veryfast and faster 4, fast 3, medium 2, slow and slower 1, veryslow and placebo 0; a number from -8 to 8 as it is. **Changed:** a VP9 preset with a speed word now gets `-cpu-used`; before, the word was passed as `-preset`, which libvpx silently ignored. |
+| VideoToolbox, VAAPI, AMF, Media Foundation, OpenH264, FFV1, ProRes, PNG | none: the speed is not passed (these have no `-preset`, or ignore it) and is not an error. |
+| any other encoder | passed as it is, not checked. |
+
+With an **Automatic** encoder only the words are accepted, since any of the
+H.264 or HEVC encoders may be the one used. The x264 / x265 and SVT-AV1 sets were
+checked against ffmpeg 9.1; the NVENC and Quick Sync ones are from ffmpeg's
+source (the `preset` option tables of `nvenc_h264.c` and `qsvenc.h`), not tried
+here (no such encoder on the development machine). The words are
+mapped onto each scale as a rough match for speed, not an exact one.
+
+**Extra ffmpeg arguments** are split on blanks, as they always were, with one
+addition: `"double quotes"` group, so one argument can hold blanks
+(`-metadata title="My Game"` is `-metadata` and `title=My Game`); the quotes are
+removed, and `""` inside quotes is one literal `"`. Everything else is literal:
+backslashes and single quotes are never special, so Windows paths
+(`-i C:\clips\a.png`, `\\srv\share\a.png`) and ffmpeg's own escapes
+(`subtitles=C\:/x.srt`, `text=It\'s`) reach ffmpeg as you typed them. A double
+quote that is never closed runs to the end of the line; it is not an error.
+They go after the preset's own arguments, before the file. Colour is converted
 and tagged as BT.709, limited range, for every YUV format; HEVC in MP4 or MOV is
 tagged `hvc1` so QuickTime and browsers open it.
 
@@ -136,12 +193,24 @@ list shows:
 - **Software** encoders: libx264, libopenh264, libx265, libsvtav1, libvpx-vp9, FFV1,
   ProRes and PNG. They work on any machine.
 
+VAAPI (Linux) opens a graphics device: by default the first `/dev/dri/renderD*` your
+user can open for reading and writing, in numeric order (so a machine with an
+integrated and a discrete GPU tries `renderD128` before `renderD129`; where none
+can be opened, `/dev/dri/renderD128`). If the VAAPI test fails on that node, the
+other nodes are tried in turn and the one that works is used for the recording;
+VAAPI is reported unusable only when every node failed. Settings > Recording >
+**VAAPI device** (`record.vaapi_device` in `config.ini`, blanks around it ignored)
+names one node instead; that one is never second-guessed. The hint in the box
+shows what would be tried first. Changing it tests the hardware encoders again.
+
 libopenh264 has no quality setting of its own, so the preset's quality is turned
 into a bitrate (the lower the number, the higher the bitrate; every 6 steps halve
 it, between 500 kbit/s and 100 Mbit/s). A preset with a bitrate of its own uses that.
 
 A hardware entry marked **(checking…)** has not been tested yet. The app
-encodes one test frame with each in the background. A greyed entry
+encodes one test frame with each in the background, with the pixel format a
+recording would use (4:2:0, and 4:2:2 10-bit for ProRes). Quitting does not
+wait for a test: the ffmpeg running it is stopped. A greyed entry
 marked **unavailable** failed that test, and the reason follows it. Entries
 cannot be picked while they are greyed. A preset that names an encoder your
 ffmpeg does not have shows it as "(not in this ffmpeg)".
@@ -160,11 +229,13 @@ The default folder is, in order:
    no Videos folder.
 
 The folder is made when the first recording starts. If the app cannot write to
-it, it tells you and opens Settings > Recording.
+it, it tells you and opens Settings > Recording. **Show folder** there opens it in
+the file manager (making it first if it is not there yet); TV mode has no such
+button.
 
 Files are named `<game> YYYY-MM-DD HH.MM.SS.<ext>` in local time. Characters
-that file systems do not allow are removed. If the name is taken, ` (2)`, ` (3)`
-and so on are added.
+that file systems do not allow are removed. If the name is taken, ` (2)`,
+` (3)` and so on are added.
 
 ### Image sequences
 
@@ -186,7 +257,12 @@ The app looks for ffmpeg in this order:
 3. your `PATH`;
 4. the usual install places: macOS `/opt/homebrew/bin`, `/usr/local/bin`,
    `/opt/local/bin`; Linux `/usr/bin`, `/usr/local/bin`, `/snap/bin`; Windows
-   the WinGet, Scoop and Chocolatey folders.
+   the WinGet, Scoop and Chocolatey folders. For WinGet that is
+   `%LOCALAPPDATA%\Microsoft\WinGet\Links` (the alias WinGet makes for
+   `winget install Gyan.FFmpeg`), then the `bin` folder of each FFmpeg package
+   in `%LOCALAPPDATA%\Microsoft\WinGet\Packages` (`Gyan.FFmpeg_*\ffmpeg-*\bin`,
+   `BtbN.FFmpeg*\ffmpeg-*\bin`; the newest first) for when the alias was not
+   made, and the same two places under `%ProgramFiles%\WinGet` for a machine-wide install.
 
 It must be version 5.1 or newer. Settings > Recording shows the install help
 for your system and a **Copy** button for the command. The app never runs it
@@ -248,7 +324,7 @@ folder the Flatpak can read.
 
 | Flag | Meaning |
 | --- | --- |
-| `--record FILE` | Record to FILE, replacing a file of that name that already exists. The container comes from the preset. If FILE ends in another extension, the app exits with code 2 and says `--record: FILE ends in .x but the preset writes .y`. With no extension, the preset's is added (`clip` becomes `clip.mp4`). A FILE that ends in `/` or `\` names a folder: the app exits with code 2 and says `--record: FILE names a folder; give a file name`. For an image-sequence preset FILE is the folder name and is not checked. (The `null` backend takes any name.) |
+| `--record FILE` | Record to FILE, replacing a file of that name that already exists. The container comes from the preset. If FILE ends in another extension, the app exits with code 2 and says `--record: FILE ends in .x but the preset writes .y`. With no extension, the preset's is added (`clip` becomes `clip.mp4`). A FILE that ends in `/` or `\` names a folder: the app exits with code 2 and says `--record: FILE names a folder; give a file name`. On Windows a FILE whose name is a device name (`NUL`, `con.mp4`, `COM1` ...) is refused too: `--record: NUL is a reserved file name on Windows; pick another name`. For an image-sequence preset FILE is the folder name and is not checked. (The `null` backend takes any name.) |
 | `--record-preset NAME` | A built-in preset by its exact name, for example `"Lossless (FFV1 + FLAC, MKV)"`. Default: `Share (H.264 MP4)`. An unknown name is an error. |
 | `--record-source game\|shader` | The picture to record. `shader` needs a window and is an error with `--headless`. |
 | `--record-backend ffmpeg\|null` | `null` counts and hashes frames and sound and writes nothing. Used for testing. Default: `ffmpeg`. |
@@ -283,8 +359,7 @@ These are planned follow-ups, not part of this release:
 - OS-native encoders without ffmpeg (AVFoundation, Media Foundation);
 - batch re-encoding of finished recordings;
 - applying shaders to an existing recording;
-- live streaming (RTMP);
-- rebindable recording hotkeys.
+- live streaming (RTMP).
 
 ## Known limits
 
@@ -296,7 +371,7 @@ These are planned follow-ups, not part of this release:
 - When the game repeats frames at the very end of a recording, the video can
   end a few frames before the audio.
 - If the game changes its picture size, the recording keeps the starting size.
-- The hotkeys, F12 and Shift+F12, are fixed.
+
 
 ## For developers
 
