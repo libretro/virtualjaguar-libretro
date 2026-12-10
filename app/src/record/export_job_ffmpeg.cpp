@@ -366,12 +366,33 @@ bool fileIdentity(const fs::path& p, unsigned long long& a, unsigned long long& 
 
 }  // namespace
 
+namespace {
+void closeHold(int& fd)
+{
+#ifndef _WIN32
+    if (fd >= 0) ::close(fd);
+#endif
+    fd = -1;
+}
+}  // namespace
+
+OutputClaim::~OutputClaim() { closeHold(hold_); }
+
 bool OutputClaim::claim(std::string& err)
 {
     if (!claimExportOutput(final_, images_, err)) return false;
     owned_ = true;
     const fs::path fin = pathFromUtf8(final_);
-    if (!fileIdentity(fin, idA_, idB_)) {
+    bool looked = fileIdentity(fin, idA_, idB_);
+#ifndef _WIN32
+    // Hold it open and take the identity from the descriptor: while this is open the inode number belongs to this file alone.
+    if (looked) {
+        hold_ = ::open(fin.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+        struct stat st;
+        looked = hold_ >= 0 && ::fstat(hold_, &st) == 0 && static_cast<unsigned long long>(st.st_dev) == idA_ && static_cast<unsigned long long>(st.st_ino) == idB_;
+    }
+#endif
+    if (!looked) {
         err = "Could not look at the output " + labelOf(final_);
         discard();
         return false;
@@ -404,7 +425,9 @@ bool OutputClaim::publish(std::string& err)
     const bool same = fileIdentity(fin, a, b) && a == idA_ && b == idB_ && (images_ ? fs::is_empty(fin, ec) : fs::file_size(fin, ec) == 0);
     if (!same) {
         err = "The output " + labelOf(final_) + " was replaced by something else while it was being made, and is left alone";
-        discard();   // (the work only: the placeholder is no longer ours)
+        owned_ = false;   // the placeholder is no longer ours: only the work goes
+        closeHold(hold_);
+        discard();
         return false;
     }
     if (images_) {
@@ -422,6 +445,7 @@ bool OutputClaim::publish(std::string& err)
         return false;
     }
     owned_ = false;
+    closeHold(hold_);
     work_.clear();
     return true;
 }
@@ -434,11 +458,17 @@ void OutputClaim::discard()
         else fs::remove(pathFromUtf8(work_), ec);
         work_.clear();
     }
-    if (!owned_) return;
+    if (!owned_) {
+        closeHold(hold_);
+        return;
+    }
     owned_ = false;
     unsigned long long a = 0, b = 0;
     const fs::path fin = pathFromUtf8(final_);
-    if (fileIdentity(fin, a, b) && a == idA_ && b == idB_) removeExportOutput(final_, images_);   // still the one this job made
+    // Still the one this job made, and still empty (nothing ever writes to the final name).
+    const bool same = fileIdentity(fin, a, b) && a == idA_ && b == idB_ && (images_ ? fs::is_empty(fin, ec) : fs::file_size(fin, ec) == 0) && !ec;
+    closeHold(hold_);
+    if (same) removeExportOutput(final_, images_);
 }
 
 std::unique_ptr<ExportJob> makeFfmpegExportJob(std::shared_ptr<FfmpegHandle> ffmpeg, const Preset& preset, const std::string& input, const std::string& output,

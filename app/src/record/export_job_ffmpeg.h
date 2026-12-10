@@ -68,10 +68,13 @@ void removeExportOutput(const std::string& outputUtf8, bool images);
 // leading dot, same extension), made exclusively too.  Nothing writes to the final name: when the work is done, publish() moves the work over the
 // placeholder, but only if the placeholder is still the very file (device and file index) this job created; a replacement another
 // process put there is left alone and the job fails.  discard() removes the work and, under the same identity check, the placeholder.
+// On POSIX the placeholder is held open for as long as the claim owns it: a deleted file's inode number is otherwise reused at once
+// (Linux), and the replacement would pass for the placeholder.  It must also still be empty.
 // What remains is the instant between the identity check and the rename, which no portable call closes.
 class OutputClaim {
 public:
     OutputClaim(std::string finalPathUtf8, bool images) : final_(std::move(finalPathUtf8)), images_(images) {}
+    ~OutputClaim();
     OutputClaim(const OutputClaim&) = delete;
     OutputClaim& operator=(const OutputClaim&) = delete;
     bool claim(std::string& err);
@@ -85,6 +88,7 @@ private:
     bool images_;
     bool owned_ = false;
     unsigned long long idA_ = 0, idB_ = 0;   // the placeholder's identity
+    int hold_ = -1;   // POSIX: the placeholder held open while it is ours, so its inode number cannot be given to a file that replaces it
 };
 
 // A job that makes `output` from `input` with `preset`: inspects the input, resolves the encoder, runs ffmpeg with buildExportArgs
