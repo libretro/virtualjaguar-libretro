@@ -74,6 +74,8 @@ public:
     // (the audio queue overflowed) is published at once, error "The encoder stopped responding", and the backend is
     // aborted; its detail may be empty.  A writer-detected failure is published when the backend is closed.  stop() still has to be called to reset for the next start().
     bool takeFailure(CloseResult& out);
+    // True once an overlay failed while drawing (out of memory) and was dropped: the recording goes on without it.
+    bool overlayDropped() const { return overlayDropped_.load(std::memory_order_relaxed); }
     bool sizeChanged() const { return sizeChanged_.load(std::memory_order_relaxed); }   // a frame of another size was scaled
     // True while a Source::Game session records: the core must then render every frame it runs, not only the last one of a
     // fast-forward step (the frames it skips hand back the previous picture).  One atomic load.
@@ -133,6 +135,7 @@ private:
     std::atomic<bool> pauseReq_{false};        // requestPause
     std::atomic<bool> paused_{false};          // the applied pause: written by onFrameEnd only
     std::atomic<bool> sizeChanged_{false};     // writer
+    std::atomic<bool> overlayDropped_{false};  // writer
     std::atomic<uint64_t> frames_{0};          // frame numbers handed out (core thread); published after the frame's audio is committed
     // The audio position committed with frame n, at [n % kAudioEnds]: the core thread writes it before publishing n in frames_, the
     // UI thread reads it for a shader frame it pushes later.  A frame older than kAudioEnds has no entry: it gets no limit.

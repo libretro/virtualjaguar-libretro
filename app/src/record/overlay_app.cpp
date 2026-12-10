@@ -1,5 +1,6 @@
 // Overlays in the app (#1272): which set a recording or a stream uses, the engine made for it, and the values the app feeds it.
 // Compiled only outside the Mac App Store edition (record/ is not in that executable).
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 
@@ -26,11 +27,13 @@ rec::OverlayStore& App::overlayStore()
     return *u.overlays;
 }
 
-bool App::makeOverlay(bool forStream, std::shared_ptr<rec::FrameOverlay>& out, std::string& err)
+bool App::makeOverlay(bool forStream, unsigned baseW, unsigned baseH, std::shared_ptr<rec::FrameOverlay>& out, std::string& err)
 {
     out.reset();
     overlayValues_.reset();
+    overlayEngine_.reset();
     overlayNotes_.clear();
+    overlayReported_.clear();
     const std::string name = effectiveOverlayName();
     if (name.empty()) return true;
     const bool fromFlag = !recCliOverlay_.empty();
@@ -43,12 +46,16 @@ bool App::makeOverlay(bool forStream, std::shared_ptr<rec::FrameOverlay>& out, s
             return false;
         }
         overlayNotes_.push_back(what + " Recording without overlays.");
+        overlayReported_ = overlayNotes_;
+        if (headless_ && !windowedRecording()) reportOverlayNotes(overlayNotes_);
         return true;
     }
     rec::EngineConfig cfg;
     cfg.set = *set;
     cfg.values = std::make_shared<rec::OverlayValues>();
     // The whole-step upscale the encoder would have applied to this picture: the writer does it now, so the overlay is drawn at output size.
+    // (A preset that scales smoothly keeps its nearest-neighbour step while an overlay is on: the note below says so.)
+    unsigned k = 1;
     if (forStream) {
         const rec::StreamSettings s = effectiveStreamSettings();
         cfg.scaleRule = [s](unsigned w, unsigned h) {
@@ -60,16 +67,57 @@ bool App::makeOverlay(bool forStream, std::shared_ptr<rec::FrameOverlay>& out, s
     } else {
         const rec::Preset p = recordPreset_;
         cfg.scaleRule = [p](unsigned, unsigned h) { return rec::presetScale(p, h); };
+        if (p.scaleSmooth && rec::presetScale(p, 240) > 1)
+            overlayNotes_.push_back(rec::overlaySmoothNote(p.name));
     }
     overlayValues_ = cfg.values;
     publishOverlayValues(true);
     auto eng = std::make_shared<rec::OverlayEngine>(std::move(cfg));
     for (const std::string& n : eng->prepare()) overlayNotes_.push_back(n);
     for (const std::string& w : rec::overlayWarnings(eng->set())) overlayNotes_.push_back(w);
-    if (headless_)
-        for (const std::string& n : overlayNotes_) std::fprintf(stderr, "overlay: %s\n", n.c_str());
+    // Everything the first picture needs is made now, on this thread, not on the writer's.
+    {
+        const unsigned w0 = baseW ? baseW : 352, h0 = baseH ? baseH : 240;
+        k = baseW ? 1 : std::max(1u, eng->scaleFor(w0, h0));   // (a shader recording is composited as it is)
+        eng->warm(w0 * k, h0 * k);
+    }
+    for (const std::string& n : eng->problems())
+        if (std::find(overlayNotes_.begin(), overlayNotes_.end(), n) == overlayNotes_.end()) overlayNotes_.push_back(n);
+    overlayReported_ = overlayNotes_;
+    if (headless_ && !windowedRecording()) reportOverlayNotes(overlayNotes_);
+    overlayEngine_ = eng;
     out = eng;
     return true;
+}
+
+void App::reportOverlayNotes(const std::vector<std::string>& notes)
+{
+    if (notes.empty()) return;
+    if (headless_) {
+        for (const std::string& n : notes) std::fprintf(stderr, "overlay: %s\n", n.c_str());
+    } else {
+        toast(rec::overlayToastText(notes), 7.0, 2);
+    }
+}
+
+// New problems of the live overlay: what failed while drawing, the watched file's state, an overlay the writer had to drop.
+void App::pollOverlayProblems(bool finalSweep)
+{
+    if (!overlayEngine_) return;
+    const double t = now();
+    if (!finalSweep && t - overlayPolledAt_ < 0.5) return;
+    overlayPolledAt_ = t;
+    std::vector<std::string> cur = overlayEngine_->problems();
+    const std::string ws = overlayEngine_->watcherStatus();
+    if (!ws.empty()) cur.push_back("The watched file: " + ws);
+    if (recorder.overlayDropped()) cur.push_back("The overlay stopped (not enough memory) and was dropped; the recording goes on without it.");
+    std::vector<std::string> fresh;
+    for (const std::string& n : cur)
+        if (std::find(overlayReported_.begin(), overlayReported_.end(), n) == overlayReported_.end()) {
+            overlayReported_.push_back(n);
+            fresh.push_back(n);
+        }
+    reportOverlayNotes(fresh);
 }
 
 void App::publishOverlayValues(bool force)

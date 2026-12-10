@@ -437,6 +437,8 @@ bool App::beginRecordingNow()
     if (!ok) {
         toast("Could not start recording: " + err, 6.0, 2);
         u.failureDetail = err;
+    } else if (windowedRecording()) {
+        reportOverlayNotes(overlayNotes_);
     }
     return ok;
 }
@@ -637,6 +639,7 @@ void App::recordingFrame()
     if (u.job.running && u.job.done.load(std::memory_order_acquire)) finishRecordingJob();
     if (u.finishThr.joinable() && u.finishDone.load(std::memory_order_acquire)) joinRecordingFinish();
     publishOverlayValues(false);   // (a session with overlays: fps, speed, title...)
+    pollOverlayProblems(false);
     streamFrame();   // a stream that gave up (a paused game never reaches the Recorder, so the Recorder cannot say)
     if (recFlow_.phase() == rec::Phase::Recording) {
         rec::CloseResult f;

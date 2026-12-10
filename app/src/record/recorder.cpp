@@ -4,6 +4,7 @@
 #include "record/overlay_types.h"
 
 #include <algorithm>
+#include <new>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -87,6 +88,7 @@ bool Recorder::start(std::unique_ptr<RecordBackend> b, const Preset& p, const St
     pauseReq_.store(false, std::memory_order_relaxed);
     paused_.store(false, std::memory_order_relaxed);
     sizeChanged_.store(false, std::memory_order_relaxed);
+    overlayDropped_.store(false, std::memory_order_relaxed);
     frames_.store(0, std::memory_order_relaxed);
     videoWritten_.store(0, std::memory_order_relaxed);
     audioWritten_.store(0, std::memory_order_relaxed);
@@ -374,6 +376,7 @@ void Recorder::writerMain()
             return comp.data();
         } catch (...) {
             ovOk = false;
+            overlayDropped_.store(true, std::memory_order_relaxed);
             return last.data();
         }
     };
@@ -443,8 +446,21 @@ void Recorder::writerMain()
                 break;
             }
             opened = true;
-            last.assign(size_t(fmt.width) * fmt.height, 0);
-            if (ov) comp.assign(last.size(), 0);
+            try {
+                last.assign(size_t(fmt.width) * fmt.height, 0);
+            } catch (const std::bad_alloc&) {
+                backendFailed("not enough memory for the recording's picture");
+                break;
+            }
+            if (ov) {
+                try {
+                    comp.assign(last.size(), 0);
+                } catch (const std::bad_alloc&) {   // the overlay's buffer: the recording goes on without the overlay
+                    comp = std::vector<uint32_t>();
+                    ovOk = false;
+                    overlayDropped_.store(true, std::memory_order_relaxed);
+                }
+            }
             std::lock_guard<std::mutex> lk(m_);
             opened_ = true;
         }
@@ -503,7 +519,12 @@ void Recorder::writerMain()
                 if (uint64_t(s.w) * ovK == fmt.width && uint64_t(s.h) * ovK == fmt.height) {
                     upscaleReplicate(s.px.data(), s.w, s.h, last.data(), ovK);
                 } else {   // another size than the first: the same two steps as without overlays (to the first size, then by the step)
-                    tmp.resize(size_t(baseW) * baseH);
+                    try {
+                        tmp.resize(size_t(baseW) * baseH);
+                    } catch (const std::bad_alloc&) {
+                        backendFailed("not enough memory to scale a picture of another size");
+                        break;
+                    }
                     scaleNearest(s.px.data(), s.w, s.h, tmp.data(), baseW, baseH);
                     upscaleReplicate(tmp.data(), baseW, baseH, last.data(), ovK);
                     sizeChanged_.store(true, std::memory_order_relaxed);

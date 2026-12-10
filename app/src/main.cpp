@@ -421,6 +421,10 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "--record-ui-test is a headless check and does not go with --record\n");
         return 2;
     }
+    if (a.recordOverlayGiven && a.recordOverlay.empty()) {
+        std::fprintf(stderr, "--record-overlay needs the name of an overlay set, or none\n");
+        return 2;
+    }
     if (a.recordOverlayGiven && a.record.empty() && a.stream.empty()) {
         std::fprintf(stderr, "--record-overlay goes with --record or --stream\n");
         return 2;
