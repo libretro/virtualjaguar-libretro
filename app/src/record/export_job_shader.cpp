@@ -101,6 +101,9 @@ private:
         const double startSec = double(timing.firstPts) * double(timing.tbNum) / double(timing.tbDen);   // (negative: the audio is the one placed later)
         const unsigned long long expected = timing.packets;
 
+        // Before anything is made: pictures the memory or the graphics driver cannot hold are a plain refusal, not a crash part-way (#1288).
+        if (!shaderFrameBudget(in.width, in.height, outW, outH, host_->maxTextureSize(), err)) return fail(err);
+
         const bool images = preset.container == "images";
         if (!claim_.claim(err)) return fail(err);
 

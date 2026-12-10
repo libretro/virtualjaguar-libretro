@@ -29,6 +29,16 @@ bool shaderOutputSize(unsigned inW, unsigned inH, double displayAspect, const Sh
 // "4x", "1080 lines": what the window and the job table call it.
 std::string shaderOutputSizeText(const ShaderOutputSize& size);
 
+// What a shaded export may hold in pictures at once (#1288).  The job and the GL side keep a handful of the input's and of the output's
+// pictures in flight (the lane's two queues, the one being read, the one being written, the read-back ring): kShaderExportPicturesHeld of
+// each is the count the budget is checked against.
+constexpr unsigned long long kShaderExportMemoryBudget = 1ull << 30;   // bytes
+constexpr unsigned kShaderExportPicturesHeld = 8;
+// Whether pictures of inW x inH shaded to outW x outH fit: within the memory budget, and no side longer than `maxTexture` (the graphics
+// driver's GL_MAX_TEXTURE_SIZE; 0 = not known yet, then only the memory is checked).  False + `err` (one plain sentence).
+bool shaderFrameBudget(unsigned inW, unsigned inH, unsigned outW, unsigned outH, unsigned maxTexture, std::string& err,
+                       unsigned long long memoryBudget = kShaderExportMemoryBudget);
+
 // A frame rate as a fraction (ffmpeg takes "60000/1001").  Exact where the input's rate is one of the usual ones.
 struct FrameRate {
     long long num = 0, den = 1;

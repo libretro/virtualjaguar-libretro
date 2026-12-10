@@ -2,12 +2,14 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <limits>
 #include <locale>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -201,59 +203,92 @@ bool parseInputInfo(const std::string& text, InputInfo& out, std::string& err)
     return true;
 }
 
-bool parseFrameTiming(const std::string& text, FrameTiming& out)
+FrameTimingParser::FrameTimingParser(const FrameTimingLimits& limits) : lim_(limits) {}
+
+bool FrameTimingParser::feed(const char* data, size_t size)
 {
-    FrameTiming t;
-    std::vector<long long> all;
-    int ptsCol = 2;   // "stream, dts, pts, duration, size, hash": the column order of every framecrc so far (a newer ffmpeg prints no header line for it)
-    bool any = false;
-    std::istringstream in(text);
-    std::string line;
-    while (std::getline(in, line)) {
-        if (!line.empty() && line.back() == '\r') line.pop_back();
-        if (line.compare(0, 4, "#tb ") == 0) {   // "#tb 0: 1/1000"
-            const size_t c = line.find(':');
-            const size_t sl = line.find('/', c == std::string::npos ? 0 : c);
-            if (c == std::string::npos || sl == std::string::npos || t.tbDen > 0) continue;   // the first stream's only
-            t.tbNum = std::strtoll(line.c_str() + c + 1, nullptr, 10);
-            t.tbDen = std::strtoll(line.c_str() + sl + 1, nullptr, 10);
-        } else if (line.compare(0, 9, "#stream#,") == 0) {   // "#stream#, dts, pts, duration, size, hash"
-            int col = 0;
-            size_t b = 0;
-            while (b <= line.size()) {
-                size_t e = line.find(',', b);
-                if (e == std::string::npos) e = line.size();
-                size_t s0 = line.find_first_not_of(' ', b);
-                if (s0 != std::string::npos && s0 < e && line.compare(s0, 3, "pts") == 0 && e - s0 == 3) ptsCol = col;
-                ++col;
-                b = e + 1;
-            }
-        } else if (!line.empty() && line[0] != '#') {
-            int col = 0;
-            size_t b = 0;
-            long long pts = 0;
-            bool have = false;
-            while (b <= line.size()) {
-                size_t e = line.find(',', b);
-                if (e == std::string::npos) e = line.size();
-                if (col == ptsCol) {
-                    char* endp = nullptr;
-                    const char* s0 = line.c_str() + b;
-                    pts = std::strtoll(s0, &endp, 10);
-                    have = endp != s0;
-                    break;
-                }
-                ++col;
-                b = e + 1;
-            }
-            if (!have || pts == std::numeric_limits<long long>::min()) continue;   // "N/A" (or ffmpeg's none-value): says nothing about the rate
-            if (!any || pts < t.firstPts) t.firstPts = pts;
-            if (!any || pts > t.lastPts) t.lastPts = pts;
-            any = true;
-            ++t.packets;
-            all.push_back(pts);
+    for (size_t i = 0; i < size && limit_ == Limit::None; ++i) {
+        if (++bytes_ > lim_.maxBytes) {
+            limit_ = Limit::Bytes;
+            break;
+        }
+        const char c = data[i];
+        if (c == '\n') {
+            line();
+            line_.clear();
+            lineTooLong_ = false;
+        } else if (line_.size() < 1024) {
+            line_ += c;
+        } else {
+            lineTooLong_ = true;   // no line of a listing is this long: not one of its lines (and never held)
         }
     }
+    return limit_ == Limit::None;
+}
+
+void FrameTimingParser::line()
+{
+    if (lineTooLong_) return;
+    std::string& line = line_;
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    if (line.compare(0, 4, "#tb ") == 0) {   // "#tb 0: 1/1000"
+        const size_t c = line.find(':');
+        const size_t sl = line.find('/', c == std::string::npos ? 0 : c);
+        if (c == std::string::npos || sl == std::string::npos || t_.tbDen > 0) return;   // the first stream's only
+        t_.tbNum = std::strtoll(line.c_str() + c + 1, nullptr, 10);
+        t_.tbDen = std::strtoll(line.c_str() + sl + 1, nullptr, 10);
+    } else if (line.compare(0, 9, "#stream#,") == 0) {   // "#stream#, dts, pts, duration, size, hash"
+        int col = 0;
+        size_t b = 0;
+        while (b <= line.size()) {
+            size_t e = line.find(',', b);
+            if (e == std::string::npos) e = line.size();
+            size_t s0 = line.find_first_not_of(' ', b);
+            if (s0 != std::string::npos && s0 < e && line.compare(s0, 3, "pts") == 0 && e - s0 == 3) ptsCol_ = col;
+            ++col;
+            b = e + 1;
+        }
+    } else if (!line.empty() && line[0] != '#') {
+        int col = 0;
+        size_t b = 0;
+        long long pts = 0;
+        bool have = false;
+        while (b <= line.size()) {
+            size_t e = line.find(',', b);
+            if (e == std::string::npos) e = line.size();
+            if (col == ptsCol_) {
+                char* endp = nullptr;
+                const char* s0 = line.c_str() + b;
+                pts = std::strtoll(s0, &endp, 10);
+                have = endp != s0;
+                break;
+            }
+            ++col;
+            b = e + 1;
+        }
+        if (!have || pts == std::numeric_limits<long long>::min()) return;   // "N/A" (or ffmpeg's none-value): says nothing about the rate
+        if (t_.packets >= lim_.maxPackets) {
+            limit_ = Limit::Packets;
+            return;
+        }
+        if (!any_ || pts < t_.firstPts) t_.firstPts = pts;
+        if (!any_ || pts > t_.lastPts) t_.lastPts = pts;
+        any_ = true;
+        ++t_.packets;
+        all_.push_back(pts);
+    }
+}
+
+bool FrameTimingParser::finish(FrameTiming& out)
+{
+    if (limit_ != Limit::None) return false;
+    if (!line_.empty()) {   // a last line with no newline
+        line();
+        line_.clear();
+        if (limit_ != Limit::None) return false;
+    }
+    FrameTiming t = t_;
+    std::vector<long long>& all = all_;
     if (!t.ok()) return false;
     // Even spacing (pictures come in decode order: sort them into presentation order first).
     if (all.size() > 2) {
@@ -276,22 +311,61 @@ bool parseFrameTiming(const std::string& text, FrameTiming& out)
     return true;
 }
 
-bool inspectFrameTiming(const std::string& ffmpegPath, const std::string& file, const std::atomic<bool>* cancel, FrameTiming& out, std::string& err)
+bool parseFrameTiming(const std::string& text, FrameTiming& out)
 {
-    const ProcResult r = runCapture({ffmpegPath, "-hide_banner", "-nostdin", "-v", "error", "-i", absoluteOperand(file), "-map", "0:V:0", "-c", "copy", "-f", "framecrc", "-"}, 120000, cancel);
-    if (!r.started) {
-        err = "Could not start ffmpeg: " + r.err;
+    FrameTimingLimits unlimited;
+    unlimited.maxBytes = unlimited.maxPackets = std::numeric_limits<unsigned long long>::max();
+    FrameTimingParser p(unlimited);
+    p.feed(text.data(), text.size());
+    return p.finish(out);
+}
+
+bool inspectFrameTiming(const std::string& ffmpegPath, const std::string& file, const std::atomic<bool>* cancel, FrameTiming& out, std::string& err,
+                        const FrameTimingLimits& limits)
+{
+    Child ff;   // (its destructor kills and reaps it however this ends)
+    std::string serr;
+    if (!ff.spawnStreaming({ffmpegPath, "-hide_banner", "-nostdin", "-v", "error", "-i", absoluteOperand(file), "-map", "0:V:0", "-c", "copy", "-f", "framecrc", "-"}, serr)) {
+        err = "Could not start ffmpeg: " + serr;
         return false;
     }
-    if (r.cancelled) {
-        err = "Cancelled";
-        return false;
+    FrameTimingParser parser(limits);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(120);
+    std::vector<char> buf(64 * 1024);
+    bool eof = false;
+    while (!eof) {
+        if (cancel && cancel->load(std::memory_order_relaxed)) {
+            err = "Cancelled";
+            return false;
+        }
+        if (std::chrono::steady_clock::now() >= deadline) {
+            err = "ffmpeg took too long to read the file";
+            return false;
+        }
+        const size_t n = ff.readOut(buf.data(), buf.size(), eof);
+        if (n == 0) {
+            if (!eof) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            continue;
+        }
+        if (!parser.feed(buf.data(), n)) {
+            err = parser.limit() == FrameTimingParser::Limit::Packets
+                      ? "The recording is too long to check its picture times (more than " + std::to_string(limits.maxPackets) + " pictures)"
+                      : "The recording is too long to check its picture times (ffmpeg's list of them passed " + std::to_string(limits.maxBytes >> 20) + " MB)";
+            return false;
+        }
     }
-    if (r.timedOut) {
-        err = "ffmpeg took too long to read the file";
-        return false;
+    int code = -1;
+    while (!ff.wait(20, code)) {
+        if (cancel && cancel->load(std::memory_order_relaxed)) {
+            err = "Cancelled";
+            return false;
+        }
+        if (std::chrono::steady_clock::now() >= deadline) {
+            err = "ffmpeg took too long to read the file";
+            return false;
+        }
     }
-    if (r.exitCode != 0 || !parseFrameTiming(r.out, out)) {
+    if (code != 0 || !parser.finish(out)) {
         err = "ffmpeg did not report the picture timing";
         return false;
     }

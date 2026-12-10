@@ -601,7 +601,15 @@ on screen does, and a window: it is not part of `--headless` runs.
   hidden work name and moved over the empty placeholder when it is complete, so a
   second window or process never sees a half-made file under the real name, and a
   placeholder someone else replaced meanwhile is left alone (the job fails
-  instead of overwriting it).
+  instead of overwriting it). On macOS and Linux the move is one atomic
+  exchange of the two names, checked afterwards and undone if the placeholder
+  was replaced at the last instant; on Windows, or a filesystem without the
+  exchange, that last instant is a plain rename.
+- **Limits.** A picture larger than the graphics card takes (its maximum texture
+  size, usually 16384 a side) or so large that the pictures in flight would need
+  more than 1 GB of memory (roughly: 8K and larger) is refused before anything
+  is made. So is a file of more than 4 million pictures (18 hours at 60 a
+  second): the job says the recording is too long instead of reading on.
 - **How it runs.** The recording is decoded by ffmpeg, each picture goes through a
   chain of its own on the graphics card (the shader on your screen, and the
   game, are not disturbed), is read back, and is encoded by a second ffmpeg that

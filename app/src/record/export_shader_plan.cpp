@@ -83,6 +83,31 @@ bool shaderOutputSize(unsigned inW, unsigned inH, double displayAspect, const Sh
     return true;
 }
 
+bool shaderFrameBudget(unsigned inW, unsigned inH, unsigned outW, unsigned outH, unsigned maxTexture, std::string& err, unsigned long long memoryBudget)
+{
+    const std::string inSize = std::to_string(inW) + " x " + std::to_string(inH);
+    if (maxTexture) {
+        if (inW > maxTexture || inH > maxTexture) {
+            err = "The recording's picture (" + inSize + ") is larger than this graphics driver can take (" + std::to_string(maxTexture) + " a side)";
+            return false;
+        }
+        if (outW > maxTexture || outH > maxTexture) {
+            err = "The shaded picture (" + std::to_string(outW) + " x " + std::to_string(outH) + ") is larger than this graphics driver can make (" +
+                  std::to_string(maxTexture) + " a side).  Choose a smaller size";
+            return false;
+        }
+    }
+    // (32-bit sides: neither product nor their sum can overflow 64 bits; the multiplication below is done as a division)
+    const unsigned long long pixels = static_cast<unsigned long long>(inW) * inH + static_cast<unsigned long long>(outW) * outH;
+    const unsigned long long perPixel = 4ull * kShaderExportPicturesHeld;
+    if (pixels > memoryBudget / perPixel) {
+        err = "The recording's picture (" + inSize + ") is too large to put through a shader: the pictures in flight would need more than " +
+              std::to_string(memoryBudget >> 20) + " MB";
+        return false;
+    }
+    return true;
+}
+
 std::string shaderOutputSizeText(const ShaderOutputSize& size)
 {
     return size.kind == ShaderOutputSize::Kind::Multiple ? std::to_string(size.value) + "x" : std::to_string(size.value) + " lines";

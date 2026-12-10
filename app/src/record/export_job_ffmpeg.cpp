@@ -27,9 +27,14 @@
 #endif
 #include <windows.h>
 #else
+#include <cerrno>
+#include <cstdio>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#ifdef __linux__
+#include <sys/syscall.h>
+#endif
 #endif
 
 namespace vj::rec {
@@ -376,6 +381,30 @@ void closeHold(int& fd)
 }
 }  // namespace
 
+namespace {
+// Makes `a` and `b` (both existing, same folder) change places in one atomic step.
+enum class Exchange { Done, Unsupported, Failed };
+Exchange exchangePaths(const fs::path& a, const fs::path& b, std::string& why)
+{
+#if defined(__APPLE__)
+    if (::renamex_np(a.c_str(), b.c_str(), RENAME_SWAP) == 0) return Exchange::Done;
+#elif defined(__linux__) && defined(SYS_renameat2)
+    if (::syscall(SYS_renameat2, AT_FDCWD, a.c_str(), AT_FDCWD, b.c_str(), 2u /* RENAME_EXCHANGE */) == 0) return Exchange::Done;
+#else
+    (void)a;
+    (void)b;
+    (void)why;
+    return Exchange::Unsupported;
+#endif
+#if defined(__APPLE__) || (defined(__linux__) && defined(SYS_renameat2))
+    const int e = errno;
+    if (e == ENOTSUP || e == EOPNOTSUPP || e == EINVAL || e == ENOSYS) return Exchange::Unsupported;   // this filesystem (or kernel) has no exchange
+    why = std::error_code(e, std::generic_category()).message();
+    return Exchange::Failed;
+#endif
+}
+}  // namespace
+
 OutputClaim::~OutputClaim() { closeHold(hold_); }
 
 bool OutputClaim::claim(std::string& err)
@@ -414,8 +443,9 @@ bool OutputClaim::claim(std::string& err)
     return false;
 }
 
-bool OutputClaim::publish(std::string& err)
+bool OutputClaim::publish(std::string& err, const std::function<void()>& beforeMove)
 {
+    atomic_ = false;
     if (!owned_) {
         err = "The output was not claimed";
         return false;
@@ -430,6 +460,40 @@ bool OutputClaim::publish(std::string& err)
         closeHold(hold_);
         discard();
         return false;
+    }
+    if (beforeMove) beforeMove();
+    {
+        std::string why;
+        const Exchange x = exchangePaths(work, fin, why);
+        if (x == Exchange::Failed) {
+            err = "Could not move the result to " + labelOf(final_) + ": " + why;
+            discard();
+            return false;
+        }
+        if (x == Exchange::Done) {
+            // The result is under the final name; what was there is under the work name.  It must be the placeholder, still empty.
+            std::error_code ec2;
+            const bool ours = fileIdentity(work, a, b) && a == idA_ && b == idB_ && (images_ ? fs::is_empty(work, ec2) : fs::file_size(work, ec2) == 0) && !ec2;
+            if (!ours) {   // replaced in the instant after the check: give the other file its name back
+                owned_ = false;
+                closeHold(hold_);
+                if (exchangePaths(work, fin, why) == Exchange::Done) {
+                    err = "The output " + labelOf(final_) + " was replaced by something else while it was being made, and is left alone";
+                    discard();   // (the work again: the result, which goes)
+                } else {
+                    // Neither is lost, and neither is removed: the result has the name, the other file sits beside it.
+                    err = "The output " + labelOf(final_) + " was replaced by something else while it was being made; that file is now " + labelOf(work_);
+                    work_.clear();
+                }
+                return false;
+            }
+            fs::remove(work, ec2);   // the placeholder (an empty file or folder), under a name only this job uses
+            owned_ = false;
+            atomic_ = true;
+            closeHold(hold_);
+            work_.clear();
+            return true;
+        }
     }
     if (images_) {
         fs::remove(fin, ec);   // the empty folder this job made; a rename onto an existing folder is not portable

@@ -13,6 +13,7 @@
 // Threads: run() and shutdown() belong to the thread with the GL context current.  openLane() is for the jobs' worker threads.
 #pragma once
 
+#include <atomic>
 #include <memory>
 #include <string>
 
@@ -29,6 +30,7 @@ public:
     ExportShaderHost& operator=(const ExportShaderHost&) = delete;
 
     std::shared_ptr<ShaderLane> openLane(const LaneParams& p) override;
+    unsigned maxTextureSize() const override { return maxTexture_.load(std::memory_order_relaxed); }   // known after the first run()
     // The GL thread, once per UI frame: shades pictures for about `budgetNs` (a few milliseconds keeps the window and a running game smooth).
     ShaderPump::Result run(int64_t budgetNs = 4000000);
     bool idle() const;
@@ -37,6 +39,7 @@ public:
 
 private:
     ShaderPump pump_;
+    std::atomic<unsigned> maxTexture_{0};
 };
 
 }  // namespace vj::rec
