@@ -83,7 +83,9 @@ bool App::startRecordingImpl(rec::Source source, unsigned shaderW, unsigned shad
         // already (the UI's background job); a headless run looks here, once, and only when the setting needs the answer.
         const rec::BackendSetting setting = rec::parseBackendSetting(effectiveBackendSetting());
 #if VJ_RECORD_FFMPEG
-        if (!windowedRecording() && !ffmpegProbed_ && !ffmpegChecked_ && setting != rec::BackendSetting::Os) {
+        // The saved "os" of a system without an OS encoder means "auto" (backend_select.cpp), so it needs the look too.
+        const bool osUsed = setting == rec::BackendSetting::Os && (rec::osBackendCompiled() || !recordBackend_.empty());
+        if (!windowedRecording() && !ffmpegProbed_ && !ffmpegChecked_ && !osUsed) {
             const char* base = SDL_GetBasePath();
             const std::string found = rec::findFfmpeg(recFfmpegUser_, base ? base : "", rec::ffmpegSearchDirs());
             rec::FfmpegInfo info;
@@ -97,7 +99,7 @@ bool App::startRecordingImpl(rec::Source source, unsigned shaderW, unsigned shad
 #else
         (void)setting;
 #endif
-        const rec::BackendChoice choice = recordChoice();
+        const rec::BackendChoice choice = recordChoice(recordPreset_);
         if (!choice.decided) {
             err = "ffmpeg not found";   // a window that never checked (the UI never lets this through)
             return false;

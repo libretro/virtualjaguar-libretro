@@ -71,4 +71,14 @@ if(AVF_TEST AND EXISTS "${AVF_TEST}")
     endif()
     message(STATUS "OK AVFoundation agrees")
 endif()
+# A headless run records with its own preset (--record-preset, else the default), not the one saved in Settings: a saved Lossless MKV preset
+# must not make the default MP4 recording look unwritable (#1271 review).
+file(MAKE_DIRECTORY "${WORK_DIR}/data")
+file(WRITE "${WORK_DIR}/data/config.ini" "record.preset=Lossless (FFV1 + FLAC, MKV)\nrecord.encoder=libsvtav1\n")
+execute_process(COMMAND ${APP} --headless --frames 30 --data-dir "${WORK_DIR}/data" --record-backend os --record "${WORK_DIR}/own" "${ROM}"
+    RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err)
+if(NOT rc EQUAL 0 OR NOT out MATCHES "record: OK [^\n]*own\\.mp4")
+    message(FATAL_ERROR "FAIL a saved Lossless setting broke the headless default recording (exit ${rc})\n${out}\n${err}")
+endif()
+message(STATUS "OK a headless run ignores the preset saved in Settings")
 file(REMOVE_RECURSE "${WORK_DIR}")

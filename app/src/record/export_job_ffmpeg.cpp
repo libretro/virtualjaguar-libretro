@@ -397,12 +397,13 @@ bool OutputClaim::claim(std::string& err)
         discard();
         return false;
     }
-    // The work beside it: hidden, unique, the final name's extension last (ffmpeg picks the container from it).
+    // The work beside it: hidden, unique, short whatever the final name's length (a name near the filesystem's limit still has a work name that
+    // fits), the final name's extension last (ffmpeg picks the container from it).
     std::error_code ec;
     const fs::path dir = fin.has_parent_path() ? fin.parent_path() : fs::path(".");
     for (int attempt = 0; attempt < 20; ++attempt) {
         const unsigned long long t = static_cast<unsigned long long>(std::chrono::steady_clock::now().time_since_epoch().count());
-        const fs::path w = dir / pathFromUtf8(".vjexport-" + std::to_string((t + static_cast<unsigned long long>(attempt) * 7919ULL) % 100000000ULL) + "-" + pathToUtf8(fin.filename()));
+        const fs::path w = dir / pathFromUtf8(".vjexport-" + std::to_string((t + static_cast<unsigned long long>(attempt) * 7919ULL) % 100000000ULL) + pathToUtf8(fin.extension()));
         if (images_ ? fs::create_directory(w, ec) : createNewFile(w)) {
             work_ = pathToUtf8(w);
             return true;

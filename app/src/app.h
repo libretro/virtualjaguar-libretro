@@ -767,7 +767,8 @@ private:
     rec::Preset effectiveRecordPreset();       // the chosen preset with record.encoder applied; a copy
     enum class RecReady { NeedCheck, NoFfmpeg, TooOld, NoEncoder, Ready };
     RecReady recordReadiness();
-    rec::BackendChoice recordChoice();         // which backend a start would use now, and why (#1271)
+    rec::BackendChoice recordChoice();
+    rec::BackendChoice recordChoice(const rec::Preset& preset);   // ... for this preset (a headless run's own, not the Settings one)         // which backend a start would use now, and why (#1271)
     std::string effectiveBackendSetting() const;   // --record-backend, else record.backend
     void startRecordingFromUi();               // phase Idle: check the cache, then start (or open the install panel)
     bool beginRecordingNow();                  // phase Idle, ffmpeg ready: folder, file name, preset, then the session

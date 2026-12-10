@@ -652,7 +652,9 @@ static void ffmpegJob()
         const std::string last = args.substr(args.rfind('\n', args.size() - 2) + 1);
         const std::string leafName = pathToUtf8(pathFromUtf8(out).filename());
         CHECK(last.find("/.vjexport-") != std::string::npos && last == absoluteOperand(pathToUtf8(pathFromUtf8(out).parent_path())) + "/" + last.substr(last.rfind('/') + 1));
-        CHECK(last.size() > leafName.size() && last.compare(last.size() - 1 - leafName.size(), leafName.size(), leafName) == 0);
+        const std::string ext = pathToUtf8(pathFromUtf8(out).extension());   // the work name is short and keeps only the extension (ffmpeg picks the container from it)
+        CHECK(!ext.empty() && last.size() > ext.size() && last.compare(last.size() - 1 - ext.size(), ext.size(), ext) == 0);
+        (void)leafName;
     }
 
     // A warning on stderr is kept as the detail of a Done job.

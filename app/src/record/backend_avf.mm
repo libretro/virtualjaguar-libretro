@@ -42,6 +42,7 @@
 #include <string>
 #include <system_error>
 #include <thread>
+#include <unistd.h>
 #include <utility>
 #include <vector>
 
@@ -134,6 +135,7 @@ struct OpenState {
     std::mutex m;
     std::condition_variable cv;
     bool done = false, started = false;
+    bool abandoned = false;   // open() gave up waiting: the helper must not start the writer (or must cancel it if it already did)
     std::string error;
     const char* encoder = "unknown";
 };
@@ -185,7 +187,7 @@ public:
         } @catch (NSException* ex) {
             CloseResult r;
             r.ok = false;
-            r.error = "The macOS encoder raised an error while finishing: " + stdString(ex.reason) + (partialLeft() ? "; any partial output was left at " + path_ : std::string());
+            r.error = "The macOS encoder raised an error while finishing: " + stdString(ex.reason) + partialNote();
             return r;
         }
     }
@@ -204,8 +206,10 @@ public:
             neutralSize(n, f.width, f.height, outW_, outH_);
             frameNs_ = std::llround(1e9 / fmt_.fps);
 
-            // ffmpeg is run with -y: a plain file in the way is written over, and so it is here (AVAssetWriter refuses to).  A folder is not
-            // ours to remove, as it is not ffmpeg's: that is an error.  A symbolic link is replaced, not followed.
+            // ffmpeg is run with -y: a plain file in the way is replaced, and so it is here, but only once the new recording is finished:
+            // the writer works on a hidden file of its own beside it (a name no other attempt uses) and the finished file is renamed over
+            // the old one.  A failed start, a refused setting or a recording that does not finish leaves the old file as it was.  A folder in
+            // the way is not ours to remove, as it is not ffmpeg's: that is an error.  A symbolic link is replaced, not followed.
             {
                 std::error_code ec;
                 const auto st = std::filesystem::symlink_status(pathFromUtf8(path), ec);
@@ -213,13 +217,17 @@ public:
                     if (std::filesystem::is_directory(st)) return fail(err, "Cannot record to " + path + ": it is a folder, not a file");
                     if (!std::filesystem::is_regular_file(st) && !std::filesystem::is_symlink(st))
                         return fail(err, "Cannot record to " + path + ": it is not a regular file");
-                    std::filesystem::remove(pathFromUtf8(path), ec);
-                    if (ec) return fail(err, "Cannot replace " + path + ": " + ec.message());
                 }
+                static std::atomic<unsigned> attempt{0};
+                const std::filesystem::path final = pathFromUtf8(path);
+                const std::string leaf = final.filename().string();
+                const std::string ext = final.extension().string();
+                workPath_ = pathToUtf8(final.parent_path() / ("." + leaf.substr(0, leaf.size() - ext.size()) + ".vjpart" + std::to_string(::getpid()) + "-" +
+                                                              std::to_string(attempt.fetch_add(1)) + ext));
             }
 
             NSError* e = nil;
-            NSURL* url = [NSURL fileURLWithPath:ns(path)];
+            NSURL* url = [NSURL fileURLWithPath:ns(workPath_)];
             writer_ = [AVAssetWriter assetWriterWithURL:url fileType:(n.container == "mov" ? AVFileTypeQuickTimeMovie : AVFileTypeMPEG4) error:&e];
             if (!writer_) return fail(err, "The macOS encoder could not create " + path + ": " + describeError(e));
 
@@ -343,10 +351,23 @@ public:
                     @try {
                         enc = probeEncoder(c, hw);
                         if (hang > 0) std::this_thread::sleep_for(std::chrono::milliseconds(hang));
+                        {
+                            std::lock_guard<std::mutex> lk(st->m);
+                            if (st->abandoned) return;   // open() has given up: no file is made
+                        }
                         ok = [w startWriting];
                         if (!ok) error = describeError(w.error);
                     } @catch (NSException* ex) {
                         error = stdString(ex.reason);
+                    }
+                    bool late = false;
+                    {
+                        std::lock_guard<std::mutex> lk(st->m);
+                        late = st->abandoned;
+                    }
+                    if (late && ok) {   // started after open() gave up: nobody will finish it, and its file is a hidden one of this attempt's: cancel deletes it
+                        @try { [w cancelWriting]; } @catch (NSException*) {}
+                        return;
                     }
                     std::lock_guard<std::mutex> lk(st->m);
                     st->encoder = enc;
@@ -362,13 +383,18 @@ public:
                 while (!st->done) {
                     if (aborted_.load() || std::chrono::steady_clock::now() >= deadline) {
                         const bool wasAborted = aborted_.load();
+                        st->abandoned = true;
                         lk.unlock();
                         keepForever(writer_, video_, audio_);   // the helper may still be inside startWriting: nothing may free the writer under it
                         return fail(err, wasAborted ? "Recording was stopped before it started" : "The macOS encoder did not start");
                     }
                     st->cv.wait_for(lk, std::chrono::milliseconds(1));
                 }
-                if (!st->started) return fail(err, "The macOS encoder could not start: " + (st->error.empty() ? std::string("unknown error") : st->error));
+                if (!st->started) {
+                    std::error_code ec;
+                    std::filesystem::remove(pathFromUtf8(workPath_), ec);   // (our own hidden file, if the writer made one)
+                    return fail(err, "The macOS encoder could not start: " + (st->error.empty() ? std::string("unknown error") : st->error));
+                }
                 encoder_ = st->encoder;
             }
             [writer_ startSessionAtSourceTime:kCMTimeZero];
@@ -472,22 +498,31 @@ public:
 
             if (aborted_.load()) {
                 r.ok = false;
-                r.error = "Recording was stopped because the encoder stopped responding" + (partialLeft() ? "; any partial output was left at " + path_ : std::string());
+                r.error = "Recording was stopped because the encoder stopped responding" + partialNote();
                 return r;
             }
             if (stalled_) {
                 r.ok = false;
-                r.error = "The macOS encoder stopped responding" + (partialLeft() ? "; any partial output was left at " + path_ : std::string());
+                r.error = "The macOS encoder stopped responding" + partialNote();
                 return r;
             }
             if (failed_ || status == AVAssetWriterStatusFailed || status == AVAssetWriterStatusCancelled) {
                 r.ok = false;
-                r.error = "The macOS encoder failed: " + (failMsg_.empty() ? describeError(writer_.error) : failMsg_) + (partialLeft() ? "; any partial output was left at " + path_ : std::string());
+                r.error = "The macOS encoder failed: " + (failMsg_.empty() ? describeError(writer_.error) : failMsg_) + partialNote();
                 return r;
             }
             if (!finished || status != AVAssetWriterStatusCompleted) {
                 r.ok = false;
-                r.error = "The macOS encoder did not finish; the file may be incomplete" + (partialLeft() ? "; any partial output was left at " + path_ : std::string());
+                r.error = "The macOS encoder did not finish; the file may be incomplete" + partialNote();
+                return r;
+            }
+        }
+        {   // finished: the new recording takes the old one's place in one step
+            std::error_code ec;
+            std::filesystem::rename(pathFromUtf8(workPath_), pathFromUtf8(path_), ec);
+            if (ec) {
+                r.ok = false;
+                r.error = "The recording is finished but could not be put at " + path_ + ": " + ec.message() + "; it is at " + workPath_;
                 return r;
             }
         }
@@ -525,10 +560,20 @@ private:
         return "the file writer stopped taking data";
     }
 
-    bool partialLeft() const
+    // After a recording that did not finish: whatever the writer made is the recording's partial output.  It takes the final name when nothing
+    // else has it (as ffmpeg's does); when an older file is there, that file stays and the partial one keeps its hidden name.
+    std::string partialNote()
     {
+        namespace fs = std::filesystem;
         std::error_code ec;
-        return std::filesystem::exists(pathFromUtf8(path_), ec);
+        if (!workPath_.empty() && fs::exists(pathFromUtf8(workPath_), ec)) {
+            if (!fs::exists(fs::symlink_status(pathFromUtf8(path_), ec))) {
+                fs::rename(pathFromUtf8(workPath_), pathFromUtf8(path_), ec);
+                if (!ec) return "; any partial output was left at " + path_;
+            }
+            return "; any partial output was left at " + workPath_;
+        }
+        return fs::exists(pathFromUtf8(path_), ec) ? "; an earlier file at " + path_ + " was not touched" : std::string();
     }
 
     // Waits for `in` to take another sample: at most the stall timeout.  False: aborted, the writer failed, or the encoder stalled.
@@ -576,7 +621,7 @@ private:
     }
 
     const AvfOptions opt_;
-    std::string path_, openError_, failMsg_, encoder_ = "unknown";
+    std::string path_, workPath_, openError_, failMsg_, encoder_ = "unknown";
     Format fmt_;
     unsigned scale_ = 1, outW_ = 0, outH_ = 0;
     int64_t frameNs_ = 0, lastVideoNs_ = 0;

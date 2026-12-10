@@ -978,6 +978,17 @@ static void outputClaimIdentity()
         c2.discard();
         CHECK(slurp(fin3) == "theirs");
     }
+    {   // a final name at the filesystem's component limit still gets a working name that fits (it does not repeat the final name)
+        const std::string longName = std::string(250, 'n') + ".mkv";   // 254 bytes: valid on a 255-byte limit
+        OutputClaim c(pathToUtf8(d / "o" / longName), false);
+        std::string err;
+        const bool ok = c.claim(err);
+        CHECK(ok);
+        if (ok) {
+            CHECK(pathFromUtf8(c.workPath()).filename().string().size() < 60 && pathFromUtf8(c.workPath()).extension() == ".mkv");
+            c.discard();
+        }
+    }
     const std::string seq = pathToUtf8(d / "o" / "seq");
     {   // an image sequence: the folder is the result
         OutputClaim c(seq, true);

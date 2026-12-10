@@ -18,6 +18,7 @@
 #include <filesystem>
 #include <functional>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "frame.h"
@@ -636,6 +637,56 @@ static void hungOpen()
     std::printf("hung open: session ended in %ld ms: %s\n", ms, o.result.error.c_str());
 }
 
+static std::vector<std::string> filesNamed(const std::string& prefix)   // in the test folder, hidden ones included
+{
+    std::vector<std::string> out;
+    for (const auto& e : fs::directory_iterator(root)) {
+        const std::string n = e.path().filename().string();
+        if (n.find(prefix) != std::string::npos) out.push_back(n);
+    }
+    return out;
+}
+
+// A recording that cannot start leaves the file it would have replaced as it was (the writer works on a hidden file and the finished one
+// is renamed over the old one), and no hidden file is left behind.
+static void failedStartKeepsTheOldFile()
+{
+    const std::string file = path("keepme.mp4");
+    { std::FILE* f = std::fopen(file.c_str(), "w"); std::fputs("old recording", f); std::fclose(f); }
+    Run r;
+    r.path = file;
+    r.frames = 5;
+    r.opt.testInvalidVideoSettings = true;
+    const Outcome o = runSession(r);
+    CHECK(!o.result.ok || !o.started);
+    CHECK(fs::file_size(file) == 13);
+    CHECK(filesNamed("keepme").size() == 1);
+    // ... and one that starts and fails midway also leaves it (the partial recording keeps its hidden name)
+    Run r2;
+    r2.path = file;
+    r2.frames = 60;
+    r2.opt.testCancelWriterAfterFrames = 20;
+    const Outcome o2 = runSession(r2);
+    CHECK(!o2.result.ok);
+    CHECK(fs::file_size(file) == 13);
+    CHECK(o2.result.error.find("was not touched") != std::string::npos || o2.result.error.find(".vjpart") != std::string::npos);
+    for (const std::string& n : filesNamed(".keepme.vjpart")) fs::remove(fs::path(root) / n);
+}
+
+// open() gave up on a slow start: when the start finally comes, it must not make the file.  (A finite delay, then wait it out.)
+static void lateStartMakesNoFile()
+{
+    Run r;
+    r.path = path("late.mp4");
+    r.frames = 5;
+    r.opt.testOpenHangMs = 1500;
+    r.stopTimeout = std::chrono::milliseconds(300);
+    const Outcome o = runSession(r);
+    CHECK(!o.result.ok);
+    std::this_thread::sleep_for(std::chrono::milliseconds(3500));
+    CHECK(filesNamed("late").empty());
+}
+
 // The writer fails mid-recording (cancelled behind our back): a clean failure, and the pictures before it are not lost to a crash.
 static void writerFailsMidSession()
 {
@@ -898,6 +949,8 @@ int main(int argc, char** argv)
             outputPathRules();
             settingsThatThrow();
             hungOpen();
+            lateStartMakesNoFile();
+            failedStartKeepsTheOldFile();
             writerFailsMidSession();
             unwritableFolder();
             pauseResume();
