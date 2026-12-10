@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 
 #include "app.h"
 #include "software_gl.h"
@@ -83,11 +84,12 @@ static void usage(const char* argv0) {
         "  --record FILE         record the game's video and audio to FILE (each game of a headless run in turn; windowed: starts once the game shows a picture)\n"
         "  --record-preset NAME  the built-in encoder preset (default: Share (H.264 MP4))\n"
         "  --record-backend ffmpeg|null   null counts and hashes the frames and audio and writes nothing (default: ffmpeg)\n"
-        "  --export FILE         re-encode an existing recording with --export-preset, headless, no game (repeatable; see docs/app-recording.md)\n"
+        "  --export FILE         re-encode an existing recording with --export-preset, no game and no visible window (repeatable; see docs/app-recording.md)\n"
         "  --export-preset NAME  an encoder preset to export with, built-in or your own (repeatable; default: Share (H.264 MP4))\n"
         "  --export-dir DIR      where the exports go (default: beside each input); one line per job, exit 1 if any failed\n"
-        "  --export-shader NAME  also run each --export FILE through this shader preset (repeatable; needs a window: no --headless; the\n"
-        "                        encoder is the one --export-preset, and the files are named after the shader)\n"
+        "  --export-shader NAME  instead of the plain re-encode, run each --export FILE through this shader preset (repeatable): one file per input\n"
+        "                        and shader, named \"<input> <shader>\", made with the one --export-preset.  It needs a graphics context (a hidden\n"
+        "                        window is made; not with --headless).  Like --export it takes a private data folder unless --data-dir is given\n"
         "  --export-shader-size N   the shaded picture's size: a multiple of the input such as 4x (default), or a height such as 1080\n"
         "  --record-ui-test DIR  dev, headless: drive the window's start / pause / stop code into DIR, then check it (use with --record-backend)\n"
         "  --record-source game|shader   record the core's picture or the shader chain's output (shader needs a window)\n"
@@ -469,8 +471,15 @@ int main(int argc, char** argv) {
         dataDir = app.paths.root;
     } // Release workers, streams and the instance lock before the software retry.
     if (!graphicsError.empty()) {
-        if (vj::retrySoftwareOpenGL(argc, argv, dataDir, result)) return result;
-        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Virtual Jaguar graphics initialization", graphicsError.c_str(), nullptr);
+        const bool exportRun = !a.exportFiles.empty();
+        const bool retried = vj::retrySoftwareOpenGL(argc, argv, dataDir, result);
+        if (exportRun && a.dataDir.empty()) {   // the export's private data root (App::run), which the retried copy was given by name
+            std::error_code ec;
+            std::filesystem::remove_all(dataDir, ec);
+        }
+        if (retried) return result;
+        // A command line job reports on stderr (already done) and exits; a dialog would wait for a person who is not there.
+        if (!exportRun) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Virtual Jaguar graphics initialization", graphicsError.c_str(), nullptr);
     }
     return result;
 }

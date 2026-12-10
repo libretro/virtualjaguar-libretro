@@ -31,25 +31,24 @@ int App::runExport(const CliArgs& a)
     if (a.exportShaders.empty()) return rec::runExportCli(args, store, ff, stdout, stderr, [this] { return quitRequested(); });
 
     // Shaders (#1274) need a GL context and nothing else of a window: a hidden one (it never shows and takes no focus), made here, current on
-    // this thread, which is also the pump's.  Without one the shaders are refused, as in a headless run.
+    // this thread, which is also the pump's.  It is the App's own window_ / gl_, so shutdown() ends it as it ends the interactive one: on
+    // the bundled Mesa (Windows, #1167) that means exitWithoutUnloadingGL, never the SDL_Quit that hangs in Mesa's DllMain.
     args.shaders = a.exportShaders;
     args.shaderSize = a.exportShaderSize;
-    if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) {
-        std::fprintf(stderr, "--export-shader needs a graphics system and this system has none: %s\n", SDL_GetError());
-        return 2;
-    }
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
 #ifdef __APPLE__
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS, SDL_GL_CONTEXT_FORWARD_COMPATIBLE_FLAG);
 #endif
-    SDL_Window* win = SDL_CreateWindow("Virtual Jaguar export", 64, 64, SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
-    SDL_GLContext ctx = win ? SDL_GL_CreateContext(win) : nullptr;
-    if (!win || !ctx || !SDL_GL_MakeCurrent(win, ctx) || !initOpenGLLoader()) {
-        std::fprintf(stderr, "--export-shader needs OpenGL 3.3 and this system has none: %s\n", SDL_GetError());
-        if (ctx) SDL_GL_DestroyContext(ctx);
-        if (win) SDL_DestroyWindow(win);
+    window_ = SDL_CreateWindow("Virtual Jaguar export", 64, 64, SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
+    if (window_) gl_ = SDL_GL_CreateContext(window_);
+    if (!window_ || !gl_ || !SDL_GL_MakeCurrent(window_, gl_) || !initOpenGLLoader()) {
+        // The same route as a failed interactive start: graphicsStartupError makes main() try the bundled software OpenGL (Windows, where
+        // the stock driver is GDI GL 1.1) before it gives up; shutdown() destroys what was made.
+        graphicsStartupError = SDL_GetError();
+        if (graphicsStartupError.empty()) graphicsStartupError = "Could not initialize OpenGL.";
+        std::fprintf(stderr, "--export-shader needs OpenGL 3.3 and this system has none: %s\n", graphicsStartupError.c_str());
         return 2;
     }
     int rc = 2;
@@ -62,8 +61,6 @@ int App::runExport(const CliArgs& a)
         rc = rec::runExportCli(args, store, ff, stdout, stderr, [this] { return quitRequested(); }, &sh);
         host.shutdown();   // the GL objects of a lane that was cut short, while the context is still current
     }
-    SDL_GL_DestroyContext(ctx);
-    SDL_DestroyWindow(win);
     return rc;
 }
 

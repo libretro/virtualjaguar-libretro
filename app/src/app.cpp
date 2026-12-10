@@ -435,7 +435,9 @@ bool App::initSdl(const CliArgs& a) {
     platform::initNetworking();   // Windows: Winsock for the core's sockets (the GDB stub), headless runs included
     // Headless: a signal is a quit request.  Installed AFTER SDL_Init, so these replace whatever SDL did with the signals
     // (SDL turns them into SDL_EVENT_QUIT, which nothing pumps in a headless run).  Windowed runs keep SDL's own.
-    if (headless_) {
+    // An --export run (#1273, #1274) is a command line job whether or not it makes a hidden window for a shader: it never pumps SDL
+    // events either, so a signal must reach quitRequested() the same way.
+    if (headless_ || !a.exportFiles.empty()) {
         std::signal(SIGINT, onSignalQuit);
         std::signal(SIGTERM, onSignalQuit);
     }
@@ -2748,9 +2750,10 @@ int App::run(const CliArgs& a) {
     if (!initSdl(a)) return 1;
     std::string err;
     std::string dataDir = a.dataDir;
-    if (a.headless && dataDir.empty()) {
+    if ((a.headless || !a.exportFiles.empty()) && dataDir.empty()) {
         // A clean, private data root: a previous run's SRAM must never leak into
-        // a smoke test (it would make "same ROM, same hash" meaningless).
+        // a smoke test (it would make "same ROM, same hash" meaningless).  An --export run takes it too, with or without a shader's
+        // hidden window: a command line job must neither take the first-instance slot of the user's folder nor write their settings.
         std::error_code ec;
         std::filesystem::path tmp = std::filesystem::temp_directory_path(ec);
         if (ec) tmp = ".";
@@ -2845,9 +2848,9 @@ int App::run(const CliArgs& a) {
     host.probeOptions();
 
 #ifndef VJ_MAC_APP_STORE
-    if (!a.exportFiles.empty()) {   // --export: no game, no window (main.cpp made it headless); the export queue runs to completion
+    if (!a.exportFiles.empty()) {   // --export: no game, no visible window (headless, or with --export-shader a hidden GL context); the queue runs to completion
         const int xrc = runExport(a);
-        saveConfig();
+        // No saveConfig(): an export changes no setting, and with --data-dir the folder is the caller's, not ours to rewrite.
         exitCode_ = xrc;
         shutdown();
         if (!headlessTmp_.empty()) {
