@@ -266,6 +266,20 @@ std::string presetBlockReason(const Preset& p)
     return e.empty() ? std::string() : e.front();
 }
 
+Preset withEncoderOverride(const Preset& p, const std::string& encoderOverride)
+{
+    Preset q = p;
+    if (!encoderOverride.empty()) q.videoEncoder = encoderOverride;
+    return q;
+}
+
+std::string presetChoiceLabel(const Preset& p, const std::string& encoderOverride)
+{
+    const Preset used = withEncoderOverride(p, encoderOverride);
+    if (!presetBlockReason(used).empty()) return p.name + "  (needs fixing)";
+    return p.name + (p.builtin ? "  (built in)" : "");
+}
+
 std::string presetChoiceLabel(const Preset& p)
 {
     if (!presetBlockReason(p).empty()) return p.name + "  (needs fixing)";
@@ -290,6 +304,12 @@ std::string folderToOpen(const std::string& folder)
     std::string f = folder;
     while (f.size() > 1 && (f.back() == '/' || f.back() == '\\') && !(f.size() == 3 && f[1] == ':')) f.pop_back();
     return f;
+}
+
+std::string folderToReveal(const std::string& folder)
+{
+    const std::string f = folderToOpen(folder);
+    return f.empty() ? f : absoluteOperand(f);
 }
 
 // ---- folder -------------------------------------------------------------------------------------------------------------------

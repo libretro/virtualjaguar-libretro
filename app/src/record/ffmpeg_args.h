@@ -20,7 +20,7 @@ std::vector<std::string> buildFfmpegArgs(const Preset& p, const Format& f, const
 // The preset's extra ffmpeg arguments as the list they stand for.  Blanks separate them; double quotes group (a quoted part keeps its
 // blanks inside one argument, and the quotes are removed), and "" inside quotes is one literal ".  Backslashes and single quotes are
 // ordinary characters everywhere, so Windows paths (C:\clips\a.png, \\srv\share) and ffmpeg's own escapes (subtitles=C\:/x.srt,
-// text=It\'s) pass through untouched; an unclosed double quote runs to the end.  This is what the old whitespace split did, plus
+// text=It\'s) pass through untouched; an unclosed double quote runs to the end, and a standalone "" is an empty argument.  This is what the old split did, plus
 // the grouping.  It cannot fail.
 std::vector<std::string> splitExtraArgs(const std::string& s);
 
@@ -37,7 +37,7 @@ std::string videoEncoderFor(const Preset& p);
 // a recording with the built-in presets' settings uses (the codec, quality, speed, pixel format, colour tags, and the VAAPI
 // device and filters), to nowhere.  No container, audio or user arguments: an encoder that fails this fails the real run too.
 std::vector<std::string> buildProbeArgs(const std::string& encoder, const std::string& vaapiDevice = std::string());
-// The pixel format the hardware test asks `encoder` for ("" = none: ffmpeg picks one the encoder takes).
+// The pixel format the hardware test asks `encoder` for: yuv422p10le for ProRes (the Editing preset's), yuv420p for the rest.
 std::string probePixFmt(const std::string& encoder);
 
 }  // namespace vj::rec

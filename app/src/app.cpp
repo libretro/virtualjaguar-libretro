@@ -2466,6 +2466,11 @@ void App::handleEvent(const SDL_Event& e, bool headless) {
     input.feedHoldEdges(e);   // before anything can consume the event, so a release is never lost
     tvHost_->noteInput(e);    // which device the hints should name (the shell consumes events InputManager never sees)
     if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && tvAutoPadPress(e)) return;   // Auto: this press turned TV mode on, and is only that
+#ifndef VJ_MAC_APP_STORE
+    // Settings > Recording waiting for a new key: the press is the capture's, ahead of the "More settings" window (which would take
+    // Escape and close instead of cancelling), unless another binding editor is capturing.
+    if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && rec::captureRoutesFirst(recordingKeyWaiting(), input.capturing()) && recordingKeyCaptured(e.key)) return;
+#endif
     if (tvMoreSettingsHandleEvent(*this, e, SDL_GetTicks())) return;   // "More settings" is up: its window has the pads and keys, even over the in-game menu (tv_more_settings.h)
     if (tvShell().ownsInput() && !input.capturing() && tvShell().handleEvent(e, SDL_GetTicks())) return;   // the TV UI has the pads and keys (not while a binding is being captured)
     // The Auto triggers (#991): the mouse and the keyboard hand a controller-started TV mode back (the pad's half, tvAutoPadPress, runs
@@ -2572,14 +2577,20 @@ void App::handleEvent(const SDL_Event& e, bool headless) {
     case SDL_EVENT_KEY_DOWN:
     case SDL_EVENT_KEY_UP: {
         bool captured = imguiUp_ && ImGui::GetIO().WantCaptureKeyboard;
+        // A recording key (F12 / Shift+F12 unless rebound) that acts is the app's, from its press to its release: the game gets neither
+        // the press, its repeats, its release, nor the key in the keyboard snapshot.  (Settings > Recording's key capture is served earlier,
+        // before the "More settings" window can take the key: see the top of handleEvent.)
+        bool recordingKey = false, consumedNow = false;
 #ifndef VJ_MAC_APP_STORE
-        if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && recordingKeyCaptured(e.key)) break;   // Settings > Recording is waiting for a key
+        if (e.type == SDL_EVENT_KEY_DOWN) {
+            consumedNow = !e.key.repeat && !captured && recordingKeyHandled(e.key);
+            recordingKey = recConsumed_.onDown((uint32_t)e.key.scancode, e.key.repeat, consumedNow);
+        } else {
+            recordingKey = recConsumed_.onUp((uint32_t)e.key.scancode);
+        }
+        input.setSuppressedKeys(recConsumed_.held());
 #endif
-        bool recordingKey = false;   // a recording key (F12 / Shift+F12 unless rebound) acted: the press is the app's, the game does not also get it
-#ifndef VJ_MAC_APP_STORE
-        if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && !captured && recordingKeyHandled(e.key)) recordingKey = true;
-#endif
-        if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && !captured && !recordingKey) handleHotkey(e.key);
+        if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && !captured && !consumedNow) handleHotkey(e.key);
         // (a key-down under the TV menu is the menu's, not the game's; a key-up always goes through, or a key pressed
         // before the menu opened would stay down in the core)
         if (!captured && !(recordingKey) && host.isLoaded() && (e.type == SDL_EVENT_KEY_UP || !tvShell().menuOpen())) {
@@ -2595,6 +2606,10 @@ void App::handleEvent(const SDL_Event& e, bool headless) {
         break;
     case SDL_EVENT_WINDOW_FOCUS_LOST:
         fastForward = false;
+#ifndef VJ_MAC_APP_STORE
+        recConsumed_.clear();   // the releases of held recording keys never come
+        input.setSuppressedKeys(recConsumed_.held());
+#endif
         break;
     case SDL_EVENT_PINCH_UPDATE:
         // Trackpad pinch (macOS; SDL sends the change since the last update): zooms the library's tiles, and only

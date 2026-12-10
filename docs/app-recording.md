@@ -30,11 +30,11 @@ shows the last file under **Last recording**.
 | settings | | Recording Settings… (opens Settings > Recording) |
 
 F12 and Shift+F12 are the defaults. Settings > Recording > **Keys** rebinds
-them: press the button, then the new key (Esc cancels). A recording key must be
+them: press the button, then the new key (Esc cancels, also in TV mode's More settings). A recording key must be
 a function key, or a key held with Ctrl, Alt or Cmd (Win / Super), so a key the
 game uses is not taken. The match is exact on modifiers: F12 does not fire on
 Ctrl+F12 or Shift+F12. A press that starts or pauses a recording is the app's;
-the game does not also receive it. (F12 was passed on to the game before.) Keys the app already uses are refused, with the reason:
+the game does not also receive it, nor its repeats or its release, and the held key is left out of the game's keyboard state. (F12 was passed on to the game before.) Keys the app already uses are refused, with the reason:
 F1 to F11, Esc and Tab with any modifier, Alt+Enter, Ctrl/Cmd with O, R, L, N, comma,
 0, + or - (with any extra modifier, as the app itself matches them), Ctrl/Cmd+Shift+T,
 the native menu's shortcuts, and the other recording key. The choice is saved as
@@ -125,7 +125,7 @@ a preset that breaks this (the encoder setting counts too).
 
 A preset in `recording-presets.ini` that you edited by hand is checked with the
 same rules as one saved in the editor. If it breaks one, it stays in the list,
-marked "(needs fixing)", with the reasons in red under **Preset**; **Edit** opens
+marked "(needs fixing)" (judged with the Encoder setting applied, as it will be used), with the reasons in red under **Preset**; **Edit** opens
 it and **Start recording** stays greyed (and F12 and the menu say the first
 reason) until it is fixed. The same goes for `--record-preset` and the encoder
 setting: the preset as it will really be used is what is checked, headless runs
@@ -199,7 +199,7 @@ integrated and a discrete GPU tries `renderD128` before `renderD129`; where none
 can be opened, `/dev/dri/renderD128`). If the VAAPI test fails on that node, the
 other nodes are tried in turn and the one that works is used for the recording;
 VAAPI is reported unusable only when every node failed. Settings > Recording >
-**VAAPI device** (`record.vaapi_device` in `config.ini`, blanks around it ignored)
+**VAAPI device** (`record.vaapi_device` in `config.ini`, blanks around it ignored; each VAAPI encoder remembers the node its own test passed on)
 names one node instead; that one is never second-guessed. The hint in the box
 shows what would be tried first. Changing it tests the hardware encoders again.
 
@@ -229,7 +229,7 @@ The default folder is, in order:
    no Videos folder.
 
 The folder is made when the first recording starts. If the app cannot write to
-it, it tells you and opens Settings > Recording. **Show folder** there opens it in
+it, it tells you and opens Settings > Recording. **Show folder** there opens it (a relative folder is resolved against the working directory the recording uses) in
 the file manager (making it first if it is not there yet); TV mode has no such
 button.
 
@@ -261,7 +261,7 @@ The app looks for ffmpeg in this order:
    `%LOCALAPPDATA%\Microsoft\WinGet\Links` (the alias WinGet makes for
    `winget install Gyan.FFmpeg`), then the `bin` folder of each FFmpeg package
    in `%LOCALAPPDATA%\Microsoft\WinGet\Packages` (`Gyan.FFmpeg_*\ffmpeg-*\bin`,
-   `BtbN.FFmpeg*\ffmpeg-*\bin`; the newest first) for when the alias was not
+   `BtbN.FFmpeg*\ffmpeg-*\bin`; ordered by release number across all packages, newest first, builds with no number such as `ffmpeg-master-latest-*` after them) for when the alias was not
    made, and the same two places under `%ProgramFiles%\WinGet` for a machine-wide install.
 
 It must be version 5.1 or newer. Settings > Recording shows the install help
@@ -324,7 +324,7 @@ folder the Flatpak can read.
 
 | Flag | Meaning |
 | --- | --- |
-| `--record FILE` | Record to FILE, replacing a file of that name that already exists. The container comes from the preset. If FILE ends in another extension, the app exits with code 2 and says `--record: FILE ends in .x but the preset writes .y`. With no extension, the preset's is added (`clip` becomes `clip.mp4`). A FILE that ends in `/` or `\` names a folder: the app exits with code 2 and says `--record: FILE names a folder; give a file name`. On Windows a FILE whose name is a device name (`NUL`, `con.mp4`, `COM1` ...) is refused too: `--record: NUL is a reserved file name on Windows; pick another name`. For an image-sequence preset FILE is the folder name and is not checked. (The `null` backend takes any name.) |
+| `--record FILE` | Record to FILE, replacing a file of that name that already exists. The container comes from the preset. If FILE ends in another extension, the app exits with code 2 and says `--record: FILE ends in .x but the preset writes .y`. With no extension, the preset's is added (`clip` becomes `clip.mp4`). A FILE that ends in `/` or `\` names a folder: the app exits with code 2 and says `--record: FILE names a folder; give a file name`. On Windows a FILE whose name is a device name (`NUL`, `con.mp4`, `COM1` ..., also with a drive prefix such as `C:NUL.mp4`; not `COM0` or `LPT0`) is refused too: `--record: NUL is a reserved file name on Windows; pick another name`. For an image-sequence preset FILE is the folder name and is not checked. (The `null` backend takes any name.) |
 | `--record-preset NAME` | A built-in preset by its exact name, for example `"Lossless (FFV1 + FLAC, MKV)"`. Default: `Share (H.264 MP4)`. An unknown name is an error. |
 | `--record-source game\|shader` | The picture to record. `shader` needs a window and is an error with `--headless`. |
 | `--record-backend ffmpeg\|null` | `null` counts and hashes frames and sound and writes nothing. Used for testing. Default: `ffmpeg`. |

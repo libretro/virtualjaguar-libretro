@@ -304,7 +304,7 @@ std::vector<std::string> splitExtraArgs(const std::string& s)
 {
     std::vector<std::string> out;
     std::string cur;
-    bool have = false;    // characters are in `cur` (an empty "" adds no argument, as it never did)
+    bool have = false;    // an argument is under way: characters or a quote were seen (so a standalone "" is an empty argument, as before)
     bool quoted = false;  // inside double quotes
     for (size_t i = 0; i < s.size(); ++i) {
         const char c = s[i];
@@ -315,6 +315,7 @@ std::vector<std::string> splitExtraArgs(const std::string& s)
                 ++i;
             } else {
                 quoted = !quoted;
+                have = true;
             }
         } else if (!quoted && (c == ' ' || c == '\t' || c == '\n' || c == '\r')) {
             if (have) out.push_back(cur);

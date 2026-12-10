@@ -64,7 +64,7 @@ constexpr bool kHostIsWindows = true;
 constexpr bool kHostIsWindows = false;
 #endif
 bool applyContainerExtension(std::string& file, const Preset& p, std::string& err, bool windowsNames = kHostIsWindows);
-// True for a file name Windows reads as a device, not a file: CON, PRN, AUX, NUL, COM0-9, LPT0-9 (and COM¹ COM² COM³ and LPT¹ LPT² LPT³),
+// True for a file name Windows reads as a device, not a file: CON, PRN, AUX, NUL, COM1-9, LPT1-9 (COM0 and LPT0 are not on Microsoft's list; and COM¹ COM² COM³ and LPT¹ LPT² LPT³),
 // CONIN$ and CONOUT$, in any case, with or without an extension ("nul.txt"), trailing spaces ignored.
 bool isWindowsReservedName(const std::string& fileName);
 std::string outputPath(const std::string& folder, const std::string& gameName, const Preset& p, std::time_t now);

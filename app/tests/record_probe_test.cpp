@@ -93,6 +93,12 @@ static void renderNodeChoice()
         CHECK(ok == "/dev/dri/renderD129" && asked == nodes);
         asked.clear();
         CHECK(firstWorkingNode(nodes, [&](const std::string& n) { asked.push_back(n); return true; }) == nodes[0] && asked.size() == 1);   // stops at the first
+        // A stop flag ends the loop at once: no further node is asked after the call that set it (and none when it is set before).
+        asked.clear();
+        bool stop = false;
+        CHECK(firstWorkingNode(nodes, [&](const std::string& n) { asked.push_back(n); stop = true; return false; }, &stop).empty() && asked.size() == 1);
+        asked.clear();
+        CHECK(firstWorkingNode(nodes, [&](const std::string& n) { asked.push_back(n); return true; }, &stop).empty() && asked.empty());
         CHECK(firstWorkingNode(nodes, [](const std::string&) { return false; }).empty() && firstWorkingNode({}, [](const std::string&) { return true; }).empty());
     }
     // The setting wins over detection (blanks around it do not count); with nothing set and nothing found, the old fixed node.
@@ -130,6 +136,22 @@ static void wingetDirs()
           d[3].find("ffmpeg-7.1-full_build") != std::string::npos);
     CHECK(d[4].find("BtbN.FFmpeg.GPL") != std::string::npos);
     for (const std::string& x : d) CHECK(x.find("Git.Git") == std::string::npos);
+    // Releases are compared across packages: an older release in a lexically later package does not come first.
+    {
+        const std::string root2 = tempDir("winget2");
+        const fs::path r2 = root2;
+        fs::create_directories(r2 / "Packages" / "Aaa.FFmpeg_x" / "ffmpeg-9.1-full_build" / "bin");
+        fs::create_directories(r2 / "Packages" / "Zzz.FFmpeg_x" / "ffmpeg-7.0-full_build" / "bin");
+        fs::create_directories(r2 / "Packages" / "Mmm.FFmpeg_x" / "ffmpeg-10.2.1-essentials_build" / "bin");
+        fs::create_directories(r2 / "Packages" / "Bbb.FFmpeg_x" / "ffmpeg-master-latest-win64-gpl" / "bin");
+        fs::create_directories(r2 / "Packages" / "Ccc.FFmpeg_x" / "bin");
+        const std::vector<std::string> d2 = wingetFfmpegDirs(root2);
+        CHECK(d2.size() == 5);
+        if (d2.size() == 5) {
+            CHECK(d2[0].find("10.2.1") != std::string::npos && d2[1].find("ffmpeg-9.1") != std::string::npos && d2[2].find("ffmpeg-7.0") != std::string::npos);
+            CHECK(d2[3].find("Ccc.FFmpeg") != std::string::npos && d2[4].find("Bbb.FFmpeg") != std::string::npos);   // unversioned last, later name first
+        }
+    }
     // Without a Links folder (the alias was not made), the packages are still found.
     fs::remove_all(r / "Links");
     CHECK(wingetFfmpegDirs(root).size() == 4);
@@ -691,7 +713,7 @@ static void vaapiRetry()
     info.vaapiDevice = "/dev/dri/renderD128";
     info.vaapiAlternatives = {"/dev/dri/renderD128", "/dev/dri/renderD129"};
     testHardwareEncoder(info, "h264_vaapi");
-    CHECK(info.hw["h264_vaapi"].first == HwState::Usable && info.vaapiDevice == "/dev/dri/renderD129");   // remembered for the recording
+    CHECK(info.hw["h264_vaapi"].first == HwState::Usable && info.vaapiNodeFor("h264_vaapi") == "/dev/dri/renderD129");   // remembered, for this encoder, for the recording
     // Every node failing: Unusable, with the first node's reason, the device left alone.
     FfmpegInfo bad;
     CHECK(probeFfmpeg(writeScript(root + "/ffmpeg2", "for a in \"$@\"; do case \"$a\" in -version) echo 'ffmpeg version 6.1.1'; exit 0;; -encoders) printf '%s' ' ------\n V....D h264_vaapi x\n'; exit 0;; esac; done\necho nope >&2\nexit 1"), bad));
@@ -705,6 +727,48 @@ static void vaapiRetry()
     info.vaapiAlternatives.clear();
     testHardwareEncoder(info, "h264_vaapi");
     CHECK(info.hw["h264_vaapi"].first == HwState::Unusable && info.vaapiDevice == "/dev/dri/renderD128");
+}
+
+// The working node is per encoder (#1277): two VAAPI encoders may pass on different nodes, and a later job keeps both with their verdicts.
+static void vaapiNodePerEncoder()
+{
+    const std::string root = tempDir("vaapiper");
+    const std::string log = root + "/ran.log";
+    const std::string body =
+        "enc=; node=; prev=\nfor a in \"$@\"; do case \"$a\" in -version) echo 'ffmpeg version 6.1.1'; exit 0;; -encoders) printf '%s' ' ------\n V....D h264_vaapi x\n V....D hevc_vaapi x\n'; exit 0;; esac\n"
+        "[ \"$prev\" = -c:v ] && enc=$a\ncase \"$a\" in /dev/dri/*) node=$a;; esac\nprev=$a\ndone\n"
+        "echo \"$enc $node\" >> '" + log + "'\n"
+        "[ \"$enc\" = hevc_vaapi ] && [ \"$node\" = /dev/dri/renderD128 ] && { echo 'no hevc on 128' >&2; exit 1; }\nexit 0";
+    FfmpegInfo info;
+    CHECK(probeFfmpeg(writeScript(root + "/ffmpeg", body), info));
+    chooseVaapiDevice(info, "");
+    info.vaapiAlternatives = {"/dev/dri/renderD128", "/dev/dri/renderD129"};   // (as a machine with two nodes would give)
+    info.vaapiDevice = "/dev/dri/renderD128";
+    testHardwareEncoder(info, "h264_vaapi");
+    testHardwareEncoder(info, "hevc_vaapi");
+    CHECK(info.hw["h264_vaapi"].first == HwState::Usable && info.hw["hevc_vaapi"].first == HwState::Usable);
+    CHECK(info.vaapiNodeFor("h264_vaapi") == "/dev/dri/renderD128" && info.vaapiNodeFor("hevc_vaapi") == "/dev/dri/renderD129");
+    // A later job: the same setting keeps the verdicts and each encoder's node.
+    chooseVaapiDevice(info, "");
+    CHECK(info.hw["h264_vaapi"].first == HwState::Usable && info.hw["hevc_vaapi"].first == HwState::Usable);
+    CHECK(info.vaapiNodeFor("h264_vaapi") == "/dev/dri/renderD128" && info.vaapiNodeFor("hevc_vaapi") == "/dev/dri/renderD129");
+    // The setting changes: the verdicts and nodes made under the old one are dropped (other encoders' verdicts stay).
+    info.hw["libx264"] = {HwState::Usable, ""};
+    chooseVaapiDevice(info, " /dev/dri/renderD130 ");
+    CHECK(info.hw.count("h264_vaapi") == 0 && info.hw.count("hevc_vaapi") == 0 && info.vaapiNodes.empty() && info.hw.count("libx264") == 1);
+    CHECK(info.vaapiNodeFor("hevc_vaapi") == "/dev/dri/renderD130");
+
+    // Cancelled before the test: no ffmpeg is started for any node, and no verdict is recorded.
+    FfmpegInfo c;
+    CHECK(probeFfmpeg(writeScript(root + "/ffmpeg3", body), c));
+    c.vaapiAlternatives = {"/dev/dri/renderD128", "/dev/dri/renderD129"};
+    c.vaapiDevice = "/dev/dri/renderD128";
+    std::remove(log.c_str());
+    std::atomic<bool> cancel{true};
+    testHardwareEncoder(c, "h264_vaapi", &cancel);
+    CHECK(c.hw.count("h264_vaapi") == 0);
+    std::ifstream in(log);
+    CHECK(!in.good());
 }
 
 // Quitting does not wait for a probe child (#1277): a cancel flag kills the child in flight and the call returns at once.
@@ -806,6 +870,7 @@ int main()
     probePixelFormat();
     renderNodeDevice();
     vaapiRetry();
+    vaapiNodePerEncoder();
     cancelKillsTheChild();
     probeRealFfmpeg();
     packageManagers();

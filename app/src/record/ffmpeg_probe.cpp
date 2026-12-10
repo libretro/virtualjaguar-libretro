@@ -173,15 +173,43 @@ std::vector<std::string> wingetFfmpegDirs(const std::string& wingetRoot)
         std::sort(v.begin(), v.end(), naturalLess);
         return v;
     };
-    const fs::path packages = root / "Packages";
-    std::vector<fs::path> pkgs = subdirs(packages);
-    for (auto p = pkgs.rbegin(); p != pkgs.rend(); ++p) {
-        if (lower(pathToUtf8(p->filename())).find("ffmpeg") == std::string::npos) continue;
-        std::vector<fs::path> inner = subdirs(*p);
-        for (auto q = inner.rbegin(); q != inner.rend(); ++q)   // <package>\ffmpeg-<version>-full_build\bin
-            if (isDir(*q / "bin")) out.push_back(pathToUtf8(*q / "bin"));
-        if (isDir(*p / "bin")) out.push_back(pathToUtf8(*p / "bin"));   // a package with ffmpeg.exe in its own bin
+    // Every candidate bin folder across all the FFmpeg packages, then ordered by release, newest first: a release in a lexically later
+    // package must not beat a newer one in an earlier package.  The release is the number after "ffmpeg-" in the folder's name
+    // (ffmpeg-8.0-full_build); a build with none (ffmpeg-master-latest-win64-gpl, a package's own bin) is unversioned and comes after
+    // every numbered one, by package name, last first, so the order is the same on every run.
+    struct Cand {
+        std::string dir;
+        std::string package;
+        std::vector<long> version;   // empty = unversioned
+    };
+    auto releaseOf = [](const std::string& name) {
+        std::vector<long> v;
+        const size_t at = name.find("ffmpeg-");
+        size_t i = at == std::string::npos ? name.size() : at + 7;
+        while (i < name.size() && std::isdigit((unsigned char)name[i])) {
+            size_t e = i;
+            long n = 0;
+            while (e < name.size() && std::isdigit((unsigned char)name[e])) n = n * 10 + (name[e++] - '0');
+            v.push_back(n);
+            if (e + 1 < name.size() && name[e] == '.' && std::isdigit((unsigned char)name[e + 1])) i = e + 1;
+            else break;
+        }
+        return v;
+    };
+    std::vector<Cand> cands;
+    for (const fs::path& p : subdirs(root / "Packages")) {
+        const std::string pkg = pathToUtf8(p.filename());
+        if (lower(pkg).find("ffmpeg") == std::string::npos) continue;
+        for (const fs::path& q : subdirs(p))   // <package>\ffmpeg-<version>-full_build\bin
+            if (isDir(q / "bin")) cands.push_back({pathToUtf8(q / "bin"), pkg, releaseOf(pathToUtf8(q.filename()))});
+        if (isDir(p / "bin")) cands.push_back({pathToUtf8(p / "bin"), pkg, {}});   // a package with ffmpeg.exe in its own bin
     }
+    std::stable_sort(cands.begin(), cands.end(), [&](const Cand& a, const Cand& b) {
+        if (a.version.empty() != b.version.empty()) return !a.version.empty();   // numbered first
+        if (a.version != b.version) return a.version > b.version;
+        return naturalLess(fs::path(b.package), fs::path(a.package));              // then the later package name first
+    });
+    for (const Cand& c : cands) out.push_back(c.dir);
     return out;
 }
 
@@ -260,6 +288,10 @@ void testHardwareEncoder(FfmpegInfo& info, const std::string& encoder, const std
     // Returns whether the encoder works on `device`; `why` is the reason when not.  `stop` is set by a cancel.
     bool stop = false;
     auto attempt = [&](const std::string& device, std::string& why) {
+        if (cancel && cancel->load()) {   // cancelled already: no process for this node (or any after it)
+            stop = true;
+            return false;
+        }
         std::vector<std::string> argv = {info.path};
         for (std::string& a : buildProbeArgs(encoder, device)) argv.push_back(std::move(a));
         const ProcResult r = runCapture(argv, 10000, cancel);
@@ -290,10 +322,10 @@ void testHardwareEncoder(FfmpegInfo& info, const std::string& encoder, const std
             if (!ok && first) firstWhy = why;
             first = false;
             return ok && !stop;
-        });
+        }, &stop);
         if (stop) return;   // not a verdict on the encoder
         if (!good.empty()) {
-            info.vaapiDevice = good;
+            info.vaapiNodes[encoder] = good;   // this encoder's own node: another VAAPI encoder may pass on a different one
             info.hw[encoder] = {HwState::Usable, std::string()};
         } else {
             info.hw[encoder] = {HwState::Unusable, firstWhy};
@@ -301,7 +333,10 @@ void testHardwareEncoder(FfmpegInfo& info, const std::string& encoder, const std
         return;
     }
     std::string why;
-    if (attempt(info.vaapiDevice, why)) info.hw[encoder] = {HwState::Usable, std::string()};
+    if (attempt(info.vaapiDevice, why)) {
+        info.hw[encoder] = {HwState::Usable, std::string()};
+        if (encoder.size() >= 6 && encoder.compare(encoder.size() - 6, 6, "_vaapi") == 0) info.vaapiNodes[encoder] = info.vaapiDevice;
+    }
     else if (!stop) info.hw[encoder] = {HwState::Unusable, why};
 }
 

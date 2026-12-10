@@ -200,8 +200,7 @@ rec::Preset App::effectiveRecordPreset()
     rec::Preset p;
     if (const rec::Preset* f = recUi().store->find(effectiveRecordPresetName())) p = *f;
     else p = rec::builtinPresets().front();   // deleted, or never there: the default, so a start never fails on a missing name
-    if (!recEncoder_.empty()) p.videoEncoder = recEncoder_;
-    return p;
+    return rec::withEncoderOverride(p, recEncoder_);
 }
 
 // ---- menu, hotkeys ---------------------------------------------------------------------------------------------------------------------
@@ -224,6 +223,11 @@ bool App::recordingKeyHandled(const SDL_KeyboardEvent& k)
 
 // A key pressed while Settings > Recording waits for a new recording key.  True: the press was for the capture (it is not a hotkey and
 // does not reach the game).  Escape cancels; a modifier alone keeps waiting; a key the rules refuse says why and keeps waiting.
+bool App::recordingKeyWaiting() const
+{
+    return recUi_ && recUi_->keyWait != RecordUiState::KeyWait::None && ImGui::GetFrameCount() - recUi_->keyWaitFrame <= 2;
+}
+
 bool App::recordingKeyCaptured(const SDL_KeyboardEvent& k)
 {
     if (!recUi_ || recUi_->keyWait == RecordUiState::KeyWait::None) return false;
@@ -803,9 +807,9 @@ void App::drawRecordingTab()
         const rec::Preset curCopy = *found;   // (the store's own entry is gone after a save, duplicate or delete below)
         const rec::Preset* cur = &curCopy;
         ImGui::SetNextItemWidth(ui::fitWidth(0.6f, 14.0f, 28.0f));
-        if (ImGui::BeginCombo("Preset", rec::presetChoiceLabel(*cur).c_str())) {
+        if (ImGui::BeginCombo("Preset", rec::presetChoiceLabel(*cur, recEncoder_).c_str())) {
             for (const rec::Preset& p : all)
-                if (ImGui::Selectable(rec::presetChoiceLabel(p).c_str(), p.name == cur->name)) {
+                if (ImGui::Selectable(rec::presetChoiceLabel(p, recEncoder_).c_str(), p.name == cur->name)) {
                     recCliPreset_.clear();
                     setRecordingSetting("record.preset", p.name);
                 }
@@ -815,8 +819,7 @@ void App::drawRecordingTab()
         // A preset read from the user's file is held to the rules an edited one is: it stays here, and Edit opens it, but it cannot start
         // a recording until it is fixed.  (Judged as it will be used: the Encoder setting below replaces the preset's own.)
         {
-            rec::Preset used = *cur;
-            if (!recEncoder_.empty()) used.videoEncoder = recEncoder_;
+            const rec::Preset used = rec::withEncoderOverride(*cur, recEncoder_);
             for (const std::string& m : rec::presetErrors(used)) ui::coloredWrapped(ui::vec4(ui::pal().error), m.c_str());
         }
         const bool user = !cur->builtin;
@@ -892,7 +895,7 @@ void App::drawRecordingTab()
         if (!tvMode.active() && ImGui::Button(kRevealFolderLabel)) {   // the file manager on the recordings (made first when it is not there yet)
             std::error_code ec;
             std::filesystem::create_directories(rec::pathFromUtf8(eff), ec);
-            platform::openFolder(rec::folderToOpen(eff));
+            platform::openFolder(rec::folderToReveal(eff));
         }
         ui::hint("Files are named after the game and the time. The folder is made when the first recording starts.");
     }

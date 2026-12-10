@@ -215,7 +215,7 @@ bool isWindowsReservedName(const std::string& fileName)
     std::string u;
     for (char c : base) u += (c >= 'a' && c <= 'z') ? char(c - 'a' + 'A') : c;
     if (u == "CON" || u == "PRN" || u == "AUX" || u == "NUL" || u == "CONIN$" || u == "CONOUT$") return true;
-    if (u.size() == 4 && (u.compare(0, 3, "COM") == 0 || u.compare(0, 3, "LPT") == 0) && u[3] >= '0' && u[3] <= '9') return true;
+    if (u.size() == 4 && (u.compare(0, 3, "COM") == 0 || u.compare(0, 3, "LPT") == 0) && u[3] >= '1' && u[3] <= '9') return true;
     // COM¹ COM² COM³ (and LPT): the superscript digits, UTF-8 C2 B9 / C2 B2 / C2 B3.
     if (u.size() == 5 && (u.compare(0, 3, "COM") == 0 || u.compare(0, 3, "LPT") == 0) && (unsigned char)u[3] == 0xC2 &&
         ((unsigned char)u[4] == 0xB9 || (unsigned char)u[4] == 0xB2 || (unsigned char)u[4] == 0xB3))
@@ -257,6 +257,8 @@ bool applyContainerExtension(std::string& file, const Preset& p, std::string& er
         while (!last.empty() && (last.back() == '/' || last.back() == '\\')) last.pop_back();
         const size_t cut = last.find_last_of("/\\");
         if (cut != std::string::npos) last = last.substr(cut + 1);
+        // "C:NUL.mp4" (a drive-relative name, no separator) is NUL on drive C: the drive letter is not part of the name.
+        if (last.size() >= 2 && last[1] == ':' && std::isalpha((unsigned char)last[0])) last = last.substr(2);
         if (isWindowsReservedName(last)) {
             err = "--record: " + last + " is a reserved file name on Windows; pick another name";
             return false;

@@ -462,6 +462,7 @@ set(VJ_APP_SOURCES
     src/platform/commands.cpp
     src/platform/events.cpp
     src/platform/platform.cpp
+    src/platform/file_url.cpp
     src/platform/tray.cpp
     src/platform/viewports.cpp
     src/tv/tv_focus.cpp

@@ -17,6 +17,7 @@
 
 #include "record/path_utf8.h"
 #include "record/record_flow.h"
+#include "platform/file_url.h"
 #include "record/record_hotkeys.h"
 #include "record_test_dir.h"
 
@@ -423,6 +424,27 @@ static void testLoadedPresetsAreChecked()
     CHECK(!presetBlockReason(*bad).empty() && presetChoiceLabel(*bad) == "Hand edited  (needs fixing)");
     CHECK(presetBlockReason(*bad) == presetErrors(*bad).front());
     CHECK(presetChoiceLabel(builtinPresets().front()) == builtinPresets().front().name + "  (built in)");
+    // The label follows the encoder override, as the errors shown and Start do: broken only by its stored encoder, fine under the
+    // override, and the reverse.
+    {
+        Preset p = builtinPresets().front();
+        p.builtin = false;
+        p.name = "WebM";
+        p.container = "webm";
+        p.videoEncoder = "libx264";   // not a WebM encoder
+        p.audioCodec = "libopus";
+        CHECK(!presetBlockReason(p).empty() && presetChoiceLabel(p) == "WebM  (needs fixing)");
+        CHECK(presetChoiceLabel(p, "libvpx-vp9") == "WebM" && presetBlockReason(withEncoderOverride(p, "libvpx-vp9")).empty());
+        CHECK(presetChoiceLabel(p, "") == presetChoiceLabel(p));
+        Preset n = builtinPresets().front();
+        n.builtin = false;
+        n.name = "Nv";
+        n.videoEncoder = "h264_nvenc";
+        n.speed = "p3";
+        CHECK(presetBlockReason(n).empty() && presetChoiceLabel(n) == "Nv");
+        CHECK(presetChoiceLabel(n, "libx264") == "Nv  (needs fixing)");   // libx264 takes no p3
+        CHECK(withEncoderOverride(n, "libx264").videoEncoder == "libx264" && withEncoderOverride(n, "").videoEncoder == "h264_nvenc");
+    }
     CHECK(again.all().size() == builtinPresets().size() + 2);   // both stay listed (and so editable)
     // Fixing it in the editor and saving makes it usable.
     Preset fixed = *bad;
@@ -450,6 +472,20 @@ static void testSmallDecisions()
     CHECK(folderToOpen("C:\\Clips\\") == "C:\\Clips");
     CHECK(folderToOpen("/") == "/" && folderToOpen("C:\\") == "C:\\" && folderToOpen("") == "");
     CHECK(folderToOpen("/a/b") == "/a/b");
+#if !defined(_WIN32)
+    {   // a relative folder is made absolute (the file manager's URL needs a path from the root)
+        const std::string rel = folderToReveal("clips/session/");
+        CHECK(rel.size() > 1 && rel[0] == '/' && rel.size() >= 13 && rel.compare(rel.size() - 13, 13, "clips/session") == 0);
+        CHECK(folderToReveal("/home/u/Videos/") == "/home/u/Videos" && folderToReveal("").empty());
+    }
+#endif
+    // The URL for it: plain absolute paths unchanged, everything else percent-encoded.
+    CHECK(vj::platform::folderFileUrl("/home/u/Videos", false) == "file:///home/u/Videos");
+    CHECK(vj::platform::folderFileUrl("/home/u/My Clips #1 100%", false) == "file:///home/u/My%20Clips%20%231%20100%25");
+    CHECK(vj::platform::folderFileUrl("/a/b?c=d&e", false) == "file:///a/b%3Fc%3Dd%26e");
+    CHECK(vj::platform::folderFileUrl("/home/u/\xC3\xA9t\xC3\xA9", false) == "file:///home/u/%C3%A9t%C3%A9");
+    CHECK(vj::platform::folderFileUrl("C:\\Users\\me\\My Clips", true) == "file:///C:/Users/me/My%20Clips");
+    CHECK(vj::platform::folderFileUrl("D:\\a#b", true) == "file:///D:/a%23b");
 }
 
 // Quitting does not wait for a hardware test (#1277): the cancel flag ends the test in flight and the choice with it.
@@ -536,7 +572,28 @@ static void testHotKeys()
     CHECK(!hotKeyProblem(HotKey{SDLK_N, kHotGui | kHotShift | kHotAlt}, none).empty() && !hotKeyProblem(HotKey{SDLK_T, kHotCtrl | kHotShift | kHotAlt}, none).empty());
     CHECK(!hotKeyProblem(HotKey{SDLK_F5, kHotCtrl}, none).empty() && !hotKeyProblem(HotKey{SDLK_F11, kHotShift | kHotAlt}, none).empty());
     CHECK(!hotKeyProblem(HotKey{SDLK_RETURN, kHotAlt | kHotCtrl}, none).empty());
-    CHECK(hotKeyProblem(HotKey{SDLK_F12, kHotCtrl}, none).empty());   // Ctrl+F12 is its own key (the match is exact on modifiers)
+    for (uint32_t bare : {SDLK_UP, SDLK_DOWN, SDLK_LEFT, SDLK_RIGHT, SDLK_HOME, SDLK_END, SDLK_PAGEUP, SDLK_INSERT, SDLK_DELETE, SDLK_KP_5,
+                          SDLK_KP_ENTER, SDLK_PRINTSCREEN, SDLK_PAUSE, SDLK_SPACE, SDLK_BACKSPACE})
+        CHECK(!hotKeyProblem(HotKey{bare, 0}, none).empty());          // not function keys
+    CHECK(hotKeyProblem(HotKey{SDLK_F13, 0}, none).empty() && hotKeyProblem(HotKey{SDLK_F24, 0}, none).empty());
+    CHECK(hotKeyProblem(HotKey{SDLK_UP, kHotCtrl}, none).empty());   // with Ctrl any key is fine
+    CHECK(hotKeyProblem(HotKey{SDLK_F12, kHotCtrl}, none).empty());
+    // Held recording keys: the press, its repeats, its release and the snapshot are the app's; a key that reached the game keeps its release.
+    {
+        ConsumedKeys c;
+        const uint32_t f12 = SDL_SCANCODE_F12, other = SDL_SCANCODE_J;
+        CHECK(c.onDown(f12, false, true) && c.holds(f12) && c.held().size() == 1);
+        CHECK(c.onDown(f12, true, false) && c.onDown(f12, true, false));          // the repeats of a consumed key
+        CHECK(!c.onDown(other, false, false) && !c.onDown(other, true, false));    // a game key and its repeats go through
+        CHECK(!c.onUp(other));                                                     // ... and so does its release
+        CHECK(c.onUp(f12) && !c.holds(f12) && c.held().empty());                   // the consumed key's release is hidden once
+        CHECK(!c.onUp(f12) && !c.onDown(f12, true, false));                        // then it is an ordinary key again
+        CHECK(c.onDown(SDL_SCANCODE_F9 + 4, false, true) && c.onDown(f12, false, true) && c.held().size() == 2);   // a rebound key and the default
+        c.clear();                                                                 // focus lost
+        CHECK(c.held().empty() && !c.onUp(f12));
+        CHECK(c.onDown(f12, false, true) && !c.onDown(f12, false, false) && !c.holds(f12));   // a fresh press that is not consumed starts over
+    }
+    CHECK(captureRoutesFirst(true, false) && !captureRoutesFirst(true, true) && !captureRoutesFirst(false, false));   // Ctrl+F12 is its own key (the match is exact on modifiers)
     // The library zoom, and the native menu's equivalents (read from platform/commands.cpp): cmd+p, cmd+s, cmd+alt+l, cmd+ctrl+f ...
     CHECK(!hotKeyProblem(HotKey{SDLK_0, kHotCtrl}, none).empty() && !hotKeyProblem(HotKey{SDLK_EQUALS, kHotGui}, none).empty() &&
           !hotKeyProblem(HotKey{SDLK_MINUS, kHotCtrl | kHotShift}, none).empty());
