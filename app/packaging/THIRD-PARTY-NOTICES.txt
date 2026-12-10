@@ -10,6 +10,11 @@ Linked into the program (all compatible with the GPLv3):
   Dear ImGui           MIT                 https://github.com/ocornut/imgui
   libchdr              BSD-3-Clause        https://github.com/rtissera/libchdr
     with LZMA SDK (public domain), miniz (MIT), Zstandard (BSD-3-Clause)
+  stb_image            public domain / MIT https://github.com/nothings/stb   (recording overlays: PNG, JPEG, GIF images; not in the Mac App Store edition)
+  NanoSVG              zlib license        https://github.com/memononen/nanosvg   (recording overlays: SVG images; not in the Mac App Store edition)
+  Cousine Regular      SIL OFL 1.1         https://fonts.google.com/specimen/Cousine   (Steve Matteson; digitized data copyright (c) 2010 Google Corporation;
+                                           the copy in Dear ImGui's misc/fonts, embedded as the recording overlays' default font;
+                                           licence text: https://openfontlicense.org; not in the Mac App Store edition)
 
 Linked in unless the build was made with -DVJ_APP_FREETYPE=OFF (the default is ON):
 
