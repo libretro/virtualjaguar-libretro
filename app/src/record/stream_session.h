@@ -1,0 +1,106 @@
+// The sending side of a live stream (#1275): one thread that feeds ffmpeg's stdin from the send queue, notices when ffmpeg or the network
+// is gone, and starts ffmpeg again (a new child each time: a Child is spawned once) with a growing pause, up to a limit, before the
+// stream ends with a plain message.
+//
+// Threads: the sender thread (run by start()) does everything except checkStall() and abort(), which the backend's clock thread and the
+// Recorder's stop path call from outside.  The ffmpeg child sits behind StreamLink so the whole state machine runs in a unit test against a
+// fake one.
+#pragma once
+
+#include <atomic>
+#include <cstdint>
+#include <functional>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "record/record_types.h"
+#include "record/stream_queue.h"
+#include "record/stream_status.h"
+
+namespace vj::rec {
+
+// ---- the reconnect rule (pure) -------------------------------------------------------------------------------------------------------
+struct ReconnectConfig {
+    int maxAttempts = 5;                  // reconnects in a row; 0 = the first failure ends the stream
+    int64_t backoffBaseNs = 1000000000;   // the pause before the first retry; doubles each time
+    int64_t backoffMaxNs = 15000000000;
+    int64_t healthyNs = 30000000000;      // a connection that lasted this long was a good one: the count starts again
+};
+
+struct ReconnectDecision {
+    bool retry = false;
+    int64_t delayNs = 0;
+    int attempt = 0;   // which retry this is (1 = the first)
+};
+
+class ReconnectPolicy {
+public:
+    explicit ReconnectPolicy(const ReconnectConfig& c) : c_(c) {}
+    void onConnected(int64_t nowNs)
+    {
+        connected_ = true;
+        connectedAt_ = nowNs;
+    }
+    // A connection (or an attempt at one) failed.
+    ReconnectDecision onFailure(int64_t nowNs);
+    int failures() const { return failures_; }
+private:
+    ReconnectConfig c_;
+    int failures_ = 0;
+    bool connected_ = false;
+    int64_t connectedAt_ = 0;
+};
+
+// ---- the ffmpeg child ----------------------------------------------------------------------------------------------------------------
+class StreamLink {
+public:
+    virtual ~StreamLink() {}
+    virtual bool start(std::string& err) = 0;             // a new ffmpeg, stdin piped (sender thread)
+    virtual bool write(const void* d, size_t n) = 0;      // sender thread; false = the child is gone or was aborted
+    virtual bool exited(int& code) = 0;                   // non-blocking: has the current child exited
+    virtual void closeInput() = 0;
+    virtual bool finish(int timeoutMs, int& code) = 0;    // waits for the child to exit; false = it did not in time
+    virtual void abort() = 0;                             // ANY thread: kills the child so a blocked write() returns false; safe against release()
+    virtual void release() = 0;                           // sender thread: kills, reaps and drops the current child
+    virtual std::string stderrTail() = 0;                 // of the current (or just released) child
+};
+
+struct SenderConfig {
+    Format fmt;                           // width, height, fps (the stream's), sampleRate
+    ReconnectConfig reconnect;
+    int64_t stallNs = 5000000000;         // a write blocked this long is a lost connection
+    int finishTimeoutMs = 5000;           // how long a normal stop waits for ffmpeg to flush
+    std::vector<std::string> secrets;     // everything shown goes through redactSecrets with these
+};
+
+class StreamSender {
+public:
+    using Clock = std::function<int64_t()>;   // monotonic nanoseconds
+    StreamSender(const SenderConfig& c, StreamLink& link, SendQueue& q, StreamStatus& st, Clock clock);
+    ~StreamSender();
+    void start();
+    // Ends the thread.  graceful: close ffmpeg's input and let it finish; otherwise it is killed.  Idempotent.
+    void stop(bool graceful);
+    void checkStall(int64_t nowNs);   // any thread: a write blocked past stallNs aborts the child
+    void abort();                     // any thread: the session is over now
+
+private:
+    void run();
+    bool retryAfter(const std::string& reason);   // false = out of attempts (status failed)
+    std::string exitReason(bool stalled);
+    bool writeGuarded(const void* d, size_t n);
+
+    SenderConfig cfg_;
+    StreamLink& link_;
+    SendQueue& q_;
+    StreamStatus& st_;
+    Clock clock_;
+    ReconnectPolicy policy_;
+    std::thread th_;
+    std::atomic<bool> stopping_{false}, graceful_{false}, stalled_{false};
+    std::atomic<int64_t> writeStart_{0};   // clock value when the write in progress began; 0 = none
+    bool everConnected_ = false;
+};
+
+}  // namespace vj::rec

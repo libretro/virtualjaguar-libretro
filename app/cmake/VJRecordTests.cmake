@@ -199,3 +199,26 @@ add_test(NAME record_headless_ffmpeg_setting
 set_tests_properties(record_headless_ffmpeg_setting PROPERTIES TIMEOUT 120 LABELS record FAIL_REGULAR_EXPRESSION "FAIL "
     SKIP_RETURN_CODE 77 SKIP_REGULAR_EXPRESSION "SKIP: ")
 endif()
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Live streaming (#1275).  The pure pieces first, each with its own executable; the backend against a fake ffmpeg; then the loopback
+# end-to-end tests (skip without ffmpeg or its rtmp protocol).
+#
+#   record_stream_redact   the stream key in every form (plain, percent-encoded, in URLs, query strings, bearer tokens, argument lists)
+#   record_stream_pacer    the real-time slots: 1x with jitter, pause, fast-forward, a stalled emulator, a stalled caller (fake clock)
+#   record_stream_unit     argument fixtures per encoder family and protocol, settings, the key file, protocol / muxer parsers, indicator
+#   record_stream_session  send queue drop order, reconnect backoff, the sender and the backend against a fake ffmpeg
+set(_rec_fx2 "${CMAKE_CURRENT_LIST_DIR}/../tests/fixtures")
+get_filename_component(_rec_fx2 "${_rec_fx2}" ABSOLUTE)
+
+add_executable(vj_record_stream_redact_test tests/record_stream_redact_test.cpp src/record/stream_redact.cpp)
+target_include_directories(vj_record_stream_redact_test PRIVATE src)
+vj_emu_thread_warnings(vj_record_stream_redact_test)
+add_test(NAME record_stream_redact COMMAND vj_record_stream_redact_test)
+set_tests_properties(record_stream_redact PROPERTIES TIMEOUT 60 LABELS record FAIL_REGULAR_EXPRESSION "FAIL " SKIP_RETURN_CODE 77)
+
+add_executable(vj_record_stream_pacer_test tests/record_stream_pacer_test.cpp src/record/stream_pacer.cpp)
+target_include_directories(vj_record_stream_pacer_test PRIVATE src)
+vj_emu_thread_warnings(vj_record_stream_pacer_test)
+add_test(NAME record_stream_pacer COMMAND vj_record_stream_pacer_test)
+set_tests_properties(record_stream_pacer PROPERTIES TIMEOUT 60 LABELS record FAIL_REGULAR_EXPRESSION "FAIL " SKIP_RETURN_CODE 77)

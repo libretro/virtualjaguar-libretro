@@ -1,0 +1,91 @@
+// Streaming settings, the ingest address and the stream key (#1275).  Pure apart from the key file: no window, no ffmpeg.
+//
+// The key is a secret.  It never goes to config.ini (which Settings may show and a person may paste into a bug report): it lives in its
+// own file in the app's data folder (KeyStore).  What config.ini holds is the server address WITHOUT the key.
+#pragma once
+
+#include <string>
+#include <vector>
+
+namespace vj {
+class Config;
+}
+
+namespace vj::rec {
+
+enum class StreamProto { None, Rtmp, Rtmps, Srt, Whip };
+const char* streamProtoName(StreamProto p);   // "RTMP", "RTMPS", "SRT", "WHIP"
+// The protocol an address stands for, by its scheme: rtmp:// rtmps:// srt:// http(s):// (WHIP).  None for anything else.
+StreamProto streamProtoOf(const std::string& server);
+
+// A built-in stream preset: the picture is scaled up by the largest whole number that keeps it within maxLines.
+struct StreamPreset {
+    std::string name;
+    int fps = 60;
+    int videoKbps = 4500;
+    int audioKbps = 160;
+    int maxLines = 720;
+};
+const std::vector<StreamPreset>& streamPresets();
+const StreamPreset* findStreamPreset(const std::string& name);
+
+// The services Settings lists.  `serverForm` is the address form the service's own documentation gives (empty when the service's pages
+// only say "copy the URL from your dashboard"); `note` says where the address and the key come from.
+struct StreamService {
+    std::string id, name, serverForm, note;
+};
+const std::vector<StreamService>& streamServices();
+
+struct StreamSettings {
+    std::string service = "custom";     // an id of streamServices()
+    std::string server;                 // the ingest address, no key: rtmp://host/app, srt://host:port, https://host/whip
+    std::string presetName;             // the stream preset the numbers below started from ("" = the default)
+    int fps = 60, videoKbps = 4500, audioKbps = 160, maxLines = 720;
+    std::string encoder = "auto-h264";  // "auto-h264", "auto-hevc" (SRT / WHIP) or an ffmpeg encoder name
+    int pauseEndSeconds = 0;            // while paused: 0 = hold the picture for ever, N = end the stream after N seconds
+    int stallSeconds = 5;               // ffmpeg not reading for this long = the connection is lost
+    int maxReconnects = 5;              // attempts in a row before the stream ends
+    std::string videoFlags;             // reserved
+};
+StreamSettings defaultStreamSettings();   // the first built-in preset's numbers
+void applyStreamPreset(StreamSettings& s, const StreamPreset& p);
+// config.ini keys "stream.*".  Never the key.  Out-of-range numbers are clamped.
+StreamSettings streamSettingsFromConfig(const vj::Config& c);
+void streamSettingsToConfig(const StreamSettings& s, vj::Config& c);
+// One sentence for what is wrong with the settings, "" when they can start a stream.  Includes the address check (serverProblem).
+std::string streamSettingsProblem(const StreamSettings& s);
+
+// Why `server` cannot be stored or used, "" when it can.  The address holds no secret: user:password@, a query that carries a key or
+// token or passphrase, and an rtmp address that already ends in a key cannot be told apart from a plain one, so the first two are
+// refused and the third is the person's to avoid (the key has its own field).
+std::string serverProblem(const std::string& server);
+
+// What ffmpeg is given: `url` and `authorization` hold the secret.
+struct StreamTarget {
+    StreamProto proto = StreamProto::None;
+    std::string url;
+    std::string authorization;   // WHIP: the bearer token, "" = none
+};
+// server + key: rtmp(s) "<server>/<key>"; srt "<server>?<key>" (the key is "streamid=...&passphrase=..."; "&" when the address has a query);
+// WHIP: the address as it is and the key is the bearer token.  False + err for an address that is not usable.
+bool composeStreamTarget(const std::string& server, const std::string& key, StreamTarget& out, std::string& err);
+// Every string that must never be shown: the key, the composed address, the token.
+std::vector<std::string> streamSecrets(const std::string& key, const StreamTarget& t);
+
+// The key file.  save() creates it readable by the user alone: POSIX mode 0600 from the first byte (a temporary file made with that
+// mode, then renamed over the old one); Windows has no such call here, so it relies on the per-user profile folder the data folder is in.
+class KeyStore {
+public:
+    explicit KeyStore(const std::string& path) : path_(path) {}
+    std::string load() const;   // "" when there is none; surrounding white space (a pasted newline) removed
+    bool save(const std::string& key, std::string& err);   // an empty key removes the file
+    bool exists() const;
+    const std::string& path() const { return path_; }
+private:
+    std::string path_;
+};
+extern const char* const kStreamKeyEnv;   // "VJ_STREAM_KEY"
+// What a headless run uses: the environment variable when set and not empty, else the stored key.
+std::string effectiveStreamKey(const KeyStore& store);
+
+}  // namespace vj::rec

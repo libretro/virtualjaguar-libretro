@@ -1,0 +1,50 @@
+// The send queue between the stream's clock and ffmpeg's stdin (#1275).  Bounded, never blocks the producer: when ffmpeg stops reading
+// (a stalled network) the queue sheds the OLDEST picture first, and only when no picture is left the oldest audio, and counts what it
+// shed.  The pacer feeds it from its own thread and the sender thread drains it, so the Recorder's writer never waits on the network.
+#pragma once
+
+#include <atomic>
+#include <condition_variable>
+#include <cstdint>
+#include <deque>
+#include <mutex>
+#include <vector>
+
+#include "record/stream_pacer.h"
+
+namespace vj::rec {
+
+struct StreamItem {
+    bool isVideo = true;
+    int64_t streamNs = 0;          // video: the slot's stream time
+    Picture pic;
+    int64_t audioPts = 0;          // audio: samples sent before this chunk
+    std::vector<int16_t> pcm;      // audio: interleaved stereo
+};
+
+class SendQueue {
+public:
+    explicit SendQueue(size_t maxItems) : max_(maxItems < 2 ? 2 : maxItems) {}
+    void pushVideo(int64_t streamNs, const Picture& pic);
+    void pushAudio(int64_t audioPts, std::vector<int16_t>&& pcm);
+    // Waits up to timeoutMs for an item; false when none came (or the queue is closed and empty).
+    bool pop(StreamItem& out, int timeoutMs);
+    void clear();                 // everything queued is shed (counted as dropped): the connection it was for is gone
+    void close();                 // wakes pop(); pushes after it are ignored
+    size_t size() const;
+    uint64_t droppedVideo() const { return droppedVideo_.load(std::memory_order_relaxed); }
+    uint64_t droppedAudioChunks() const { return droppedAudio_.load(std::memory_order_relaxed); }
+    uint64_t droppedAudioFrames() const { return droppedAudioFrames_.load(std::memory_order_relaxed); }
+
+private:
+    void shedLocked();
+    const size_t max_;
+    mutable std::mutex m_;
+    std::condition_variable cv_;
+    std::deque<StreamItem> q_;
+    size_t videos_ = 0;
+    bool closed_ = false;
+    std::atomic<uint64_t> droppedVideo_{0}, droppedAudio_{0}, droppedAudioFrames_{0};
+};
+
+}  // namespace vj::rec

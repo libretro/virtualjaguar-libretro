@@ -1,0 +1,293 @@
+#include "record/stream_config.h"
+
+#include <algorithm>
+#include <cctype>
+#include <cstdio>
+#include <fstream>
+#include <string>
+#include <vector>
+
+#ifndef _WIN32
+#  include <fcntl.h>
+#  include <sys/stat.h>
+#  include <unistd.h>
+#endif
+
+#include "config.h"
+#include "record/proc.h"
+
+namespace vj::rec {
+
+const char* const kStreamKeyEnv = "VJ_STREAM_KEY";
+
+const char* streamProtoName(StreamProto p)
+{
+    switch (p) {
+    case StreamProto::Rtmp: return "RTMP";
+    case StreamProto::Rtmps: return "RTMPS";
+    case StreamProto::Srt: return "SRT";
+    case StreamProto::Whip: return "WHIP";
+    default: return "";
+    }
+}
+
+namespace {
+std::string lowerStr(std::string s)
+{
+    for (char& c : s) c = (char)std::tolower((unsigned char)c);
+    return s;
+}
+std::string trim(const std::string& s)
+{
+    size_t b = 0, e = s.size();
+    while (b < e && std::isspace((unsigned char)s[b])) ++b;
+    while (e > b && std::isspace((unsigned char)s[e - 1])) --e;
+    return s.substr(b, e - b);
+}
+std::string schemeOf(const std::string& s)
+{
+    const size_t at = s.find("://");
+    return at == std::string::npos ? std::string() : lowerStr(s.substr(0, at));
+}
+}  // namespace
+
+StreamProto streamProtoOf(const std::string& server)
+{
+    const std::string sc = schemeOf(trim(server));
+    if (sc == "rtmp") return StreamProto::Rtmp;
+    if (sc == "rtmps") return StreamProto::Rtmps;
+    if (sc == "srt") return StreamProto::Srt;
+    if (sc == "http" || sc == "https") return StreamProto::Whip;
+    return StreamProto::None;
+}
+
+const std::vector<StreamPreset>& streamPresets()
+{
+    static const std::vector<StreamPreset> p = {
+        {"720p60 (4500 kbit/s)", 60, 4500, 160, 720},
+        {"1080p60 (6000 kbit/s)", 60, 6000, 160, 1080},
+        {"720p30 (3000 kbit/s)", 30, 3000, 160, 720},
+        {"480p30 (1500 kbit/s)", 30, 1500, 128, 480},
+    };
+    return p;
+}
+
+const StreamPreset* findStreamPreset(const std::string& name)
+{
+    for (const StreamPreset& p : streamPresets())
+        if (p.name == name) return &p;
+    return nullptr;
+}
+
+const std::vector<StreamService>& streamServices()
+{
+    // Only what the services' own pages say.  Twitch's developer documentation gives rtmp://<ingest-server>/app/<stream-key>; YouTube's and
+    // restream.io's help pages say to copy the URL and the key from their dashboards and give no fixed address, so none is made up here.
+    static const std::vector<StreamService> s = {
+        {"twitch", "Twitch", "rtmp://<ingest server>/app",
+         "Pick an ingest server from Twitch's list (dev.twitch.tv/docs/video-broadcast); the address is rtmp://<ingest server>/app and the stream key is the last part."},
+        {"youtube", "YouTube", "",
+         "In YouTube Studio, Go live, Stream: copy the stream URL (the lock icon switches it to RTMPS) into Server and the stream key into Key."},
+        {"restream", "restream.io", "",
+         "In the Restream dashboard, add an RTMP encoder: copy its server URL into Server and its stream key into Key."},
+        {"custom", "Custom URL", "",
+         "Any ingest address that starts with rtmp://, rtmps://, srt:// or https:// (WHIP).  Leave the key out of the address."},
+    };
+    return s;
+}
+
+void applyStreamPreset(StreamSettings& s, const StreamPreset& p)
+{
+    s.presetName = p.name;
+    s.fps = p.fps;
+    s.videoKbps = p.videoKbps;
+    s.audioKbps = p.audioKbps;
+    s.maxLines = p.maxLines;
+}
+
+StreamSettings defaultStreamSettings()
+{
+    StreamSettings s;
+    applyStreamPreset(s, streamPresets().front());
+    return s;
+}
+
+StreamSettings streamSettingsFromConfig(const vj::Config& c)
+{
+    StreamSettings s = defaultStreamSettings();
+    s.service = c.get("stream.service", s.service);
+    s.server = trim(c.get("stream.server", ""));
+    s.presetName = c.get("stream.preset", s.presetName);
+    s.fps = std::clamp(c.getInt("stream.fps", s.fps), 10, 120);
+    s.videoKbps = std::clamp(c.getInt("stream.video_kbps", s.videoKbps), 300, 50000);
+    s.audioKbps = std::clamp(c.getInt("stream.audio_kbps", s.audioKbps), 32, 512);
+    s.maxLines = std::clamp(c.getInt("stream.max_lines", s.maxLines), 240, 2160);
+    s.encoder = c.get("stream.encoder", s.encoder);
+    if (s.encoder.empty()) s.encoder = "auto-h264";
+    s.pauseEndSeconds = std::clamp(c.getInt("stream.pause_end_seconds", 0), 0, 24 * 3600);
+    s.stallSeconds = std::clamp(c.getInt("stream.stall_seconds", s.stallSeconds), 1, 120);
+    s.maxReconnects = std::clamp(c.getInt("stream.max_reconnects", s.maxReconnects), 0, 100);
+    return s;
+}
+
+void streamSettingsToConfig(const StreamSettings& s, vj::Config& c)
+{
+    c.set("stream.service", s.service);
+    c.set("stream.server", s.server);
+    c.set("stream.preset", s.presetName);
+    c.setInt("stream.fps", s.fps);
+    c.setInt("stream.video_kbps", s.videoKbps);
+    c.setInt("stream.audio_kbps", s.audioKbps);
+    c.setInt("stream.max_lines", s.maxLines);
+    c.set("stream.encoder", s.encoder);
+    c.setInt("stream.pause_end_seconds", s.pauseEndSeconds);
+    c.setInt("stream.stall_seconds", s.stallSeconds);
+    c.setInt("stream.max_reconnects", s.maxReconnects);
+}
+
+std::string serverProblem(const std::string& serverIn)
+{
+    const std::string server = trim(serverIn);
+    if (server.empty()) return "Enter the ingest address (for example rtmp://host/app).";
+    if (server.find_first_of(" \t\r\n\"") != std::string::npos) return "The ingest address cannot contain blanks or quotes.";
+    const StreamProto p = streamProtoOf(server);
+    if (p == StreamProto::None) return "The ingest address must start with rtmp://, rtmps://, srt:// or https:// (WHIP).";
+    const size_t sep = server.find("://");
+    const size_t slash = server.find_first_of("/?#", sep + 3);
+    const std::string auth = server.substr(sep + 3, slash == std::string::npos ? std::string::npos : slash - (sep + 3));
+    if (auth.empty()) return "The ingest address has no host.";
+    if (auth.find('@') != std::string::npos) return "Take the user name and password out of the address: the key field holds secrets.";
+    const size_t q = server.find('?');
+    if (q != std::string::npos) {
+        const std::string query = lowerStr(server.substr(q + 1));
+        for (const char* n : {"streamid=", "passphrase=", "key=", "token=", "secret=", "password=", "pass=", "auth=", "sig=", "signature="})
+            if (query.compare(0, std::string(n).size(), n) == 0 || query.find(std::string("&") + n) != std::string::npos)
+                return "Take the key, token or passphrase out of the address and put it in the key field.";
+    }
+    return {};
+}
+
+std::string streamSettingsProblem(const StreamSettings& s)
+{
+    std::string e = serverProblem(s.server);
+    if (!e.empty()) return e;
+    if (s.fps < 10 || s.fps > 120) return "The frame rate must be between 10 and 120.";
+    if (s.videoKbps < 300) return "The video bitrate must be at least 300 kbit/s.";
+    if (s.encoder == "auto-hevc" && streamProtoOf(s.server) != StreamProto::Srt && streamProtoOf(s.server) != StreamProto::Whip)
+        return "HEVC is only used with SRT and WHIP; RTMP ingests take H.264.";
+    return {};
+}
+
+bool composeStreamTarget(const std::string& serverIn, const std::string& keyIn, StreamTarget& out, std::string& err)
+{
+    std::string server = trim(serverIn);
+    const std::string key = trim(keyIn);
+    err = serverProblem(server);
+    if (!err.empty()) return false;
+    out = StreamTarget();
+    out.proto = streamProtoOf(server);
+    switch (out.proto) {
+    case StreamProto::Rtmp:
+    case StreamProto::Rtmps:
+        while (server.size() > 1 && server.back() == '/') server.pop_back();
+        out.url = key.empty() ? server : server + "/" + key;
+        break;
+    case StreamProto::Srt:
+        out.url = key.empty() ? server : server + (server.find('?') == std::string::npos ? "?" : "&") + key;
+        break;
+    case StreamProto::Whip:
+        out.url = server;
+        out.authorization = key;
+        break;
+    default: err = "unsupported address"; return false;
+    }
+    return true;
+}
+
+std::vector<std::string> streamSecrets(const std::string& key, const StreamTarget& t)
+{
+    std::vector<std::string> v;
+    const std::string k = trim(key);
+    if (!k.empty()) v.push_back(k);
+    if (!t.url.empty()) v.push_back(t.url);
+    if (!t.authorization.empty()) v.push_back(t.authorization);
+    return v;
+}
+
+std::string KeyStore::load() const
+{
+    std::ifstream f(path_, std::ios::binary);
+    if (!f) return {};
+    std::string s((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    return trim(s);
+}
+
+bool KeyStore::exists() const
+{
+    std::ifstream f(path_, std::ios::binary);
+    return bool(f);
+}
+
+bool KeyStore::save(const std::string& keyIn, std::string& err)
+{
+    const std::string key = trim(keyIn);
+    if (key.empty()) {
+        std::remove(path_.c_str());
+        return true;
+    }
+    if (key.find_first_of("\r\n") != std::string::npos) {
+        err = "The stream key cannot hold a line break.";
+        return false;
+    }
+    const std::string tmp = path_ + ".tmp";
+    const std::string data = key + "\n";
+#ifndef _WIN32
+    ::unlink(tmp.c_str());
+    const int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0600);   // user-only from the first byte
+    if (fd < 0) {
+        err = "Could not write the key file.";
+        return false;
+    }
+    ::fchmod(fd, 0600);   // (a umask only ever removes bits; this is for a filesystem that ignores the mode above)
+    size_t done = 0;
+    bool ok = true;
+    while (done < data.size()) {
+        const ssize_t n = ::write(fd, data.data() + done, data.size() - done);
+        if (n <= 0) {
+            ok = false;
+            break;
+        }
+        done += size_t(n);
+    }
+    ok = (::close(fd) == 0) && ok;
+    if (!ok || std::rename(tmp.c_str(), path_.c_str()) != 0) {
+        ::unlink(tmp.c_str());
+        err = "Could not write the key file.";
+        return false;
+    }
+    return true;
+#else
+    {
+        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);   // the data folder is in the user's profile, which other accounts cannot read
+        if (!f || !f.write(data.data(), (std::streamsize)data.size())) {
+            err = "Could not write the key file.";
+            return false;
+        }
+    }
+    std::remove(path_.c_str());
+    if (std::rename(tmp.c_str(), path_.c_str()) != 0) {
+        std::remove(tmp.c_str());
+        err = "Could not write the key file.";
+        return false;
+    }
+    return true;
+#endif
+}
+
+std::string effectiveStreamKey(const KeyStore& store)
+{
+    const std::string env = trim(envUtf8(kStreamKeyEnv));
+    return env.empty() ? store.load() : env;
+}
+
+}  // namespace vj::rec

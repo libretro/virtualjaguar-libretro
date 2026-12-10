@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <initializer_list>
 #include <set>
+#include <sstream>
 #include <system_error>
 #include <string>
 #include <utility>
@@ -252,6 +253,61 @@ std::string findFfmpeg(const std::string& userPath, const std::string& exeDir, c
     const std::string onPath = findExecutable("ffmpeg", pathDirs());
     if (!onPath.empty()) return onPath;
     return findExecutable("ffmpeg", dirs);
+}
+
+std::set<std::string> parseOutputProtocols(const std::string& text)
+{
+    std::set<std::string> out;
+    std::istringstream in(text);
+    std::string line;
+    bool outputs = false;
+    while (std::getline(in, line)) {
+        while (!line.empty() && (line.back() == '\r' || std::isspace((unsigned char)line.back()))) line.pop_back();
+        size_t b = 0;
+        while (b < line.size() && std::isspace((unsigned char)line[b])) ++b;
+        const std::string t = line.substr(b);
+        if (t.empty()) continue;
+        if (t == "Output:") {
+            outputs = true;
+            continue;
+        }
+        if (t == "Input:" || t == "Supported file protocols:") {
+            outputs = false;
+            continue;
+        }
+        if (outputs && t.find(' ') == std::string::npos) out.insert(t);
+    }
+    return out;
+}
+
+std::set<std::string> parseMuxers(const std::string& text)
+{
+    // " E  flv             FLV (Flash Video)": a space, the flags D and E in their columns, a space, the name, then the description.
+    std::set<std::string> out;
+    std::istringstream in(text);
+    std::string line;
+    while (std::getline(in, line)) {
+        if (line.size() < 5 || line[0] != ' ' || (line[1] != 'D' && line[1] != ' ') || line[2] != 'E' || line[3] != ' ') continue;
+        size_t i = 4;
+        while (i < line.size() && line[i] == ' ') ++i;
+        size_t e = i;
+        while (e < line.size() && !std::isspace((unsigned char)line[e])) ++e;
+        if (e > i) out.insert(line.substr(i, e - i));
+    }
+    return out;
+}
+
+bool probeStreamCaps(FfmpegInfo& info, const std::atomic<bool>* cancel)
+{
+    info.streamCapsKnown = false;
+    const ProcResult pr = runCapture({info.path, "-hide_banner", "-protocols"}, 15000, cancel);
+    if (!pr.started || pr.timedOut || pr.cancelled || pr.exitCode != 0) return false;
+    const ProcResult mx = runCapture({info.path, "-hide_banner", "-muxers"}, 15000, cancel);
+    if (!mx.started || mx.timedOut || mx.cancelled || mx.exitCode != 0) return false;
+    info.outputProtocols = parseOutputProtocols(pr.out);
+    info.muxers = parseMuxers(mx.out);
+    info.streamCapsKnown = !info.outputProtocols.empty() && !info.muxers.empty();
+    return info.streamCapsKnown;
 }
 
 bool probeFfmpeg(const std::string& path, FfmpegInfo& out, const std::atomic<bool>* cancel)
