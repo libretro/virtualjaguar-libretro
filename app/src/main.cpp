@@ -84,12 +84,13 @@ static void usage(const char* argv0) {
         "  --record FILE         record the game's video and audio to FILE (each game of a headless run in turn; windowed: starts once the game shows a picture)\n"
         "  --record-preset NAME  the built-in encoder preset (default: Share (H.264 MP4))\n"
         "  --record-backend ffmpeg|null   null counts and hashes the frames and audio and writes nothing (default: ffmpeg)\n"
-        "  --export FILE         re-encode an existing recording with --export-preset, no game and no visible window (repeatable; see docs/app-recording.md)\n"
+        "  --export FILE         re-encode an existing recording with --export-preset, no game and no visible window (repeatable; see docs/app-recording.md).\n"
+        "                        Reads your data folder (your presets, the ffmpeg setting) and writes nothing in it; --data-dir names another folder to read\n"
         "  --export-preset NAME  an encoder preset to export with, built-in or your own (repeatable; default: Share (H.264 MP4))\n"
         "  --export-dir DIR      where the exports go (default: beside each input); one line per job, exit 1 if any failed\n"
         "  --export-shader NAME  instead of the plain re-encode, run each --export FILE through this shader preset (repeatable): one file per input\n"
         "                        and shader, named \"<input> <shader>\", made with the one --export-preset.  It needs a graphics context (a hidden\n"
-        "                        window is made; not with --headless).  Like --export it takes a private data folder unless --data-dir is given\n"
+        "                        window is made; not with --headless).  Like --export it reads your data folder (presets, ffmpeg setting)\n"
         "  --export-shader-size N   the shaded picture's size: a multiple of the input such as 4x (default), or a height such as 1080\n"
         "  --record-ui-test DIR  dev, headless: drive the window's start / pause / stop code into DIR, then check it (use with --record-backend)\n"
         "  --record-source game|shader   record the core's picture or the shader chain's output (shader needs a window)\n"
@@ -442,6 +443,13 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "--export runs on its own: give it no game and no --record flags\n");
             return 2;
         }
+        // The flags of a game run would be dropped without a word: say so instead.
+        if (!a.screenshot.empty() || !a.dumpFrame.empty() || a.stateRoundtrip || !a.discSwap.empty() || !a.discInsert.empty() ||
+            !a.expectHash.empty() || !a.expectBios.empty() || !a.tvTestScript.empty() || a.printControls || a.perfFrames || !a.cheatSet.empty() ||
+            !a.cheatOn.empty() || !a.cheatCodes.empty() || !a.cheatOnceCodes.empty() || !a.showWindow.empty() || !a.breaks.empty() || a.dumpNativeMenu) {
+            std::fprintf(stderr, "--export runs on its own: the flags of a game run (--screenshot, --dump-frame, --expect-*, --tv-test-script, --cheat*, --break, ...) do nothing with it\n");
+            return 2;
+        }
         if (a.exportShaders.empty()) a.headless = true;   // no window: exporting needs none (a shader needs a graphics context: runExport makes a hidden one)
     }
     if (!a.recordUiTest.empty() && (!a.headless || !a.record.empty())) {
@@ -473,10 +481,6 @@ int main(int argc, char** argv) {
     if (!graphicsError.empty()) {
         const bool exportRun = !a.exportFiles.empty();
         const bool retried = vj::retrySoftwareOpenGL(argc, argv, dataDir, result);
-        if (exportRun && a.dataDir.empty()) {   // the export's private data root (App::run), which the retried copy was given by name
-            std::error_code ec;
-            std::filesystem::remove_all(dataDir, ec);
-        }
         if (retried) return result;
         // A command line job reports on stderr (already done) and exits; a dialog would wait for a person who is not there.
         if (!exportRun) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Virtual Jaguar graphics initialization", graphicsError.c_str(), nullptr);

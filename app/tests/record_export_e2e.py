@@ -218,7 +218,7 @@ def main():
             if "Display Matrix" in info:
                 fail("%s still carries the rotation as side data" % name)
 
-        # A preset of your own, found in the data folder named with --data-dir (a headless run otherwise uses a private empty one).
+        # A preset of your own, found in the data folder named with --data-dir (without it the run reads the user's own folder).
         data = os.path.join(work, "data")
         os.makedirs(data)
         with open(os.path.join(data, "recording-presets.ini"), "w") as f:
@@ -229,8 +229,10 @@ def main():
         codec, w, h, _ = describe(ffmpeg, os.path.join(mine, "master My Double.mkv"))
         if (codec, w, h) != ("ffv1", mw * 2, mh * 2):
             fail("the user preset's export is %s %dx%d, expected ffv1 %dx%d" % (codec, w, h, mw * 2, mh * 2))
-        # ... which the private data folder does not know: that is a usage error, not a failed job.
-        run([app, "--export", master, "--export-preset", "My Double", "--export-dir", mine], "the unknown preset", ok_codes=(2,))
+        # ... which another folder does not know: that is a usage error, not a failed job.
+        empty = os.path.join(work, "emptydata")
+        os.makedirs(empty)
+        run([app, "--data-dir", empty, "--export", master, "--export-preset", "My Double", "--export-dir", mine], "the unknown preset", ok_codes=(2,))
 
         print("record_export_e2e: OK (%d frames, %.2f s)" % (mframes, maudio))
         return 0

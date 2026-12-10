@@ -32,7 +32,7 @@ static std::string withSep(std::string s) {
     return s;
 }
 
-bool Paths::resolve(const std::string& overrideDir, std::string& err) {
+bool Paths::resolve(const std::string& overrideDir, std::string& err, bool create) {
     const char* base = SDL_GetBasePath();
     std::string baseDir = base ? base : "";
 
@@ -60,6 +60,7 @@ bool Paths::resolve(const std::string& overrideDir, std::string& err) {
     configFile = root + "config.ini";
     imguiIni = root + "imgui.ini";
 
+    if (!create) return true;
     const std::string* dirs[] = {&root, &saves, &states, &system};
     for (const std::string* d : dirs) {
         if (!SDL_CreateDirectory(d->c_str())) {

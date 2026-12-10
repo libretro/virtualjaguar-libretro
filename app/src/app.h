@@ -439,7 +439,7 @@ public:
     bool exportBusy() const;                     // a job is queued or running (the window may be closed meanwhile)
     bool exportGlPending() const;                // a shader job's graphics objects are still to be let go of (exportFrame does it)
     void exportFrame();                          // once per UI frame while exportBusy() or just ended: the "finished" toast
-    bool exportAcceptDrop(const std::string& path, float x, float y);   // a file dropped on the window becomes an input; false = not ours
+    bool exportAcceptDrop(const std::string& path, float x, float y, SDL_WindowID window = 0);   // a file dropped on the window becomes an input; false = not ours
     void exportShutdown();                       // app exit: cancel every job, join (idempotent)
     int runExport(const CliArgs& a);             // --export: headless, runs the queue to completion; the exit status
     bool exportOpen_ = false;
@@ -614,6 +614,7 @@ private:
     SDL_GLContext gl_ = nullptr;
     bool imguiUp_ = false;
     float dropX_ = 0.0f, dropY_ = 0.0f;   // last SDL_EVENT_DROP_POSITION (window coordinates)
+    SDL_WindowID dropWin_ = 0;            // ...and the window it was over (an extra OS window of ImGui's, or the main one)
     uint32_t openDialogEvent_ = 0;
     bool viewportsOn_ = false;         // ImGuiConfigFlags_ViewportsEnable is set right now
     uint64_t menuStateTick_ = 0;       // desktopFrame throttle
