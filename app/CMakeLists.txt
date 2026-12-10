@@ -551,7 +551,10 @@ if(NOT VJ_MAC_APP_STORE)
         src/record/record_app.cpp src/record/record_flow.cpp src/record/record_ui.cpp src/record/record_ui_selftest.cpp src/record/recorder.cpp
         src/record/shader_capture.cpp src/record/backend_null.cpp src/record/backend_ffmpeg.cpp
         src/record/record_presets.cpp src/record/ffmpeg_args.cpp src/record/ffmpeg_probe.cpp
-        src/record/install_hint.cpp src/record/mkv_stream.cpp src/record/proc.cpp src/record/vaapi_device.cpp src/record/record_hotkeys.cpp)
+        src/record/install_hint.cpp src/record/mkv_stream.cpp src/record/proc.cpp src/record/vaapi_device.cpp src/record/record_hotkeys.cpp
+        src/record/ffmpeg_inspect.cpp src/record/export_queue.cpp src/record/export_plan.cpp src/record/export_job_ffmpeg.cpp
+        src/record/export_session.cpp src/record/export_cli.cpp src/record/export_app.cpp src/record/export_ui.cpp
+        src/record/export_shader_plan.cpp src/record/shader_lane.cpp src/record/export_shader_gl.cpp src/record/export_job_shader.cpp)
 endif()
 add_executable(virtualjaguar ${VJ_APP_SOURCES})
 if(VJ_MAC_DIRECT_SPARKLE_SDK)

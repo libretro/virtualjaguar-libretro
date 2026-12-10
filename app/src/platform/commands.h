@@ -28,7 +28,7 @@ enum class Cmd : int {
     NewWindow, Library,
     CloseGame, RevealGame, Quit,
     // Recording (#1261; absent from the Mac App Store build: MenuState::recordingAvailable is false there)
-    RecordToggle, RecordPause, RecordSettings,
+    RecordToggle, RecordPause, RecordSettings, RecordExport /*batch export of existing recordings (#1273)*/,
     // Emulation
     Pause, Reset, FastForward, SaveState, LoadState, SetSlot /*arg = 0..9*/, StateManager, Cheats,
     DiscTray, DiscSelect /*arg = disc index*/, DiscAdd,
@@ -140,6 +140,7 @@ struct Actions {
     virtual void toggleRecording() = 0;
     virtual void toggleRecordingPause() = 0;
     virtual void showRecordingSettings() = 0;
+    virtual void showExportRecordings() = 0;
     virtual void togglePause() = 0;
     virtual void reset() = 0;
     virtual void toggleFastForward() = 0;

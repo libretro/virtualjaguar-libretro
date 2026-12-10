@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdlib>
+#include <exception>
 #include <filesystem>
 #include <functional>
 #include <mutex>
@@ -137,11 +138,14 @@ struct Child::Impl {
     bool exited = false;
     int exitCode = -1;
     SDL_IOStream* in = nullptr;         // owned by proc; used only by the feeding thread
+    SDL_IOStream* streamOut = nullptr;  // spawnStreaming: owned by proc; read only by the owner's thread (readOut)
     std::atomic<bool> aborted{false};
     std::atomic<bool> stopReader{false};
-    std::thread reader;
+    std::thread reader, outReader;      // stderr, and (spawnReading) stdout
     mutable std::mutex errMu;
     std::string errBuf;
+    std::mutex outMu;
+    std::string outBuf;
 
     static constexpr size_t kErrCap = 64 * 1024;
 
@@ -161,6 +165,7 @@ struct Child::Impl {
     {
         stopReader = true;
         if (reader.joinable()) reader.join();
+        if (outReader.joinable()) outReader.join();
     }
 };
 
@@ -174,9 +179,38 @@ Child::~Child()
     if (impl_->proc) SDL_DestroyProcess(impl_->proc);   // closes whatever pipe ends are still open
     impl_->proc = nullptr;
     impl_->in = nullptr;
+    impl_->streamOut = nullptr;
 }
 
-bool Child::spawn(const std::vector<std::string>& argv, std::string& err)
+bool Child::spawn(const std::vector<std::string>& argv, std::string& err) { return spawnImpl(argv, err, false); }
+bool Child::spawnReading(const std::vector<std::string>& argv, std::string& err) { return spawnImpl(argv, err, true); }
+bool Child::spawnStreaming(const std::vector<std::string>& argv, std::string& err) { return spawnImpl(argv, err, true, true); }
+
+size_t Child::readOut(void* buf, size_t size, bool& eof)
+{
+    eof = false;
+    SDL_IOStream* io = impl_->streamOut;
+    if (!io) {
+        eof = true;
+        return 0;
+    }
+    const size_t n = SDL_ReadIO(io, buf, size);   // the pipe is non-blocking: nothing to take is 0 with NOT_READY
+    if (n == 0) {
+        const SDL_IOStatus st = SDL_GetIOStatus(io);
+        eof = st == SDL_IO_STATUS_EOF || st == SDL_IO_STATUS_ERROR;
+    }
+    return n;
+}
+
+std::string Child::takeStdout()
+{
+    std::lock_guard<std::mutex> g(impl_->outMu);
+    std::string s;
+    s.swap(impl_->outBuf);
+    return s;
+}
+
+bool Child::spawnImpl(const std::vector<std::string>& argv, std::string& err, bool readStdout, bool streamStdout)
 {
     Impl& m = *impl_;
     std::lock_guard<std::mutex> lk(m.mu);
@@ -184,12 +218,14 @@ bool Child::spawn(const std::vector<std::string>& argv, std::string& err)
         err = "already spawned";
         return false;
     }
-    SDL_Process* p = createProcess(argv, SDL_PROCESS_STDIO_APP, SDL_PROCESS_STDIO_NULL, err);
+    SDL_Process* p = createProcess(argv, readStdout ? SDL_PROCESS_STDIO_NULL : SDL_PROCESS_STDIO_APP,
+                                   readStdout ? SDL_PROCESS_STDIO_APP : SDL_PROCESS_STDIO_NULL, err);
     if (!p) return false;
     m.proc = p;
-    m.in = SDL_GetProcessInput(p);
+    m.in = readStdout ? nullptr : SDL_GetProcessInput(p);
     SDL_IOStream* errIo = stderrOf(p);
-    if (!m.in || !errIo) {
+    SDL_IOStream* outIo = readStdout ? SDL_GetProcessOutput(p) : nullptr;
+    if ((!readStdout && !m.in) || !errIo || (readStdout && !outIo)) {
         err = "the child's pipes were not created";
         SDL_KillProcess(p, true);
         SDL_WaitProcess(p, true, nullptr);
@@ -206,14 +242,40 @@ bool Child::spawn(const std::vector<std::string>& argv, std::string& err)
             if (s.errBuf.size() > Impl::kErrCap) s.errBuf.erase(0, s.errBuf.size() - Impl::kErrCap);
         });
     });
+    if (streamStdout) m.streamOut = outIo;   // the owner reads it itself: no thread
+    else if (outIo) {
+        try {
+            m.outReader = std::thread([this, outIo] {
+                Impl& s = *impl_;
+                drain(outIo, s.stopReader, [&s](const char* d, size_t n) {
+                    std::lock_guard<std::mutex> g(s.outMu);
+                    s.outBuf.append(d, n);
+                    if (s.outBuf.size() > Impl::kErrCap) s.outBuf.erase(0, s.outBuf.size() - Impl::kErrCap);
+                });
+            });
+        } catch (const std::exception&) {
+            err = "could not start a reader thread";
+            SDL_KillProcess(p, true);
+            SDL_WaitProcess(p, true, nullptr);
+            m.joinReaderLocked();
+            SDL_DestroyProcess(p);
+            m.proc = nullptr;
+            return false;
+        }
+    }
     return true;
 }
 
-bool Child::write(const void* data, size_t size)
+bool Child::write(const void* data, size_t size) { return write(data, size, nullptr); }
+
+bool Child::write(const void* data, size_t size, const std::atomic<bool>* cancel)
 {
     Impl& m = *impl_;
     if (!m.in || m.aborted.load()) return false;
     const char* p = static_cast<const char*>(data);
+    // A full pipe holds 16..64 KB and a picture is megabytes: waiting a whole millisecond per refill would cap a 1280x960 stream at about
+    // 15 pictures a second however fast the child is.  Wait the shortest time first and back off to the millisecond while nothing moves.
+    int waitUs = 50, spins = 0;
     while (size > 0) {
         const size_t n = SDL_WriteIO(m.in, p, size);
         p += n;
@@ -221,14 +283,25 @@ bool Child::write(const void* data, size_t size)
         if (size == 0) break;
         const SDL_IOStatus st = SDL_GetIOStatus(m.in);
         if (st != SDL_IO_STATUS_NOT_READY && st != SDL_IO_STATUS_READY) return false;   // EPIPE etc.: the child closed its end
-        if (n > 0) continue;
-        // The pipe is full.  Give up if the child is gone or abort() killed it, otherwise wait for room.
-        if (m.aborted.load()) return false;
-        {
+        if (n > 0) {
+            waitUs = 50;
+            spins = 0;
+            continue;
+        }
+        // The pipe is full.  Give up if abort() killed the child or the caller cancels; otherwise wait for room.
+        if (m.aborted.load() || (cancel && cancel->load(std::memory_order_relaxed))) return false;
+        if (spins < 64) {   // the child usually has room again within microseconds: give the CPU away, do not sleep
+            ++spins;
+            std::this_thread::yield();
+            continue;
+        }
+        {   // Only a wait long enough to sleep asks whether the child is gone (a waitpid under the lock): a child that closed its pipe is
+            // already found by the write's own error above, so the yields above do not pay for it.
             std::lock_guard<std::mutex> lk(m.mu);
             if (m.pollExitLocked()) return false;
         }
-        sleepMs(1);
+        std::this_thread::sleep_for(std::chrono::microseconds(waitUs));
+        waitUs = waitUs < 500 ? waitUs * 2 : 1000;
     }
     return !m.aborted.load();
 }
@@ -310,6 +383,24 @@ std::string Child::stderrTail(size_t maxLines) const
         out += lines[i];
     }
     return out;
+}
+
+std::string sanitizedStderrTail(const Child& c, size_t maxLines, size_t maxBytes)
+{
+    std::string t = c.stderrTail(maxLines);
+    for (char& ch : t) {
+        const unsigned char u = (unsigned char)ch;
+        if (u < 0x20 && ch != '\n') ch = '?';
+        else if (u == 0x7f) ch = '?';
+    }
+    if (t.size() > maxBytes) {
+        t.erase(0, t.size() - maxBytes);
+        size_t nl = t.find('\n');
+        if (nl != std::string::npos && nl < 80) t.erase(0, nl + 1);
+        t.insert(0, "...");
+    }
+    while (!t.empty() && (t.back() == '\n' || t.back() == ' ')) t.pop_back();
+    return t;
 }
 
 bool isExecutableFile(const std::string& path)

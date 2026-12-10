@@ -109,7 +109,7 @@ static void testRecordingMenu() {
         s.recordingAvailable = false;
         s.recording = true;
         MenuBar bar = buildMenuBar(s);
-        CHECK(!findCmd(bar, Cmd::RecordToggle) && !findCmd(bar, Cmd::RecordPause) && !findCmd(bar, Cmd::RecordSettings));
+        CHECK(!findCmd(bar, Cmd::RecordToggle) && !findCmd(bar, Cmd::RecordPause) && !findCmd(bar, Cmd::RecordSettings) && !findCmd(bar, Cmd::RecordExport));
     }
     // The default state is "not available": nothing to remove from an old caller's MenuState.
     CHECK(!MenuState().recordingAvailable);
@@ -121,7 +121,7 @@ static void testRecordingMenu() {
     MenuBar bar = buildMenuBar(s);
     const MenuItem* file = findTop(bar, "File");
     CHECK(file && findCmd(file->sub, Cmd::RecordToggle) && findCmd(file->sub, Cmd::RecordPause) &&
-          findCmd(file->sub, Cmd::RecordSettings));   // they are in File
+          findCmd(file->sub, Cmd::RecordSettings) && findCmd(file->sub, Cmd::RecordExport));   // they are in File
     const MenuItem* t = findCmd(bar, Cmd::RecordToggle);
     CHECK(t && t->title == "Start Recording" && t->enabled);
     const MenuItem* p = findCmd(bar, Cmd::RecordPause);
@@ -172,7 +172,7 @@ static void testRecordingMenu() {
     std::vector<Cmd> tray, dock;
     collectCommands(buildTrayMenu(s), tray);
     collectCommands(buildDockMenu(s), dock);
-    for (Cmd c : {Cmd::RecordToggle, Cmd::RecordPause, Cmd::RecordSettings}) {
+    for (Cmd c : {Cmd::RecordToggle, Cmd::RecordPause, Cmd::RecordSettings, Cmd::RecordExport}) {
         for (Cmd x : tray) CHECK(x != c);
         for (Cmd x : dock) CHECK(x != c);
     }
@@ -523,6 +523,7 @@ struct Recorder : Actions {
     void toggleRecording() override { rec("toggleRecording"); }
     void toggleRecordingPause() override { rec("toggleRecordingPause"); }
     void showRecordingSettings() override { rec("showRecordingSettings"); }
+    void showExportRecordings() override { rec("showExportRecordings"); }
     void togglePause() override { rec("togglePause"); }
     void reset() override { rec("reset"); }
     void toggleFastForward() override { rec("toggleFastForward"); }
@@ -602,6 +603,7 @@ static void testDispatch() {
     CHECK(one(Cmd::RecordToggle, 0) == "toggleRecording");
     CHECK(one(Cmd::RecordPause, 0) == "toggleRecordingPause");
     CHECK(one(Cmd::RecordSettings, 0) == "showRecordingSettings");
+    CHECK(one(Cmd::RecordExport, 0) == "showExportRecordings");
     CHECK(one(Cmd::ShowWindow, 0) == "showWindow");
     CHECK(one(Cmd::TvMode, 0) == "toggleTvMode");
 

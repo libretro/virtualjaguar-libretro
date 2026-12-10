@@ -32,25 +32,7 @@ namespace {
 constexpr size_t kStderrLines = 8;
 constexpr size_t kStderrBytes = 1200;   // what of ffmpeg's stderr may travel in an error message
 
-// ffmpeg's last words, safe to show: control characters (an ANSI escape from a codec library) become '?', each line is
-// cut, and the whole is capped from the front so the end (the actual error) survives.
-std::string sanitizedTail(const Child& c)
-{
-    std::string t = c.stderrTail(kStderrLines);
-    for (char& ch : t) {
-        const unsigned char u = (unsigned char)ch;
-        if (u < 0x20 && ch != '\n') ch = '?';
-        else if (u == 0x7f) ch = '?';
-    }
-    if (t.size() > kStderrBytes) {
-        t.erase(0, t.size() - kStderrBytes);
-        size_t nl = t.find('\n');
-        if (nl != std::string::npos && nl < 80) t.erase(0, nl + 1);
-        t.insert(0, "...");
-    }
-    while (!t.empty() && (t.back() == '\n' || t.back() == ' ')) t.pop_back();
-    return t;
-}
+std::string sanitizedTail(const Child& c) { return sanitizedStderrTail(c, kStderrLines, kStderrBytes); }
 
 // The name of a file in `dir` that an image-sequence recording would write over, or "".
 std::string earlierTake(const std::string& dir, const std::string& imageFormat)

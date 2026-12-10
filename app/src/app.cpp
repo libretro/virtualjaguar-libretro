@@ -435,7 +435,9 @@ bool App::initSdl(const CliArgs& a) {
     platform::initNetworking();   // Windows: Winsock for the core's sockets (the GDB stub), headless runs included
     // Headless: a signal is a quit request.  Installed AFTER SDL_Init, so these replace whatever SDL did with the signals
     // (SDL turns them into SDL_EVENT_QUIT, which nothing pumps in a headless run).  Windowed runs keep SDL's own.
-    if (headless_) {
+    // An --export run (#1273, #1274) is a command line job whether or not it makes a hidden window for a shader: it never pumps SDL
+    // events either, so a signal must reach quitRequested() the same way.
+    if (headless_ || !a.exportFiles.empty()) {
         std::signal(SIGINT, onSignalQuit);
         std::signal(SIGTERM, onSignalQuit);
     }
@@ -626,6 +628,7 @@ void App::shutdown() {
 #ifndef VJ_MAC_APP_STORE
     stopRecording();                   // while the core and its thread still exist, and never inside the 3 s unload call below
     recordingShutdown();               // the ffmpeg check, should one still run
+    exportShutdown();                  // batch exports: cancelled (their partial files removed) and joined
 #endif
     discordShutdown(*this);            // take the Discord status down (bounded: never waits long on Discord)
 #ifdef VJ_HAVE_NEURO
@@ -2455,7 +2458,21 @@ bool App::fromExtraWindow(const SDL_Event& e) const {
 void App::handleEvent(const SDL_Event& e, bool headless) {
     if (LatchWaker::isWake(e)) return;   // a late latch wake that arrived after its wait ended
     if (!headless && imguiUp_) ImGui_ImplSDL3_ProcessEvent(&e);
-    if (fromExtraWindow(e)) return;   // ImGui has it; the game and the app's own window handling are about the main window
+    if (fromExtraWindow(e)) {   // ImGui has it; the game and the app's own window handling are about the main window
+#ifndef VJ_MAC_APP_STORE
+        // ...except a recording dropped on the Export recordings window when that one is torn off into an OS window of its own: it takes
+        // files wherever it is, and only it (the coordinates are relative to that window, which exportAcceptDrop places on the desktop).
+        if (e.type == SDL_EVENT_DROP_POSITION) {
+            dropX_ = e.drop.x;
+            dropY_ = e.drop.y;
+            dropWin_ = e.drop.windowID;
+        } else if (e.type == SDL_EVENT_DROP_FILE && e.drop.data) {
+            const bool have = e.drop.x != 0.0f || e.drop.y != 0.0f;
+            if (exportAcceptDrop(e.drop.data, have ? e.drop.x : dropX_, have ? e.drop.y : dropY_, e.drop.windowID)) files::remember(e.drop.data);
+        }
+#endif
+        return;
+    }
     if (isInputEvent(e.type) && !pendingEventNs_) pendingEventNs_ = e.common.timestamp;
     // F10 steps while a processor is halted (it releases a captured mouse otherwise, which input.cpp owns).
     if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && e.key.scancode == SDL_SCANCODE_F10 && debug.halted() &&
@@ -2491,6 +2508,7 @@ void App::handleEvent(const SDL_Event& e, bool headless) {
     case SDL_EVENT_DROP_POSITION:
         dropX_ = e.drop.x;
         dropY_ = e.drop.y;
+        dropWin_ = 0;
         break;
     case SDL_EVENT_DROP_FILE:
         if (!e.drop.data) break;
@@ -2521,6 +2539,13 @@ void App::handleEvent(const SDL_Event& e, bool headless) {
                     break;
                 }
             }
+#ifndef VJ_MAC_APP_STORE
+            {
+                const float dx = (e.drop.x != 0.0f || e.drop.y != 0.0f) ? e.drop.x : dropX_;
+                const float dy = (e.drop.x != 0.0f || e.drop.y != 0.0f) ? e.drop.y : dropY_;
+                if (exportAcceptDrop(path, dx, dy)) break;   // dropped on the Export recordings window: an input, not a game
+            }
+#endif
             handleDrop(path);
         }
         break;
@@ -2740,9 +2765,11 @@ int App::run(const CliArgs& a) {
     if (!initSdl(a)) return 1;
     std::string err;
     std::string dataDir = a.dataDir;
-    if (a.headless && dataDir.empty()) {
+    const bool exporting = !a.exportFiles.empty();
+    if (a.headless && !exporting && dataDir.empty()) {
         // A clean, private data root: a previous run's SRAM must never leak into
-        // a smoke test (it would make "same ROM, same hash" meaningless).
+        // a smoke test (it would make "same ROM, same hash" meaningless).  (An --export run does not take one: it READS the user's real
+        // data folder, for their presets, ffmpeg and shader presets, and writes nothing there: see below.)
         std::error_code ec;
         std::filesystem::path tmp = std::filesystem::temp_directory_path(ec);
         if (ec) tmp = ".";
@@ -2750,14 +2777,28 @@ int App::run(const CliArgs& a) {
         headlessTmp_ = tmp.string();
         dataDir = headlessTmp_;
     }
-    if (!paths.resolve(dataDir, err)) {
+    // The private data root goes on every way out of this function (an early `return 2` for a bad flag included), after the instance lock in
+    // it is let go.  (The bundled-Mesa exit of an export run cannot come back here: it removes the folder itself first.)
+    struct PrivateRoot {
+        App& app;
+        ~PrivateRoot() {
+            if (app.headlessTmp_.empty()) return;
+            app.instanceLock_.release();
+            std::error_code ec;
+            std::filesystem::remove_all(app.headlessTmp_, ec);   // our own temp dir only
+            app.headlessTmp_.clear();
+        }
+    } privateRoot{*this};
+    if (!paths.resolve(dataDir, err, /*create=*/!exporting)) {   // an export makes none of the data folder's subfolders
         std::fprintf(stderr, "%s\n", err.c_str());
         return 1;
     }
     dataDirArg_ = a.dataDir.empty() ? "" : absolutePath(a.dataDir);
     // Which copy is this?  The first on a data folder is instance 1 and behaves exactly as it always
     // did; later ones get their own save folder and never write the shared settings (instance.h).
-    const int inst = instanceLock_.acquire(paths.root);
+    // An --export run is a reader of the folder: no slot of the instance lock (a window of the app on the same folder keeps its own number),
+    // no saveConfig, and the folder is the user's real one unless --data-dir names another.
+    const int inst = exporting ? 1 : instanceLock_.acquire(paths.root);
     if (inst == 0) {
         std::fprintf(stderr, "%d copies of Virtual Jaguar are already running on %s\n", kMaxInstances, paths.root.c_str());
         return 1;
@@ -2819,7 +2860,8 @@ int App::run(const CliArgs& a) {
     configureRecording(a);
 #endif
     wireHost();
-    ach.init(*this, a);   // with the emulation thread on, rc_client_do_frame runs there (Achievements::emuFrame)
+    if (!exporting) ach.init(*this, a);   // (an export has no game to unlock anything in, and its hidden window must not start the picture cache in the data folder)
+    // with the emulation thread on, rc_client_do_frame runs there (Achievements::emuFrame)
     cheatsInit(*this, a);
     host.setLogVerbose(a.verbose);
     for (const auto& kv : a.options) host.overrideOption(kv.first, kv.second);
@@ -2836,6 +2878,17 @@ int App::run(const CliArgs& a) {
     // wireHost (the lock) and the --option overrides, so the display rules read what the first game will.
     host.probeOptions();
 
+#ifndef VJ_MAC_APP_STORE
+    if (!a.exportFiles.empty()) {   // --export: no game, no visible window (headless, or with --export-shader a hidden GL context); the queue runs to completion
+        const int xrc = runExport(a);
+        // No saveConfig(): an export changes no setting, and with --data-dir the folder is the caller's, not ours to rewrite.
+        exitCode_ = xrc;
+        // An export makes no private data root (it reads the user's folder and writes nothing there), so there is none to remove here.
+        // shutdown() ends this process without returning when the hidden window runs on the bundled Mesa (#1167).
+        shutdown();
+        return xrc;
+    }
+#endif
     int rc = a.headless ? (a.tvTestScript.empty() ? runHeadless(a) : runTvScript(a)) : runInteractive(a);
 
     saveConfig();

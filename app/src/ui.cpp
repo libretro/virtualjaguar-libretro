@@ -650,6 +650,7 @@ void drawMenuBar(App& app) {
             const bool paused = app.recordingPauseShown();   // the pause asked for, not the one the core has applied yet
             if (ImGui::MenuItem(paused ? "Resume recording" : "Pause recording", rec::hotKeyLabel(app.recordPauseKey()).c_str(), false, isRec && !busy)) app.toggleRecordingPause();
             if (ImGui::MenuItem("Recording settings...")) app.showRecordingSettings();
+            if (ImGui::MenuItem(app.exportBusy() ? "Export recordings... (running)" : "Export recordings...")) app.showExportRecordings();
         }
 #endif
         ImGui::Separator();
@@ -868,6 +869,9 @@ void drawUi(App& app, bool& wantCaptureKeyboard) {
     if (app.showSettings) drawSettings(app);
     if (app.showStates) drawStates(app);
     if (app.showCheats) drawCheats(app);
+#ifndef VJ_MAC_APP_STORE
+    if (app.exportWindowOpen()) app.drawExportWindow();
+#endif
     if (app.showNetplay) drawNetplay(app);
     if (app.showAbout) drawAbout(app);
     if (app.showThemeEditor) drawThemeEditor(app);

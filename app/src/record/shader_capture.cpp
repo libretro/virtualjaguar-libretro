@@ -238,7 +238,25 @@ bool unmapIntact(void* p)
 
 }  // namespace
 
-void ShaderCapture::deliver(Pending& p, Recorder& r)
+namespace {
+
+// The Recorder as a sink.
+class RecorderSink : public ShaderFrameSink {
+public:
+    explicit RecorderSink(Recorder& r) : r_(r) {}
+    bool pushFrame(uint64_t frame, const uint32_t* pixels, unsigned w, unsigned h, bool (*stillValid)(void*), void* ctx) override
+    {
+        return r_.pushShaderFrame(frame, pixels, w, h, stillValid, ctx);
+    }
+    void noteSkipped(uint64_t count) override { r_.noteSkipped(count); }
+
+private:
+    Recorder& r_;
+};
+
+}  // namespace
+
+void ShaderCapture::deliver(Pending& p, ShaderFrameSink& r)
 {
     Gl& g = *gl_;
     g.bindBuffer(kPixelPackBuffer, p.pbo);
@@ -247,7 +265,7 @@ void ShaderCapture::deliver(Pending& p, Recorder& r)
         UnmapCheck chk{&g};
         // The Recorder copies the pixels into its own slot, unmaps through unmapIntact, and keeps the frame only if the data
         // survived (no second copy on this thread).  A frame it refused for another reason is the Recorder's to count.
-        r.pushShaderFrame(p.frame, static_cast<const uint32_t*>(m), w_, h_, unmapIntact, &chk);
+        r.pushFrame(p.frame, static_cast<const uint32_t*>(m), w_, h_, unmapIntact, &chk);
         if (!chk.called) g.unmapBuffer(kPixelPackBuffer);   // it never read them (stale number, stopped)
         if (chk.intact) {
             if (p.frame > lastDelivered_ + 1) r.noteSkipped(p.frame - lastDelivered_ - 1);
@@ -269,7 +287,7 @@ bool ShaderCapture::oldestFinished()
 }
 
 // The oldest read in flight.  wait == false: only if its fence has signalled (never waits).
-bool ShaderCapture::collectOldest(Recorder* r, bool wait)
+bool ShaderCapture::collectOldest(ShaderFrameSink* r, bool wait)
 {
     if (count_ == 0) return false;
     Pending& p = ring_[head_];
@@ -292,6 +310,21 @@ bool ShaderCapture::collectOldest(Recorder* r, bool wait)
 }
 
 void ShaderCapture::capture(unsigned srcTex, unsigned srcW, unsigned srcH, uint64_t recFrame, Recorder* r, bool nearest)
+{
+    if (r) {
+        RecorderSink sink(*r);
+        captureImpl(srcTex, srcW, srcH, recFrame, &sink, nearest);
+    } else {
+        captureImpl(srcTex, srcW, srcH, recFrame, nullptr, nearest);
+    }
+}
+
+void ShaderCapture::captureTo(unsigned srcTex, unsigned srcW, unsigned srcH, uint64_t recFrame, ShaderFrameSink& sink, bool nearest)
+{
+    captureImpl(srcTex, srcW, srcH, recFrame, &sink, nearest);
+}
+
+void ShaderCapture::captureImpl(unsigned srcTex, unsigned srcW, unsigned srcH, uint64_t recFrame, ShaderFrameSink* r, bool nearest)
 {
     if (!ready_ || !srcTex || !srcW || !srcH || recFrame == 0 || recFrame <= lastCaptured_) return;
     Gl& g = *gl_;
@@ -330,6 +363,14 @@ void ShaderCapture::capture(unsigned srcTex, unsigned srcW, unsigned srcH, uint6
 
 void ShaderCapture::poll(Recorder& r)
 {
+    RecorderSink sink(r);
+    pollImpl(sink);
+}
+
+void ShaderCapture::pollTo(ShaderFrameSink& sink) { pollImpl(sink); }
+
+void ShaderCapture::pollImpl(ShaderFrameSink& r)
+{
     if (!ready_ || count_ == 0 || !oldestFinished()) return;   // most polls: the GPU is not done, and nothing of the GL state is read or changed
     GlStateGuard guard(*gl_);
     ++stateReads_;
@@ -339,10 +380,26 @@ void ShaderCapture::poll(Recorder& r)
 
 void ShaderCapture::flush(Recorder& r)
 {
+    RecorderSink sink(r);
+    flushImpl(sink);
+}
+
+void ShaderCapture::flushTo(ShaderFrameSink& sink) { flushImpl(sink); }
+
+void ShaderCapture::flushImpl(ShaderFrameSink& r)
+{
     if (!ready_ || count_ == 0) return;
     GlStateGuard guard(*gl_);
     ++stateReads_;
     while (count_ > 0) collectOldest(&r, true);
+}
+
+bool ShaderCapture::collectOldestTo(ShaderFrameSink& sink)
+{
+    if (!ready_ || count_ == 0) return false;
+    GlStateGuard guard(*gl_);
+    ++stateReads_;
+    return collectOldest(&sink, true);
 }
 
 }  // namespace vj::rec
