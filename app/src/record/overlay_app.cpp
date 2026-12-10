@@ -57,6 +57,7 @@ bool App::makeOverlay(bool forStream, unsigned baseW, unsigned baseH, std::share
     // The whole-step upscale the encoder would have applied to this picture: the writer does it now, so the overlay is drawn at output size.
     // (A preset that scales smoothly keeps its nearest-neighbour step while an overlay is on: the note below says so.)
     unsigned k = 1;
+#if VJ_RECORD_FFMPEG
     if (forStream) {
         const rec::StreamSettings s = effectiveStreamSettings();
         cfg.scaleRule = [s](unsigned w, unsigned h) {
@@ -65,10 +66,14 @@ bool App::makeOverlay(bool forStream, unsigned baseW, unsigned baseH, std::share
             f.height = h;
             return rec::streamScale(s, f);
         };
-    } else {
+    } else
+#endif
+    {
+        // (neutralScale is presetScale's rule without ffmpeg's code: the same number for the ffmpeg and the OS backend, in every edition)
         const rec::Preset p = recordPreset_;
-        cfg.scaleRule = [p](unsigned, unsigned h) { return rec::presetScale(p, h); };
-        if (p.scaleSmooth && rec::presetScale(p, 240) > 1)
+        const rec::NeutralPreset n = rec::describePreset(p);
+        cfg.scaleRule = [n](unsigned, unsigned h) { return rec::neutralScale(n, h); };
+        if (p.scaleSmooth && rec::neutralScale(n, 240) > 1)
             overlayNotes_.push_back(rec::overlaySmoothNote(p.name));
     }
     overlayValues_ = cfg.values;

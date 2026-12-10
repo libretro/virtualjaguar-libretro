@@ -1092,12 +1092,11 @@ reattachment and decoration-less backends without opening a window.
 ## Recording
 
 **F12** starts and stops a video recording of the running game, **Shift+F12** pauses it (both can be
-rebound in Settings > Recording), and the File menu does the same. The app pipes the picture and sound into `ffmpeg` (5.1 or newer), which you install
+rebound in Settings > Recording), and the File menu does the same. On macOS it uses the system's own encoder, with nothing to install (`record.backend`, `auto` by default, uses `ffmpeg` when one is found); elsewhere the app pipes the picture and sound into `ffmpeg` (5.1 or newer), which you install
 yourself; it is not bundled. Files go to `<Videos>/Virtual Jaguar/` by default. There are six built-in
 presets (H.264 MP4, HEVC MP4, lossless MKV, ProRes MOV, AV1 MKV, PNG image sequence), hardware encoders
 where ffmpeg has them, and a choice of the game's picture or the picture with shaders. File > Export recordings
-re-encodes recordings you already have to several presets at once. Not available in
-the Mac App Store build. The guide, with the install commands and the known limits, is
+re-encodes recordings you already have to several presets at once (ffmpeg only). The Mac App Store build records with the macOS encoder only. The guide, with the install commands and the known limits, is
 [`docs/app-recording.md`](../docs/app-recording.md).
 
 | Flag | |
@@ -1107,7 +1106,7 @@ the Mac App Store build. The guide, with the install commands and the known limi
 | `--record-source game\|shader` | the game's picture, or the shader chain's output (needs a window) |
 | `--record-overlay NAME\|none` | draw the overlay set NAME (text, stats, images; `recording-overlays.ini` in the data folder) on the recording or stream; `none` = no overlay; see [Overlays](../docs/app-recording.md#overlays) |
 | overlay limits | a set has up to 32 items (64 sets); text 2048 bytes; images 16 MiB (SVG 2 MiB and at most 10000 shapes / 200000 points), 8192 px a side, GIF 500 frames; fonts 16 MiB, plain TrueType only; images and fonts must be regular files; all of a set's files together 192 MiB; the sets file 1 MiB. Anything over a limit is left out with a message and the recording goes on; see [Overlays](../docs/app-recording.md#overlays) |
-| `--record-backend ffmpeg\|null` | `null` counts and hashes the frames and audio, writes nothing |
+| `--record-backend auto\|ffmpeg\|os\|null` | who writes the file (default: the `record.backend` setting, `auto`: ffmpeg when found, else the macOS encoder); `null` counts and hashes the frames and audio, writes nothing |
 | `--stream URL` | stream the game live to an ingest address (`rtmp://`, `rtmps://`, `srt://` or `https://` for WHIP), without the key: the key is `VJ_STREAM_KEY` or the one saved in Settings > Recording > Streaming. Headless runs in real time. Refused in the Mac App Store build and together with `--record`; see [Recording](../docs/app-recording.md#streaming) |
 | `--export FILE` | batch export, no game and no visible window (headless; a hidden GL context with `--export-shader`): re-encode FILE (repeatable) with each `--export-preset`; reads your data folder (presets, ffmpeg setting; or `--data-dir`) and writes nothing in it; one `export: OK` / `export: FAIL` line per job, exit 1 if any failed |
 | `--export-preset NAME` | a preset to export with, built-in or yours (repeatable; default `Share (H.264 MP4)`) |

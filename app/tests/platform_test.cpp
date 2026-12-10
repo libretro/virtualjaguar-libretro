@@ -159,6 +159,15 @@ static void testRecordingMenu() {
         MenuState st = idle();
         st.recordingAvailable = true;
         st.gameLoaded = true;
+        {   // an edition without ffmpeg (the Mac App Store one, #1271): recording stays, streaming and export are not listed
+            MenuState ns = st;
+            ns.streamAvailable = false;
+            ns.exportAvailable = false;
+            const MenuBar nb = buildMenuBar(ns);
+            CHECK(findCmd(nb, Cmd::RecordToggle) && findCmd(nb, Cmd::RecordPause) && findCmd(nb, Cmd::RecordSettings));
+            CHECK(!findCmd(nb, Cmd::StreamToggle) && !findCmd(nb, Cmd::RecordExport));
+            CHECK(!(ns == st));
+        }
         MenuBar sb = buildMenuBar(st);
         const MenuItem* sm = findCmd(sb, Cmd::StreamToggle);
         CHECK(sm && sm->title == "Start Streaming" && sm->enabled && sm->key.empty());

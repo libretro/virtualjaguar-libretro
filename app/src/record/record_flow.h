@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "record/backend_select.h"
 #include "record/ffmpeg_probe.h"
 #include "record/record_presets.h"
 #include "record/record_types.h"
@@ -105,17 +106,23 @@ std::vector<std::string> untestedHardware(const FfmpegInfo& info);
 // where that is certain (WebM takes VP8 / VP9 / AV1 video and Opus / Vorbis audio only); run it on the preset as it will really
 // be used, after the encoder setting replaced the preset's own.
 std::vector<std::string> presetErrors(const Preset& p);
+// The same for the backend that will record (#1271): ffmpeg's rules as above, or for BackendKind::Os the rules every backend shares
+// (name, ranges, one line of extra arguments) plus what the OS encoder cannot write (osPresetErrors, preset_neutral.h): FFV1 or
+// Matroska, VP9 / WebM, Opus, a frame rate of its own, extra ffmpeg arguments.  The speed word and the pixel format are not judged there.
+std::vector<std::string> presetErrors(const Preset& p, BackendKind backend);
 const std::vector<std::string>& containerChoices();   // mp4 mkv mov webm images
 // What stops a preset from starting a recording, as one sentence (the first of presetErrors); "" when it can start.  A preset read
 // from the user's file is held to the same rules as one being edited: it stays in the list and can be opened and fixed, and this is
 // the reason the screen shows beside it and the start refuses with.
 std::string presetBlockReason(const Preset& p);
+std::string presetBlockReason(const Preset& p, BackendKind backend);
 // How the preset is listed: its name, then "  (built in)" or, for one that cannot start a recording, "  (needs fixing)".
 std::string presetChoiceLabel(const Preset& p);
 // The preset as a recording will use it: `encoderOverride` (Settings > Recording > Encoder, "" = none) replaces its own video encoder.
 Preset withEncoderOverride(const Preset& p, const std::string& encoderOverride);
 // presetChoiceLabel of the preset as it will be used, so the list agrees with the errors shown and with whether Start is allowed.
 std::string presetChoiceLabel(const Preset& p, const std::string& encoderOverride);
+std::string presetChoiceLabel(const Preset& p, const std::string& encoderOverride, BackendKind backend);
 
 // ---- small decisions the screens make -----------------------------------------------------------------------------------------
 // The Pause / Resume menu item says "Resume" from the moment the pause was asked for, not from the core's next frame end, when the

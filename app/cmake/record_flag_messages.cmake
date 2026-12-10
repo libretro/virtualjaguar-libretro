@@ -50,7 +50,7 @@ if(NOT at LESS 0)
     endif()
 endif()
 expect_rejected("unknown --record-preset 'No Such Preset'" --headless --record-backend null --record x.null --record-preset "No Such Preset" "${ROM}")
-expect_rejected("--record-backend wants ffmpeg or null" --headless --record-backend zip "${ROM}")
+expect_rejected("--record-backend wants auto, ffmpeg, os or null" --headless --record-backend zip "${ROM}")
 expect_rejected("--record-source wants game or shader" --headless --record-source screen "${ROM}")
 # --record-overlay (#1272): the name is needed, and recording or streaming too.
 expect_rejected("--record-overlay needs an argument" --headless --record-backend null --record x.null "${ROM}" --record-overlay)

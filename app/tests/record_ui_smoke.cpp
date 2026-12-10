@@ -531,6 +531,7 @@ static void testSmallDecisions()
     CHECK(vj::platform::folderFileUrl("/home/u/\xC3\xA9t\xC3\xA9", false) == "file:///home/u/%C3%A9t%C3%A9");
     CHECK(vj::platform::folderFileUrl("C:\\Users\\me\\My Clips", true) == "file:///C:/Users/me/My%20Clips");
     CHECK(vj::platform::folderFileUrl("D:\\a#b", true) == "file:///D:/a%23b");
+    CHECK(vj::platform::folderFileUrl("\\\\server\\share\\My Clips", true) == "file://server/share/My%20Clips");
 }
 
 // Quitting does not wait for a hardware test (#1277): the cancel flag ends the test in flight and the choice with it.

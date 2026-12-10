@@ -43,13 +43,13 @@ platform::MenuState App::menuState() {
         s.disc.labels = d.labels;
     }
     s.recents = recents;
-#ifndef VJ_MAC_APP_STORE
     s.recordingAvailable = recordingAvailable();
     s.streaming = streamingLive();
     s.recording = recFlow_.phase() == rec::Phase::Recording && !s.streaming;
     s.recordingPaused = recordingPauseShown();   // the pause asked for, not the one the core has applied yet
     s.recordingBusy = recFlow_.phase() == rec::Phase::Finishing;
-#endif
+    s.exportAvailable = VJ_RECORD_FFMPEG != 0;   // batch export runs ffmpeg: not in the Store edition
+    s.streamAvailable = VJ_RECORD_FFMPEG != 0;   // nor does a stream
     s.achAvailable = ach.available();
     s.achSignedIn = ach.signedIn();
     s.achBusy = ach.loginBusy();
@@ -97,19 +97,11 @@ void App::runNativeCommand(platform::Cmd cmd, int arg) {
         void closeGame() override { a.closeContent(); }
         void revealGame() override { platform::revealFile(a.host.contentPath()); }
         void quit() override { a.quit = true; }
-#ifndef VJ_MAC_APP_STORE
         void toggleRecording() override { a.toggleRecording(); }
         void toggleRecordingPause() override { a.toggleRecordingPause(); }
         void toggleStreaming() override { a.toggleStreaming(); }
         void showRecordingSettings() override { a.showRecordingSettings(); }
         void showExportRecordings() override { a.showExportRecordings(); }
-#else
-        void toggleRecording() override {}
-        void toggleRecordingPause() override {}
-        void toggleStreaming() override {}
-        void showRecordingSettings() override {}
-        void showExportRecordings() override {}
-#endif
         void togglePause() override { a.togglePause(); }
         void reset() override { a.reset(); }
         void toggleFastForward() override { a.fastForward = !a.fastForward; }
