@@ -68,10 +68,13 @@ std::vector<std::string> buildShaderDecodeArgs(const std::string& inputPath);
 // with these differences:
 //   - no scaling of the picture: the preset's scale multiple and minimum lines are not applied (the shader already made it the size asked for);
 //   - the display aspect is the input's (`in.displayAspect`, else its width over its height), not the shaded picture's own shape;
+//   - the pictures start `startOffsetSec` into the timeline (`-itsoffset` on the pipe: a master whose video starts after its audio, as
+//     the container says it does, keeps that gap; the audio keeps the timestamps of the original);
 //   - the audio is the original's first audio stream, copied when the output container holds its codec (containerHoldsAudio), else encoded
 //     with the preset's codec; a silent input stays silent.  The streams are not cut to the shorter (no -shortest).
 // `inputPath` and `out` are used as given (the caller makes them absolute).
 std::vector<std::string> buildShaderEncodeArgs(const Preset& p, const InputInfo& in, unsigned outW, unsigned outH, const FrameRate& rate, const std::string& encoder,
-                                               const std::string& inputPath, const std::string& out, const std::string& vaapiDevice = std::string());
+                                               const std::string& inputPath, const std::string& out, const std::string& vaapiDevice = std::string(),
+                                               double startOffsetSec = 0.0);
 
 }  // namespace vj::rec

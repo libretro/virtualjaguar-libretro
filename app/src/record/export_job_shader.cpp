@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <exception>
 #include <filesystem>
 #include <memory>
 #include <string>
@@ -45,7 +46,22 @@ class ShaderExportJob : public ExportJob {
 public:
     ShaderExportJob(std::shared_ptr<FfmpegHandle> ff, ShaderLaneHost* host, const ShaderJobSpec& spec) : ff_(std::move(ff)), host_(host), spec_(spec) {}
 
+    // However the work ends, what this job made is not left behind: a throw after the output was claimed (an allocation that fails, a
+    // host that throws) comes out as a failed job, and the Children of the work have been killed and reaped by then (their destructors
+    // ran as the stack unwound), so the file can go.
     CloseResult run(JobControl& ctl) override
+    {
+        try {
+            return work(ctl);
+        } catch (const std::exception& e) {
+            return fail(std::string("The export stopped unexpectedly: ") + e.what());
+        } catch (...) {
+            return fail("The export stopped unexpectedly");
+        }
+    }
+
+private:
+    CloseResult work(JobControl& ctl)
     {
         if (ctl.cancelled()) return fail("Cancelled");
         const Preset& preset = spec_.preset;
@@ -69,10 +85,16 @@ public:
         std::string terr;
         const bool haveTiming = inspectFrameTiming(ffmpeg, spec_.input, &ctl.cancelFlag(), timing, terr);
         if (ctl.cancelled()) return fail("Cancelled");
+        if (haveTiming && !timing.evenlySpaced)
+            return fail("The recording's pictures are not evenly spaced (a variable frame rate), and a shaded copy would put them at an even rate, "
+                        "out of step with the sound.  Make it without a shader, or export it at a fixed rate first");
         const FrameRate rate = haveTiming ? frameRateFromTiming(timing, in.fps) : frameRateFromFps(in.fps);
         if (!rate.valid()) return fail("The file states no frame rate, which a shader needs to keep the pictures in step with the sound");
         unsigned outW = 0, outH = 0;
         if (!shaderOutputSize(in.width, in.height, in.displayAspect, spec_.size, outW, outH, err)) return fail(err);
+        // Where the first picture sits on the file's timeline (the audio, copied from the file, keeps its own times): a video that starts
+        // later than the sound is later in the copy too.
+        const double startSec = haveTiming && timing.firstPts > 0 ? double(timing.firstPts) * double(timing.tbNum) / double(timing.tbDen) : 0.0;
         const unsigned long long expected = haveTiming ? timing.packets : framesForDuration(in.durationSec, rate);
 
         const bool images = preset.container == "images";
@@ -96,7 +118,7 @@ public:
 
         std::vector<std::string> dargv{ffmpeg}, eargv{ffmpeg};
         for (std::string& a : buildShaderDecodeArgs(absoluteOperand(spec_.input))) dargv.push_back(std::move(a));
-        for (std::string& a : buildShaderEncodeArgs(preset, in, outW, outH, rate, encoder, absoluteOperand(spec_.input), absoluteOperand(spec_.output), vaapi))
+        for (std::string& a : buildShaderEncodeArgs(preset, in, outW, outH, rate, encoder, absoluteOperand(spec_.input), absoluteOperand(spec_.output), vaapi, startSec))
             eargv.push_back(std::move(a));
 
         Child dec, enc;   // (their destructors kill and reap whatever still runs, on this thread)
@@ -237,7 +259,6 @@ public:
         return ok;
     }
 
-private:
     CloseResult fail(const std::string& text)
     {
         if (made_) {

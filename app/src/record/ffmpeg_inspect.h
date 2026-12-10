@@ -32,6 +32,9 @@ struct FrameTiming {
     unsigned long long packets = 0;        // picture packets (= pictures for the files this app makes and the usual ones)
     long long tbNum = 0, tbDen = 0;        // the stream's time base, seconds = ticks * tbNum / tbDen
     long long firstPts = 0, lastPts = 0;   // the smallest and the largest presentation time, in ticks
+    // The pictures sit on one even grid: every presentation time within a tick (the container's rounding) of where an even step from the
+    // first to the last puts it.  A recording with gaps, a paused or a dropped picture is not (variable frame rate).
+    bool evenlySpaced = true;
     bool ok() const { return packets > 0 && tbNum > 0 && tbDen > 0; }
 };
 // `framecrcText` is what the command above prints on stdout.  False when it holds no packet lines or no time base.

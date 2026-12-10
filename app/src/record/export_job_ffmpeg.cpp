@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <exception>
 #include <filesystem>
 #include <mutex>
 #include <string>
@@ -174,10 +175,24 @@ std::string labelOf(const std::string& path)
 
 class FfmpegExportJob : public ExportJob {
 public:
-    FfmpegExportJob(std::shared_ptr<FfmpegHandle> ff, const Preset& p, const std::string& in, const std::string& out)
-        : ff_(std::move(ff)), preset_(p), input_(in), output_(out) {}
+    FfmpegExportJob(std::shared_ptr<FfmpegHandle> ff, const Preset& p, const std::string& in, const std::string& out, std::function<void()> afterClaim)
+        : ff_(std::move(ff)), preset_(p), input_(in), output_(out), afterClaim_(std::move(afterClaim)) {}
 
+    // A throw after the output was claimed comes out as a failed job with nothing left behind (the Child has been killed and reaped as the
+    // stack unwound, so the file can go).
     CloseResult run(JobControl& ctl) override
+    {
+        try {
+            return work(ctl);
+        } catch (const std::exception& e) {
+            return fail(std::string("The export stopped unexpectedly: ") + e.what());
+        } catch (...) {
+            return fail("The export stopped unexpectedly");
+        }
+    }
+
+private:
+    CloseResult work(JobControl& ctl)
     {
         if (ctl.cancelled()) return fail("Cancelled");
         {   // a preset read from the data folder may be wrong (a speed its encoder refuses, an argument list on two lines): said, not run
@@ -201,6 +216,7 @@ public:
         const bool images = preset_.container == "images";
         if (!claimExportOutput(output_, images, err)) return fail(err);
         made_ = true;
+        if (afterClaim_) afterClaim_();
 
         std::vector<std::string> argv;
         argv.push_back(ffmpeg);
@@ -237,7 +253,6 @@ public:
         return ok;
     }
 
-private:
     // The failure; what this job made is removed first (and only that: made_ is set once this job created the output itself).
     CloseResult fail(const std::string& text)
     {
@@ -258,6 +273,7 @@ private:
     std::shared_ptr<FfmpegHandle> ff_;
     Preset preset_;
     std::string input_, output_;
+    std::function<void()> afterClaim_;
     bool made_ = false;   // worker thread only: the output (or its folder) was created by this job and is not yet a result
 };
 
@@ -294,9 +310,10 @@ void removeExportOutput(const std::string& outputUtf8, bool images)
     else fs::remove(out, ec);
 }
 
-std::unique_ptr<ExportJob> makeFfmpegExportJob(std::shared_ptr<FfmpegHandle> ffmpeg, const Preset& preset, const std::string& input, const std::string& output)
+std::unique_ptr<ExportJob> makeFfmpegExportJob(std::shared_ptr<FfmpegHandle> ffmpeg, const Preset& preset, const std::string& input, const std::string& output,
+                                               std::function<void()> afterClaim)
 {
-    return std::unique_ptr<ExportJob>(new FfmpegExportJob(std::move(ffmpeg), preset, input, output));
+    return std::unique_ptr<ExportJob>(new FfmpegExportJob(std::move(ffmpeg), preset, input, output, std::move(afterClaim)));
 }
 
 }  // namespace vj::rec

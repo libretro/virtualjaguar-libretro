@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdio>
 #include <initializer_list>
 #include <locale>
 #include <sstream>
@@ -453,7 +454,7 @@ std::vector<std::string> buildShaderDecodeArgs(const std::string& inputPath)
 }
 
 std::vector<std::string> buildShaderEncodeArgs(const Preset& preset, const InputInfo& in, unsigned outW, unsigned outH, const FrameRate& rate, const std::string& encoder,
-                                               const std::string& inputPath, const std::string& out, const std::string& vaapiDevice)
+                                               const std::string& inputPath, const std::string& out, const std::string& vaapiDevice, double startOffsetSec)
 {
     Preset p = preset;
     p.scaleMultiple = 0;   // the shader made the picture the size that was asked for
@@ -472,6 +473,14 @@ std::vector<std::string> buildShaderEncodeArgs(const Preset& preset, const Input
     a.push_back(std::to_string(outW) + "x" + std::to_string(outH));
     a.push_back("-framerate");
     a.push_back(rate.text());
+    // An image sequence has no timeline to start late on (its pictures are numbered, its audio is a file of its own): no offset there.
+    const bool offset = startOffsetSec > 0.0005 && !images;
+    if (offset) {
+        char buf[48];
+        std::snprintf(buf, sizeof buf, "%.6f", startOffsetSec);
+        a.push_back("-itsoffset");
+        a.push_back(buf);
+    }
     push(a, {"-i", "pipe:0"});
     if (in.hasAudio) {
         a.push_back("-i");
@@ -480,6 +489,13 @@ std::vector<std::string> buildShaderEncodeArgs(const Preset& preset, const Input
     push(a, {"-map", "0:v:0"});
     if (!images && in.hasAudio) push(a, {"-map", "1:a:0"});   // (an image sequence's audio is its own output, below)
     videoEncodeArgs(a, p, f, encoder, images, true);
+    if (offset && p.fps <= 0) {
+        // The pictures are already on the file's own even grid, so their times stand: `cfr` would fill the gap before the first one with
+        // copies of it, which starts the video at 0 again and adds pictures the master does not have.  (A preset that sets its own
+        // frame rate resamples, and keeps `cfr`: there the late start shows as the first picture held until the real one.)
+        for (size_t i = 0; i + 1 < a.size(); ++i)
+            if (a[i] == "-fps_mode" && a[i + 1] == "cfr") a[i + 1] = "passthrough";
+    }
 
     const bool copyAudio = in.hasAudio && containerHoldsAudio(p.container, in.audioCodec);
     if (images) {

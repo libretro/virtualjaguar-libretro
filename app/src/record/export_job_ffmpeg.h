@@ -2,6 +2,7 @@
 #pragma once
 
 #include <atomic>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -58,6 +59,8 @@ void removeExportOutput(const std::string& outputUtf8, bool images);
 // and follows its -progress report.  Never writes over an existing file: it creates the output itself (exclusively, so a file that
 // appears first makes the job fail and is left alone) and ffmpeg then writes onto that placeholder.  A failed or cancelled job removes what it wrote: the input
 // still exists, so unlike a live recording nothing is lost, and a half-written file would look like a result.
-std::unique_ptr<ExportJob> makeFfmpegExportJob(std::shared_ptr<FfmpegHandle> ffmpeg, const Preset& preset, const std::string& input, const std::string& output);
+// `afterClaim` (tests only) runs right after the output is claimed: a test that throws from it checks that an exception leaves nothing behind.
+std::unique_ptr<ExportJob> makeFfmpegExportJob(std::shared_ptr<FfmpegHandle> ffmpeg, const Preset& preset, const std::string& input, const std::string& output,
+                                               std::function<void()> afterClaim = {});
 
 }  // namespace vj::rec

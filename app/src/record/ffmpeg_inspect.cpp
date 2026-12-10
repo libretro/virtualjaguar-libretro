@@ -203,6 +203,7 @@ bool parseInputInfo(const std::string& text, InputInfo& out, std::string& err)
 bool parseFrameTiming(const std::string& text, FrameTiming& out)
 {
     FrameTiming t;
+    std::vector<long long> all;
     int ptsCol = 2;   // "stream, dts, pts, duration, size, hash": the column order of every framecrc so far (a newer ffmpeg prints no header line for it)
     bool any = false;
     std::istringstream in(text);
@@ -249,9 +250,25 @@ bool parseFrameTiming(const std::string& text, FrameTiming& out)
             if (!any || pts > t.lastPts) t.lastPts = pts;
             any = true;
             ++t.packets;
+            all.push_back(pts);
         }
     }
     if (!t.ok()) return false;
+    // Even spacing (pictures come in decode order: sort them into presentation order first).
+    if (all.size() > 2) {
+        std::sort(all.begin(), all.end());
+        const double step = double(all.back() - all.front()) / double(all.size() - 1);
+        long long minStep = all[1] - all[0], maxStep = minStep;
+        double worst = 0;
+        for (size_t i = 0; i < all.size(); ++i) {
+            worst = std::max(worst, std::fabs(double(all[i] - all.front()) - double(i) * step));
+            if (i) {
+                minStep = std::min(minStep, all[i] - all[i - 1]);
+                maxStep = std::max(maxStep, all[i] - all[i - 1]);
+            }
+        }
+        t.evenlySpaced = worst <= 1.0 + 1e-6 && maxStep - minStep <= 1;
+    }
     out = t;
     return true;
 }
