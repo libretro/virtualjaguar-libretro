@@ -270,6 +270,81 @@ if(Python3_Interpreter_FOUND AND NOT VJ_MAC_APP_STORE AND EXISTS "${VJ_ROMS}/yar
     set_tests_properties(record_stream_loopback PROPERTIES TIMEOUT 240 LABELS record FAIL_REGULAR_EXPRESSION "FAIL " SKIP_RETURN_CODE 77)
 endif()
 
+
+# Batch export (#1273): the queue, the planning and the ffmpeg job.  None of it touches the Recorder or the emulator.
+#
+#   record_export_unit  input and progress parsers, job naming, preset choices, the queue (order, cancel, a quit mid-job), the
+#                       child's stdout pipe, the ffmpeg job and the --export runner against fake ffmpeg scripts (POSIX shell)
+#   record_export_e2e   a real ffmpeg: a lossless master made headless, exported through --export to two presets (skips without ffmpeg)
+add_executable(vj_record_export_test tests/record_export_test.cpp src/record/export_queue.cpp src/record/export_plan.cpp
+    src/record/export_job_ffmpeg.cpp src/record/export_session.cpp src/record/export_cli.cpp src/record/ffmpeg_inspect.cpp
+    src/record/record_flow.cpp src/record/record_presets.cpp src/record/ffmpeg_probe.cpp src/record/ffmpeg_args.cpp src/record/proc.cpp
+    src/record/vaapi_device.cpp src/config.cpp src/paths.cpp
+    src/record/export_shader_plan.cpp src/record/export_job_shader.cpp src/record/shader_lane.cpp)
+target_include_directories(vj_record_export_test PRIVATE src)
+target_link_libraries(vj_record_export_test PRIVATE ${VJ_SDL3_TARGET} Threads::Threads)
+target_compile_definitions(vj_record_export_test PRIVATE VJ_TEST_FIXTURES="${_rec_fx}")
+vj_emu_thread_warnings(vj_record_export_test)
+add_test(NAME record_export_unit COMMAND vj_record_export_test)
+set_tests_properties(record_export_unit PROPERTIES TIMEOUT 180 LABELS record FAIL_REGULAR_EXPRESSION "FAIL ")
+
+# Shaders on existing recordings (#1274), without GL or a real ffmpeg: size and timing arithmetic, the framecrc parser, the decoder and
+# encoder arguments, planning, the pump's budget and back-pressure with a fake processor, the job against fake ffmpeg scripts.
+add_executable(vj_record_export_shader_test tests/record_export_shader_test.cpp src/record/export_queue.cpp src/record/export_plan.cpp
+    src/record/export_job_ffmpeg.cpp src/record/export_session.cpp src/record/export_cli.cpp src/record/ffmpeg_inspect.cpp
+    src/record/record_flow.cpp src/record/record_presets.cpp src/record/ffmpeg_probe.cpp src/record/ffmpeg_args.cpp src/record/proc.cpp
+    src/record/vaapi_device.cpp src/config.cpp src/paths.cpp
+    src/record/export_shader_plan.cpp src/record/export_job_shader.cpp src/record/shader_lane.cpp)
+target_include_directories(vj_record_export_shader_test PRIVATE src tests)
+target_link_libraries(vj_record_export_shader_test PRIVATE ${VJ_SDL3_TARGET} Threads::Threads)
+target_compile_definitions(vj_record_export_shader_test PRIVATE VJ_TEST_FIXTURES="${_rec_fx}")
+vj_emu_thread_warnings(vj_record_export_shader_test)
+add_test(NAME record_export_shader_unit COMMAND vj_record_export_shader_test)
+set_tests_properties(record_export_shader_unit PROPERTIES TIMEOUT 180 LABELS record FAIL_REGULAR_EXPRESSION "FAIL ")
+
+# The GL half of shaders on existing recordings: the real ExportShaderHost on a hidden GL 3.3 context (skips, 77, without one or without the
+# librashader runtime).  Mode "gl": pass-through pixel-equal and in order, a frame counter that starts at 1, frames in == out, a missing
+# shader's reason, the throughput of a CRT shader at 4x.  Mode "export" is what record_export_shader_e2e.py runs against a real ffmpeg.
+if(NOT VJ_MAC_APP_STORE AND VJ_SHADERS_AVAILABLE)
+    add_executable(vj_record_export_shader_gl_test tests/record_export_shader_gl_test.cpp
+        src/record/export_shader_gl.cpp src/record/shader_lane.cpp src/record/shader_capture.cpp src/record/export_shader_plan.cpp
+        src/record/export_cli.cpp src/record/export_plan.cpp src/record/export_queue.cpp src/record/export_session.cpp
+        src/record/export_job_ffmpeg.cpp src/record/export_job_shader.cpp src/record/ffmpeg_inspect.cpp src/record/ffmpeg_args.cpp
+        src/record/ffmpeg_probe.cpp src/record/record_flow.cpp src/record/record_presets.cpp src/record/proc.cpp src/record/vaapi_device.cpp
+        src/record/recorder.cpp src/video.cpp src/gl_context.cpp src/shaders.cpp src/present_util.cpp src/paths.cpp src/config.cpp)
+    target_include_directories(vj_record_export_shader_gl_test PRIVATE src tests ${VJ_CORE_INCLUDES})
+    target_link_libraries(vj_record_export_shader_gl_test PRIVATE vj_record_overlay vj_file_access vj_imgui ${VJ_SDL3_TARGET} Threads::Threads)
+    if(WIN32)
+        target_sources(vj_record_export_shader_gl_test PRIVATE src/platform/software_gl_windows.cpp)
+    endif()
+    vj_app_shaders(vj_record_export_shader_gl_test)
+    target_compile_definitions(vj_record_export_shader_gl_test PRIVATE VJ_TEST_FIXTURES="${_rec_fx}" VJ_SHADER_DIR="${CMAKE_CURRENT_SOURCE_DIR}/shaders")
+    if(VJ_SLANG_SRC)
+        target_compile_definitions(vj_record_export_shader_gl_test PRIVATE VJ_SLANG_DIR="${VJ_SLANG_SRC}")
+    endif()
+    vj_emu_thread_warnings(vj_record_export_shader_gl_test)
+    add_test(NAME record_export_shader_gl COMMAND vj_record_export_shader_gl_test gl)
+    set_tests_properties(record_export_shader_gl PROPERTIES TIMEOUT 300 LABELS record FAIL_REGULAR_EXPRESSION "FAIL " SKIP_RETURN_CODE 77)
+    if(VJ_LIBRASHADER_LIB_FILE)
+        set_tests_properties(record_export_shader_gl PROPERTIES ENVIRONMENT "VJ_LIBRASHADER=${VJ_LIBRASHADER_LIB_FILE}")
+    endif()
+    if(Python3_FOUND)
+        add_test(NAME record_export_shader_e2e
+            COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tests/record_export_shader_e2e.py $<TARGET_FILE:virtualjaguar>
+                    $<TARGET_FILE:vj_record_export_shader_gl_test> ${VJ_ROMS}/yarc.j64 ${CMAKE_CURRENT_SOURCE_DIR}/shaders/vj-scanlines.slangp)
+        set_tests_properties(record_export_shader_e2e PROPERTIES TIMEOUT 900 LABELS record FAIL_REGULAR_EXPRESSION "FAIL " SKIP_RETURN_CODE 77)
+        if(VJ_LIBRASHADER_LIB_FILE)
+            set_tests_properties(record_export_shader_e2e PROPERTIES ENVIRONMENT "VJ_LIBRASHADER=${VJ_LIBRASHADER_LIB_FILE}")
+        endif()
+    endif()
+endif()
+
+if(NOT VJ_MAC_APP_STORE AND Python3_FOUND)
+    add_test(NAME record_export_e2e
+        COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tests/record_export_e2e.py $<TARGET_FILE:virtualjaguar> ${VJ_ROMS}/yarc.j64)
+    set_tests_properties(record_export_e2e PROPERTIES TIMEOUT 600 LABELS record FAIL_REGULAR_EXPRESSION "FAIL " SKIP_RETURN_CODE 77)
+endif()
+
 # ---------------------------------------------------------------------------------------------------------------------
 # Overlays (#1272).
 #

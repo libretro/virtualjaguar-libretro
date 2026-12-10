@@ -24,7 +24,7 @@ struct Paths {
 
     // Resolves and creates the directories.  Returns false (with `err`) if the
     // data root cannot be created.
-    bool resolve(const std::string& overrideDir, std::string& err);
+    bool resolve(const std::string& overrideDir, std::string& err, bool create = true);   // create=false: no folder is made (a reader of the data folder)
     // Switches to instance `n` (instance.h).  n <= 1 changes nothing.  Otherwise game saves go
     // to saves/instance-N/ (the GameDrive SD tree the core keeps under the save folder follows),
     // and imgui.ini / the settings file get -N names.  Returns false (with `err`) if the

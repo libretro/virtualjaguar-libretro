@@ -121,6 +121,7 @@ MenuBar buildMenuBar(const MenuState& s) {
             f.push_back(item(Cmd::StreamToggle, s.streaming ? "Stop Streaming" : "Start Streaming", "",
                              s.streaming ? !s.recordingBusy : s.gameLoaded && !s.recordingBusy && !s.recording));
             f.push_back(item(Cmd::RecordSettings, "Recording Settings" ELL));
+            f.push_back(item(Cmd::RecordExport, "Export Recordings" ELL));
         }
         bar.menus.push_back(submenu("File", std::move(f)));
     }
@@ -299,6 +300,7 @@ bool dispatch(Cmd cmd, int arg, Actions& a, int recentCount, int discCount, int 
     case Cmd::RecordPause: a.toggleRecordingPause(); return true;
     case Cmd::StreamToggle: a.toggleStreaming(); return true;
     case Cmd::RecordSettings: a.showRecordingSettings(); return true;
+    case Cmd::RecordExport: a.showExportRecordings(); return true;
     case Cmd::Pause: a.togglePause(); return true;
     case Cmd::Reset: a.reset(); return true;
     case Cmd::FastForward: a.toggleFastForward(); return true;

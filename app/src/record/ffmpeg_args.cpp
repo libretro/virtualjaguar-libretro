@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdio>
 #include <initializer_list>
 #include <locale>
 #include <sstream>
@@ -194,16 +195,21 @@ void hwDeviceArgs(std::vector<std::string>& a, const std::string& encoder, const
 // Everything the encoder is told besides where the pictures come from and where the file goes: frame rate, filters, codec,
 // quality, speed, pixel format, colour tags, aspect.  The recording and the hardware test use this one function, so a test that
 // passes means the real arguments are accepted.
-void videoEncodeArgs(std::vector<std::string>& a, const Preset& p, const Format& f, const std::string& encoder, bool images)
+void videoEncodeArgs(std::vector<std::string>& a, const Preset& p, const Format& f, const std::string& encoder, bool images, bool inheritRate = false)
 {
     const bool vaapi = endsWith(encoder, "_vaapi");
     const std::string q = std::to_string(p.quality);
     const bool yuv = !images && (vaapi || yuvOutput(p.pixFmt));
 
-    a.push_back("-fps_mode");
-    a.push_back("cfr");
-    a.push_back("-r");
-    a.push_back(fixed6(p.fps > 0 ? p.fps : f.fps));
+    const double rate = p.fps > 0 ? p.fps : f.fps;
+    if (p.fps > 0 || (f.fps > 0 && !inheritRate)) {
+        push(a, {"-fps_mode", "cfr", "-r"});
+        a.push_back(fixed6(rate));
+    } else if (f.fps > 0) {   // an export at the input's own rate: ffmpeg knows it exactly, where we only know the two decimals it prints
+        push(a, {"-fps_mode", "cfr"});
+    } else {                  // an input that states no frame rate (an export only): its own timestamps stand
+        push(a, {"-fps_mode", "passthrough"});
+    }
 
     // Video filter chain.
     std::vector<std::string> chain;
@@ -291,6 +297,17 @@ void videoEncodeArgs(std::vector<std::string>& a, const Preset& p, const Format&
     }
 }
 
+// The audio codec and its bitrate, shared by a recording and an export.
+void audioEncodeArgs(std::vector<std::string>& a, const Preset& p)
+{
+    a.push_back("-c:a");
+    a.push_back(p.audioCodec);
+    if (p.audioCodec == "aac" || p.audioCodec == "libopus") {
+        a.push_back("-b:a");
+        a.push_back(std::to_string(p.audioKbps) + "k");
+    }
+}
+
 }  // namespace
 
 const char* const kDefaultVaapiDevice = "/dev/dri/renderD128";
@@ -375,12 +392,7 @@ std::vector<std::string> buildFfmpegArgs(const Preset& p, const Format& f, const
         return a;
     }
 
-    a.push_back("-c:a");
-    a.push_back(p.audioCodec);
-    if (p.audioCodec == "aac" || p.audioCodec == "libopus") {
-        a.push_back("-b:a");
-        a.push_back(std::to_string(p.audioKbps) + "k");
-    }
+    audioEncodeArgs(a, p);
     if (p.container == "mp4") {
         push(a, {"-movflags", "+frag_keyframe+empty_moov+default_base_moof"});
     } else if (p.container == "mov") {
@@ -399,6 +411,141 @@ std::string probePixFmt(const std::string& encoder)
     // a failure seen here: a test with a format the encoder is not meant for can only report it unusable wrongly.)
     if (startsWith(encoder, "prores")) return "yuv422p10le";
     return "yuv420p";
+}
+
+std::vector<std::string> buildExportArgs(const Preset& p, const InputInfo& in, const std::string& encoder, const std::string& inputPath, const std::string& out,
+                                              const std::string& vaapiDevice)
+{
+    const bool images = p.container == "images";
+    Format f;   // what the input is, where a recording has the game's
+    f.width = in.width;
+    f.height = in.height;
+    f.fps = in.fps;
+    f.displayAspect = in.displayAspect > 0 ? float(in.displayAspect) : 0.0f;
+
+    std::vector<std::string> a;
+    push(a, {"-hide_banner", "-loglevel", "warning", "-nostdin", "-y", "-progress", "pipe:1", "-nostats"});
+    hwDeviceArgs(a, encoder, vaapiDevice);
+    a.push_back("-i");
+    a.push_back(inputPath);
+    push(a, {"-map", "0:V:0"});
+    if (!images && in.hasAudio) push(a, {"-map", "0:a:0"});
+    videoEncodeArgs(a, p, f, encoder, images, true);
+
+    if (images) {
+        appendExtra(a, p.extraArgs);
+        a.push_back(escapePercent(out) + "/frame_%06d." + p.imageFormat);
+        if (in.hasAudio) {
+            push(a, {"-map", "0:a:0", "-c:a", "flac"});
+            a.push_back(out + "/audio.flac");
+        }
+        return a;
+    }
+
+    if (in.hasAudio) audioEncodeArgs(a, p);
+    else a.push_back("-an");
+    if (p.container == "mp4" || p.container == "mov") push(a, {"-movflags", "+faststart"});   // a finished file: moov first, not fragments
+    appendExtra(a, p.extraArgs);
+    a.push_back(out);
+    return a;
+}
+
+std::vector<std::string> buildShaderDecodeArgs(const std::string& inputPath)
+{
+    std::vector<std::string> a;
+    push(a, {"-hide_banner", "-loglevel", "warning", "-nostdin", "-i"});
+    a.push_back(inputPath);
+    push(a, {"-map", "0:V:0", "-an", "-sn", "-dn", "-fps_mode", "passthrough", "-pix_fmt", "bgr0", "-f", "rawvideo", "pipe:1"});
+    return a;
+}
+
+std::vector<std::string> buildShaderEncodeArgs(const Preset& preset, const InputInfo& in, unsigned outW, unsigned outH, const FrameRate& rate, const std::string& encoder,
+                                               const std::string& inputPath, const std::string& out, const std::string& vaapiDevice, double startOffsetSec)
+{
+    Preset p = preset;
+    p.scaleMultiple = 0;   // the shader made the picture the size that was asked for
+    p.minLines = 0;
+    const bool images = p.container == "images";
+    Format f;
+    f.width = outW;
+    f.height = outH;
+    f.fps = rate.value();
+    f.displayAspect = in.displayAspect > 0 ? float(in.displayAspect) : (in.height ? float(double(in.width) / double(in.height)) : 0.0f);
+
+    std::vector<std::string> a;
+    push(a, {"-hide_banner", "-loglevel", "warning", "-y"});
+    hwDeviceArgs(a, encoder, vaapiDevice);
+    push(a, {"-f", "rawvideo", "-pix_fmt", "bgr0", "-s"});
+    a.push_back(std::to_string(outW) + "x" + std::to_string(outH));
+    a.push_back("-framerate");
+    a.push_back(rate.text());
+    // An image sequence has no timeline to start late on (its pictures are numbered, its audio is a file of its own): no offset there.
+    // A positive offset puts the pictures that far into the timeline; a negative one (the video starts before the file's zero) puts the audio
+    // that far later instead, which is the same gap, since the pictures themselves start at 0.
+    const bool videoLate = startOffsetSec > 0.0005 && !images;
+    const bool audioLate = startOffsetSec < -0.0005 && !images && in.hasAudio;
+    char offBuf[48];
+    std::snprintf(offBuf, sizeof offBuf, "%.6f", startOffsetSec < 0 ? -startOffsetSec : startOffsetSec);
+    if (videoLate) {
+        a.push_back("-itsoffset");
+        a.push_back(offBuf);
+    }
+    push(a, {"-i", "pipe:0"});
+    if (in.hasAudio) {
+        if (audioLate) {
+            a.push_back("-itsoffset");
+            a.push_back(offBuf);
+        }
+        a.push_back("-i");
+        a.push_back(inputPath);
+    }
+    push(a, {"-map", "0:v:0"});
+    if (!images && in.hasAudio) push(a, {"-map", "1:a:0"});   // (an image sequence's audio is its own output, below)
+    videoEncodeArgs(a, p, f, encoder, images, true);
+    if (videoLate) {
+        // The pictures are already on the file's own even grid, so their times stand: `cfr` would fill the gap before the first one with
+        // copies of it, which starts the video at 0 again and adds pictures the master does not have.  A preset that sets its own frame
+        // rate resamples with the `fps` filter instead (it keeps the first picture's time: no padding before it) and `passthrough`.
+        for (size_t i = 0; i + 1 < a.size(); ++i) {
+            if (a[i] != "-fps_mode" || a[i + 1] != "cfr") continue;
+            a[i + 1] = "passthrough";
+            if (p.fps > 0 && i + 3 < a.size() && a[i + 2] == "-r") {
+                const std::string filter = "fps=" + a[i + 3];
+                a.erase(a.begin() + (long)i + 2, a.begin() + (long)i + 4);
+                size_t vf = 0;
+                for (; vf + 1 < a.size(); ++vf)
+                    if (a[vf] == "-vf") break;
+                if (vf + 1 < a.size()) {
+                    a[vf + 1] = filter + "," + a[vf + 1];
+                } else {   // no filter chain yet: one for the rate alone, just before the encoder
+                    for (size_t k = 0; k + 1 < a.size(); ++k)
+                        if (a[k] == "-c:v") {
+                            a.insert(a.begin() + (long)k, {"-vf", filter});
+                            break;
+                        }
+                }
+            }
+            break;
+        }
+    }
+
+    const bool copyAudio = in.hasAudio && containerHoldsAudio(p.container, in.audioCodec);
+    if (images) {
+        appendExtra(a, p.extraArgs);
+        a.push_back(escapePercent(out) + "/frame_%06d." + p.imageFormat);
+        if (in.hasAudio) {
+            push(a, {"-map", "1:a:0", "-c:a", copyAudio ? "copy" : "flac"});
+            a.push_back(out + "/audio.flac");
+        }
+        return a;
+    }
+    if (!in.hasAudio) a.push_back("-an");
+    else if (copyAudio) push(a, {"-c:a", "copy"});
+    else audioEncodeArgs(a, p);
+    if (p.container == "mp4" || p.container == "mov") push(a, {"-movflags", "+faststart"});
+    appendExtra(a, p.extraArgs);
+    a.push_back(out);
+    return a;
 }
 
 std::vector<std::string> buildProbeArgs(const std::string& encoder, const std::string& vaapiDevice)

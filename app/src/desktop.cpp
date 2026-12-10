@@ -102,11 +102,13 @@ void App::runNativeCommand(platform::Cmd cmd, int arg) {
         void toggleRecordingPause() override { a.toggleRecordingPause(); }
         void toggleStreaming() override { a.toggleStreaming(); }
         void showRecordingSettings() override { a.showRecordingSettings(); }
+        void showExportRecordings() override { a.showExportRecordings(); }
 #else
         void toggleRecording() override {}
         void toggleRecordingPause() override {}
         void toggleStreaming() override {}
         void showRecordingSettings() override {}
+        void showExportRecordings() override {}
 #endif
         void togglePause() override { a.togglePause(); }
         void reset() override { a.reset(); }

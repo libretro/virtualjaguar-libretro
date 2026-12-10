@@ -75,6 +75,7 @@ namespace vj {
 
 #ifndef VJ_MAC_APP_STORE
 struct RecordUiState;   // record/record_ui.cpp
+struct ExportUi;        // record/export_ui.cpp
 #endif
 
 namespace tv {
@@ -129,6 +130,11 @@ struct CliArgs {
     std::string stream;                                // --stream URL: stream each game to URL (no key in it; VJ_STREAM_KEY or the stored key)
     std::string recordUiTest;                          // dev, headless: --record-ui-test DIR drives the windowed recording path (menu / F12 code) into DIR
     bool recordPresetGiven = false, recordSourceGiven = false, recordOverlayGiven = false;   // the flag was on the command line: it overrides the setting for this run
+    // batch export (#1273): --export FILE re-encodes existing recordings with presets, headless, no game
+    std::vector<std::string> exportFiles, exportPresets;   // --export FILE / --export-preset NAME (repeatable)
+    std::string exportDir;                                   // --export-dir DIR ("" = beside each input)
+    std::vector<std::string> exportShaders;                  // --export-shader NAME (repeatable, #1274): needs a window, which --export otherwise does without
+    std::string exportShaderSize;                            // --export-shader-size N: "4x" or "1080" ("" = 4x)
     // cheats (#835): the command-line twins of the Cheats window, used by the headless tests
     std::string cheatsDir;                    // extra folder of .cht files
     std::string cheatSet;                     // select this cheat set (file stem) for the game
@@ -440,6 +446,18 @@ public:
     void drawRecordingIndicator(ImDrawList* dl, float areaX, float areaY, float areaW);   // top right of the game area (the background list, like the FPS chip)
     void drawRecordingTab();                     // Settings > Recording
     void recordingShutdown();                    // app exit: cancel and join the helper threads (idempotent)
+    // ---- batch export (#1273; export_ui.cpp, export_app.cpp): re-encode existing recordings, apart from the Recorder ----
+    void showExportRecordings();                 // File > Export recordings...: open the window (UI thread)
+    void drawExportWindow();                     // the ImGui window, while exportWindowOpen() (called from drawUi)
+    bool exportWindowOpen() const { return exportOpen_; }
+    bool exportBusy() const;                     // a job is queued or running (the window may be closed meanwhile)
+    bool exportGlPending() const;                // a shader job's graphics objects are still to be let go of (exportFrame does it)
+    void exportFrame();                          // once per UI frame while exportBusy() or just ended: the "finished" toast
+    bool exportAcceptDrop(const std::string& path, float x, float y, SDL_WindowID window = 0);   // a file dropped on the window becomes an input; false = not ours
+    void exportShutdown();                       // app exit: cancel every job, join (idempotent)
+    int runExport(const CliArgs& a);             // --export: headless, runs the queue to completion; the exit status
+    bool exportOpen_ = false;
+    std::shared_ptr<ExportUi> exportUi_;   // made on first use (export_ui.cpp)
 #endif
     bool bootServerPatch(const ContentServerTab::PatchLaunch& launch, std::string& error);
     void drawIpsPatch();
@@ -610,6 +628,7 @@ private:
     SDL_GLContext gl_ = nullptr;
     bool imguiUp_ = false;
     float dropX_ = 0.0f, dropY_ = 0.0f;   // last SDL_EVENT_DROP_POSITION (window coordinates)
+    SDL_WindowID dropWin_ = 0;            // ...and the window it was over (an extra OS window of ImGui's, or the main one)
     uint32_t openDialogEvent_ = 0;
     bool viewportsOn_ = false;         // ImGuiConfigFlags_ViewportsEnable is set right now
     uint64_t menuStateTick_ = 0;       // desktopFrame throttle

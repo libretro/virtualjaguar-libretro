@@ -238,6 +238,84 @@ static void argsPrescaled()
     CHECK(sameArgs(buildFfmpegArgs(builtin("Lossless (FFV1 + FLAC, MKV)"), lf, "ffv1", "out.mkv"), readLines(fx + "args_lossless.txt"), "lossless prescaled"));
 }
 
+// A re-encode of a file (#1273): the live recording's encoder arguments with a file for input.
+static InputInfo masterIn()
+{
+    InputInfo in;
+    in.width = 320;
+    in.height = 240;
+    in.fps = 60.05;
+    in.displayAspect = 4.0 / 3.0;
+    in.durationSec = 2;
+    in.hasAudio = true;
+    return in;
+}
+
+static void exportArgsGolden()
+{
+    const std::string fx = std::string(VJ_TEST_FIXTURES) + "/record/";
+    const InputInfo in = masterIn();
+    CHECK(sameArgs(buildExportArgs(builtin("Lossless (FFV1 + FLAC, MKV)"), in, "ffv1", "in.mkv", "out.mkv"), readLines(fx + "export_args_lossless.txt"), "export lossless"));
+    const Preset& share = builtin("Share (H.264 MP4)");
+    CHECK(sameArgs(buildExportArgs(share, in, "libx264", "in.mkv", "out.mp4"), readLines(fx + "export_args_share_x264.txt"), "export x264"));
+    InputInfo silent = in;
+    silent.hasAudio = false;   // no audio stream: nothing mapped, -an
+    CHECK(sameArgs(buildExportArgs(share, silent, "libx264", "in.mkv", "out.mp4"), readLines(fx + "export_args_share_silent.txt"), "export silent"));
+    CHECK(sameArgs(buildExportArgs(builtin("Image sequence (PNG + FLAC)"), in, "png", "in.mkv", "outdir"), readLines(fx + "export_args_images.txt"), "export images"));
+    CHECK(sameArgs(buildExportArgs(builtin("Editing (ProRes 422 HQ, MOV)"), in, "prores_ks", "in.mkv", "out.mov"), readLines(fx + "export_args_prores_mov.txt"), "export prores"));
+    InputInfo unknown = in;   // no frame rate, no display aspect stated: the size gives 4:3 and the timestamps stand
+    unknown.fps = 0;
+    unknown.displayAspect = 0;
+    CHECK(sameArgs(buildExportArgs(builtin("Lossless (FFV1 + FLAC, MKV)"), unknown, "ffv1", "in.mkv", "out.mkv"), readLines(fx + "export_args_unknown_rate.txt"), "export unknown rate"));
+
+    // The input's rate is not repeated to ffmpeg (it would be the two decimals ffmpeg prints): without a preset rate there is no -r at all.
+    Args plain = buildExportArgs(share, in, "libx264", "in.mkv", "out.mp4");
+    CHECK(!has(plain, "-r") && has(plain, "-fps_mode") && has(plain, "cfr"));
+    // The shared pieces follow the preset exactly as a recording does: the preset's fps wins over the input's, scaling is from the INPUT's
+    // height (min lines 1080 of 240 = 5x; of 540 = 2x), integer multiple and smooth scaling are honoured, an odd size is padded for 4:2:0.
+    Preset p = share;
+    p.fps = 30;
+    p.scaleMultiple = 3;
+    p.scaleSmooth = true;
+    Args a = buildExportArgs(p, in, "libx264", "in.mkv", "out.mp4");
+    CHECK(has(a, "30.000000") && !has(a, "60.050000"));
+    CHECK(has(a, "scale=iw*3:ih*3:flags=bilinear,scale=out_color_matrix=bt709:out_range=tv,setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv"));
+    InputInfo tall = in;
+    tall.height = 540;
+    a = buildExportArgs(share, tall, "libx264", "in.mkv", "out.mp4");
+    CHECK(has(a, "scale=iw*2:ih*2:flags=neighbor,scale=out_color_matrix=bt709:out_range=tv,setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv"));
+    InputInfo odd = in;
+    odd.width = 327;
+    odd.height = 241;
+    a = buildExportArgs(share, odd, "libx264", "in.mkv", "out.mp4");
+    CHECK(has(a, "scale=iw*5:ih*5:flags=neighbor,pad=ceil(iw/2)*2:ceil(ih/2)*2,scale=out_color_matrix=bt709:out_range=tv,setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv"));
+    // The encoder tables are the recording's: a hardware encoder gets its device, an encoder with no CRF gets a bitrate.
+    a = buildExportArgs(share, in, "h264_vaapi", "in.mkv", "out.mp4");
+    CHECK(has(a, "-vaapi_device") && has(a, "-qp"));
+    a = buildExportArgs(share, in, "libopenh264", "in.mkv", "out.mp4");
+    CHECK(has(a, "-b:v") && !has(a, "-crf"));
+    // An export goes through the same pieces as a recording: extra arguments split the same way (double quotes group), the speed word
+    // mapped for its encoder, the VAAPI render node named in -vaapi_device.
+    {
+        Preset q = share;
+        q.extraArgs = "-metadata \"title=My clip\" -x264-params keyint=60";
+        q.speed = "slow";
+        Args x = buildExportArgs(q, in, "libx264", "in.mkv", "out.mp4");
+        CHECK(has(x, "title=My clip") && has(x, "keyint=60"));
+        Preset n = share;
+        n.speed = "p4";
+        Args nv = buildExportArgs(n, in, "h264_nvenc", "in.mkv", "out.mp4");
+        CHECK(has(nv, "-preset") && has(nv, "p4"));
+        Args va = buildExportArgs(share, in, "h264_vaapi", "in.mkv", "out.mp4", "/dev/dri/renderD129");
+        CHECK(has(va, "/dev/dri/renderD129") && !has(va, "/dev/dri/renderD128"));
+        va = buildExportArgs(share, in, "h264_vaapi", "in.mkv", "out.mp4");
+        CHECK(has(va, "/dev/dri/renderD128"));
+    }
+    // A file name that looks like an option or a protocol reaches ffmpeg as given (the caller makes it absolute); % in an image folder is doubled.
+    a = buildExportArgs(builtin("Image sequence (PNG + FLAC)"), in, "png", "in.mkv", "50%/x");
+    CHECK(has(a, "50%%/x/frame_%06d.png") && has(a, "50%/x/audio.flac"));
+}
+
 static void argsRules()
 {
     // Bitrate replaces every quality argument; explicit speed adds -preset; a smooth scale is bilinear.
@@ -672,6 +750,7 @@ int main()
     builtinsAreSixAndReadonly();
     duplicateEditRoundtrip();
     argsGolden();
+    exportArgsGolden();
     argsRules();
     argsPrescaled();
     extraArgsQuoted();
