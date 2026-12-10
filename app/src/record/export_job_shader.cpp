@@ -114,6 +114,10 @@ private:
         lp.fps = rate.value();
         lp.aspect = float(in.displayAspect > 0 ? in.displayAspect : double(in.width) / double(in.height));
         std::shared_ptr<ShaderLane> lane = host_->openLane(lp);
+        if (!lane) {   // no host does this today; a null here would otherwise crash the worker thread
+            claim_.discard();
+            return fail("The shader renderer is not available");
+        }
         struct LaneGuard {   // however this function ends, the GL side lets go of the lane
             std::shared_ptr<ShaderLane> l;
             ~LaneGuard() { l->cancel(); }
