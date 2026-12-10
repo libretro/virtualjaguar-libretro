@@ -320,6 +320,142 @@ folder the Flatpak can read.
   instead of dropping frames, but for 40 seconds at the most: then the recording
   ends as a failure ("The encoder stopped responding") and the run goes on.
 
+## Batch export
+
+File > Export recordings (also a button in Settings > Recording) re-encodes
+recordings you already have, into several formats or presets in one go. It needs
+ffmpeg like recording does, and works while a game runs or is being recorded: it
+uses its own worker and never touches the recorder.
+
+1. **Add files** (several at once), or drop them on the window.
+2. Tick the presets, built-in and your own. A preset this ffmpeg cannot run (no
+   such encoder) shows the reason beside its tick; if you export with it anyway,
+   its jobs fail with that reason and the other presets go on. The Lossless
+   preset's files make the best sources. The window follows Settings > Recording:
+   choose another ffmpeg there and the window uses it from the next job on
+   (**Check again** looks anew, for an ffmpeg you have just installed).
+3. Pick the folder (default: the recording folder) and press **Start export**.
+
+Every file is made once per ticked preset. The table shows each job with a
+progress bar, **Cancel** (one job, or **Cancel all**) and, when it is done,
+**Show in folder**. A failed job shows ffmpeg's last line; hover for more.
+Closing the window does not stop the jobs, and a toast tells you when the batch
+ends. Jobs run one at a time, in order.
+
+- **Names.** `<input name> <preset name>.<extension>`, for example
+  `Fighter 2026-12-09 20.15.01 Share (H.264 MP4).mp4`. An image sequence is a
+  folder with the same name and no extension. A name that is taken (by a file, by
+  another job of the batch, or by one of the inputs) gets ` (2)`, ` (3)` before
+  the extension. Nothing is ever overwritten, and an output is never its own input.
+- **What a preset does.** The same as when recording with it: the encoder, quality
+  or bitrate, speed, pixel format, colour tags, the integer scaling (computed
+  from the input's height), the frame rate (0 = the input's), the audio codec and
+  the container. Differences: the Encoder setting of Settings > Recording does not
+  apply (a preset uses its own encoder); an input without sound gives a file
+  without sound; MP4 and MOV exports are ordinary files with the index at the
+  front (`+faststart`), not the fragmented layout recording uses to survive a crash.
+- **Same arguments as recording.** An export goes through the same code as a
+  recording, so extra arguments are split the same way (double quotes group), the
+  encoder speed is mapped to the encoder's own word, and a VAAPI encoder opens the
+  render node set in Settings > Recording. A preset that breaks the preset rules
+  (shown as "needs fixing" in Settings) is greyed with its reason in the window;
+  exported anyway, its jobs fail with "The preset ... cannot be used: ...", and
+  `--export-preset` with such a preset exits 2 with the reason.
+- **Input.** Any file ffmpeg can read that has a picture. Its size, frame rate,
+  picture shape and length are read first (with ffmpeg; ffprobe is not needed).
+  The frame rate is not repeated to the encoder, so the export has the input's
+  exact rate (a 60.05445 fps recording stays at 60.05445); a preset with its own
+  frame rate sets that rate instead. A file that asks for a quarter turn (a phone
+  video with a rotation flag) is exported upright, with its width and height
+  swapped, and the preset's scaling is worked out from the turned picture.
+- **Failure and cancel.** A job whose encoder this ffmpeg lacks, whose input cannot
+  be read, or whose ffmpeg fails, is Failed with a plain reason; the others go on.
+  A failed or cancelled job removes the file or folder it was writing, because the
+  input is still there and a half-written file would look like a result. (A live
+  recording keeps its partial file, as there is no second chance at the game.)
+  A job removes only what it made itself: it creates the output exclusively
+  (an empty file, or the one folder of an image sequence) before ffmpeg writes onto
+  it, so a file or folder that appears at that name from elsewhere makes the job
+  fail ("already exists") and is never touched.
+- **Quitting.** Quitting while exports run cancels them (ffmpeg is stopped, the
+  partial files are removed) and the app exits at once; there is no prompt.
+
+### Shaders on existing recordings
+
+The export window's **Shaders** section runs each recording through shader
+presets (the bundled CRT and scanline ones, and the ones in your shader folder)
+and encodes the result, so a recording made from the game's own picture can be
+published with any look, or compared across shaders, without playing the game
+again. It needs the shader runtime (Settings > Video > Shader) like the shader
+on screen does, and a window: it is not part of `--headless` runs.
+
+- **Choosing.** Tick one or more shaders in the list (the filter box narrows it).
+  **None** keeps the plain re-encodes of the ticked presets above; untick it to
+  make only the shaded files. Presets that need OpenGL 4.3 are not listed on a
+  system without it (macOS stops at 4.1).
+- **One file per pair.** Every file is made once per ticked shader, with the one
+  preset chosen under **Encode shaded files with**: `<input name> <shader name>.<extension>`,
+  for example `Fighter 2026-12-09 20.15.01 crt-easymode.mp4`. The names follow the
+  rules above: ` (2)` when a name is taken, never an overwrite, never an input.
+  The job table shows `<shader> + <preset>`.
+- **Size.** **A multiple of the picture** (1x to 8x of the file's own size, 4x
+  by default) or **A height in lines** (480, 720, 1080 or 1440, as wide as the
+  picture's shape says). Sizes are even and at least 16, and nothing is made
+  taller than 1440 lines (a larger choice is scaled down to that, keeping its
+  shape). The preset's own scaling (scale multiple, minimum lines) is not applied
+  on top: the shader already made the picture the size you asked for. The
+  picture keeps the shape the input had, so a 4:3 recording stays 4:3.
+- **Sound and timing.** The original's first audio stream goes into the new file:
+  copied as it is when the container can hold it (FLAC into MKV, AAC into MP4),
+  otherwise encoded with the preset's audio codec (FLAC into MP4 becomes AAC). A
+  recording without sound gives a file without sound. Pictures keep their order
+  and count, one for one, and picture n is shown at n divided by the frame rate
+  after the first picture's own time. That keeps the sound in step to the last
+  picture **when the recording has a fixed frame rate**, which every recording
+  this app makes has. The frame rate is worked out from the file's own picture
+  times (the container's times, exact to about a millisecond over the whole file),
+  not from the two decimals ffmpeg prints, so a 60.05445 fps recording stays at
+  60.05445. A recording whose video starts after its sound (or the sound after the
+  video) keeps that gap: the first picture is placed at its own time, and the
+  sound is copied with its own times. A recording with a **variable frame rate**
+  (pictures at uneven times: paused, dropped or merged from other files) is
+  refused with a plain reason instead of being made at one even rate, which would
+  drift from the sound; make it without a shader, or export it at a fixed rate first.
+  The same goes for a file whose picture times cannot be read at all (the job
+  says so instead of guessing). One limit stays: a file whose time base is as
+  coarse as the frame period (a tick per picture, as AVI keeps) shows one lost
+  picture as a step of two ticks, which is caught; a *hundred* lost pictures in a
+  file of steps that are all two ticks would not be. A preset that sets its own
+  frame rate keeps a late first picture where it is (the picture rate is
+  converted from the first picture on, with no copies filling the gap before it).
+  Cover art attached to a file is never exported: the first real video stream is
+  the movie, for the shader export and the plain one alike.
+- **Where the file is made.** A new file is made beside its final name under a
+  hidden work name and moved over the empty placeholder when it is complete, so a
+  second window or process never sees a half-made file under the real name, and a
+  placeholder someone else replaced meanwhile is left alone (the job fails
+  instead of overwriting it).
+- **How it runs.** The recording is decoded by ffmpeg, each picture goes through a
+  chain of its own on the graphics card (the shader on your screen, and the
+  game, are not disturbed), is read back, and is encoded by a second ffmpeg that
+  also reads the original for its sound. The graphics work happens a few
+  milliseconds per window frame, after the window's own drawing, so the app
+  and a running game stay smooth; the export runs at the speed the window's
+  frames allow. A shader that has not been used yet is compiled when its first
+  picture arrives, which can hold the window for a moment (a heavy CRT preset a
+  second or so). Each shader runs with the parameter values written in
+  its preset file. The parameter tweaks you made for the shader on screen
+  (Settings > Video > Shader) and the other shader settings in your config are
+  not used, so an export can look different from your screen. A shader that fails, or a decoder or encoder that
+  stops, fails that job with the reason and removes its partial file; Cancel and
+  Quit end both ffmpegs and the graphics work at once.
+- **Speed.** Measured on an Apple M2 Max with no window to draw: a 320x240
+  lossless recording through `crt-easymode` into H.264 at 4x (1280x960) runs at
+  about 210 pictures a second end to end (600 pictures in 2.8 s, ffmpeg start-up
+  included), and the shader plus read-back alone at about 1000 a second. The
+  encoder and the pipes are the limit at large sizes. In the window the pace is
+  also bounded by its frame rate: each frame lets about three pictures through.
+
 ## Command line
 
 | Flag | Meaning |
@@ -328,6 +464,11 @@ folder the Flatpak can read.
 | `--record-preset NAME` | A built-in preset by its exact name, for example `"Lossless (FFV1 + FLAC, MKV)"`. Default: `Share (H.264 MP4)`. An unknown name is an error. |
 | `--record-source game\|shader` | The picture to record. `shader` needs a window and is an error with `--headless`. |
 | `--record-backend ffmpeg\|null` | `null` counts and hashes frames and sound and writes nothing. Used for testing. Default: `ffmpeg`. |
+| `--export FILE` | Batch export (see above), with no game and no visible window (headless; with `--export-shader` a hidden graphics context is made): re-encode FILE with each `--export-preset`. An export run **reads** your data folder (your own presets, the ffmpeg path and VAAPI device from Settings > Recording, shader presets; `--data-dir` names another folder to read) and **writes nothing in it**: no `config.ini`, no instance slot (a running window keeps its own), no temporary folder, no subfolders made (if the folder does not exist at all, the OS's empty per-user folder is all that is created): ctrl-C or SIGTERM cancels it, removes the files it was making and exits 1. Repeat it for more files. The app exits 0 when every job is done, 1 when any failed, and 2 for a bad command line. It prints one line per job: `export: OK <file> [<preset>] -> <output>` (stdout) or `export: FAIL <file> [<preset>]: <reason>` (stderr), then `export: N job(s), M failed`. Cannot be combined with a game or `--record*` flags. |
+| `--export-preset NAME` | A preset to export with, built-in or one of yours (found in the data folder the run reads: yours, or the one `--data-dir` names, for plain and shader exports alike). Repeat it for more. Default: `Share (H.264 MP4)`. An unknown name exits 2. |
+| `--export-dir DIR` | Where the exports go; made if missing. Default: beside each input file. |
+| `--export-shader NAME` | Instead of the plain re-encode, run each `--export FILE` through this shader preset (repeatable): a name in the bundled shaders such as `vj-scanlines` or `crt/crt-easymode`, or the path of a `.slangp` file. With shaders, only the shaded files `<input> <shader>.<ext>` are made, encoded with the one `--export-preset` (default `Share (H.264 MP4)`; more than one is an error). Needs a window: with `--headless` the app exits 2 and says `--export-shader needs a window`. The app makes a hidden graphics context for the run (a machine with no OpenGL 3.3 exits 2 and says so; on Windows the bundled software OpenGL is tried first, as at a normal start), shows nothing, and exits as `--export` does. An unknown shader exits 2. |
+| `--export-shader-size SIZE` | The shaded picture's size: a multiple of the input such as `4x` (default), or a height in lines such as `1080` (up to 1440). Needs `--export-shader`. |
 
 Headless: each game on the command line is recorded in turn, from its first
 frame to the end of the run. After the first game the file gets ` (2)`, ` (3)`
@@ -349,6 +490,12 @@ virtualjaguar --headless --frames 1800 --record clip.mp4 game.j64
 
 # windowed: record with the shader, lossless, into a folder of your choice
 virtualjaguar --record-source shader --record-preset "Lossless (FFV1 + FLAC, MKV)" --record ~/Videos/run.mkv game.j64
+
+# batch export: two lossless masters to H.264 and an image sequence, into ~/Videos/exports
+virtualjaguar --export a.mkv --export b.mkv --export-preset "Share (H.264 MP4)" --export-preset "Image sequence (PNG + FLAC)" --export-dir ~/Videos/exports
+
+# the same master through two shaders at 4x into H.264 (a.mkv -> "a vj-scanlines.mp4", "a crt-easymode.mp4")
+virtualjaguar --export a.mkv --export-shader vj-scanlines --export-shader crt/crt-easymode --export-shader-size 4x --export-dir ~/Videos/exports
 ```
 
 ## Streaming
@@ -529,6 +676,7 @@ These are planned follow-ups, not part of this release:
 - batch re-encoding of finished recordings;
 - applying shaders to an existing recording;
 - streaming and saving a copy at the same time (see Streaming, below).
+- live streaming (RTMP).
 
 ## Known limits
 
@@ -547,3 +695,27 @@ These are planned follow-ups, not part of this release:
 `--record-ui-test DIR` (headless, with `--record-backend`) drives the window's
 start, pause and stop code without a window. The CTest tests for recording carry
 the label `record`: `ctest --preset release -L record`.
+
+Batch export is in `app/src/record/`: `export_queue` (a job queue with one worker;
+a job is anything that implements `ExportJob`: run, report progress, watch for a
+cancel, return a result), `export_job_ffmpeg` (the re-encode job),
+`export_plan` (jobs, names, usable presets, row text: all pure),
+`export_session` (queue plus ffmpeg, shared by the window `export_ui.cpp` and
+`--export` in `export_cli`), and `ffmpeg_inspect` (the input and progress
+parsers). Progress comes from `-progress pipe:1` on ffmpeg's stdout; `Child`
+has `spawnReading()` for it. A job that does something else with a recording
+only has to implement `ExportJob`.
+
+Shaders on a recording are the second such job: `export_job_shader` (the worker's
+half: the decoder and encoder ffmpegs, the pictures in and out), `shader_lane`
+(the bounded hand-over between that thread and the thread that owns the GL
+context, and the budgeted `ShaderPump` that thread calls once per window frame),
+`export_shader_gl` (the GL half: its own `ShaderChain`, the upload, and the
+read-back through `ShaderCapture`, the same code the live shader recording uses),
+and `export_shader_plan` (size, frame rate and audio-copy rules, all pure).
+Tests: `record_export_shader_unit` (no GL, fake ffmpeg), `record_export_shader_gl`
+(a hidden GL context: pass-through pixels, order, the frame counter starting at 1,
+throughput), `record_export_shader_e2e` (real ffmpeg and the real app binary: codec,
+size, picture count and times, audio length and sync, a video that starts late or
+early, a variable rate refused, SIGINT / SIGTERM, a scratch data folder whose
+`config.ini` is left byte for byte).

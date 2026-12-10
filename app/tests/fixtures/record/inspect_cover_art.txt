@@ -1,0 +1,5 @@
+Input #0, mov,mp4,m4a,3gp,3g2,mj2, from 'tune.m4a':
+  Duration: 00:04:00.00, start: 0.000000, bitrate: 256 kb/s
+  Stream #0:0[0x1](und): Audio: aac (LC) (mp4a / 0x6134706D), 44100 Hz, stereo, fltp, 256 kb/s (default)
+  Stream #0:1[0x0]: Video: mjpeg (Baseline), yuvj420p(pc, bt470bg/unknown/unknown), 500x500 [SAR 1:1 DAR 1:1], 90k tbr, 90k tbn (attached pic)
+At least one output file must be specified

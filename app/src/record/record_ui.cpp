@@ -668,12 +668,13 @@ void App::recordingFrame()
             toggleStreaming();
         }
     }
+    exportFrame();   // batch export (export_ui.cpp): the "finished" toast
     bool dialogPending;
     {
         std::lock_guard<std::mutex> lk(g_mailMu);
         dialogPending = g_dialogsOpen > 0 || g_mailFfmpegSet || g_mailFolderSet;
     }
-    recordTick_ = recAutoStart_ || recAutoStream_ || dialogPending || u.job.running || u.finishThr.joinable() || recFlow_.phase() != rec::Phase::Idle ||
+    recordTick_ = exportBusy() || exportGlPending() || exportOpen_ || recAutoStart_ || recAutoStream_ || dialogPending || u.job.running || u.finishThr.joinable() || recFlow_.phase() != rec::Phase::Idle ||
                   u.revealUntil > now();
 }
 
@@ -958,6 +959,8 @@ void App::drawRecordingTab()
         const char* label = ph == rec::Phase::Recording ? (streaming_ ? "Stop streaming" : "Stop recording") : "Start recording";
         const rec::Preset used = effectiveRecordPreset();
         const std::string blocked = ph == rec::Phase::Idle ? rec::presetBlockReason(used) : std::string();
+        if (ImGui::Button("Export recordings\xE2\x80\xA6")) showExportRecordings();   // re-encode existing files: batch export (export_ui.cpp)
+        ImGui::SameLine();
         ImGui::BeginDisabled(ph == rec::Phase::Finishing || (ph == rec::Phase::Idle && (!host.isLoaded() || !blocked.empty())));
         if (ImGui::Button(label)) {
             if (streaming_) toggleStreaming();

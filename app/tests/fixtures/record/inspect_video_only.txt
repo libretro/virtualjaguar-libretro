@@ -1,0 +1,4 @@
+Input #0, gif, from 'anim.gif':
+  Duration: N/A, start: 0.000000, bitrate: N/A
+  Stream #0:0: Video: gif, bgra, 200x100, 10 fps, 10 tbr, 100 tbn
+At least one output file must be specified

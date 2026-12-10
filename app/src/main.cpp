@@ -4,11 +4,13 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 
 #include "app.h"
 #include "software_gl.h"
 #include "platform/commands.h"
 #include "platform/platform.h"
+#include "record/export_cli.h"
 #include "record/record_presets.h"
 #include "record/stream_config.h"
 
@@ -83,6 +85,14 @@ static void usage(const char* argv0) {
         "  --record FILE         record the game's video and audio to FILE (each game of a headless run in turn; windowed: starts once the game shows a picture)\n"
         "  --record-preset NAME  the built-in encoder preset (default: Share (H.264 MP4))\n"
         "  --record-backend ffmpeg|null   null counts and hashes the frames and audio and writes nothing (default: ffmpeg)\n"
+        "  --export FILE         re-encode an existing recording with --export-preset, no game and no visible window (repeatable; see docs/app-recording.md).\n"
+        "                        Reads your data folder (your presets, the ffmpeg setting) and writes nothing in it; --data-dir names another folder to read\n"
+        "  --export-preset NAME  an encoder preset to export with, built-in or your own (repeatable; default: Share (H.264 MP4))\n"
+        "  --export-dir DIR      where the exports go (default: beside each input); one line per job, exit 1 if any failed\n"
+        "  --export-shader NAME  instead of the plain re-encode, run each --export FILE through this shader preset (repeatable): one file per input\n"
+        "                        and shader, named \"<input> <shader>\", made with the one --export-preset.  It needs a graphics context (a hidden\n"
+        "                        window is made; not with --headless).  Like --export it reads your data folder (presets, ffmpeg setting)\n"
+        "  --export-shader-size N   the shaded picture's size: a multiple of the input such as 4x (default), or a height such as 1080\n"
         "  --record-ui-test DIR  dev, headless: drive the window's start / pause / stop code into DIR, then check it (use with --record-backend)\n"
         "  --stream URL          stream the game (video + audio, H.264 + AAC) to an ingest address: rtmp://, rtmps://, srt:// or https:// (WHIP; windowed: starts once the game shows a picture).\n"
         "                        No key in the address: put it in Settings > Recording > Streaming, or in the VJ_STREAM_KEY environment variable\n"
@@ -323,8 +333,17 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "streaming is not available in the Mac App Store build\n");
             return 2;
         }
+        else if (!std::strncmp(s, "--export", 8)) {
+            std::fprintf(stderr, "exporting recordings is not available in the Mac App Store build\n");
+            return 2;
+        }
 #else
         else if (!std::strcmp(s, "--stream")) a.stream = need(s);   // the ingest address WITHOUT a key: the key is VJ_STREAM_KEY or the stored one
+        else if (!std::strcmp(s, "--export")) a.exportFiles.emplace_back(need(s));
+        else if (!std::strcmp(s, "--export-preset")) a.exportPresets.emplace_back(need(s));
+        else if (!std::strcmp(s, "--export-dir")) a.exportDir = need(s);
+        else if (!std::strcmp(s, "--export-shader")) a.exportShaders.emplace_back(need(s));
+        else if (!std::strcmp(s, "--export-shader-size")) a.exportShaderSize = need(s);
         else if (!std::strcmp(s, "--record")) a.record = need(s);
         else if (!std::strcmp(s, "--record-ui-test")) a.recordUiTest = need(s);
         else if (!std::strcmp(s, "--record-preset")) { a.recordPreset = need(s); a.recordPresetGiven = true; }
@@ -415,6 +434,46 @@ int main(int argc, char** argv) {
             return 2;
         }
     }
+    if (a.exportFiles.empty() && (!a.exportPresets.empty() || !a.exportDir.empty())) {
+        std::fprintf(stderr, "--export-preset and --export-dir need --export FILE\n");
+        return 2;
+    }
+    if (a.exportFiles.empty() && (!a.exportShaders.empty() || !a.exportShaderSize.empty())) {
+        std::fprintf(stderr, "--export-shader and --export-shader-size need --export FILE\n");
+        return 2;
+    }
+    for (const std::string& f : a.exportFiles) {
+        if (f.empty()) {
+            std::fprintf(stderr, "--export wants a file name, and the one given is empty\n");
+            return 2;
+        }
+    }
+    if (!a.exportShaderSize.empty()) {
+        vj::rec::ShaderOutputSize size;
+        std::string serr;
+        if (!vj::rec::parseShaderSizeText(a.exportShaderSize, size, serr)) {
+            std::fprintf(stderr, "--export-shader-size: %s\n", serr.c_str());
+            return 2;
+        }
+    }
+    if (!a.exportShaders.empty() && a.headless) {
+        std::fprintf(stderr, "--export-shader needs a window\n");
+        return 2;
+    }
+    if (!a.exportFiles.empty()) {
+        if (!a.record.empty() || !a.stream.empty() || a.recordPresetGiven || a.recordSourceGiven || !a.recordUiTest.empty() || !a.content.empty() || a.noContent) {
+            std::fprintf(stderr, "--export runs on its own: give it no game and no --record or --stream flags\n");
+            return 2;
+        }
+        // The flags of a game run would be dropped without a word: say so instead.
+        if (!a.screenshot.empty() || !a.dumpFrame.empty() || a.stateRoundtrip || !a.discSwap.empty() || !a.discInsert.empty() ||
+            !a.expectHash.empty() || !a.expectBios.empty() || !a.tvTestScript.empty() || a.printControls || a.perfFrames || !a.cheatSet.empty() ||
+            !a.cheatOn.empty() || !a.cheatCodes.empty() || !a.cheatOnceCodes.empty() || !a.showWindow.empty() || !a.breaks.empty() || a.dumpNativeMenu) {
+            std::fprintf(stderr, "--export runs on its own: the flags of a game run (--screenshot, --dump-frame, --expect-*, --tv-test-script, --cheat*, --break, ...) do nothing with it\n");
+            return 2;
+        }
+        if (a.exportShaders.empty()) a.headless = true;   // no window: exporting needs none (a shader needs a graphics context: runExport makes a hidden one)
+    }
     if (!a.recordUiTest.empty() && (!a.headless || !a.record.empty())) {
         std::fprintf(stderr, "--record-ui-test is a headless check and does not go with --record\n");
         return 2;
@@ -442,8 +501,11 @@ int main(int argc, char** argv) {
         dataDir = app.paths.root;
     } // Release workers, streams and the instance lock before the software retry.
     if (!graphicsError.empty()) {
-        if (vj::retrySoftwareOpenGL(argc, argv, dataDir, result)) return result;
-        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Virtual Jaguar graphics initialization", graphicsError.c_str(), nullptr);
+        const bool exportRun = !a.exportFiles.empty();
+        const bool retried = vj::retrySoftwareOpenGL(argc, argv, dataDir, result);
+        if (retried) return result;
+        // A command line job reports on stderr (already done) and exits; a dialog would wait for a person who is not there.
+        if (!exportRun) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Virtual Jaguar graphics initialization", graphicsError.c_str(), nullptr);
     }
     return result;
 }
