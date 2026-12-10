@@ -253,18 +253,26 @@ ExportShaderHost::ExportShaderHost(const std::string& dataRoot)
 ExportShaderHost::~ExportShaderHost() = default;
 
 std::shared_ptr<ShaderLane> ExportShaderHost::openLane(const LaneParams& p) { return pump_.openLane(p); }
+void ExportShaderHost::probeLimits()
+{
+    if (maxTexture_.load(std::memory_order_relaxed)) return;
+    using GetIntegerv = void(VJ_GLCALL*)(unsigned, int*);
+    if (GetIntegerv get = reinterpret_cast<GetIntegerv>(SDL_GL_GetProcAddress("glGetIntegerv"))) {
+        int v = 0;
+        get(kMaxTextureSize, &v);
+        if (v > 0) maxTexture_.store(unsigned(v), std::memory_order_relaxed);
+    }
+}
+
 ShaderPump::Result ExportShaderHost::run(int64_t budgetNs)
 {
-    if (!maxTexture_.load(std::memory_order_relaxed)) {   // the GL thread, context current: ask once
-        using GetIntegerv = void(VJ_GLCALL*)(unsigned, int*);
-        if (GetIntegerv get = reinterpret_cast<GetIntegerv>(SDL_GL_GetProcAddress("glGetIntegerv"))) {
-            int v = 0;
-            get(kMaxTextureSize, &v);
-            if (v > 0) maxTexture_.store(unsigned(v), std::memory_order_relaxed);
-        }
-    }
+    probeLimits();
     return pump_.run(budgetNs);
 }
+
+// The budget's counts (export_shader_plan.h) are these.
+static_assert(kShaderExportLaneBuffers == ShaderLane::kInDepth + ShaderLane::kOutDepth + 3, "the frame budget counts the lane's buffers");
+static_assert(kShaderExportRing == unsigned(ShaderCapture::kRingSize), "the frame budget counts the read-back ring");
 bool ExportShaderHost::idle() const { return pump_.idle(); }
 void ExportShaderHost::shutdown() { pump_.shutdown(); }
 

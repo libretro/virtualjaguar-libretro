@@ -464,6 +464,8 @@ bool OutputClaim::publish(std::string& err, const std::function<void()>& beforeM
     if (beforeMove) beforeMove();
     {
         std::string why;
+        unsigned long long wA = 0, wB = 0;   // the result's own identity: after the exchange it is how the two names are told apart
+        const bool knowWork = fileIdentity(work, wA, wB);
         const Exchange x = exchangePaths(work, fin, why);
         if (x == Exchange::Failed) {
             err = "Could not move the result to " + labelOf(final_) + ": " + why;
@@ -477,17 +479,24 @@ bool OutputClaim::publish(std::string& err, const std::function<void()>& beforeM
             if (!ours) {   // replaced in the instant after the check: give the other file its name back
                 owned_ = false;
                 closeHold(hold_);
-                if (exchangePaths(work, fin, why) == Exchange::Done) {
+                const bool back = exchangePaths(work, fin, why) == Exchange::Done;
+                // Only what is seen to be this job's result is removed: after the exchange back, the work name must hold it again.
+                unsigned long long nA = 0, nB = 0;
+                if (back && knowWork && fileIdentity(work, nA, nB) && nA == wA && nB == wB) {
                     err = "The output " + labelOf(final_) + " was replaced by something else while it was being made, and is left alone";
                     discard();   // (the work again: the result, which goes)
                 } else {
-                    // Neither is lost, and neither is removed: the result has the name, the other file sits beside it.
-                    err = "The output " + labelOf(final_) + " was replaced by something else while it was being made; that file is now " + labelOf(work_);
+                    // The names could not be put back as they were, or something else moved meanwhile: nothing is removed, and the message
+                    // says where to look.
+                    err = "The output " + labelOf(final_) + " was replaced by something else while it was being made; nothing was removed: look at " +
+                          labelOf(final_) + " and " + labelOf(work_) + " beside it";
                     work_.clear();
                 }
                 return false;
             }
-            fs::remove(work, ec2);   // the placeholder (an empty file or folder), under a name only this job uses
+            // The placeholder (an empty file or folder), under a name only this job uses.  Never recursive: a folder that is no longer
+            // empty stays.
+            fs::remove(work, ec2);
             owned_ = false;
             atomic_ = true;
             closeHold(hold_);

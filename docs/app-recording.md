@@ -607,7 +607,7 @@ on screen does, and a window: it is not part of `--headless` runs.
   exchange, that last instant is a plain rename.
 - **Limits.** A picture larger than the graphics card takes (its maximum texture
   size, usually 16384 a side) or so large that the pictures in flight would need
-  more than 1 GB of memory (roughly: 8K and larger) is refused before anything
+  more than 1 GB of memory (roughly: larger than 6K; the shader's own textures are not counted) is refused before anything
   is made. So is a file of more than 4 million pictures (18 hours at 60 a
   second): the job says the recording is too long instead of reading on.
 - **How it runs.** The recording is decoded by ffmpeg, each picture goes through a

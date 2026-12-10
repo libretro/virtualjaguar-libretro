@@ -41,7 +41,7 @@ struct FrameTiming {
 // How much of that listing is read (#1288): a file with more packets, or a listing longer than this, is refused, not held in memory.
 struct FrameTimingLimits {
     unsigned long long maxBytes = 512ull << 20;     // of listing (a packet line is about 60 bytes)
-    unsigned long long maxPackets = 4000000ull;     // one 8-byte time each while the spacing is checked: 18 hours at 60 pictures a second
+    unsigned long long maxPackets = 4000000ull;     // packet lines, with a time or without (one 8-byte time each is kept while the spacing is checked): 18 hours at 60 pictures a second
 };
 // The listing, taken in pieces of any size as ffmpeg prints it (a line may be split between two): nothing of the text is kept but the
 // line being read, and of the packets one time each.
@@ -52,7 +52,9 @@ public:
     // False once a limit is passed (then nothing more is taken: stop the process).
     bool feed(const char* data, size_t size);
     Limit limit() const { return limit_; }
-    unsigned long long packets() const { return t_.packets; }
+    unsigned long long packets() const { return t_.packets; }   // those with a time
+    // One plain sentence for the limit that was passed ("" when none was).
+    std::string limitText() const;
     // The listing is over.  False when it held no packet lines or no time base, or a limit was passed.
     bool finish(FrameTiming& out);
 
@@ -64,7 +66,7 @@ private:
     std::vector<long long> all_;
     std::string line_;
     bool lineTooLong_ = false;
-    unsigned long long bytes_ = 0;
+    unsigned long long bytes_ = 0, rows_ = 0;
     int ptsCol_ = 2;   // "stream, dts, pts, duration, size, hash": the column order of every framecrc so far (a newer ffmpeg prints no header line for it)
     bool any_ = false;
 };

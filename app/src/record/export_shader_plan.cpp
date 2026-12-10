@@ -97,10 +97,11 @@ bool shaderFrameBudget(unsigned inW, unsigned inH, unsigned outW, unsigned outH,
             return false;
         }
     }
-    // (32-bit sides: neither product nor their sum can overflow 64 bits; the multiplication below is done as a division)
-    const unsigned long long pixels = static_cast<unsigned long long>(inW) * inH + static_cast<unsigned long long>(outW) * outH;
-    const unsigned long long perPixel = 4ull * kShaderExportPicturesHeld;
-    if (pixels > memoryBudget / perPixel) {
+    // (32-bit sides: each product fits 64 bits; nothing is added or multiplied that could wrap: the input is taken from the budget
+    // first, and the output is compared with what remains)
+    const unsigned long long inPixels = static_cast<unsigned long long>(inW) * inH, outPixels = static_cast<unsigned long long>(outW) * outH;
+    const unsigned long long inEach = 4ull * kShaderExportInputsHeld, outEach = 4ull * kShaderExportOutputsHeld;
+    if (inPixels > memoryBudget / inEach || outPixels > (memoryBudget - inPixels * inEach) / outEach) {
         err = "The recording's picture (" + inSize + ") is too large to put through a shader: the pictures in flight would need more than " +
               std::to_string(memoryBudget >> 20) + " MB";
         return false;

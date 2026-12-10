@@ -249,6 +249,10 @@ void FrameTimingParser::line()
             b = e + 1;
         }
     } else if (!line.empty() && line[0] != '#') {
+        if (++rows_ > lim_.maxPackets) {   // every packet line counts, with a time or without: each is work, and the file is that long
+            limit_ = Limit::Packets;
+            return;
+        }
         int col = 0;
         size_t b = 0;
         long long pts = 0;
@@ -267,16 +271,19 @@ void FrameTimingParser::line()
             b = e + 1;
         }
         if (!have || pts == std::numeric_limits<long long>::min()) return;   // "N/A" (or ffmpeg's none-value): says nothing about the rate
-        if (t_.packets >= lim_.maxPackets) {
-            limit_ = Limit::Packets;
-            return;
-        }
         if (!any_ || pts < t_.firstPts) t_.firstPts = pts;
         if (!any_ || pts > t_.lastPts) t_.lastPts = pts;
         any_ = true;
         ++t_.packets;
         all_.push_back(pts);
     }
+}
+
+std::string FrameTimingParser::limitText() const
+{
+    if (limit_ == Limit::Packets) return "The recording is too long to check its picture times (more than " + std::to_string(lim_.maxPackets) + " pictures)";
+    if (limit_ == Limit::Bytes) return "The recording is too long to check its picture times (ffmpeg's list of them passed " + std::to_string(lim_.maxBytes >> 20) + " MB)";
+    return std::string();
 }
 
 bool FrameTimingParser::finish(FrameTiming& out)
@@ -348,9 +355,7 @@ bool inspectFrameTiming(const std::string& ffmpegPath, const std::string& file, 
             continue;
         }
         if (!parser.feed(buf.data(), n)) {
-            err = parser.limit() == FrameTimingParser::Limit::Packets
-                      ? "The recording is too long to check its picture times (more than " + std::to_string(limits.maxPackets) + " pictures)"
-                      : "The recording is too long to check its picture times (ffmpeg's list of them passed " + std::to_string(limits.maxBytes >> 20) + " MB)";
+            err = parser.limitText();
             return false;
         }
     }
@@ -365,7 +370,12 @@ bool inspectFrameTiming(const std::string& ffmpegPath, const std::string& file, 
             return false;
         }
     }
-    if (code != 0 || !parser.finish(out)) {
+    const bool parsed = parser.finish(out);
+    if (parser.limit() != FrameTimingParser::Limit::None) {   // (the last line, with no newline, may be the one past the limit)
+        err = parser.limitText();
+        return false;
+    }
+    if (code != 0 || !parsed) {
         err = "ffmpeg did not report the picture timing";
         return false;
     }

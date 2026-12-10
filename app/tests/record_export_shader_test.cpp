@@ -127,7 +127,14 @@ static void sizes()
     CHECK(!shaderFrameBudget(4294967295u, 4294967295u, 16, 16, 0, err));   // no overflow into "fits"
     CHECK(!shaderFrameBudget(5000, 240, 1304, 960, 4096, err) && err.find("larger than this graphics driver can take (4096 a side)") != std::string::npos);
     CHECK(!shaderFrameBudget(326, 240, 8000, 960, 4096, err) && err.find("Choose a smaller size") != std::string::npos);
-    CHECK(shaderFrameBudget(16, 16, 16, 16, 16, err, 4096ull * 4) && !shaderFrameBudget(16, 16, 16, 18, 0, err, 4096ull * 4));   // exactly the budget fits; a row more does not
+    {   // exactly the budget fits; a row more of either picture does not (an output-heavy job counts its own, larger, share)
+        const unsigned long long exact = 16ull * 16 * 4 * kShaderExportInputsHeld + 64ull * 64 * 4 * kShaderExportOutputsHeld;
+        CHECK(shaderFrameBudget(16, 16, 64, 64, 64, err, exact) && !shaderFrameBudget(16, 16, 64, 65, 0, err, exact) && !shaderFrameBudget(16, 17, 64, 64, 0, err, exact));
+        CHECK(kShaderExportOutputsHeld > kShaderExportInputsHeld);
+    }
+    // Two pictures whose sizes each fit 64 bits but whose sum would wrap: refused, at any budget.
+    CHECK(!shaderFrameBudget(4294967295u, 4294967295u, 4294967295u, 4294967295u, 0, err, ~0ull));
+    CHECK(!shaderFrameBudget(16, 16, 4294967295u, 4294967295u, 0, err, ~0ull));
 }
 
 static bool near(double a, double b, double eps) { return a > b - eps && a < b + eps; }
@@ -270,6 +277,22 @@ static void framecrcParser()
         exact.maxBytes = list.size();
         FrameTimingParser r(exact);
         CHECK(r.feed(list.data(), list.size()) && r.finish(s) && s.packets == 51);   // exactly at the limits is within them
+        // Packet lines with no time count toward the limit too: a file is as long as its packets, timed or not.
+        {
+            std::string mixed = "#tb 0: 1/1000\n";
+            for (int i = 0; i < 30; ++i) mixed += i % 3 ? "0, 0, N/A, 40, 100, 0x0\n" : "0, 0, " + std::to_string(i * 40) + ", 40, 100, 0x0\n";
+            FrameTimingParser m(few);   // 10 timed among 30 lines; the limit is 10 packets
+            CHECK(!m.feed(mixed.data(), mixed.size()) && m.limit() == FrameTimingParser::Limit::Packets && m.packets() < 10);
+            CHECK(m.limitText().find("more than 10 pictures") != std::string::npos);
+        }
+        // The packet past the limit as a last line with no newline: found at the end, and still named.
+        {
+            std::string tail = "#tb 0: 1/1000\n";
+            for (int i = 0; i < 10; ++i) tail += "0, 0, " + std::to_string(i * 40) + ", 40, 100, 0x0\n";
+            tail += "0, 0, 400, 40, 100, 0x0";
+            FrameTimingParser e(few);
+            CHECK(e.feed(tail.data(), tail.size()) && !e.finish(s) && e.limit() == FrameTimingParser::Limit::Packets && !e.limitText().empty());
+        }
         // A line no listing has (megabytes with no newline) is not held and is not a packet.
         FrameTimingParser junk;
         const std::string longLine(300000, '7');

@@ -29,13 +29,19 @@ bool shaderOutputSize(unsigned inW, unsigned inH, double displayAspect, const Sh
 // "4x", "1080 lines": what the window and the job table call it.
 std::string shaderOutputSizeText(const ShaderOutputSize& size);
 
-// What a shaded export may hold in pictures at once (#1288).  The job and the GL side keep a handful of the input's and of the output's
-// pictures in flight (the lane's two queues, the one being read, the one being written, the read-back ring): kShaderExportPicturesHeld of
-// each is the count the budget is checked against.
+// What a shaded export may hold in pictures at once (#1288).  Counted from what the job and the GL side keep (export_shader_gl.cpp checks
+// these against the constants they come from):
+//   input-sized:  the lane's buffers of that size (its two queues, the one the worker reads into, the one it writes out and the one in the
+//                 pump's hands: kInDepth + kOutDepth + 3 = 9, the pool holding no more) and the texture the picture is uploaded to: 10
+//   output-sized: as many lane buffers again (a buffer is reused only where it is large enough), the read-back ring's kRingSize = 3 buffers
+//                 on the graphics card, the chain's output texture and one to spare: 14
+// What the shader preset itself allocates (its passes' own textures, its frame history) is NOT counted: it depends on the preset.
 constexpr unsigned long long kShaderExportMemoryBudget = 1ull << 30;   // bytes
-constexpr unsigned kShaderExportPicturesHeld = 8;
+constexpr unsigned kShaderExportLaneBuffers = 9, kShaderExportRing = 3;
+constexpr unsigned kShaderExportInputsHeld = kShaderExportLaneBuffers + 1;
+constexpr unsigned kShaderExportOutputsHeld = kShaderExportLaneBuffers + kShaderExportRing + 2;
 // Whether pictures of inW x inH shaded to outW x outH fit: within the memory budget, and no side longer than `maxTexture` (the graphics
-// driver's GL_MAX_TEXTURE_SIZE; 0 = not known yet, then only the memory is checked).  False + `err` (one plain sentence).
+// driver's GL_MAX_TEXTURE_SIZE; 0 = not known, then only the memory is checked).  False + `err` (one plain sentence).
 bool shaderFrameBudget(unsigned inW, unsigned inH, unsigned outW, unsigned outH, unsigned maxTexture, std::string& err,
                        unsigned long long memoryBudget = kShaderExportMemoryBudget);
 
