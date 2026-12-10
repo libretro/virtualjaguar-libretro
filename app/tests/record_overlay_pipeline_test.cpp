@@ -303,7 +303,7 @@ void hugeStepIsLowered()
 // Writer-thread cost per picture, 4x upscale of a Jaguar picture, 0 / 1 / 8 items, and the drops at 60 fps with the producer paced in real time.
 void bench()
 {
-    constexpr unsigned W = 326, H = 240, K = 4;   // constexpr: MSVC wants a capture for a plain const used in the lambda below
+    static constexpr unsigned W = 326, H = 240, K = 4;   // static: MSVC (C3493) wants a capture for a local used in the captureless lambda below, constexpr or not
     for (int items : {0, 1, 8}) {
         std::vector<OverlayItem> v;
         for (int i = 0; i < items; ++i) {
