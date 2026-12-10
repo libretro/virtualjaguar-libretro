@@ -69,6 +69,20 @@ void App::drawStreamingSection()
         }
     }
     if (!serverWhy.empty()) ui::coloredWrapped(ui::vec4(ui::pal().error), serverWhy.c_str());
+    {   // rtmp://host/app/KEY: a second path part is most likely a key pasted into the address, where config.ini would keep it
+        const rec::StreamProto pr = rec::streamProtoOf(serverNow);
+        if ((pr == rec::StreamProto::Rtmp || pr == rec::StreamProto::Rtmps) && serverWhy.empty()) {
+            const size_t at = serverNow.find("://") + 3;
+            const size_t slash = serverNow.find('/', at);
+            if (slash != std::string::npos) {
+                std::string path = serverNow.substr(slash + 1);
+                while (!path.empty() && path.back() == '/') path.pop_back();
+                if (path.find('/') != std::string::npos)
+                    ui::coloredWrapped(ui::vec4(ui::pal().warning),
+                                       "This address has a second part after the application name. If that is your stream key, put it in the Stream key box instead: this address is saved in config.ini.");
+            }
+        }
+    }
 
     ImGui::SetNextItemWidth(w);
     ImGuiInputTextFlags kf = ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_NoUndoRedo;

@@ -285,7 +285,7 @@ void App::showRecordingSettings(bool installPanel)
 
 App::RecReady App::recordReadiness()
 {
-    if (recordBackend_ == "null") return RecReady::Ready;
+    if (recordBackend_ == "null" && !streamIntent_) return RecReady::Ready;   // (a stream has no null backend: it needs ffmpeg)
     if (!ffmpegChecked_) return RecReady::NeedCheck;
     if (!ffmpegProbed_) return RecReady::NoFfmpeg;
     if (ffmpegInfo_.tooOld) return RecReady::TooOld;
@@ -298,20 +298,20 @@ App::RecReady App::recordReadiness()
 void App::toggleRecording()
 {
 #ifndef VJ_MAC_APP_STORE
+    const bool viaStream = streamNext_;   // (taken first: every return below leaves it cleared)
+    streamNext_ = false;
     if (!recordingAvailable()) return;
-    if (recFlow_.phase() == rec::Phase::Idle && haltedNow() && !threaded()) {   // a START only: inline, the UI runs inside retro_run and the core cannot be re-entered (stop and pause never touch the core)
-        toast(kHaltedToast, 2.5, 2);
-        return;
-    }
     // One session at a time (#1275): the recording key does not stop a stream (the stream's own key and File > Stop Streaming do), and a
     // Start Streaming asked for while a recording runs was refused by toggleStreaming().
-    const bool viaStream = streamNext_;
-    streamNext_ = false;
     if (!viaStream && streaming_ && recFlow_.phase() != rec::Phase::Idle) {
         toast("A stream is running. Stop it from File > Stop Streaming.", 3.5, 2);
         return;
     }
-    if (recFlow_.phase() == rec::Phase::Idle) streamIntent_ = viaStream;
+    if (recFlow_.phase() == rec::Phase::Idle && haltedNow() && !threaded()) {   // a START only: inline, the UI runs inside retro_run and the core cannot be re-entered (stop and pause never touch the core)
+        toast(kHaltedToast, 2.5, 2);
+        return;
+    }
+    if (recFlow_.phase() == rec::Phase::Idle) streamIntent_ = viaStream;   // a plain start cancels a stream start that never finished (the ffmpeg check failed)
     RecordUiState& u = recUi();
     RecReady rd = recordReadiness();
     if (recFlow_.phase() == rec::Phase::Idle && host.isLoaded()) {
