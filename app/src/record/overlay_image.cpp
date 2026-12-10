@@ -1,0 +1,268 @@
+#include "record/overlay_image.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <iterator>
+
+#include "record/path_utf8.h"
+
+#if defined(_MSC_VER)
+#pragma warning(push, 0)
+#elif defined(__clang__)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Weverything"
+#elif defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wall"
+#pragma GCC diagnostic ignored "-Wextra"
+#pragma GCC diagnostic ignored "-Wunused-function"
+#pragma GCC diagnostic ignored "-Wcast-qual"
+#pragma GCC diagnostic ignored "-Wconversion"
+#pragma GCC diagnostic ignored "-Wsign-compare"
+#pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
+#pragma GCC diagnostic ignored "-Wstringop-overflow"
+#pragma GCC diagnostic ignored "-Wimplicit-fallthrough"
+#endif
+#define STBI_NO_STDIO
+#define STBI_ONLY_PNG
+#define STBI_ONLY_JPEG
+#define STBI_ONLY_GIF
+#define STBI_MAX_DIMENSIONS 8192
+#define STB_IMAGE_IMPLEMENTATION
+#include "stb/stb_image.h"
+#define NANOSVG_IMPLEMENTATION
+#include "nanosvg/nanosvg.h"
+#define NANOSVGRAST_IMPLEMENTATION
+#include "nanosvg/nanosvgrast.h"
+#if defined(_MSC_VER)
+#pragma warning(pop)
+#elif defined(__clang__)
+#pragma clang diagnostic pop
+#elif defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif
+
+namespace vj::rec {
+
+namespace {
+
+struct SvgDeleter {
+    void operator()(void* p) const { nsvgDelete(static_cast<NSVGimage*>(p)); }
+};
+
+uint32_t pack(const unsigned char* p) { return (uint32_t(p[3]) << 24) | (uint32_t(p[0]) << 16) | (uint32_t(p[1]) << 8) | p[2]; }
+
+bool sideOk(int w, int h) { return w > 0 && h > 0 && w <= kImageMaxSide && h <= kImageMaxSide && uint64_t(w) * uint64_t(h) <= kImageMaxFramePixels; }
+
+bool isGif(const unsigned char* d, size_t n) { return n >= 6 && (std::memcmp(d, "GIF87a", 6) == 0 || std::memcmp(d, "GIF89a", 6) == 0); }
+
+bool looksSvg(const unsigned char* d, size_t n)
+{
+    // "<svg" or "<?xml" near the start (after a BOM and blanks).
+    size_t i = 0;
+    if (n >= 3 && d[0] == 0xEF && d[1] == 0xBB && d[2] == 0xBF) i = 3;
+    while (i < n && (d[i] == ' ' || d[i] == '\t' || d[i] == '\r' || d[i] == '\n')) ++i;
+    if (i + 4 <= n && std::memcmp(d + i, "<svg", 4) == 0) return true;
+    if (i + 5 <= n && std::memcmp(d + i, "<?xml", 5) == 0) return true;
+    if (i + 9 <= n && std::memcmp(d + i, "<!DOCTYPE", 9) == 0) return true;
+    return false;
+}
+
+}  // namespace
+
+bool scanGif(const unsigned char* d, size_t n, int& w, int& h, int& frames)
+{
+    w = h = frames = 0;
+    if (!isGif(d, n) || n < 13) return false;
+    w = d[6] | (d[7] << 8);
+    h = d[8] | (d[9] << 8);
+    size_t p = 13;
+    if (d[10] & 0x80) p += size_t(3) << ((d[10] & 7) + 1);
+    auto skipSub = [&](size_t& q) {   // sub-blocks up to and including the 0 terminator
+        while (q < n) {
+            const size_t len = d[q++];
+            if (len == 0) return true;
+            if (q + len > n) return false;
+            q += len;
+        }
+        return false;
+    };
+    while (p < n) {
+        const unsigned char b = d[p++];
+        if (b == 0x3B) return frames > 0;   // trailer
+        if (b == 0x21) {                     // extension: label, sub-blocks
+            if (p >= n) return false;
+            ++p;
+            if (!skipSub(p)) return false;
+        } else if (b == 0x2C) {              // image: 9 bytes, a local table, the code size, sub-blocks
+            if (p + 9 > n) return false;
+            const unsigned char fl = d[p + 8];
+            p += 9;
+            if (fl & 0x80) p += size_t(3) << ((fl & 7) + 1);
+            if (p >= n) return false;
+            ++p;
+            if (!skipSub(p)) return false;
+            if (++frames > kGifMaxFrames) return false;
+        } else {
+            return false;
+        }
+    }
+    return false;
+}
+
+bool decodeImage(const unsigned char* data, size_t size, ImageAsset& out, std::string& err)
+{
+    out = ImageAsset();
+    err.clear();
+    if (!data || size == 0) {
+        err = "The image file is empty.";
+        return false;
+    }
+    if (looksSvg(data, size)) {
+        if (size > kSvgMaxFileBytes) {
+            err = "The SVG file is bigger than 2 MiB.";
+            return false;
+        }
+        std::vector<char> text(data, data + size);
+        text.push_back('\0');
+        NSVGimage* img = nsvgParse(text.data(), "px", 96.0f);
+        if (!img) {
+            err = "The SVG file could not be read.";
+            return false;
+        }
+        std::shared_ptr<void> hold(img, SvgDeleter());
+        if (!(img->width > 0.0f) || !(img->height > 0.0f) || !std::isfinite(img->width) || !std::isfinite(img->height)) {
+            err = "The SVG file has no size.";
+            return false;
+        }
+        const double w = std::min<double>(img->width, 1 << 20), h = std::min<double>(img->height, 1 << 20);
+        out.w = std::max(1, int(std::min<double>(w, kImageMaxSide)));
+        out.h = std::max(1, int(std::min<double>(h, kImageMaxSide)));
+        out.svg = hold;
+        out.frames.clear();
+        out.delayMs.clear();
+        out.totalMs = 0;
+        return true;
+    }
+    if (size > kImageMaxFileBytes) {
+        err = "The image file is bigger than 16 MiB.";
+        return false;
+    }
+    if (isGif(data, size)) {
+        int w = 0, h = 0, frames = 0;
+        if (!scanGif(data, size, w, h, frames)) {
+            err = frames > kGifMaxFrames ? "The GIF has more than 500 frames." : "The GIF file is damaged.";
+            return false;
+        }
+        if (!sideOk(w, h)) {
+            err = "The GIF is bigger than 8192 pixels on a side or 16 megapixels.";
+            return false;
+        }
+        if (uint64_t(w) * uint64_t(h) * 4ull * uint64_t(frames) > kImageMaxDecodedBytes) {
+            err = "The GIF would need more than 128 MiB decoded.";
+            return false;
+        }
+        int* delays = nullptr;
+        int x = 0, y = 0, z = 0, comp = 0;
+        unsigned char* px = stbi_load_gif_from_memory(data, int(size), &delays, &x, &y, &z, &comp, 4);
+        if (!px || z < 1 || x != w || y != h) {
+            if (px) stbi_image_free(px);
+            if (delays) stbi_image_free(delays);
+            err = "The GIF could not be decoded.";
+            return false;
+        }
+        out.w = x;
+        out.h = y;
+        for (int f = 0; f < z; ++f) {
+            Bitmap b;
+            b.reset(x, y);
+            const unsigned char* src = px + size_t(f) * size_t(x) * size_t(y) * 4;
+            for (size_t i = 0; i < b.px.size(); ++i) b.px[i] = pack(src + i * 4);
+            out.frames.push_back(std::move(b));
+            int d = delays ? delays[f] : 0;
+            if (d <= 10) d = 100;
+            out.delayMs.push_back(std::min(d, 60000));
+            out.totalMs += out.delayMs.back();
+        }
+        stbi_image_free(px);
+        if (delays) stbi_image_free(delays);
+        return true;
+    }
+    int w = 0, h = 0, comp = 0;
+    if (!stbi_info_from_memory(data, int(size), &w, &h, &comp)) {
+        err = "That is not a PNG, JPEG, GIF or SVG image.";
+        return false;
+    }
+    if (!sideOk(w, h)) {
+        err = "The image is bigger than 8192 pixels on a side or 16 megapixels.";
+        return false;
+    }
+    unsigned char* px = stbi_load_from_memory(data, int(size), &w, &h, &comp, 4);
+    if (!px) {
+        err = "The image could not be decoded.";
+        return false;
+    }
+    Bitmap b;
+    b.reset(w, h);
+    for (size_t i = 0; i < b.px.size(); ++i) b.px[i] = pack(px + i * 4);
+    stbi_image_free(px);
+    out.w = w;
+    out.h = h;
+    out.frames.push_back(std::move(b));
+    out.delayMs.push_back(100);
+    out.totalMs = 100;
+    return true;
+}
+
+bool loadImageFile(const std::string& path, ImageAsset& out, std::string& err)
+{
+    std::ifstream f(pathFromUtf8(path), std::ios::binary);
+    if (!f) {
+        out = ImageAsset();
+        err = "The image file cannot be opened.";
+        return false;
+    }
+    std::vector<unsigned char> bytes;
+    char buf[1 << 14];
+    while (f.read(buf, sizeof buf) || f.gcount() > 0) {
+        bytes.insert(bytes.end(), buf, buf + f.gcount());
+        if (bytes.size() > kImageMaxFileBytes) {
+            out = ImageAsset();
+            err = "The image file is bigger than 16 MiB.";
+            return false;
+        }
+    }
+    return decodeImage(bytes.data(), bytes.size(), out, err);
+}
+
+size_t frameIndexAt(const ImageAsset& a, int64_t ptsNs)
+{
+    if (a.frames.size() <= 1 || a.totalMs <= 0) return 0;
+    int64_t t = (std::max<int64_t>(ptsNs, 0) / 1000000) % a.totalMs;
+    for (size_t i = 0; i < a.frames.size(); ++i) {
+        if (t < a.delayMs[i]) return i;
+        t -= a.delayMs[i];
+    }
+    return a.frames.size() - 1;
+}
+
+bool rasterizeSvg(const ImageAsset& a, int dw, int dh, Bitmap& out)
+{
+    out = Bitmap();
+    if (!a.svg || dw <= 0 || dh <= 0 || dw > kImageMaxSide || dh > kImageMaxSide) return false;
+    NSVGimage* img = static_cast<NSVGimage*>(a.svg.get());
+    NSVGrasterizer* r = nsvgCreateRasterizer();
+    if (!r) return false;
+    out.reset(dw, dh);
+    std::vector<unsigned char> buf(size_t(dw) * size_t(dh) * 4, 0);
+    const float sx = float(dw) / img->width, sy = float(dh) / img->height;
+    nsvgRasterize(r, img, 0, 0, std::min(sx, sy), buf.data(), dw, dh, dw * 4);
+    nsvgDeleteRasterizer(r);
+    for (size_t i = 0; i < out.px.size(); ++i) out.px[i] = pack(buf.data() + i * 4);
+    return true;
+}
+
+}  // namespace vj::rec

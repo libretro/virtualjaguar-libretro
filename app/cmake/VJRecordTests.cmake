@@ -24,7 +24,7 @@ set_tests_properties(record_mkv_ffmpeg PROPERTIES TIMEOUT 120 LABELS record FAIL
 
 add_executable(vj_record_recorder_test tests/record_recorder_test.cpp src/record/recorder.cpp src/record/backend_null.cpp)
 target_include_directories(vj_record_recorder_test PRIVATE src)
-target_link_libraries(vj_record_recorder_test PRIVATE Threads::Threads)
+target_link_libraries(vj_record_recorder_test PRIVATE vj_record_overlay Threads::Threads)
 vj_emu_thread_warnings(vj_record_recorder_test)
 add_test(NAME record_recorder_unit COMMAND vj_record_recorder_test)
 set_tests_properties(record_recorder_unit PROPERTIES TIMEOUT 60 LABELS record FAIL_REGULAR_EXPRESSION "FAIL " SKIP_RETURN_CODE 77)
@@ -112,7 +112,7 @@ endif()
 add_executable(vj_record_backend_fail_test tests/record_backend_fail_test.cpp src/record/backend_ffmpeg.cpp src/record/recorder.cpp
     src/record/ffmpeg_args.cpp src/record/ffmpeg_probe.cpp src/record/mkv_stream.cpp src/record/proc.cpp)
 target_include_directories(vj_record_backend_fail_test PRIVATE src)
-target_link_libraries(vj_record_backend_fail_test PRIVATE ${VJ_SDL3_TARGET} Threads::Threads)
+target_link_libraries(vj_record_backend_fail_test PRIVATE vj_record_overlay ${VJ_SDL3_TARGET} Threads::Threads)
 vj_emu_thread_warnings(vj_record_backend_fail_test)
 add_test(NAME record_backend_fail COMMAND vj_record_backend_fail_test)
 set_tests_properties(record_backend_fail PROPERTIES TIMEOUT 120 LABELS record FAIL_REGULAR_EXPRESSION "FAIL " SKIP_RETURN_CODE 77)
@@ -152,7 +152,7 @@ endif()
 add_executable(vj_record_shader_capture_test tests/record_shader_capture_test.cpp src/record/shader_capture.cpp
     src/record/recorder.cpp)
 target_include_directories(vj_record_shader_capture_test PRIVATE src)
-target_link_libraries(vj_record_shader_capture_test PRIVATE ${VJ_SDL3_TARGET} Threads::Threads)
+target_link_libraries(vj_record_shader_capture_test PRIVATE vj_record_overlay ${VJ_SDL3_TARGET} Threads::Threads)
 if(WIN32)
     target_sources(vj_record_shader_capture_test PRIVATE src/platform/software_gl_windows.cpp)
 endif()
@@ -250,3 +250,15 @@ if(Python3_Interpreter_FOUND AND NOT VJ_MAC_APP_STORE AND EXISTS "${VJ_ROMS}/yar
                 $<TARGET_FILE:virtualjaguar> "${VJ_ROMS}/yarc.j64")
     set_tests_properties(record_stream_loopback PROPERTIES TIMEOUT 240 LABELS record FAIL_REGULAR_EXPRESSION "FAIL " SKIP_RETURN_CODE 77)
 endif()
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Overlays (#1272).
+#
+#   record_overlay_unit      substitution, layout, the exact alpha blend, the watched file, the store, images (PNG, animated GIF, SVG),
+#                            font checks and text bounds, and the engine's rectangles (no glyph hashes anywhere)
+add_executable(vj_record_overlay_test tests/record_overlay_test.cpp src/config.cpp src/paths.cpp)
+target_include_directories(vj_record_overlay_test PRIVATE src tests)
+target_link_libraries(vj_record_overlay_test PRIVATE vj_record_overlay ${VJ_SDL3_TARGET} Threads::Threads)
+vj_emu_thread_warnings(vj_record_overlay_test)
+add_test(NAME record_overlay_unit COMMAND vj_record_overlay_test)
+set_tests_properties(record_overlay_unit PROPERTIES TIMEOUT 300 LABELS record FAIL_REGULAR_EXPRESSION "FAIL ")

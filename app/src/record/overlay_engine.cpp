@@ -1,0 +1,218 @@
+#include "record/overlay_engine.h"
+
+#include "record/overlay_text.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+
+namespace vj::rec {
+
+namespace {
+
+std::string hms(int64_t ns, bool millis)
+{
+    const int64_t ms = std::max<int64_t>(ns, 0) / 1000000;
+    const int64_t s = ms / 1000;
+    char buf[48];
+    if (millis) std::snprintf(buf, sizeof buf, "%lld:%02lld:%02lld.%03lld", (long long)(s / 3600), (long long)(s / 60 % 60), (long long)(s % 60), (long long)(ms % 1000));
+    else std::snprintf(buf, sizeof buf, "%lld:%02lld:%02lld", (long long)(s / 3600), (long long)(s / 60 % 60), (long long)(s % 60));
+    return buf;
+}
+
+std::string wall(std::time_t t, const char* fmt)
+{
+    std::tm tmv{};
+#ifdef _WIN32
+    localtime_s(&tmv, &t);
+#else
+    localtime_r(&t, &tmv);
+#endif
+    char buf[48];
+    return std::strftime(buf, sizeof buf, fmt, &tmv) ? std::string(buf) : std::string();
+}
+
+}  // namespace
+
+OverlayEngine::OverlayEngine(EngineConfig cfg) : cfg_(std::move(cfg))
+{
+    cfg_.set = sanitizedSet(std::move(cfg_.set));
+    values_ = cfg_.values ? cfg_.values : std::make_shared<OverlayValues>();
+}
+
+OverlayEngine::~OverlayEngine()
+{
+    if (watcher_) watcher_->stop();
+}
+
+void OverlayEngine::note(const std::string& problem)
+{
+    std::lock_guard<std::mutex> lk(pm_);
+    if (std::find(problems_.begin(), problems_.end(), problem) == problems_.end() && problems_.size() < 64) problems_.push_back(problem);
+}
+
+std::vector<std::string> OverlayEngine::problems() const
+{
+    std::lock_guard<std::mutex> lk(pm_);
+    return problems_;
+}
+
+std::vector<std::string> OverlayEngine::prepare()
+{
+    values_->setStatics(cfg_.set.values);
+    items_.clear();
+    for (size_t i = 0; i < cfg_.set.items.size(); ++i) {
+        Item m;
+        m.it = cfg_.set.items[i];
+        const std::string who = "Item " + std::to_string(i + 1) + (m.it.name.empty() ? "" : " (" + m.it.name + ")") + ": ";
+        if (m.it.enabled) {
+            if (m.it.kind == OverlayKind::Image) {
+                if (m.it.image.empty()) {
+                    m.usable = false;
+                    note(who + "no image file chosen.");
+                } else {
+                    auto a = std::make_shared<ImageAsset>();
+                    std::string err;
+                    if (loadImageFile(m.it.image, *a, err)) m.image = a;
+                    else {
+                        m.usable = false;
+                        note(who + err);
+                    }
+                }
+            } else {
+                if (!m.it.font.empty()) {
+                    std::string err;
+                    m.font = FontFace::fromFile(m.it.font, err);
+                    if (!m.font) note(who + err + " The bundled font is used instead.");
+                }
+                if (!m.font) m.font = FontFace::bundled();
+                if (!m.font) m.usable = false;
+            }
+        }
+        items_.push_back(std::move(m));
+    }
+    if (!cfg_.set.watchFile.empty()) {
+        watcher_.reset(new ValueWatcher(cfg_.set.watchFile, values_));
+        watcher_->pollOnce();   // the first pictures already have the file's values
+        watcher_->start();
+    }
+    return problems();
+}
+
+unsigned OverlayEngine::scaleFor(unsigned w, unsigned h)
+{
+    const unsigned k = cfg_.scaleRule ? cfg_.scaleRule(w, h) : 1;
+    return std::max(1u, k);
+}
+
+bool OverlayEngine::lookup(const std::string& name, const FrameInfo& fi, std::string& out) const
+{
+    if (name == "frame") out = std::to_string(fi.frame);
+    else if (name == "time") out = hms(fi.ptsNs, false);
+    else if (name == "time.ms") out = hms(fi.ptsNs, true);
+    else if (name == "dropped") out = std::to_string(fi.dropped);
+    else if (name == "date" || name == "clock") out = wall(cfg_.clock ? cfg_.clock() : std::time(nullptr), name == "date" ? "%Y-%m-%d" : "%H:%M:%S");
+    else return values_->lookup(name, out);
+    return true;
+}
+
+bool OverlayEngine::drawItem(Item& m, uint32_t* px, int w, int h, const FrameInfo& fi)
+{
+    const OverlayItem& it = m.it;
+    const int pad = percentPx(it.padding, h);
+    if (it.kind != OverlayKind::Image) {
+        const std::string text = it.kind == OverlayKind::Stats ? statsTemplate(it.stats) : it.text;
+        const std::string resolved = substituteVars(text, [&](const std::string& n, std::string& v) { return lookup(n, fi, v); });
+        const int em = percentPx(it.size, h, 4);
+        const std::string key = resolved + '\0' + std::to_string(em) + ':' + std::to_string(pad);
+        if (key != m.key) {
+            TextStyle st;
+            st.emPx = em;
+            st.padPx = pad;
+            st.color = it.color;
+            st.background = it.background;
+            st.maxW = w;
+            st.maxH = h;
+            renderText(*m.font, resolved, st, m.bmp);
+            m.key = key;
+        }
+    } else {
+        const ImageAsset& a = *m.image;
+        const size_t fr = frameIndexAt(a, fi.ptsNs);
+        const int dh = std::max(1, std::min(percentPx(it.size, h, 1), kImageMaxSide));
+        const int dw = std::max(1, std::min<int>(int(std::lround(double(dh) * double(a.w) / double(std::max(a.h, 1)))), kImageMaxSide));
+        const std::string key = std::to_string(fr) + '|' + std::to_string(dw) + 'x' + std::to_string(dh) + '|' + std::to_string(pad);
+        if (key != m.key) {
+            m.key = key;
+            m.bmp = Bitmap();
+            const long long bw = (long long)dw + 2LL * pad, bh = (long long)dh + 2LL * pad;
+            if (uint64_t(bw) * uint64_t(bh) > kOverlayMaxOutputPixels) {
+                note("Item \"" + it.name + "\": the image would be too big at this size.");
+            } else {
+                Bitmap pic;
+                bool ok = true;
+                if (a.isSvg()) ok = rasterizeSvg(a, dw, dh, pic);
+                else resizeBitmap(a.frames[fr], dw, dh, pic);
+                if (!ok) {
+                    note("Item \"" + it.name + "\": the SVG could not be drawn.");
+                } else {
+                    m.bmp.reset(int(bw), int(bh), it.background);
+                    for (int y = 0; y < dh; ++y)
+                        for (int x = 0; x < dw; ++x) {
+                            uint32_t& d = m.bmp.px[size_t(y + pad) * size_t(bw) + size_t(x + pad)];
+                            d = overStraight(d, pic.px[size_t(y) * size_t(dw) + size_t(x)]);
+                        }
+                }
+            }
+        }
+    }
+    if (m.bmp.empty()) return false;
+    const Rect r = placeItem(it.anchor, it.offsetX, it.offsetY, m.bmp.w, m.bmp.h, w, h);
+    const Rect c = clipTo(r, w, h);
+    if (c.empty()) return false;
+    blitOntoFrame(px, w, h, m.bmp, r.x, r.y, unsigned(std::lround(it.opacity * 255.0 / 100.0)));
+    prev_.push_back(c);
+    return true;
+}
+
+void OverlayEngine::compose(uint32_t* px, const uint32_t* base, unsigned w, unsigned h, const FrameInfo& fi)
+{
+    if (!px || !base || w == 0 || h == 0) return;
+    const auto t0 = std::chrono::steady_clock::now();
+    if (w != lastW_ || h != lastH_) {   // a different picture size: nothing drawn before applies
+        prev_.clear();
+        for (Item& m : items_) {
+            m.key.clear();
+            m.bmp = Bitmap();
+        }
+        lastW_ = w;
+        lastH_ = h;
+    }
+    for (const Rect& r : prev_)   // back to the clean picture
+        for (int y = r.y; y < r.y + r.h; ++y) {
+            const size_t o = size_t(y) * w + size_t(r.x);
+            std::memcpy(px + o, base + o, size_t(r.w) * sizeof(uint32_t));
+        }
+    prev_.clear();
+    for (Item& m : items_)
+        if (m.it.enabled && m.usable) drawItem(m, px, int(w), int(h), fi);
+    const uint64_t ns = uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
+    frames_.fetch_add(1, std::memory_order_relaxed);
+    totalNs_.fetch_add(ns, std::memory_order_relaxed);
+    uint64_t mx = maxNs_.load(std::memory_order_relaxed);
+    while (ns > mx && !maxNs_.compare_exchange_weak(mx, ns, std::memory_order_relaxed)) {
+    }
+}
+
+OverlayEngine::Cost OverlayEngine::cost() const
+{
+    Cost c;
+    c.frames = frames_.load(std::memory_order_relaxed);
+    if (c.frames) c.avgUs = double(totalNs_.load(std::memory_order_relaxed)) / double(c.frames) / 1000.0;
+    c.maxUs = double(maxNs_.load(std::memory_order_relaxed)) / 1000.0;
+    return c;
+}
+
+}  // namespace vj::rec

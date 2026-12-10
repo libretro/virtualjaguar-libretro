@@ -545,6 +545,50 @@ endif()
 
 include(VJShaders)   # librashader headers (pinned), vj_app_shaders(), shader tests
 
+if(NOT VJ_MAC_APP_STORE OR VJ_APP_BUILD_TESTS)   # (the Mac App Store executable links none of it; its unit tests do)
+# Recording overlays (#1272): the drawing code is a static library the recorder's unit tests link too (it has no ImGui, no GL and no
+# SDL of its own; overlay_store.cpp uses vj::Config, which every user of the store compiles).  Third party, compiled only here:
+# stb_image + NanoSVG (app/third_party, overlay_image.cpp) and Dear ImGui's imstb_truetype.h (overlay_font.cpp, STBTT_STATIC like
+# imgui_draw.cpp).  The font is Cousine, embedded from Dear ImGui's own misc/fonts at configure time.  None of this is built into the
+# Mac App Store edition's executable (it has no recording), see below.
+set(_vj_ovl_font "${imgui_SOURCE_DIR}/misc/fonts/Cousine-Regular.ttf")
+file(READ "${_vj_ovl_font}" _vj_ovl_hex HEX)
+string(LENGTH "${_vj_ovl_hex}" _vj_ovl_hexlen)
+math(EXPR _vj_ovl_size "${_vj_ovl_hexlen} / 2")
+string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," _vj_ovl_bytes "${_vj_ovl_hex}")
+file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/generated/overlay_font_data.cpp" CONTENT
+"// Generated at configure time from Cousine-Regular.ttf (SIL OFL 1.1, see packaging/THIRD-PARTY-NOTICES.txt).
+#include <cstddef>
+namespace vj::rec {
+extern const unsigned char kBundledFontData[];
+extern const size_t kBundledFontSize;
+const unsigned char kBundledFontData[] = {${_vj_ovl_bytes}};
+const size_t kBundledFontSize = ${_vj_ovl_size};
+}  // namespace vj::rec
+")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_vj_ovl_font}")
+add_library(vj_record_overlay STATIC
+    src/record/overlay_types.cpp src/record/overlay_vars.cpp src/record/overlay_blend.cpp src/record/overlay_layout.cpp
+    src/record/overlay_font.cpp src/record/overlay_text.cpp src/record/overlay_image.cpp src/record/overlay_engine.cpp
+    src/record/overlay_store.cpp "${CMAKE_BINARY_DIR}/generated/overlay_font_data.cpp")
+target_include_directories(vj_record_overlay PUBLIC src)
+target_include_directories(vj_record_overlay PRIVATE third_party)
+target_include_directories(vj_record_overlay SYSTEM PRIVATE "${imgui_SOURCE_DIR}")   # imstb_truetype.h
+target_link_libraries(vj_record_overlay PUBLIC Threads::Threads)
+if(MSVC)
+    target_compile_options(vj_record_overlay PRIVATE /W3 /utf-8)
+    target_compile_definitions(vj_record_overlay PRIVATE _CRT_SECURE_NO_WARNINGS)
+    if(VJ_APP_WERROR)
+        target_compile_options(vj_record_overlay PRIVATE /WX)
+    endif()
+else()
+    target_compile_options(vj_record_overlay PRIVATE -Wall -Wextra -Wno-unused-parameter)
+    if(VJ_APP_WERROR)
+        target_compile_options(vj_record_overlay PRIVATE -Werror)
+    endif()
+endif()
+endif()
+
 # Video recording (#1261): none of src/record/ is compiled into the Mac App Store edition (no ffmpeg child process in the sandbox).
 if(NOT VJ_MAC_APP_STORE)
     list(APPEND VJ_APP_SOURCES
@@ -557,6 +601,9 @@ if(NOT VJ_MAC_APP_STORE)
         src/record/stream_queue.cpp src/record/stream_redact.cpp src/record/stream_session.cpp src/record/backend_stream.cpp)
 endif()
 add_executable(virtualjaguar ${VJ_APP_SOURCES})
+if(NOT VJ_MAC_APP_STORE)
+    target_link_libraries(virtualjaguar PRIVATE vj_record_overlay)
+endif()
 if(VJ_MAC_DIRECT_SPARKLE_SDK)
     if(NOT CMAKE_OSX_DEPLOYMENT_TARGET OR CMAKE_OSX_DEPLOYMENT_TARGET VERSION_LESS "12.0")
         message(FATAL_ERROR "Sparkle 2.10.1 requires -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0 or newer")
