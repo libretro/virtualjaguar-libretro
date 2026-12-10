@@ -241,3 +241,12 @@ target_link_libraries(vj_record_stream_session_test PRIVATE ${VJ_SDL3_TARGET} Th
 vj_emu_thread_warnings(vj_record_stream_session_test)
 add_test(NAME record_stream_session COMMAND vj_record_stream_session_test)
 set_tests_properties(record_stream_session PROPERTIES TIMEOUT 120 LABELS record FAIL_REGULAR_EXPRESSION "FAIL " SKIP_RETURN_CODE 77)
+
+# Streaming end to end over loopback (#1275): a second ffmpeg is the ingest.  Skips (77) without ffmpeg or its rtmp protocol.
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if(Python3_Interpreter_FOUND AND NOT VJ_MAC_APP_STORE AND EXISTS "${VJ_ROMS}/yarc.j64")
+    add_test(NAME record_stream_loopback
+        COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_LIST_DIR}/../tests/stream_loopback_test.py"
+                $<TARGET_FILE:virtualjaguar> "${VJ_ROMS}/yarc.j64")
+    set_tests_properties(record_stream_loopback PROPERTIES TIMEOUT 240 LABELS record FAIL_REGULAR_EXPRESSION "FAIL " SKIP_RETURN_CODE 77)
+endif()

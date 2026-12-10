@@ -1,9 +1,12 @@
 #include "record/stream_session.h"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <memory>
+#include <string>
 #include <utility>
+#include <vector>
 
 #include "record/mkv_stream.h"
 #include "record/stream_redact.h"
@@ -27,19 +30,48 @@ ReconnectDecision ReconnectPolicy::onFailure(int64_t nowNs)
 
 namespace {
 
-// The last words of ffmpeg, made safe to show: control characters become '?', and only the last few lines of the tail, capped.
+// The last words of ffmpeg, made safe to show.  Control characters become '?'.  Of its last lines the ones that say what went wrong
+// (error, failed, refused, ...) are kept, the last two of them; with none, its last line.  One line, capped.
 std::string tidyTail(const std::string& tailIn)
 {
-    std::string t = tailIn;
-    for (char& ch : t) {
-        const unsigned char u = (unsigned char)ch;
-        if ((u < 0x20 && ch != '\n') || u == 0x7f) ch = '?';
+    std::vector<std::string> lines;
+    {
+        std::string cur;
+        for (char ch : tailIn) {
+            const unsigned char u = (unsigned char)ch;
+            if (ch == '\n') {
+                lines.push_back(cur);
+                cur.clear();
+            } else {
+                cur.push_back((u < 0x20 || u == 0x7f) ? '?' : ch);
+            }
+        }
+        lines.push_back(cur);
     }
-    if (t.size() > 600) {
-        t.erase(0, t.size() - 600);
+    auto blank = [](const std::string& l) { return l.find_first_not_of(" \t?") == std::string::npos; };
+    lines.erase(std::remove_if(lines.begin(), lines.end(), blank), lines.end());
+    static const char* const kWords[] = {"error", "fail", "refused", "invalid", "unable", "cannot", "could not", "not supported", "denied",
+                                         "timed out", "unauthor", "forbidden", "reset by", "closed", "no such", "unknown", "not found"};
+    std::vector<std::string> bad;
+    for (const std::string& l : lines) {
+        std::string low = l;
+        for (char& c : low) c = char(std::tolower((unsigned char)c));
+        for (const char* w : kWords)
+            if (low.find(w) != std::string::npos) {
+                bad.push_back(l);
+                break;
+            }
+    }
+    std::vector<std::string>& pick = bad.empty() ? lines : bad;
+    std::string t;
+    const size_t from = pick.size() > 2 ? pick.size() - 2 : 0;
+    if (bad.empty() && !pick.empty()) t = pick.back();
+    else
+        for (size_t i = from; i < pick.size(); ++i) t += (t.empty() ? "" : " / ") + pick[i];
+    if (t.size() > 300) {
+        t.erase(0, t.size() - 300);
         t.insert(0, "...");
     }
-    while (!t.empty() && (t.back() == '\n' || t.back() == ' ')) t.pop_back();
     return t;
 }
 

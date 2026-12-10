@@ -53,6 +53,7 @@ void App::configureRecording(const CliArgs& a) {
     recCliPath_ = a.record;
     recCliPreset_ = a.recordPresetGiven ? a.recordPreset : std::string();
     recCliSource_ = a.recordSourceGiven ? a.recordSource : std::string();
+    streamCliUrl_ = a.stream;
 }
 
 // Called where the core cannot be inside onAudio / onFrameEnd: headless, on the core's thread after a load and before
@@ -62,6 +63,7 @@ bool App::startRecording(std::string& err) {
 }
 
 bool App::startRecordingImpl(rec::Source source, unsigned shaderW, unsigned shaderH, std::string& err) {
+    if (streaming_) return startStreamImpl(err);   // a stream is this Recorder session with another backend (stream_app.cpp)
     if (recordPath_.empty()) {
         err = "no --record file";
         return false;
@@ -233,6 +235,8 @@ void App::stopRecording() {
 // runs before it is destroyed), the result kept, and reported.
 void App::endRecordingSession(const rec::CloseResult& r) {
     recordLast_ = r;
+    const bool wasStream = streaming_;
+    streaming_ = false;
     if (shaderRec_) {
         shaderCap_.shutdown();
         shaderRec_ = false;
@@ -245,7 +249,14 @@ void App::endRecordingSession(const rec::CloseResult& r) {
         if (!recordLast_.ok) std::fprintf(stderr, "record: FAIL %s\n", recordLast_.error.c_str());
     }
     if (windowedRecording()) {
-        reportRecording(recordLast_);
+        if (wasStream) reportStreaming(recordLast_);
+        else reportRecording(recordLast_);
+        return;
+    }
+    if (wasStream) {   // headless (#1275): the failure text is already redacted by the backend
+        if (!recordLast_.ok) std::fprintf(stderr, "stream: FAIL %s\n", recordLast_.error.c_str());
+        else std::printf("stream: OK %s\n", recordLast_.detail.c_str());
+        std::fflush(stdout);
         return;
     }
     if (!recordLast_.ok) std::fprintf(stderr, "record: FAIL %s\n", recordLast_.error.c_str());

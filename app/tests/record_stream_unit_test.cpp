@@ -1,5 +1,6 @@
 // Streaming, the pure parts (#1275): ffmpeg argument fixtures per protocol and encoder family, the settings and the key file, the protocol and muxer
 // parsers, the stream indicator.  VJ_WRITE_FIXTURES=1 rewrites the golden files instead of comparing (review the diff).
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -119,6 +120,12 @@ int main()
         }(), "");
     }());
 
+    {   // the core's own audio rate (48044 Hz) is not one FLV takes: the stream is always 48000
+        Format f = jag();
+        f.sampleRate = 48044;
+        const std::vector<std::string> a = buildStreamArgs(s720, f, "libx264", "aac", target("rtmp://h/app", "k"), "");
+        CHECK(std::find(a.begin(), a.end(), "48000") != a.end() && std::find(a.begin(), a.end(), "48044") == a.end());
+    }
     CHECK(streamScale(s720, jag()) == 3);
     CHECK(streamScale(s1080, jag()) == 4);   // 960 lines: the largest whole step within 1080
     CHECK(streamScale(s30, jag()) == 2);

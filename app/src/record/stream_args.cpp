@@ -165,8 +165,8 @@ std::vector<std::string> buildStreamArgs(const StreamSettings& s, const Format& 
     a.push_back(audioEncoder);
     put(a, {"-b:a"});
     a.push_back(std::to_string(s.audioKbps) + "k");
-    put(a, {"-ar"});
-    a.push_back(std::to_string(f.sampleRate ? f.sampleRate : 48000));
+    // Always 48 kHz: the core's own rate is a little off (48044 Hz for the Jaguar), which FLV (RTMP) and Opus (WHIP) refuse; ffmpeg resamples.
+    put(a, {"-ar", "48000"});
     put(a, {"-ac", "2"});
 
     switch (target.proto) {

@@ -2941,6 +2941,10 @@ int App::runInteractive(const CliArgs& a) {
         recAutoStart_ = true;
         recordTick_ = true;
     }
+    if (!a.stream.empty() && host.isLoaded()) {   // --stream in a window: the same (#1275)
+        recAutoStream_ = true;
+        recordTick_ = true;
+    }
 #endif
     if (quit) return 0;
     library.createTexture = &VideoOut::createTextureRGBA;
@@ -3582,6 +3586,13 @@ int App::runHeadless(const CliArgs& a) {
                 return 1;
             }
         }
+        if (!a.stream.empty()) {   // --stream (#1275): the same start; the key is VJ_STREAM_KEY or the stored one
+            std::string streamErr;
+            if (!emuCall([&] { return streamHeadlessStart(streamErr); })) {
+                std::fprintf(stderr, "stream: FAIL %s\n", streamErr.c_str());
+                return 1;
+            }
+        }
 #endif
         uint64_t hlT0 = SDL_GetPerformanceCounter(), hlRun = 0;
         double hlCpu0 = Perf::cpuSeconds();
@@ -3605,9 +3616,17 @@ int App::runHeadless(const CliArgs& a) {
                 }
             } else {
                 for (unsigned i = 0; i < a.frames && !quitRequested();) {
-                    const unsigned n = std::min(16u, a.frames - i);   // the dummy device drains in real time: clear every 16
+#ifndef VJ_MAC_APP_STORE
+                    const unsigned step = streaming_ ? 1u : 16u;   // a stream: frame by frame, held to real time
+#else
+                    const unsigned step = 16u;
+#endif
+                    const unsigned n = std::min(step, a.frames - i);   // the dummy device drains in real time: clear every 16
                     if (!headlessAdvance(n)) break;
                     i += n;
+#ifndef VJ_MAC_APP_STORE
+                    if (streaming_ && !streamHeadlessPace(i, hlT0)) break;   // real time; a stream that has given up ends the run
+#endif
                     emuCall([this] { audio.clear(); });
                     for (const OsdMessage& m : host.takeMessages()) std::fprintf(stderr, "[osd] %s\n", m.text.c_str());
                 }
@@ -3634,6 +3653,9 @@ int App::runHeadless(const CliArgs& a) {
                 if ((i & 15) == 15) audio.clear();   // the dummy device drains in real time
                 for (const OsdMessage& m : host.takeMessages())
                     std::fprintf(stderr, "[osd] %s\n", m.text.c_str());
+#ifndef VJ_MAC_APP_STORE
+                if (streaming_ && !streamHeadlessPace(i + 1, hlT0)) break;   // real time; a stream that has given up ends the run
+#endif
             }
         }
 #ifndef VJ_MAC_APP_STORE
