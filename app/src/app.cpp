@@ -2852,6 +2852,14 @@ int App::run(const CliArgs& a) {
         const int xrc = runExport(a);
         // No saveConfig(): an export changes no setting, and with --data-dir the folder is the caller's, not ours to rewrite.
         exitCode_ = xrc;
+        if (!headlessTmp_.empty() && usingBundledSoftwareGL()) {
+            // shutdown() ends this process without returning when the hidden window runs on the bundled Mesa (#1167): the private data
+            // root has to go first (the lock released, so Windows lets its file go).
+            instanceLock_.release();
+            std::error_code ec;
+            std::filesystem::remove_all(headlessTmp_, ec);
+            headlessTmp_.clear();
+        }
         shutdown();
         if (!headlessTmp_.empty()) {
             std::error_code ec;
