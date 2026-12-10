@@ -1,5 +1,6 @@
 #include "record/record_presets.h"
 
+#include <algorithm>
 #include <cctype>
 #include <cstddef>
 #include <ctime>
@@ -206,6 +207,22 @@ std::string PresetStore::duplicate(const std::string& name)
     return save(copy, err) ? candidate : std::string();
 }
 
+bool isWindowsReservedName(const std::string& fileName)
+{
+    // Windows opens a device for these however the name goes on: "NUL.txt" is NUL, and trailing spaces and dots are dropped first.
+    std::string base = fileName.substr(0, fileName.find('.'));
+    while (!base.empty() && base.back() == ' ') base.pop_back();
+    std::string u;
+    for (char c : base) u += (c >= 'a' && c <= 'z') ? char(c - 'a' + 'A') : c;
+    if (u == "CON" || u == "PRN" || u == "AUX" || u == "NUL" || u == "CONIN$" || u == "CONOUT$") return true;
+    if (u.size() == 4 && (u.compare(0, 3, "COM") == 0 || u.compare(0, 3, "LPT") == 0) && u[3] >= '0' && u[3] <= '9') return true;
+    // COM¹ COM² COM³ (and LPT): the superscript digits, UTF-8 C2 B9 / C2 B2 / C2 B3.
+    if (u.size() == 5 && (u.compare(0, 3, "COM") == 0 || u.compare(0, 3, "LPT") == 0) && (unsigned char)u[3] == 0xC2 &&
+        ((unsigned char)u[4] == 0xB9 || (unsigned char)u[4] == 0xB2 || (unsigned char)u[4] == 0xB3))
+        return true;
+    return false;
+}
+
 std::string safeFileStem(const std::string& gameName)
 {
     std::string s;
@@ -228,12 +245,29 @@ std::string safeFileStem(const std::string& gameName)
         s.resize(cut);
         trim(s);
     }
-    return s.empty() ? "Virtual Jaguar" : s;
+    if (s.empty()) return "Virtual Jaguar";
+    if (isWindowsReservedName(s)) {   // "CON_" is a file; so is "aux_.txt"
+        size_t end = std::min(s.find('.'), s.size());
+        while (end > 0 && s[end - 1] == ' ') --end;
+        s.insert(end, "_");
+    }
+    return s;
 }
 
-bool applyContainerExtension(std::string& file, const Preset& p, std::string& err)
+bool applyContainerExtension(std::string& file, const Preset& p, std::string& err, bool windowsNames)
 {
-    if (p.container == "images" || file.empty()) return true;
+    if (file.empty()) return true;
+    if (windowsNames) {   // the file's own name (or an image sequence's folder name), not the folders on the way to it
+        std::string last = file;
+        while (!last.empty() && (last.back() == '/' || last.back() == '\\')) last.pop_back();
+        const size_t cut = last.find_last_of("/\\");
+        if (cut != std::string::npos) last = last.substr(cut + 1);
+        if (isWindowsReservedName(last)) {
+            err = "--record: " + last + " is a reserved file name on Windows; pick another name";
+            return false;
+        }
+    }
+    if (p.container == "images") return true;
     if (file.back() == '/' || file.back() == '\\') {   // a folder: the file's name comes from FILE, nothing is made up
         err = "--record: " + file + " names a folder; give a file name";
         return false;

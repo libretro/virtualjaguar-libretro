@@ -2,6 +2,7 @@
 // `ffmpeg` is a user-installed program; the app only ever runs it, never an installer.
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <memory>
 #include <string>
@@ -13,12 +14,15 @@ struct ProcResult {
     bool started = false;    // the process was created
     int exitCode = -1;       // valid when started && !timedOut
     bool timedOut = false;   // killed (and reaped) because it ran past the timeout
+    bool cancelled = false;  // killed (and reaped) because the caller's cancel flag was set
     std::string out, err;
 };
 
 // Runs `argv` with no stdin, captures stdout and stderr, and waits up to `timeoutMs`.  A chatty child cannot
 // deadlock on a full pipe: both streams are drained on their own threads while the process runs.
-ProcResult runCapture(const std::vector<std::string>& argv, int timeoutMs);
+// `cancel` (optional): another thread sets it to give up; the child is then killed and reaped within a few milliseconds and the
+// result has `cancelled` set (and `timedOut` clear).  The flag is only read, so it may be shared with other work.
+ProcResult runCapture(const std::vector<std::string>& argv, int timeoutMs, const std::atomic<bool>* cancel = nullptr);
 
 // A long-running child with a piped stdin (the encoder is fed through it) and its stderr read continuously.
 // write(), closeInput() and the destructor belong to one thread (the feeding thread).  abort() may be called from

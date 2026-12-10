@@ -1,11 +1,13 @@
 #include "record/ffmpeg_probe.h"
 
+#include <algorithm>
 #include <cctype>
 #include <cstddef>
 #include <cstdlib>
 #include <filesystem>
 #include <initializer_list>
 #include <set>
+#include <system_error>
 #include <string>
 #include <utility>
 #include <vector>
@@ -125,6 +127,39 @@ std::set<std::string> parseEncoders(const std::string& encodersOutput)
     return out;
 }
 
+std::vector<std::string> wingetFfmpegDirs(const std::string& wingetRoot)
+{
+    std::vector<std::string> out;
+    if (wingetRoot.empty()) return out;
+    std::error_code ec;
+    auto isDir = [&](const fs::path& p) { return fs::is_directory(p, ec); };
+    const fs::path root = pathFromUtf8(wingetRoot);
+    if (isDir(root / "Links")) out.push_back(pathToUtf8(root / "Links"));
+    auto lower = [](std::string s) {
+        for (char& c : s) c = (char)std::tolower((unsigned char)c);
+        return s;
+    };
+    // Every directory of `dir`, by name, newest last (names carry the version) -- walked backwards by the callers.
+    auto subdirs = [&](const fs::path& dir) {
+        std::vector<fs::path> v;
+        fs::directory_iterator it(dir, ec), end;
+        for (; !ec && it != end; it.increment(ec))
+            if (fs::is_directory(it->path(), ec)) v.push_back(it->path());
+        std::sort(v.begin(), v.end());
+        return v;
+    };
+    const fs::path packages = root / "Packages";
+    std::vector<fs::path> pkgs = subdirs(packages);
+    for (auto p = pkgs.rbegin(); p != pkgs.rend(); ++p) {
+        if (lower(pathToUtf8(p->filename())).find("ffmpeg") == std::string::npos) continue;
+        std::vector<fs::path> inner = subdirs(*p);
+        for (auto q = inner.rbegin(); q != inner.rend(); ++q)   // <package>\ffmpeg-<version>-full_build\bin
+            if (isDir(*q / "bin")) out.push_back(pathToUtf8(*q / "bin"));
+        if (isDir(*p / "bin")) out.push_back(pathToUtf8(*p / "bin"));   // a package with ffmpeg.exe in its own bin
+    }
+    return out;
+}
+
 std::vector<std::string> ffmpegSearchDirs()
 {
 #if defined(__APPLE__)
@@ -137,8 +172,11 @@ std::vector<std::string> ffmpegSearchDirs()
         for (const char* part : parts) p /= part;
         return pathToUtf8(p);
     };
-    if (!local.empty()) d.push_back(join(local, {"Microsoft", "WinGet", "Links"}));
-    d.push_back("C:\\Program Files\\WinGet\\Links");
+    // WinGet: the Links alias, and the packages' own bin folders when the alias is missing (user install, then machine-wide).
+    if (!local.empty())
+        for (std::string& w : wingetFfmpegDirs(join(local, {"Microsoft", "WinGet"}))) d.push_back(std::move(w));
+    const std::string programFiles = envUtf8("ProgramFiles");
+    for (std::string& w : wingetFfmpegDirs(join(programFiles.empty() ? "C:\\Program Files" : programFiles, {"WinGet"}))) d.push_back(std::move(w));
     const std::string scoop = envUtf8("SCOOP");
     if (!scoop.empty()) d.push_back(join(scoop, {"shims"}));
     if (!profile.empty()) d.push_back(join(profile, {"scoop", "shims"}));
@@ -163,9 +201,9 @@ std::string findFfmpeg(const std::string& userPath, const std::string& exeDir, c
     return findExecutable("ffmpeg", dirs);
 }
 
-bool probeFfmpeg(const std::string& path, FfmpegInfo& out)
+bool probeFfmpeg(const std::string& path, FfmpegInfo& out, const std::atomic<bool>* cancel)
 {
-    const ProcResult ver = runCapture({path, "-version"}, 8000);
+    const ProcResult ver = runCapture({path, "-version"}, 8000, cancel);
     if (!ver.started || ver.timedOut || ver.exitCode != 0) return false;
     // A user-chosen program that is not ffmpeg must not probe as OK.
     {
@@ -173,7 +211,7 @@ bool probeFfmpeg(const std::string& path, FfmpegInfo& out)
         while (b < ver.out.size() && std::isspace(static_cast<unsigned char>(ver.out[b]))) ++b;
         if (ver.out.compare(b, 14, "ffmpeg version") != 0) return false;
     }
-    const ProcResult enc = runCapture({path, "-hide_banner", "-encoders"}, 15000);
+    const ProcResult enc = runCapture({path, "-hide_banner", "-encoders"}, 15000, cancel);
     if (!enc.started || enc.timedOut || enc.exitCode != 0) return false;
 
     FfmpegInfo info;
@@ -186,7 +224,7 @@ bool probeFfmpeg(const std::string& path, FfmpegInfo& out)
     return true;
 }
 
-void testHardwareEncoder(FfmpegInfo& info, const std::string& encoder)
+void testHardwareEncoder(FfmpegInfo& info, const std::string& encoder, const std::atomic<bool>* cancel)
 {
     if (!info.encoders.count(encoder)) {
         info.hw[encoder] = {HwState::Unusable, "not built into this ffmpeg"};
@@ -195,9 +233,10 @@ void testHardwareEncoder(FfmpegInfo& info, const std::string& encoder)
     // The arguments a recording will pass (quality, pixel format, VAAPI device and filters ...), on a one-frame input: an encoder
     // that rejects them (an x86 VideoToolbox without -q:v, a speed word it does not know) is Unusable here, not in the middle of a take.
     std::vector<std::string> argv = {info.path};
-    for (std::string& a : buildProbeArgs(encoder)) argv.push_back(std::move(a));
+    for (std::string& a : buildProbeArgs(encoder, info.vaapiDevice)) argv.push_back(std::move(a));
 
-    const ProcResult r = runCapture(argv, 10000);
+    const ProcResult r = runCapture(argv, 10000, cancel);
+    if (r.cancelled) return;   // not a verdict on the encoder
     if (!r.started) {
         info.hw[encoder] = {HwState::Unusable, "could not run ffmpeg"};
     } else if (r.timedOut) {

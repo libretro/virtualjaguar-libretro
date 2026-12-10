@@ -7,6 +7,7 @@
 #include <locale>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace vj::rec {
@@ -39,29 +40,6 @@ std::string escapePercent(const std::string& s)
         if (c == '%') r += '%';
     }
     return r;
-}
-
-// Splits on whitespace; double quotes group words and are dropped.
-std::vector<std::string> splitExtra(const std::string& s)
-{
-    std::vector<std::string> out;
-    std::string cur;
-    bool inQuote = false, have = false;
-    for (char c : s) {
-        if (c == '"') {
-            inQuote = !inQuote;
-            have = true;
-        } else if (!inQuote && (c == ' ' || c == '\t' || c == '\n' || c == '\r')) {
-            if (have) out.push_back(cur);
-            cur.clear();
-            have = false;
-        } else {
-            cur += c;
-            have = true;
-        }
-    }
-    if (have) out.push_back(cur);
-    return out;
 }
 
 bool chroma420or422(const std::string& pixFmt)
@@ -111,27 +89,107 @@ long long bitrateFromQuality(const Preset& p, const Format& f, unsigned scale)
     return std::clamp((long long)std::llround(kbps), 500LL, 100000LL);
 }
 
-// The -preset to pass for the preset's speed, "" for none.  The speed words are x264's; ffmpeg's encoders disagree on what
-// they accept, and an unknown value or option makes ffmpeg refuse to start.
+// How an encoder takes the preset's speed word (#1277).  The words a preset holds are x264's; the encoders disagree on what they
+// accept, and an unknown value makes ffmpeg refuse to start (checked against ffmpeg 9.1: libx264 and libx265 both fail with
+// "Error setting preset/tune", libsvtav1 with "Unable to parse preset option value").
+//   X264    libx264, libx265: ultrafast superfast veryfast faster fast medium slow slower veryslow placebo, as they are
+//   Nvenc   *_nvenc: p1 (fastest) .. p7; the x264 words are mapped onto it (fast, medium and slow are NVENC's own legacy words)
+//   Qsv     *_qsv: veryfast faster fast medium slow slower veryslow (ffmpeg's qsvenc target-usage names); ultrafast / superfast
+//           become veryfast, placebo veryslow
+//   Svt     libsvtav1: a number 0 (slowest) .. 13; the x264 words are mapped onto it
+//   Vpx     libvpx-vp9, libvpx: no -preset (ffmpeg ignores it silently); -cpu-used -8..8 is the speed (checked on ffmpeg 9.1: 9 and -9 are
+//           refused).  The x264 words map to 5 (fastest) .. 0 (slowest, best quality) -- the range libvpx's default "good" deadline uses
+//   None    no -preset option, or one that does nothing (VideoToolbox, VAAPI, AMF, Media Foundation, OpenH264, VP9 -- libvpx has
+//           -speed / -cpu-used and no -preset -- and the lossless and intra codecs): the speed is not passed, and not an error
+//   Other   an encoder this code does not know: passed as it is, unchecked
+enum class SpeedKind { X264, Nvenc, Qsv, Svt, Vpx, None, Other };
+
+SpeedKind speedKind(const std::string& e)
+{
+    if (e == "libx264" || e == "libx265") return SpeedKind::X264;
+    if (e == "libsvtav1") return SpeedKind::Svt;
+    if (endsWith(e, "_nvenc")) return SpeedKind::Nvenc;
+    if (endsWith(e, "_qsv")) return SpeedKind::Qsv;
+    if (e == "libvpx-vp9" || e == "libvpx") return SpeedKind::Vpx;
+    if (e == "libopenh264" || e == "ffv1" || e == "png" || startsWith(e, "prores") ||
+        endsWith(e, "_mf") || endsWith(e, "_videotoolbox") || endsWith(e, "_vaapi") || endsWith(e, "_amf"))
+        return SpeedKind::None;
+    return SpeedKind::Other;
+}
+
+const char* const kX264Words[] = {"ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow", "placebo"};
+
+bool isX264Word(const std::string& s)
+{
+    for (const char* w : kX264Words)
+        if (s == w) return true;
+    return false;
+}
+
+// The -preset to pass for the preset's speed, "" for none.  A word the encoder does not take is not passed either (presetErrors
+// refuses it first; this keeps an unchecked caller from making ffmpeg fail).
 std::string presetFor(const std::string& encoder, const std::string& speed)
 {
     if (speed.empty()) return {};
-    // No -preset option at all.
-    if (encoder == "libopenh264" || endsWith(encoder, "_mf") || endsWith(encoder, "_videotoolbox") || endsWith(encoder, "_vaapi") ||
-        endsWith(encoder, "_amf"))
-        return {};
-    if (endsWith(encoder, "_nvenc")) {   // p1 (fastest) .. p7, and fast / medium / slow; not x264's other words
-        static const char* const kMap[][2] = {{"ultrafast", "p1"}, {"superfast", "p1"}, {"veryfast", "p2"},
-                                              {"faster", "p3"},    {"slower", "p6"},    {"veryslow", "p7"}};
+    switch (speedKind(encoder)) {
+    case SpeedKind::None: return {};
+    case SpeedKind::Other: return speed;
+    case SpeedKind::X264: return isX264Word(speed) ? speed : std::string();
+    case SpeedKind::Nvenc: {
+        if (speed.size() == 2 && speed[0] == 'p' && speed[1] >= '1' && speed[1] <= '7') return speed;
+        static const char* const kMap[][2] = {{"ultrafast", "p1"}, {"superfast", "p1"}, {"veryfast", "p2"}, {"faster", "p3"},
+                                              {"fast", "fast"},    {"medium", "medium"}, {"slow", "slow"},   {"slower", "p6"},
+                                              {"veryslow", "p7"},  {"placebo", "p7"}};
         for (const auto& m : kMap)
             if (speed == m[0]) return m[1];
+        return {};
     }
-    return speed;
+    case SpeedKind::Qsv: {
+        if (speed == "ultrafast" || speed == "superfast") return "veryfast";
+        if (speed == "placebo") return "veryslow";
+        return isX264Word(speed) ? speed : std::string();
+    }
+    case SpeedKind::Vpx: {
+        static const char* const kMap[][2] = {{"ultrafast", "5"}, {"superfast", "5"}, {"veryfast", "4"}, {"faster", "4"}, {"fast", "3"},
+                                              {"medium", "2"},    {"slow", "1"},      {"slower", "1"},   {"veryslow", "0"}, {"placebo", "0"}};
+        for (const auto& m : kMap)
+            if (speed == m[0]) return m[1];
+        // a number -8..8 as it is (leading zeros and a plus sign are not numbers here)
+        const bool neg = speed[0] == '-';
+        const std::string digits = neg ? speed.substr(1) : speed;
+        if (digits.size() == 1 && digits[0] >= '0' && digits[0] <= '8') return neg && digits != "0" ? "-" + digits : digits;
+        return {};
+    }
+    case SpeedKind::Svt: {
+        static const char* const kMap[][2] = {{"ultrafast", "12"}, {"superfast", "11"}, {"veryfast", "10"}, {"faster", "9"},
+                                              {"fast", "8"},       {"medium", "6"},     {"slow", "4"},      {"slower", "2"},
+                                              {"veryslow", "1"},   {"placebo", "0"}};
+        for (const auto& m : kMap)
+            if (speed == m[0]) return m[1];
+        if (speed.size() <= 2 && !speed.empty() && speed.find_first_not_of("0123456789") == std::string::npos && std::stoi(speed) <= 13)
+            return std::to_string(std::stoi(speed));
+        return {};
+    }
+    }
+    return {};
 }
 
-void hwDeviceArgs(std::vector<std::string>& a, const std::string& encoder)
+// The user's extra arguments, split as splitExtraArgs says.  presetErrors refuses an unclosed quote before a recording starts; here
+// such a string adds nothing rather than half of what was meant.
+void appendExtra(std::vector<std::string>& a, const std::string& extra)
 {
-    if (endsWith(encoder, "_vaapi")) push(a, {"-vaapi_device", "/dev/dri/renderD128"});
+    std::vector<std::string> parts;
+    std::string err;
+    if (splitExtraArgs(extra, parts, err))
+        for (std::string& e : parts) a.push_back(std::move(e));
+}
+
+void hwDeviceArgs(std::vector<std::string>& a, const std::string& encoder, const std::string& vaapiDevice)
+{
+    if (endsWith(encoder, "_vaapi")) {
+        a.push_back("-vaapi_device");
+        a.push_back(vaapiDevice.empty() ? kDefaultVaapiDevice : vaapiDevice);
+    }
 }
 
 // Everything the encoder is told besides where the pictures come from and where the file goes: frame rate, filters, codec,
@@ -224,7 +282,7 @@ void videoEncodeArgs(std::vector<std::string>& a, const Preset& p, const Format&
     }
     const std::string preset = presetFor(encoder, p.speed);
     if (!preset.empty()) {
-        a.push_back("-preset");
+        a.push_back(speedKind(encoder) == SpeedKind::Vpx ? "-cpu-used" : "-preset");
         a.push_back(preset);
     }
     if (!vaapi && !p.pixFmt.empty()) {
@@ -241,21 +299,88 @@ void videoEncodeArgs(std::vector<std::string>& a, const Preset& p, const Format&
 
 }  // namespace
 
+const char* const kDefaultVaapiDevice = "/dev/dri/renderD128";
+
+bool splitExtraArgs(const std::string& s, std::vector<std::string>& out, std::string& err)
+{
+    out.clear();
+    err.clear();
+    std::string cur;
+    bool have = false;   // an argument is under way (so "" is an empty argument)
+    char quote = 0;      // the open quote character, 0 outside quotes
+    for (size_t i = 0; i < s.size(); ++i) {
+        const char c = s[i];
+        if (quote == '\'') {   // single quotes: everything is literal up to the next one
+            if (c == '\'') quote = 0;
+            else cur += c;
+        } else if (quote == '"') {   // double quotes: a backslash escapes only a quote or another backslash (so "C:\clips\a.png" keeps its backslashes)
+            if (c == '"') {
+                quote = 0;
+            } else if (c == '\\' && i + 1 < s.size() && (s[i + 1] == '"' || s[i + 1] == '\\')) {
+                cur += s[++i];
+            } else {
+                cur += c;
+            }
+        } else if (c == '"' || c == '\'') {
+            quote = c;
+            have = true;
+        } else if (c == '\\' && i + 1 < s.size() &&
+                   (s[i + 1] == ' ' || s[i + 1] == '\t' || s[i + 1] == '"' || s[i + 1] == '\'' || s[i + 1] == '\\')) {
+            // outside quotes a backslash escapes only a blank, a quote or another backslash; before anything else it is a backslash
+            // (so an unquoted Windows path, C:\clips\a.png, keeps working as it did before quoting existed)
+            cur += s[++i];
+            have = true;
+        } else if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
+            if (have) out.push_back(cur);
+            cur.clear();
+            have = false;
+        } else {
+            cur += c;
+            have = true;
+        }
+    }
+    if (quote) {
+        err = std::string("The extra arguments have a ") + (quote == '"' ? "double" : "single") + " quote that is never closed.";
+        out.clear();
+        return false;
+    }
+    if (have) out.push_back(cur);
+    return true;
+}
+
+std::string speedError(const std::string& encoder, const std::string& speed)
+{
+    if (speed.empty()) return {};
+    const SpeedKind k = speedKind(encoder);
+    if (k == SpeedKind::None || k == SpeedKind::Other || !presetFor(encoder, speed).empty()) return {};
+    const std::string words = "ultrafast, superfast, veryfast, faster, fast, medium, slow, slower, veryslow or placebo";
+    switch (k) {
+    case SpeedKind::X264: return "Encoder speed \"" + speed + "\" is not one x264 and x265 take: use " + words + ".";
+    case SpeedKind::Nvenc: return "Encoder speed \"" + speed + "\" is not one NVENC takes: use p1 (fastest) to p7, or one of " + words + ".";
+    case SpeedKind::Qsv: return "Encoder speed \"" + speed + "\" is not one Intel Quick Sync takes: use veryfast, faster, fast, medium, slow, slower or veryslow.";
+    case SpeedKind::Vpx: return "Encoder speed \"" + speed + "\" is not one VP9 takes: use a number from -8 to 8 (-cpu-used), or one of " + words + ".";
+    case SpeedKind::Svt: return "Encoder speed \"" + speed + "\" is not one SVT-AV1 takes: use a number from 0 (slowest) to 13, or one of " + words + ".";
+    default: break;
+    }
+    return {};
+}
+
 std::string videoEncoderFor(const Preset& p) { return p.container == "images" ? imageEncoder(p.imageFormat) : p.videoEncoder; }
 
-std::vector<std::string> buildFfmpegArgs(const Preset& p, const Format& f, const std::string& encoder, const std::string& out)
+std::vector<std::string> buildFfmpegArgs(const Preset& p, const Format& f, const std::string& encoder, const std::string& out,
+                                         const std::string& vaapiDevice)
 {
     const bool images = p.container == "images";
 
     std::vector<std::string> a;
     push(a, {"-hide_banner", "-loglevel", "warning", "-y"});
-    hwDeviceArgs(a, encoder);
+    hwDeviceArgs(a, encoder, vaapiDevice);
     push(a, {"-f", "matroska", "-i", "pipe:0"});
     if (images) push(a, {"-map", "0:v"});
     videoEncodeArgs(a, p, f, encoder, images);
 
     if (images) {
-        for (const std::string& e : splitExtra(p.extraArgs)) a.push_back(e);
+        appendExtra(a, p.extraArgs);
         a.push_back(escapePercent(out) + "/frame_%06d." + p.imageFormat);
         push(a, {"-map", "0:a", "-c:a", "flac"});
         a.push_back(out + "/audio.flac");
@@ -274,19 +399,28 @@ std::vector<std::string> buildFfmpegArgs(const Preset& p, const Format& f, const
         // All-intra codecs (ProRes) have a key frame on every frame: +frag_keyframe would make a fragment of each.
         push(a, {"-movflags", "+empty_moov+default_base_moof", "-frag_duration", "1000000"});
     }
-    for (const std::string& e : splitExtra(p.extraArgs)) a.push_back(e);
+    appendExtra(a, p.extraArgs);
     a.push_back(out);
     return a;
 }
 
-std::vector<std::string> buildProbeArgs(const std::string& encoder)
+std::string probePixFmt(const std::string& encoder)
+{
+    // ProRes is a 4:2:2 / 4:4:4 codec and the Editing preset records it as yuv422p10le, so its test asks for that: the probe then
+    // runs the format a recording would.  (On ffmpeg 9.1 / macOS prores_videotoolbox also took yuv420p, so this is not a fix for
+    // a failure seen here: a test with a format the encoder is not meant for can only report it unusable wrongly.)
+    if (startsWith(encoder, "prores")) return "yuv422p10le";
+    return "yuv420p";
+}
+
+std::vector<std::string> buildProbeArgs(const std::string& encoder, const std::string& vaapiDevice)
 {
     Preset p;
     p.container = "mp4";
     p.videoEncoder = encoder;
     p.quality = 20;
     p.speed = "veryfast";   // the built-in presets' speed
-    p.pixFmt = "yuv420p";
+    p.pixFmt = probePixFmt(encoder);
     Format f;
     f.width = 320;
     f.height = 240;
@@ -296,7 +430,7 @@ std::vector<std::string> buildProbeArgs(const std::string& encoder)
 
     std::vector<std::string> a;
     push(a, {"-hide_banner", "-v", "error"});
-    hwDeviceArgs(a, encoder);
+    hwDeviceArgs(a, encoder, vaapiDevice);
     // The recording's input is 32-bit RGB (bgr0) frames; so is this one.
     push(a, {"-f", "lavfi", "-i", "color=c=black:s=320x240:r=30,format=bgr0", "-frames:v", "1"});
     videoEncodeArgs(a, p, f, encoder, false);

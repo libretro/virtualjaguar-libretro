@@ -43,7 +43,7 @@ set_tests_properties(record_presets_unit PROPERTIES TIMEOUT 60 LABELS record FAI
 
 # record_probe_unit  ffmpeg search order, version and encoder parsing, encoder choice, install hints, and the process wrapper
 add_executable(vj_record_probe_test tests/record_probe_test.cpp src/record/proc.cpp src/record/ffmpeg_probe.cpp src/record/ffmpeg_args.cpp
-    src/record/install_hint.cpp)
+    src/record/install_hint.cpp src/record/vaapi_device.cpp)
 target_include_directories(vj_record_probe_test PRIVATE src)
 target_link_libraries(vj_record_probe_test PRIVATE ${VJ_SDL3_TARGET} Threads::Threads)
 target_compile_definitions(vj_record_probe_test PRIVATE VJ_TEST_FIXTURES="${_rec_fx}")
