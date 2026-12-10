@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "record/ffmpeg_args.h"
+#include "record/ffmpeg_probe.h"
 
 #if !defined(_WIN32)
 #include <unistd.h>
@@ -53,25 +54,56 @@ std::string pickRenderNode(const std::vector<std::string>& entries, const std::s
     return {};
 }
 
-std::string detectRenderNode()
+std::vector<std::string> usableRenderNodes()
 {
 #if defined(_WIN32)
     return {};
 #else
     const std::string dir = "/dev/dri";
-    std::vector<std::string> entries;
+    std::vector<std::string> entries, out;
     std::error_code ec;
     std::filesystem::directory_iterator it(dir, ec), end;
     for (; !ec && it != end; it.increment(ec)) entries.push_back(it->path().filename().string());
-    return pickRenderNode(entries, dir, [](const std::string& path) { return ::access(path.c_str(), R_OK | W_OK) == 0; });
+    for (const std::string& name : renderNodeNames(entries)) {
+        const std::string path = dir + "/" + name;
+        if (::access(path.c_str(), R_OK | W_OK) == 0) out.push_back(path);
+    }
+    return out;
 #endif
 }
 
+std::string detectRenderNode()
+{
+    const std::vector<std::string> all = usableRenderNodes();
+    return all.empty() ? std::string() : all.front();
+}
+
+namespace {
+std::string trimmed(const std::string& s)
+{
+    const size_t b = s.find_first_not_of(" \t\r\n");
+    if (b == std::string::npos) return {};
+    return s.substr(b, s.find_last_not_of(" \t\r\n") - b + 1);
+}
+}  // namespace
+
 std::string vaapiDeviceFor(const std::string& configured)
 {
-    if (!configured.empty()) return configured;
+    const std::string c = trimmed(configured);
+    if (!c.empty()) return c;
     const std::string found = detectRenderNode();
     return found.empty() ? std::string(kDefaultVaapiDevice) : found;
+}
+
+void chooseVaapiDevice(FfmpegInfo& info, const std::string& configured)
+{
+    info.vaapiAlternatives.clear();
+    if (!trimmed(configured).empty()) {
+        info.vaapiDevice = trimmed(configured);
+        return;
+    }
+    info.vaapiAlternatives = usableRenderNodes();
+    info.vaapiDevice = info.vaapiAlternatives.empty() ? std::string(kDefaultVaapiDevice) : info.vaapiAlternatives.front();
 }
 
 }  // namespace vj::rec

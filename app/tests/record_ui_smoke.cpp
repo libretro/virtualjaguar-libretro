@@ -388,11 +388,9 @@ static void testSpeedAndExtraErrors()
     q = p;
     q.extraArgs = "-metadata title=\"Two Words\" -shortest";
     CHECK(presetErrors(q).empty());
-    q.extraArgs = "-metadata title=\"Two Words";
-    CHECK(presetErrors(q).size() == 1 && presetErrors(q)[0].find("double quote") != std::string::npos);
-    q.extraArgs = "-metadata title='Two";
-    CHECK(presetErrors(q).size() == 1 && presetErrors(q)[0].find("single quote") != std::string::npos);
-    q.extraArgs = "-x \\";   // a trailing backslash is a backslash, not an error
+    q.extraArgs = "-metadata title=\"Two Words";   // an unclosed quote is not an error
+    CHECK(presetErrors(q).empty());
+    q.extraArgs = "-metadata artist=O'Brien -i C:\\dir\\";
     CHECK(presetErrors(q).empty());
     q.extraArgs = "-a\n-b";   // the one-line rule says so once, not twice
     CHECK(presetErrors(q).size() == 1);
@@ -461,7 +459,7 @@ static void testChooseEncoderCancel()
     namespace fs = std::filesystem;
     const fs::path dir = vj::rectest::makeTestDir("vj_record_ui_smoke", "cancel");
     const std::string ff = pathToUtf8(dir) + "/ffmpeg";
-    { std::ofstream(ff) << "#!/bin/sh\nsleep 30\n"; }
+    { std::ofstream(ff) << "#!/bin/sh\nexec sleep 30\n"; }
     ::chmod(ff.c_str(), 0755);
     FfmpegInfo info;
     info.path = ff;
@@ -533,16 +531,29 @@ static void testHotKeys()
     CHECK(!hotKeyProblem(HotKey{SDLK_R, kHotCtrl}, none).empty() && !hotKeyProblem(HotKey{SDLK_O, kHotGui}, none).empty());
     CHECK(!hotKeyProblem(HotKey{SDLK_RETURN, kHotAlt}, none).empty());
     CHECK(!hotKeyProblem(f12, f12).empty());   // the same as the other
+    // Reserved as handleHotkey matches: its Ctrl/Cmd shortcuts fire with any extra modifier, its F-keys whatever is held.
+    CHECK(!hotKeyProblem(HotKey{SDLK_R, kHotCtrl | kHotShift}, none).empty() && !hotKeyProblem(HotKey{SDLK_O, kHotCtrl | kHotAlt}, none).empty());
+    CHECK(!hotKeyProblem(HotKey{SDLK_N, kHotGui | kHotShift | kHotAlt}, none).empty() && !hotKeyProblem(HotKey{SDLK_T, kHotCtrl | kHotShift | kHotAlt}, none).empty());
+    CHECK(!hotKeyProblem(HotKey{SDLK_F5, kHotCtrl}, none).empty() && !hotKeyProblem(HotKey{SDLK_F11, kHotShift | kHotAlt}, none).empty());
+    CHECK(!hotKeyProblem(HotKey{SDLK_RETURN, kHotAlt | kHotCtrl}, none).empty());
+    CHECK(hotKeyProblem(HotKey{SDLK_F12, kHotCtrl}, none).empty());   // Ctrl+F12 is its own key (the match is exact on modifiers)
+    // The library zoom, and the native menu's equivalents (read from platform/commands.cpp): cmd+p, cmd+s, cmd+alt+l, cmd+ctrl+f ...
+    CHECK(!hotKeyProblem(HotKey{SDLK_0, kHotCtrl}, none).empty() && !hotKeyProblem(HotKey{SDLK_EQUALS, kHotGui}, none).empty() &&
+          !hotKeyProblem(HotKey{SDLK_MINUS, kHotCtrl | kHotShift}, none).empty());
+    CHECK(!hotKeyProblem(HotKey{SDLK_P, kHotGui}, none).empty() && !hotKeyProblem(HotKey{SDLK_S, kHotCtrl}, none).empty());
+    CHECK(!hotKeyProblem(HotKey{SDLK_L, kHotGui | kHotAlt}, none).empty() && !hotKeyProblem(HotKey{SDLK_F, kHotGui | kHotCtrl}, none).empty());
+    CHECK(!hotKeyProblem(HotKey{SDLK_Q, kHotGui}, none).empty() && !hotKeyProblem(HotKey{SDLK_W, kHotGui}, none).empty());
+    CHECK(hotKeyProblem(HotKey{SDLK_P, kHotAlt}, none).empty() && hotKeyProblem(HotKey{SDLK_J, kHotCtrl}, none).empty());
 
     // From the settings: "" and anything unreadable or no longer allowed are the defaults; two equal keys give both defaults.
     HotKey t, p;
     recordKeysFromSettings("", "", t, p);
     CHECK(t == f12 && p == sf12);
-    recordKeysFromSettings("Ctrl+F9", "Alt+F9", t, p);
-    CHECK(t.key == SDLK_F9 && t.mods == kHotCtrl && p.key == SDLK_F9 && p.mods == kHotAlt);
+    recordKeysFromSettings("Ctrl+F13", "Alt+F13", t, p);
+    CHECK(t.key == SDLK_F13 && t.mods == kHotCtrl && p.key == SDLK_F13 && p.mods == kHotAlt);
     recordKeysFromSettings("nonsense", "F5", t, p);   // F5 is save state
     CHECK(t == f12 && p == sf12);
-    recordKeysFromSettings("Ctrl+F9", "Ctrl+F9", t, p);
+    recordKeysFromSettings("Ctrl+F13", "Ctrl+F13", t, p);
     CHECK(t == f12 && p == sf12);
     recordKeysFromSettings("Ctrl+J", "", t, p);
     CHECK(t.key == SDLK_J && p == sf12);

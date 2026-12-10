@@ -246,11 +246,6 @@ std::string safeFileStem(const std::string& gameName)
         trim(s);
     }
     if (s.empty()) return "Virtual Jaguar";
-    if (isWindowsReservedName(s)) {   // "CON_" is a file; so is "aux_.txt"
-        size_t end = std::min(s.find('.'), s.size());
-        while (end > 0 && s[end - 1] == ' ') --end;
-        s.insert(end, "_");
-    }
     return s;
 }
 

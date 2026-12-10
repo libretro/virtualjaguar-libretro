@@ -96,7 +96,7 @@ long long bitrateFromQuality(const Preset& p, const Format& f, unsigned scale)
 //   Nvenc   *_nvenc: p1 (fastest) .. p7; the x264 words are mapped onto it (fast, medium and slow are NVENC's own legacy words)
 //   Qsv     *_qsv: veryfast faster fast medium slow slower veryslow (ffmpeg's qsvenc target-usage names); ultrafast / superfast
 //           become veryfast, placebo veryslow
-//   Svt     libsvtav1: a number 0 (slowest) .. 13; the x264 words are mapped onto it
+//   Svt     libsvtav1: a number 0 (slowest) .. 13 (13 needs a recent SVT-AV1 library); the x264 words are mapped onto it
 //   Vpx     libvpx-vp9, libvpx: no -preset (ffmpeg ignores it silently); -cpu-used -8..8 is the speed (checked on ffmpeg 9.1: 9 and -9 are
 //           refused).  The x264 words map to 5 (fastest) .. 0 (slowest, best quality) -- the range libvpx's default "good" deadline uses
 //   None    no -preset option, or one that does nothing (VideoToolbox, VAAPI, AMF, Media Foundation, OpenH264, VP9 -- libvpx has
@@ -137,6 +137,9 @@ std::string presetFor(const std::string& encoder, const std::string& speed)
     case SpeedKind::X264: return isX264Word(speed) ? speed : std::string();
     case SpeedKind::Nvenc: {
         if (speed.size() == 2 && speed[0] == 'p' && speed[1] >= '1' && speed[1] <= '7') return speed;
+        // NVENC's legacy names: older ffmpeg builds take them, so a preset that used them keeps working unchanged.
+        for (const char* w : {"default", "hq", "hp", "bd", "ll", "llhq", "llhp", "lossless", "losslesshp"})
+            if (speed == w) return speed;
         static const char* const kMap[][2] = {{"ultrafast", "p1"}, {"superfast", "p1"}, {"veryfast", "p2"}, {"faster", "p3"},
                                               {"fast", "fast"},    {"medium", "medium"}, {"slow", "slow"},   {"slower", "p6"},
                                               {"veryslow", "p7"},  {"placebo", "p7"}};
@@ -174,14 +177,10 @@ std::string presetFor(const std::string& encoder, const std::string& speed)
     return {};
 }
 
-// The user's extra arguments, split as splitExtraArgs says.  presetErrors refuses an unclosed quote before a recording starts; here
-// such a string adds nothing rather than half of what was meant.
+// The user's extra arguments, split as splitExtraArgs says.
 void appendExtra(std::vector<std::string>& a, const std::string& extra)
 {
-    std::vector<std::string> parts;
-    std::string err;
-    if (splitExtraArgs(extra, parts, err))
-        for (std::string& e : parts) a.push_back(std::move(e));
+    for (std::string& e : splitExtraArgs(extra)) a.push_back(std::move(e));
 }
 
 void hwDeviceArgs(std::vector<std::string>& a, const std::string& encoder, const std::string& vaapiDevice)
@@ -301,51 +300,33 @@ void videoEncodeArgs(std::vector<std::string>& a, const Preset& p, const Format&
 
 const char* const kDefaultVaapiDevice = "/dev/dri/renderD128";
 
-bool splitExtraArgs(const std::string& s, std::vector<std::string>& out, std::string& err)
+std::vector<std::string> splitExtraArgs(const std::string& s)
 {
-    out.clear();
-    err.clear();
+    std::vector<std::string> out;
     std::string cur;
-    bool have = false;   // an argument is under way (so "" is an empty argument)
-    char quote = 0;      // the open quote character, 0 outside quotes
+    bool have = false;    // characters are in `cur` (an empty "" adds no argument, as it never did)
+    bool quoted = false;  // inside double quotes
     for (size_t i = 0; i < s.size(); ++i) {
         const char c = s[i];
-        if (quote == '\'') {   // single quotes: everything is literal up to the next one
-            if (c == '\'') quote = 0;
-            else cur += c;
-        } else if (quote == '"') {   // double quotes: a backslash escapes only a quote or another backslash (so "C:\clips\a.png" keeps its backslashes)
-            if (c == '"') {
-                quote = 0;
-            } else if (c == '\\' && i + 1 < s.size() && (s[i + 1] == '"' || s[i + 1] == '\\')) {
-                cur += s[++i];
+        if (c == '"') {
+            if (quoted && i + 1 < s.size() && s[i + 1] == '"') {   // "" inside quotes: one literal quote
+                cur += '"';
+                have = true;
+                ++i;
             } else {
-                cur += c;
+                quoted = !quoted;
             }
-        } else if (c == '"' || c == '\'') {
-            quote = c;
-            have = true;
-        } else if (c == '\\' && i + 1 < s.size() &&
-                   (s[i + 1] == ' ' || s[i + 1] == '\t' || s[i + 1] == '"' || s[i + 1] == '\'' || s[i + 1] == '\\')) {
-            // outside quotes a backslash escapes only a blank, a quote or another backslash; before anything else it is a backslash
-            // (so an unquoted Windows path, C:\clips\a.png, keeps working as it did before quoting existed)
-            cur += s[++i];
-            have = true;
-        } else if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
+        } else if (!quoted && (c == ' ' || c == '\t' || c == '\n' || c == '\r')) {
             if (have) out.push_back(cur);
             cur.clear();
             have = false;
         } else {
-            cur += c;
+            cur += c;   // backslashes and single quotes are ordinary everywhere
             have = true;
         }
     }
-    if (quote) {
-        err = std::string("The extra arguments have a ") + (quote == '"' ? "double" : "single") + " quote that is never closed.";
-        out.clear();
-        return false;
-    }
-    if (have) out.push_back(cur);
-    return true;
+    if (have) out.push_back(cur);   // an unclosed double quote runs to the end
+    return out;
 }
 
 std::string speedError(const std::string& encoder, const std::string& speed)

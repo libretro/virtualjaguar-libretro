@@ -256,10 +256,6 @@ std::vector<std::string> presetErrors(const Preset& p)
     }
     if (p.extraArgs.find('\n') != std::string::npos || p.extraArgs.find('\r') != std::string::npos) {
         e.push_back("Extra arguments go on one line.");
-    } else {
-        std::vector<std::string> parts;
-        std::string why;
-        if (!splitExtraArgs(p.extraArgs, parts, why)) e.push_back(why);
     }
     return e;
 }

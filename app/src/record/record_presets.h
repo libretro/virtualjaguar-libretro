@@ -49,7 +49,7 @@ private:
 };
 
 // Strips / \ : * ? " < > | and control characters, trims dots and spaces from both ends, caps at 120 bytes on a
-// UTF-8 boundary; "" -> "Virtual Jaguar"; a Windows device name ("CON", "nul.txt") gets an underscore after its first part ("CON_").
+// UTF-8 boundary; "" -> "Virtual Jaguar".  (A game called "CON" is not a problem: the name is always followed by the date and time.)
 std::string safeFileStem(const std::string& gameName);
 // "<folder>/<stem> YYYY-MM-DD HH.MM.SS.<ext>" in local time; container "images" has no extension (it is a folder).
 // A path that already exists gets " (2)", " (3)", ... before the extension.

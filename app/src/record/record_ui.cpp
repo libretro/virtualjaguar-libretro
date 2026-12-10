@@ -439,7 +439,7 @@ void App::startRecordingJob(bool sweep)
                 }
             }
             if (found && !info.tooOld) {
-                info.vaapiDevice = rec::vaapiDeviceFor(vaapiUser);   // the setting, else the first render node this user can open
+                rec::chooseVaapiDevice(info, vaapiUser);   // the setting, else the first render node this user can open
                 rec::chooseEncoder(wanted, info, &j.abort);   // the chain the start will walk: tested here, never on the UI or core thread
                 if (sweep)
                     for (const std::string& e : rec::untestedHardware(info)) {
@@ -925,7 +925,10 @@ void App::drawRecordingTab()
             ImGui::TextUnformatted(what);
             ImGui::SameLine(ui::em(12));
             const std::string label = (waiting ? std::string(waitLabel) : rec::hotKeyLabel(key)) + "###" + id;
-            if (ImGui::Button(label.c_str(), ImVec2(ui::em(11), 0))) {
+            // While waiting, only a mouse click cancels: with keyboard navigation on (More settings from TV mode) an Enter or Space meant for
+            // the capture would otherwise "press" this focused button and end the wait.
+            const bool pressed = ImGui::Button(label.c_str(), ImVec2(ui::em(11), 0));
+            if (pressed && (!waiting || ImGui::IsMouseReleased(ImGuiMouseButton_Left))) {
                 u.keyWait = waiting ? RecordUiState::KeyWait::None : me;
                 u.keyWaitFrame = ImGui::GetFrameCount();
                 u.keyNote.clear();

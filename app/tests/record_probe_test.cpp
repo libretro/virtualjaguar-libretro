@@ -82,8 +82,26 @@ static void renderNodeChoice()
     CHECK(pickRenderNode(listing, "/dev/dri", [](const std::string&) { return false; }).empty());
     CHECK(pickRenderNode({}, "/dev/dri", nullptr).empty() && pickRenderNode({"card0"}, "/dev/dri", nullptr).empty());
     CHECK(pickRenderNode({"renderD129"}, "/x", nullptr) == "/x/renderD129");
-    // The setting wins over detection; with nothing set and nothing found, the old fixed node.
-    CHECK(vaapiDeviceFor("/dev/dri/renderD131") == "/dev/dri/renderD131");
+    // The hardware test's retry order: the node a recording would use first, the others after it, none twice.
+    const std::vector<std::string> nodes = {"/dev/dri/renderD128", "/dev/dri/renderD129"};
+    CHECK(vaapiTryOrder("/dev/dri/renderD128", nodes) == nodes);
+    CHECK(vaapiTryOrder("/dev/dri/renderD129", nodes) == (std::vector<std::string>{"/dev/dri/renderD129", "/dev/dri/renderD128"}));
+    CHECK(vaapiTryOrder("", nodes) == nodes && vaapiTryOrder("/x", {}) == std::vector<std::string>{"/x"});
+    {
+        std::vector<std::string> asked;
+        const std::string ok = firstWorkingNode(nodes, [&](const std::string& n) { asked.push_back(n); return n == "/dev/dri/renderD129"; });
+        CHECK(ok == "/dev/dri/renderD129" && asked == nodes);
+        asked.clear();
+        CHECK(firstWorkingNode(nodes, [&](const std::string& n) { asked.push_back(n); return true; }) == nodes[0] && asked.size() == 1);   // stops at the first
+        CHECK(firstWorkingNode(nodes, [](const std::string&) { return false; }).empty() && firstWorkingNode({}, [](const std::string&) { return true; }).empty());
+    }
+    // The setting wins over detection (blanks around it do not count); with nothing set and nothing found, the old fixed node.
+    CHECK(vaapiDeviceFor("/dev/dri/renderD131") == "/dev/dri/renderD131" && vaapiDeviceFor("  /dev/dri/renderD131 \n") == "/dev/dri/renderD131");
+    {
+        FfmpegInfo fi;
+        chooseVaapiDevice(fi, " /dev/dri/renderD131 ");
+        CHECK(fi.vaapiDevice == "/dev/dri/renderD131" && fi.vaapiAlternatives.empty());   // a configured device is tried alone
+    }
     const std::string any = vaapiDeviceFor("");
     CHECK(!any.empty() && (any == kDefaultVaapiDevice || any.compare(0, 16, "/dev/dri/renderD") == 0));
 }
@@ -99,20 +117,22 @@ static void wingetDirs()
     fs::create_directories(r / "Links");
     fs::create_directories(gyan / "ffmpeg-7.1-full_build" / "bin");
     fs::create_directories(gyan / "ffmpeg-8.0-full_build" / "bin");
+    fs::create_directories(gyan / "ffmpeg-10.0-full_build" / "bin");   // 10 is newer than 8 and 7 (a text sort puts it first)
     fs::create_directories(btbn / "bin");
     fs::create_directories(r / "Packages" / "Git.Git_x" / "bin");                              // not ffmpeg
     fs::create_directories(r / "Packages" / "Gyan.FFmpeg.Shared_x" / "ffmpeg-8.0-shared");   // no bin folder
     const std::vector<std::string> d = wingetFfmpegDirs(root);
-    CHECK(d.size() == 4);
-    if (d.size() != 4) return;
+    CHECK(d.size() == 5);
+    if (d.size() != 5) return;
     CHECK(d[0] == (r / "Links").string());
     // Packages by name, last first (Gyan.FFmpeg before BtbN.FFmpeg); the newest version first within a package.
-    CHECK(d[1].find("ffmpeg-8.0-full_build") != std::string::npos && d[2].find("ffmpeg-7.1-full_build") != std::string::npos);
-    CHECK(d[3].find("BtbN.FFmpeg.GPL") != std::string::npos);
+    CHECK(d[1].find("ffmpeg-10.0-full_build") != std::string::npos && d[2].find("ffmpeg-8.0-full_build") != std::string::npos &&
+          d[3].find("ffmpeg-7.1-full_build") != std::string::npos);
+    CHECK(d[4].find("BtbN.FFmpeg.GPL") != std::string::npos);
     for (const std::string& x : d) CHECK(x.find("Git.Git") == std::string::npos);
     // Without a Links folder (the alias was not made), the packages are still found.
     fs::remove_all(r / "Links");
-    CHECK(wingetFfmpegDirs(root).size() == 3);
+    CHECK(wingetFfmpegDirs(root).size() == 4);
 #if !defined(_WIN32)
     { std::ofstream((btbn / "bin" / "ffmpeg").string()) << "#!/bin/sh\n"; chmod((btbn / "bin" / "ffmpeg").c_str(), 0755); }
     CHECK(findExecutable("ffmpeg", wingetFfmpegDirs(root)).find("BtbN.FFmpeg.GPL") != std::string::npos);
@@ -659,11 +679,39 @@ static void renderNodeDevice()
     CHECK(std::find(seen.begin(), seen.end(), "/dev/dri/renderD128") == seen.end());
 }
 
+// With no configured device a failed VAAPI test tries the other nodes and keeps the one that works (#1277); a configured one is final.
+static void vaapiRetry()
+{
+    const std::string root = tempDir("vaapiretry");
+    const std::string body = "for a in \"$@\"; do case \"$a\" in -version) echo 'ffmpeg version 6.1.1'; exit 0;; -encoders) printf '%s' ' ------\n V....D h264_vaapi x\n'; exit 0;; "
+                             "/dev/dri/renderD128) echo 'cannot open renderD128' >&2; exit 1;; esac; done\nexit 0";
+    const std::string ff = writeScript(root + "/ffmpeg", body);
+    FfmpegInfo info;
+    CHECK(probeFfmpeg(ff, info));
+    info.vaapiDevice = "/dev/dri/renderD128";
+    info.vaapiAlternatives = {"/dev/dri/renderD128", "/dev/dri/renderD129"};
+    testHardwareEncoder(info, "h264_vaapi");
+    CHECK(info.hw["h264_vaapi"].first == HwState::Usable && info.vaapiDevice == "/dev/dri/renderD129");   // remembered for the recording
+    // Every node failing: Unusable, with the first node's reason, the device left alone.
+    FfmpegInfo bad;
+    CHECK(probeFfmpeg(writeScript(root + "/ffmpeg2", "for a in \"$@\"; do case \"$a\" in -version) echo 'ffmpeg version 6.1.1'; exit 0;; -encoders) printf '%s' ' ------\n V....D h264_vaapi x\n'; exit 0;; esac; done\necho nope >&2\nexit 1"), bad));
+    bad.vaapiDevice = "/dev/dri/renderD128";
+    bad.vaapiAlternatives = {"/dev/dri/renderD128", "/dev/dri/renderD129"};
+    testHardwareEncoder(bad, "h264_vaapi");
+    CHECK(bad.hw["h264_vaapi"].first == HwState::Unusable && bad.hw["h264_vaapi"].second == "nope" && bad.vaapiDevice == "/dev/dri/renderD128");
+    // A configured device (no alternatives) is not second-guessed.
+    info.hw.clear();
+    info.vaapiDevice = "/dev/dri/renderD128";
+    info.vaapiAlternatives.clear();
+    testHardwareEncoder(info, "h264_vaapi");
+    CHECK(info.hw["h264_vaapi"].first == HwState::Unusable && info.vaapiDevice == "/dev/dri/renderD128");
+}
+
 // Quitting does not wait for a probe child (#1277): a cancel flag kills the child in flight and the call returns at once.
 static void cancelKillsTheChild()
 {
     const std::string root = tempDir("cancel");
-    const std::string slow = writeScript(root + "/slow", "sleep 30");   // a hardware test that hangs
+    const std::string slow = writeScript(root + "/slow", "exec sleep 30");   // a hardware test that hangs
     std::atomic<bool> cancel{false};
     std::thread setter([&] {
         std::this_thread::sleep_for(std::chrono::milliseconds(150));
@@ -686,7 +734,7 @@ static void cancelKillsTheChild()
     // The hardware test: cancelled in flight, it returns promptly and leaves the encoder untested (not "Unusable").
     const std::string enc = "Encoders:\n V..... = Video\n ------\n V....D h264_nvenc x\n V....D libx264 y\n";
     const std::string body =
-        "for a in \"$@\"; do case \"$a\" in -version) echo 'ffmpeg version 6.1.1'; exit 0;; -encoders) printf '%s' '" + enc + "'; exit 0;; esac; done\nsleep 30";
+        "for a in \"$@\"; do case \"$a\" in -version) echo 'ffmpeg version 6.1.1'; exit 0;; -encoders) printf '%s' '" + enc + "'; exit 0;; esac; done\nexec sleep 30";
     const std::string ff = writeScript(root + "/ffmpeg", body);
     FfmpegInfo info;
     CHECK(probeFfmpeg(ff, info));
@@ -704,7 +752,7 @@ static void cancelKillsTheChild()
     cancel = true;
     FfmpegInfo other;
     t0 = Clock::now();
-    CHECK(!probeFfmpeg(writeScript(root + "/ffmpeg2", "sleep 30"), other, &cancel));
+    CHECK(!probeFfmpeg(writeScript(root + "/ffmpeg2", "exec sleep 30"), other, &cancel));
     CHECK(msSince(t0) < 3000);
 }
 
@@ -757,6 +805,7 @@ int main()
     hardwareTestUsesRealArguments();
     probePixelFormat();
     renderNodeDevice();
+    vaapiRetry();
     cancelKillsTheChild();
     probeRealFfmpeg();
     packageManagers();

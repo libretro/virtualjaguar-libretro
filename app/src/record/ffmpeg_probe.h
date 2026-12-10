@@ -29,6 +29,7 @@ struct FfmpegInfo {
     bool tooOld = false;   // known to be older than 5.1; an unknown version is never too old
     std::set<std::string> encoders;
     std::map<std::string, std::pair<HwState, std::string>> hw;   // encoder -> state and, when unusable, the reason
+    std::vector<std::string> vaapiAlternatives;   // the render nodes found when no device was configured: a failed VAAPI test tries them in turn
     std::string vaapiDevice;   // the render node a VAAPI encoder opens ("" = ffmpeg_args.h's default); set by the caller, used by the tests and the recording
 };
 

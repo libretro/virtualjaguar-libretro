@@ -403,6 +403,8 @@ static void speedValidation()
     CHECK(presetOf("libsvtav1", "veryfast") == "10" && presetOf("libsvtav1", "medium") == "6" && presetOf("libsvtav1", "7") == "7");
     CHECK(presetOf("libsvtav1", "bogus") == "(none)" && presetOf("libsvtav1", "14") == "(none)");
     CHECK(presetOf("libx264", "p3") == "(none)" && presetOf("libx265", "bogus") == "(none)");
+    for (const char* w : {"default", "hq", "hp", "bd", "ll", "llhq", "llhp", "lossless", "losslesshp"})
+        CHECK(presetOf("h264_nvenc", w) == w && speedError("hevc_nvenc", w).empty());   // the legacy names pass through
     CHECK(presetOf("h264_nvenc", "placebo") == "p7" && presetOf("h264_nvenc", "bogus") == "(none)" && presetOf("h264_nvenc", "p3") == "p3");
     CHECK(presetOf("h264_qsv", "ultrafast") == "veryfast" && presetOf("h264_qsv", "placebo") == "veryslow" && presetOf("h264_qsv", "slow") == "slow");
     CHECK(presetOf("libvpx-vp9", "veryfast") == "(none)");   // libvpx has no -preset (ffmpeg ignores it): never passed
@@ -422,50 +424,33 @@ static void speedValidation()
     CHECK(presetOf("somenew_encoder", "whatever") == "whatever");
 }
 
-// Extra arguments split like a shell: double quotes, single quotes, backslashes; an unclosed quote is an error (#1277).
+// Extra arguments: blanks separate, double quotes group, everything else is literal (the old whitespace split, plus grouping) (#1277).
 static void extraArgsSplit()
 {
-    auto split = [](const std::string& s, std::string* errOut = nullptr) {
-        Args out;
-        std::string err;
-        const bool ok = splitExtraArgs(s, out, err);
-        if (errOut) *errOut = ok ? "" : err;
-        if (!ok) CHECK(out.empty() && !err.empty());
-        return out;
-    };
+    auto split = [](const std::string& s) { return splitExtraArgs(s); };
     CHECK(split("") == Args{} && split("   \t ") == Args{});
     CHECK(split("-a b  -c") == (Args{"-a", "b", "-c"}));
-    CHECK(split("-metadata title=\"My Game 1994\"") == (Args{"-metadata", "title=My Game 1994"}));
-    CHECK(split("-metadata title='My Game'") == (Args{"-metadata", "title=My Game"}));
-    CHECK(split("'a \"b\" c'") == (Args{"a \"b\" c"}));                        // single quotes hold a double quote
-    CHECK(split("\"it's\"") == (Args{"it's"}));                                // and the other way round
-    CHECK(split("\"say \\\"hi\\\"\"") == (Args{"say \"hi\""}));              // \" inside double quotes
-    CHECK(split("a\\ b") == (Args{"a b"}));                                    // outside quotes a backslash makes a blank, a quote or a backslash ordinary
-    CHECK(split("a\\\\b") == (Args{"a\\b"}));
-    CHECK(split("\"C:\\clips\\a.png\"") == (Args{"C:\\clips\\a.png"}));       // a Windows path in double quotes keeps its backslashes
-    CHECK(split("'C:\\clips\\a.png'") == (Args{"C:\\clips\\a.png"}));
-    CHECK(split("\"\\\\server\\share\"") == (Args{"\\server\\share"}));
-    CHECK(split("a\"b c\"d") == (Args{"ab cd"}));                              // quotes join to the word around them
-    CHECK(split("'' \"\" x") == (Args{"", "", "x"}));                          // empty arguments survive
+    CHECK(split("-metadata title=\"My Game\"") == (Args{"-metadata", "title=My Game"}));
+    CHECK(split("-metadata title=\"My Game 1994\" -shortest") == (Args{"-metadata", "title=My Game 1994", "-shortest"}));
+    CHECK(split("\"a b\"\"c d\"") == (Args{"a b\"c d"}));   // "" inside quotes is a quote, not a close and a reopen
+    CHECK(split("\"say \"\"hi\"\"\"") == (Args{"say \"hi\""}));            // "" inside quotes is one "
+    // What the old splitter gave, still given: backslashes and single quotes are literal.
+    CHECK(split("-i \\\\srv\\share\\a.png") == (Args{"-i", "\\\\srv\\share\\a.png"}));
+    CHECK(split("-i C:\\clips\\a.png") == (Args{"-i", "C:\\clips\\a.png"}));
+    CHECK(split("-vf subtitles=C\\:/x.srt") == (Args{"-vf", "subtitles=C\\:/x.srt"}));
+    CHECK(split("drawtext=text=It\\'s") == (Args{"drawtext=text=It\\'s"}));
+    CHECK(split("-metadata t=\"C:\\dir\\\"") == (Args{"-metadata", "t=C:\\dir\\"}));   // a quote after a backslash still closes
+    CHECK(split("-metadata artist=O'Brien") == (Args{"-metadata", "artist=O'Brien"}));
+    CHECK(split("'a b'") == (Args{"'a", "b'"}));                                    // single quotes do not group
+    CHECK(split("trailing\\") == (Args{"trailing\\"}));
+    CHECK(split("-metadata title=\"oops no end") == (Args{"-metadata", "title=oops no end"}));   // unclosed: runs to the end
+    CHECK(split("\"\" x") == (Args{"x"}));                                          // an empty "" adds nothing
     CHECK(split("-a\n-b\r") == (Args{"-a", "-b"}));
-    std::string err;
-    split("-metadata title=\"oops", &err);
-    CHECK(err.find("double quote") != std::string::npos);
-    split("it's", &err);
-    CHECK(err.find("single quote") != std::string::npos);
-    CHECK(split("trailing\\") == (Args{"trailing\\"}));                       // a backslash at the very end is a backslash
-    CHECK(split("-i C:\\clips\\a.png") == (Args{"-i", "C:\\clips\\a.png"}));   // an unquoted Windows path survives
-    CHECK(split("a\\nb") == (Args{"a\\nb"}));
-    split("\"a\\\"", &err);   // the backslash escapes the closing quote: still open
-    CHECK(!err.empty());
     // buildFfmpegArgs uses it: a space inside an argument survives, and an unclosed quote adds nothing.
     Preset p = builtin("Lossless (FFV1 + FLAC, MKV)");
-    p.extraArgs = "-metadata 'title=Two Words'";
+    p.extraArgs = "-metadata \"title=Two Words\"";
     Args a = buildFfmpegArgs(p, jag(), "ffv1", "out.mkv");
     CHECK(a.size() >= 3 && a[a.size() - 2] == "title=Two Words" && a[a.size() - 3] == "-metadata");
-    p.extraArgs = "-metadata 'title=Two Words";
-    a = buildFfmpegArgs(p, jag(), "ffv1", "out.mkv");
-    CHECK(a.size() >= 2 && a[a.size() - 1] == "out.mkv" && !has(a, "-metadata"));
 }
 
 // The VAAPI render node is an argument, not a constant (#1277).
@@ -582,11 +567,9 @@ static void reservedNames()
     for (const char* n : {"", "CONSOLE", "CONN", "COM10", "COM", "LPT", "LPT10", "NULL", "xCON", "CON1", "PRN2", "AUXX", "a.CON", "COM1x", "Conan.mp4"})
         CHECK(!isWindowsReservedName(n));
 
-    // The game's name: a reserved one gets an underscore so the stem is a plain name.
-    CHECK(safeFileStem("CON") == "CON_" && safeFileStem("nul") == "nul_" && safeFileStem("COM3") == "COM3_");
-    CHECK(safeFileStem("aux.txt") == "aux_.txt" && safeFileStem(" LPT1 ") == "LPT1_");
-    CHECK(safeFileStem("Console") == "Console" && safeFileStem("COM10") == "COM10");
-    CHECK(safeFileStem("C:ON") == "CON_");   // what is stripped is stripped first
+    // The game's name is left alone: the output name is "<stem> <date> <time>.<ext>", never a bare device name.
+    CHECK(safeFileStem("CON") == "CON" && safeFileStem("nul") == "nul" && safeFileStem("COM3") == "COM3");
+    CHECK(!isWindowsReservedName(std::string("Con") + " 2026-01-02 03.04.05.mp4"));
     // --record FILE: refused where Windows would open a device (every folder part is not a concern: only the file's name).
     const Preset& share = builtin("Share (H.264 MP4)");
     std::string err, f = "NUL";

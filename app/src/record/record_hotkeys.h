@@ -40,10 +40,11 @@ std::string hotKeyLabel(const HotKey& k);
 bool hotKeyMatches(const HotKey& k, uint32_t keycode, uint16_t sdlMod);
 
 // Why `k` cannot be a recording key, one plain sentence; "" when it can.  `other`: the recording's other key (they must differ).
-// A key must be a function key, or carry Ctrl, Alt or Cmd (a plain letter would also be typed into the game and text boxes), and must
-// not be one the app already uses.
+// A key must be a function key, or carry Ctrl, Alt or Cmd (a plain letter would be taken from the game's own keys), and must not be one
+// the app already uses.  The match is exact on modifiers (Ctrl+F12 is not F12).
 std::string hotKeyProblem(const HotKey& k, const HotKey& other);
-// What the app already uses `k` for ("fullscreen", "save state", ...), "" when nothing.
+// What the app already uses `k` for ("fullscreen", "save state", ...), "" when nothing: as handleHotkey matches (its F-keys whatever else
+// is held, its Ctrl/Cmd shortcuts with any extra modifier), the library zoom, and the native menu's key equivalents.
 std::string hotKeyReservedFor(const HotKey& k);
 
 // The config keys and what they hold: the string form of the key, "" meaning the default.

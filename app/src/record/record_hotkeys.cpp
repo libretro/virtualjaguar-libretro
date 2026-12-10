@@ -2,6 +2,8 @@
 
 #include <SDL3/SDL.h>
 
+#include "platform/commands.h"
+
 #include <cctype>
 #include <string>
 #include <vector>
@@ -102,29 +104,98 @@ bool hotKeyMatches(const HotKey& k, uint32_t keycode, uint16_t sdlMod)
     return k.valid() && k.key == keycode && k.mods == hotModsFromSdl(sdlMod);
 }
 
+namespace {
+
+// The keys of the native menu bar (platform/commands.cpp), read from the menu model itself so a key added there is reserved here: each
+// item's "cmd+alt+l"-style string, as the key and the modifiers it needs.  The primary modifier "cmd" is Cmd on macOS and Ctrl elsewhere,
+// so both the Gui and the Ctrl form are reserved.  A native menu matches its modifiers exactly.
+struct MenuKey {
+    uint32_t key;
+    unsigned mods;   // without the primary modifier
+    std::string what;
+};
+
+void collectMenuKeys(const std::vector<platform::MenuItem>& items, std::vector<MenuKey>& out)
+{
+    for (const platform::MenuItem& m : items) {
+        if (m.submenu) collectMenuKeys(m.sub, out);
+        if (m.key.empty()) continue;
+        MenuKey mk{0, 0, m.title};
+        size_t at = 0;
+        for (;;) {
+            const size_t plus = m.key.find('+', at);
+            const bool last = plus == std::string::npos || plus + 1 >= m.key.size();   // "cmd++" would end in the key '+'
+            const std::string word = m.key.substr(at, last ? std::string::npos : plus - at);
+            if (word == "shift") mk.mods |= kHotShift;
+            else if (word == "alt") mk.mods |= kHotAlt;
+            else if (word == "ctrl") mk.mods |= kHotCtrl;
+            else if (word == "cmd") mk.mods |= 0x100;   // the primary modifier, resolved below
+            else if (word.size() == 1) mk.key = (uint32_t)(unsigned char)word[0];
+            if (last) break;
+            at = plus + 1;
+        }
+        if (mk.key) out.push_back(std::move(mk));
+    }
+}
+
+const std::vector<MenuKey>& menuKeys()
+{
+    static const std::vector<MenuKey> keys = [] {
+        platform::MenuState s;   // everything switched on, so no item is left out
+        s.gameLoaded = s.canLoadState = s.tvAvailable = s.recordingAvailable = s.toolsOn = true;
+        std::vector<MenuKey> v;
+        const platform::MenuBar bar = platform::buildMenuBar(s);
+        collectMenuKeys(bar.app, v);
+        collectMenuKeys(bar.menus, v);
+        return v;
+    }();
+    return keys;
+}
+
+}  // namespace
+
 std::string hotKeyReservedFor(const HotKey& k)
 {
-    struct Use {
+    // What handleHotkey does with a key press, mirrored: its F-key, Esc and Tab cases match on the key alone, whatever else is held
+    // (Ctrl+F5 saves too); its Alt+Enter, Ctrl/Cmd+O R L N "," and Ctrl/Cmd+Shift+T match whatever *else* is held, so Ctrl+Shift+R
+    // and Ctrl+Alt+O are taken as well.  The library's zoom (Ctrl/Cmd with 0, + or -) is mirrored the same way.
+    struct AnyMods {
         uint32_t key;
-        unsigned mods;
         const char* what;
     };
-    // handleHotkey's own keys, the keys the controller profiles bind by default (F2 keypad overlay, F3 controls help, F4 TV menu), Tab
-    // (fast-forward), F10 (debugger step) and the Ctrl / Cmd shortcuts.
-    static const Use kUses[] = {
-        {SDLK_F1, 0, "the menu bar"},        {SDLK_F2, 0, "the keypad overlay"}, {SDLK_F3, 0, "the controls help"},
-        {SDLK_F4, 0, "the TV menu"},         {SDLK_F5, 0, "save state"},         {SDLK_F6, 0, "the state slot"},
-        {SDLK_F6, kHotShift, "the state slot"}, {SDLK_F7, 0, "load state"},      {SDLK_F8, 0, "pause"},
-        {SDLK_F9, 0, "the debugger"},        {SDLK_F10, 0, "the debugger"},      {SDLK_F11, 0, "fullscreen"},
-        {SDLK_ESCAPE, 0, "leaving fullscreen"}, {SDLK_TAB, 0, "fast-forward"},   {SDLK_RETURN, kHotAlt, "fullscreen"},
-        {SDLK_O, kHotCtrl, "open a game"},   {SDLK_O, kHotGui, "open a game"},   {SDLK_R, kHotCtrl, "reset"},
-        {SDLK_R, kHotGui, "reset"},          {SDLK_L, kHotCtrl, "the library"},  {SDLK_L, kHotGui, "the library"},
-        {SDLK_N, kHotCtrl, "a new window"},  {SDLK_N, kHotGui, "a new window"},  {SDLK_COMMA, kHotCtrl, "Settings"},
-        {SDLK_COMMA, kHotGui, "Settings"},   {SDLK_T, kHotCtrl | kHotShift, "TV mode"}, {SDLK_T, kHotGui | kHotShift, "TV mode"},
-        {SDLK_W, kHotGui, "closing the game"}, {SDLK_Q, kHotGui, "quitting"},    {SDLK_Q, kHotCtrl, "quitting"},
+    static const AnyMods kAny[] = {
+        {SDLK_F1, "the menu bar"}, {SDLK_F2, "the keypad overlay"}, {SDLK_F3, "the controls help"}, {SDLK_F4, "the TV menu"},
+        {SDLK_F5, "save state"},   {SDLK_F6, "the state slot"},     {SDLK_F7, "load state"},       {SDLK_F8, "pause"},
+        {SDLK_F9, "the debugger"}, {SDLK_F10, "the debugger"},      {SDLK_F11, "fullscreen"},      {SDLK_ESCAPE, "leaving fullscreen"},
+        {SDLK_TAB, "fast-forward"},
     };
-    for (const Use& u : kUses)
-        if (u.key == k.key && u.mods == k.mods) return u.what;
+    for (const AnyMods& u : kAny)
+        if (u.key == k.key) return u.what;
+    const bool primary = (k.mods & (kHotCtrl | kHotGui)) != 0;
+    if (k.key == SDLK_RETURN && (k.mods & kHotAlt)) return "fullscreen";
+    if (primary) {
+        struct Named {
+            uint32_t key;
+            const char* what;
+        };
+        static const Named kPrimary[] = {
+            {SDLK_O, "open a game"}, {SDLK_R, "reset"}, {SDLK_L, "the library"}, {SDLK_N, "a new window"}, {SDLK_COMMA, "Settings"},
+            {SDLK_0, "the library zoom"}, {SDLK_KP_0, "the library zoom"}, {SDLK_EQUALS, "the library zoom"}, {SDLK_PLUS, "the library zoom"},
+            {SDLK_KP_PLUS, "the library zoom"}, {SDLK_MINUS, "the library zoom"}, {SDLK_KP_MINUS, "the library zoom"},
+        };
+        for (const Named& u : kPrimary)
+            if (u.key == k.key) return u.what;
+        if (k.key == SDLK_T && (k.mods & kHotShift)) return "TV mode";
+    }
+    for (const MenuKey& m : menuKeys()) {
+        if (m.key != k.key) continue;
+        const unsigned want = m.mods & ~0x100u;
+        if (m.mods & 0x100) {
+            if (k.mods == (want | kHotGui) || k.mods == (want | kHotCtrl)) return m.what;
+        } else if (k.mods == want) {
+            return m.what;
+        }
+    }
     return {};
 }
 
@@ -141,7 +212,7 @@ std::string hotKeyProblem(const HotKey& k, const HotKey& other)
 #else
                    "Super"
 #endif
-                   ) + " with the key, so it is not also typed into the game.";
+                   ) + " with the key, so a key the game uses is not taken.";
     const std::string used = hotKeyReservedFor(k);
     if (!used.empty()) return hotKeyLabel(k) + " is already used for " + used + ".";
     if (k == other) return hotKeyLabel(k) + " is the other recording key.";

@@ -1,4 +1,5 @@
 #include "record/ffmpeg_probe.h"
+#include "record/vaapi_device.h"
 
 #include <algorithm>
 #include <cctype>
@@ -139,13 +140,37 @@ std::vector<std::string> wingetFfmpegDirs(const std::string& wingetRoot)
         for (char& c : s) c = (char)std::tolower((unsigned char)c);
         return s;
     };
-    // Every directory of `dir`, by name, newest last (names carry the version) -- walked backwards by the callers.
+    // Names in natural order: a run of digits compares as a number, so ffmpeg-10.0 comes after ffmpeg-8.0 and ffmpeg-9.1.
+    auto naturalLess = [](const fs::path& pa, const fs::path& pb) {
+        const std::string a = pathToUtf8(pa.filename()), b = pathToUtf8(pb.filename());
+        size_t i = 0, j = 0;
+        while (i < a.size() && j < b.size()) {
+            if (std::isdigit((unsigned char)a[i]) && std::isdigit((unsigned char)b[j])) {
+                size_t ie = i, je = j;
+                while (ie < a.size() && std::isdigit((unsigned char)a[ie])) ++ie;
+                while (je < b.size() && std::isdigit((unsigned char)b[je])) ++je;
+                std::string x = a.substr(i, ie - i), y = b.substr(j, je - j);
+                x.erase(0, std::min(x.find_first_not_of('0'), x.size()));
+                y.erase(0, std::min(y.find_first_not_of('0'), y.size()));
+                if (x.size() != y.size()) return x.size() < y.size();
+                if (x != y) return x < y;
+                i = ie;
+                j = je;
+            } else {
+                if (a[i] != b[j]) return a[i] < b[j];
+                ++i;
+                ++j;
+            }
+        }
+        return a.size() - i < b.size() - j;
+    };
+    // Every directory of `dir`, by name in natural order, newest last (names carry the version) -- walked backwards by the callers.
     auto subdirs = [&](const fs::path& dir) {
         std::vector<fs::path> v;
         fs::directory_iterator it(dir, ec), end;
         for (; !ec && it != end; it.increment(ec))
             if (fs::is_directory(it->path(), ec)) v.push_back(it->path());
-        std::sort(v.begin(), v.end());
+        std::sort(v.begin(), v.end(), naturalLess);
         return v;
     };
     const fs::path packages = root / "Packages";
@@ -232,22 +257,52 @@ void testHardwareEncoder(FfmpegInfo& info, const std::string& encoder, const std
     }
     // The arguments a recording will pass (quality, pixel format, VAAPI device and filters ...), on a one-frame input: an encoder
     // that rejects them (an x86 VideoToolbox without -q:v, a speed word it does not know) is Unusable here, not in the middle of a take.
-    std::vector<std::string> argv = {info.path};
-    for (std::string& a : buildProbeArgs(encoder, info.vaapiDevice)) argv.push_back(std::move(a));
+    // Returns whether the encoder works on `device`; `why` is the reason when not.  `stop` is set by a cancel.
+    bool stop = false;
+    auto attempt = [&](const std::string& device, std::string& why) {
+        std::vector<std::string> argv = {info.path};
+        for (std::string& a : buildProbeArgs(encoder, device)) argv.push_back(std::move(a));
+        const ProcResult r = runCapture(argv, 10000, cancel);
+        if (r.cancelled) {
+            stop = true;
+            return false;
+        }
+        if (!r.started) why = "could not run ffmpeg";
+        else if (r.timedOut) why = "timed out";
+        else if (r.exitCode != 0) {
+            why = lastNonEmptyLine(r.err);
+            if (why.empty()) why = "ffmpeg exited with status " + std::to_string(r.exitCode);
+        } else {
+            return true;
+        }
+        return false;
+    };
 
-    const ProcResult r = runCapture(argv, 10000, cancel);
-    if (r.cancelled) return;   // not a verdict on the encoder
-    if (!r.started) {
-        info.hw[encoder] = {HwState::Unusable, "could not run ffmpeg"};
-    } else if (r.timedOut) {
-        info.hw[encoder] = {HwState::Unusable, "timed out"};
-    } else if (r.exitCode != 0) {
-        std::string why = lastNonEmptyLine(r.err);
-        if (why.empty()) why = "ffmpeg exited with status " + std::to_string(r.exitCode);
-        info.hw[encoder] = {HwState::Unusable, why};
-    } else {
-        info.hw[encoder] = {HwState::Usable, std::string()};
+    // VAAPI with no configured device: the first node found may not be the one with an encoder (an integrated and a discrete GPU), so
+    // the others are tried in turn and the one that works is kept for the recording.  A configured device is tried alone.
+    std::string firstWhy;
+    if (encoder.size() >= 6 && encoder.compare(encoder.size() - 6, 6, "_vaapi") == 0 && !info.vaapiAlternatives.empty()) {
+        const std::vector<std::string> order = vaapiTryOrder(info.vaapiDevice, info.vaapiAlternatives);
+        bool first = true;
+        const std::string good = firstWorkingNode(order, [&](const std::string& node) {
+            std::string why;
+            const bool ok = attempt(node, why);
+            if (!ok && first) firstWhy = why;
+            first = false;
+            return ok && !stop;
+        });
+        if (stop) return;   // not a verdict on the encoder
+        if (!good.empty()) {
+            info.vaapiDevice = good;
+            info.hw[encoder] = {HwState::Usable, std::string()};
+        } else {
+            info.hw[encoder] = {HwState::Unusable, firstWhy};
+        }
+        return;
     }
+    std::string why;
+    if (attempt(info.vaapiDevice, why)) info.hw[encoder] = {HwState::Usable, std::string()};
+    else if (!stop) info.hw[encoder] = {HwState::Unusable, why};
 }
 
 std::string resolveEncoder(const std::string& wanted, const FfmpegInfo& info)

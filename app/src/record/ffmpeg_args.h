@@ -17,12 +17,12 @@ extern const char* const kDefaultVaapiDevice;
 std::vector<std::string> buildFfmpegArgs(const Preset& p, const Format& f, const std::string& encoder, const std::string& out,
                                          const std::string& vaapiDevice = std::string());
 
-// The preset's extra ffmpeg arguments as the list they stand for, split like a shell would: blanks separate; "double quotes" and
-// 'single quotes' group (single: everything literal; double: a backslash escapes only " and \, so a Windows path keeps its
-// backslashes); outside quotes a backslash escapes only a blank, a quote or a backslash and is a plain backslash before anything else
-// (so C:\clips\a.png works unquoted, as before quoting existed).  "" and '' are empty arguments.  False with a plain sentence in
-// `err` (and `out` empty) for a quote that is never closed.
-bool splitExtraArgs(const std::string& s, std::vector<std::string>& out, std::string& err);
+// The preset's extra ffmpeg arguments as the list they stand for.  Blanks separate them; double quotes group (a quoted part keeps its
+// blanks inside one argument, and the quotes are removed), and "" inside quotes is one literal ".  Backslashes and single quotes are
+// ordinary characters everywhere, so Windows paths (C:\clips\a.png, \\srv\share) and ffmpeg's own escapes (subtitles=C\:/x.srt,
+// text=It\'s) pass through untouched; an unclosed double quote runs to the end.  This is what the old whitespace split did, plus
+// the grouping.  It cannot fail.
+std::vector<std::string> splitExtraArgs(const std::string& s);
 
 // Why `speed` (a preset's "Encoder speed") cannot be given to `encoder`, one plain sentence; "" when it can, when the encoder takes
 // no speed (it is then not passed), or when the encoder is not one this code knows.  The words are x264's; NVENC, Quick Sync and
