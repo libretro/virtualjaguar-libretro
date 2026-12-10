@@ -408,7 +408,9 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "--stream: %s\n", why.c_str());
             return 2;
         }
-        if (!a.record.empty() || !a.recordUiTest.empty()) {
+        const std::string warn = vj::rec::serverWarning(a.stream);
+        if (!warn.empty()) std::fprintf(stderr, "warning: --stream: %s\n", warn.c_str());   // (never repeats the address)
+        if (!a.record.empty()) {
             std::fprintf(stderr, "--stream does not go with --record: one session at a time\n");
             return 2;
         }

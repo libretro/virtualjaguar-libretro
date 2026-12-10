@@ -60,6 +60,10 @@ std::string streamSettingsProblem(const StreamSettings& s);
 // refused and the third is the person's to avoid (the key has its own field).
 std::string serverProblem(const std::string& server);
 
+// A warning (not a refusal: some services do use a longer path) for an rtmp(s) address with a second part after the application name,
+// "rtmp://host/app/KEY": most likely a pasted key, which the address would keep in config.ini or on a command line.  "" when it looks fine.
+std::string serverWarning(const std::string& server);
+
 // What ffmpeg is given: `url` and `authorization` hold the secret.
 struct StreamTarget {
     StreamProto proto = StreamProto::None;

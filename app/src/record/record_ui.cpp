@@ -983,6 +983,14 @@ void App::drawRecordingTab()
         keyRow("rectoggle", "Start / stop", recKeyToggle_, RecordUiState::KeyWait::Toggle);
         keyRow("recpause", "Pause / resume", recKeyPause_, RecordUiState::KeyWait::Pause);
         keyRow("recstream", "Start / stop streaming", recKeyStream_, RecordUiState::KeyWait::Stream);
+        if (recKeyStream_.valid()) {   // there is no default to go back to: clearing is how a stream key is given up
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Clear##streamkey")) {
+                recKeyStream_ = rec::HotKey{};
+                setRecordingSetting(rec::kRecordStreamKeySetting, "");
+                u.keyWait = RecordUiState::KeyWait::None;
+            }
+        }
         if (!u.keyNote.empty() && u.keyWait != RecordUiState::KeyWait::None) ui::coloredWrapped(ui::vec4(ui::pal().error), u.keyNote.c_str());
         const bool isDefault = recKeyToggle_ == rec::defaultRecordToggleKey() && recKeyPause_ == rec::defaultRecordPauseKey();
         if (!isDefault) {

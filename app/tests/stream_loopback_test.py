@@ -189,9 +189,49 @@ try:
     if app2.returncode != 1:
         fail("expected exit 1 after the stream gave up, got %d:\n%s" % (app2.returncode, both2[-1500:]))
     line = [l for l in both2.splitlines() if l.startswith("stream: FAIL")]
-    if not line or "reconnect" not in line[0]:
+    if not line or "2 reconnect attempts" not in line[0]:
         fail("no plain failure message naming the reconnect attempts:\n%s" % both2[-1500:])
     print("case 2 ok: the app gave up with: %s" % line[0][len("stream: FAIL "):])
+    # ---- case 3: nobody is listening, and the run ends before the retries are used up: that is a failure, never "OK" --------------------------------------
+    key3 = secrets.token_hex(12)
+    port3 = free_port()
+    d3 = os.path.join(work, "d3")
+    os.makedirs(d3)
+    write_config(d3, port3)   # (the default 5 reconnects: 5 s of game is not enough to use them all)
+    app3 = subprocess.run(app_cmd(d3, port3, 300), env=env_for(key3), capture_output=True, text=True, timeout=120)
+    both3 = app3.stdout + app3.stderr
+    if key3 in both3:
+        fail("the stream key is in the output of a stream that never connected")
+    if app3.returncode != 1 or "stream: FAIL" not in both3 or "stream: OK" in both3:
+        fail("a stream that never connected must fail (exit %d):\n%s" % (app3.returncode, both3[-1500:]))
+    print("case 3 ok: a stream that never connected failed")
+
+    # ---- case 4: the window's code path (start through the ffmpeg check, hold while paused, one session at a time, stop), headless -------------------------
+    key4 = secrets.token_hex(12)
+    port4 = free_port()
+    d4 = os.path.join(work, "d4")
+    os.makedirs(os.path.join(d4, "data"))
+    os.makedirs(os.path.join(d4, "out"))
+    out4 = os.path.join(work, "got4.flv")
+    ing4 = start_ingest(port4, key4, out4)
+    procs.append(ing4)
+    if not wait_listening(port4, ing4):
+        fail("the fourth ingest would not listen")
+    app4 = subprocess.run([APP, "--headless", "--frames", "10", "--data-dir", os.path.join(d4, "data"), "--record-backend", "ffmpeg",
+                           "--record-ui-test", os.path.join(d4, "out"), "--stream", "rtmp://127.0.0.1:%d/live" % port4, ROM],
+                          env=env_for(key4), capture_output=True, text=True, timeout=300)
+    both4 = app4.stdout + app4.stderr
+    if key4 in both4:
+        fail("the stream key is in the output of the window-path check")
+    if app4.returncode != 0 or "record-ui: OK" not in both4:
+        fail("the window-path check failed (exit %d):\n%s" % (app4.returncode, both4[-1800:]))
+    try:
+        ing4.wait(timeout=30)
+    except subprocess.TimeoutExpired:
+        fail("the fourth ingest did not see the stream end")
+    if not os.path.exists(out4) or not [s for s in probe_streams(out4) if s["codec_type"] == "video"]:
+        fail("the window-path stream reached the ingest with no video")
+    print("case 4 ok: the window's start, hold, one-session and stop paths")
     print("OK stream_loopback")
 finally:
     for p in procs:

@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
+#include <system_error>
 #include <string>
 #include <vector>
 
@@ -14,6 +16,7 @@
 #endif
 
 #include "config.h"
+#include "record/path_utf8.h"
 #include "record/proc.h"
 
 namespace vj::rec {
@@ -167,6 +170,20 @@ std::string serverProblem(const std::string& serverIn)
     return {};
 }
 
+std::string serverWarning(const std::string& serverIn)
+{
+    const std::string server = trim(serverIn);
+    const StreamProto p = streamProtoOf(server);
+    if ((p != StreamProto::Rtmp && p != StreamProto::Rtmps) || !serverProblem(server).empty()) return {};
+    const size_t slash = server.find('/', server.find("://") + 3);
+    if (slash == std::string::npos) return {};
+    std::string path = server.substr(slash + 1);
+    while (!path.empty() && path.back() == '/') path.pop_back();
+    if (path.find('/') == std::string::npos) return {};
+    return "This address has a second part after the application name. If that is your stream key, keep it out of the address (use the Stream key box, "
+           "or VJ_STREAM_KEY on the command line).";
+}
+
 std::string streamSettingsProblem(const StreamSettings& s)
 {
     std::string e = serverProblem(s.server);
@@ -216,7 +233,7 @@ std::vector<std::string> streamSecrets(const std::string& key, const StreamTarge
 
 std::string KeyStore::load() const
 {
-    std::ifstream f(path_, std::ios::binary);
+    std::ifstream f(pathFromUtf8(path_), std::ios::binary);   // (a UTF-8 name: the profile folder may hold any letters on Windows)
     if (!f) return {};
     std::string s((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
     return trim(s);
@@ -224,7 +241,7 @@ std::string KeyStore::load() const
 
 bool KeyStore::exists() const
 {
-    std::ifstream f(path_, std::ios::binary);
+    std::ifstream f(pathFromUtf8(path_), std::ios::binary);
     return bool(f);
 }
 
@@ -232,7 +249,8 @@ bool KeyStore::save(const std::string& keyIn, std::string& err)
 {
     const std::string key = trim(keyIn);
     if (key.empty()) {
-        std::remove(path_.c_str());
+        std::error_code ec;
+        std::filesystem::remove(pathFromUtf8(path_), ec);
         return true;
     }
     if (key.find_first_of("\r\n") != std::string::npos) {
@@ -267,16 +285,17 @@ bool KeyStore::save(const std::string& keyIn, std::string& err)
     }
     return true;
 #else
-    {
-        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);   // the data folder is in the user's profile, which other accounts cannot read
+    {   // Windows has no mode bits to set here: the data folder is in the user's own profile, which other accounts cannot read
+        std::ofstream f(pathFromUtf8(tmp), std::ios::binary | std::ios::trunc);
         if (!f || !f.write(data.data(), (std::streamsize)data.size())) {
             err = "Could not write the key file.";
             return false;
         }
     }
-    std::remove(path_.c_str());
-    if (std::rename(tmp.c_str(), path_.c_str()) != 0) {
-        std::remove(tmp.c_str());
+    std::error_code ec;
+    std::filesystem::rename(pathFromUtf8(tmp), pathFromUtf8(path_), ec);   // (replaces an existing file, unlike std::rename on Windows)
+    if (ec) {
+        std::filesystem::remove(pathFromUtf8(tmp), ec);
         err = "Could not write the key file.";
         return false;
     }

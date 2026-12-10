@@ -25,7 +25,8 @@ struct ReconnectConfig {
     int maxAttempts = 5;                  // reconnects in a row; 0 = the first failure ends the stream
     int64_t backoffBaseNs = 1000000000;   // the pause before the first retry; doubles each time
     int64_t backoffMaxNs = 15000000000;
-    int64_t healthyNs = 30000000000;      // a connection that lasted this long was a good one: the count starts again
+    int64_t healthyNs = 30000000000;      // a connection that lasted this long was a good one: the count starts again (keep it above the stall time)
+    int64_t liveAfterNs = 2000000000;     // ffmpeg that has taken data this long without exiting is taken to be connected (LIVE); before that a refused connection looks the same as a slow one
 };
 
 struct ReconnectDecision {
@@ -99,6 +100,7 @@ private:
     ReconnectPolicy policy_;
     std::thread th_;
     std::atomic<bool> stopping_{false}, graceful_{false}, stalled_{false};
+    std::string lastReason_;   // the sender thread's: why the last connection ended ("" = none has)
     std::atomic<int64_t> writeStart_{0};   // clock value when the write in progress began; 0 = none
 };
 

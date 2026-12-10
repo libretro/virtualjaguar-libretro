@@ -150,6 +150,37 @@ bool App::recordUiSelfTest(const CliArgs& a)
         devSelectTab.clear();
     }
 
+    // 5c. Streaming (#1275), against the ingest the caller runs at --stream (tests/stream_loopback_test.py): a recording refuses a stream, a
+    // stream starts through the same check, a paused game does not stop it (the picture is held and the stream stays LIVE), the recording
+    // key does not stop it, and its own toggle does.
+    if (ffmpeg && !a.stream.empty()) {
+        toggleRecording();
+        if (recFlow_.phase() != rec::Phase::Recording) return fail("the recording for the stream check did not start");
+        toggleStreaming();
+        if (streaming_ || recFlow_.phase() != rec::Phase::Recording) return fail("a stream started on top of a recording");
+        stopRecording();
+        if (recFlow_.phase() != rec::Phase::Idle || !recordLast_.ok) return fail("the recording before the stream: " + recordLast_.error);
+        toggleStreaming();
+        if (!pump(rec::Phase::Recording, 120000) || !streaming_) return fail("the stream never started");
+        frames(30);
+        toggleRecordingPause();   // the game stands still: nothing reaches the Recorder; the stream goes on with the held picture
+        for (int i = 0; i < 400; i++) {
+            recordingFrame();
+            SDL_Delay(10);
+        }
+        if (recFlow_.phase() != rec::Phase::Recording || !startsWith(recordIndicatorText(), "LIVE ")) return fail("the held stream is not LIVE: " + recordIndicatorText());
+        toggleRecordingPause();
+        frames(30);
+        toggleRecording();   // F12 is the recording's key: the stream stays
+        if (recFlow_.phase() != rec::Phase::Recording || !streaming_) return fail("the recording key stopped the stream");
+        toggleStreaming();
+        if (recFlow_.phase() != rec::Phase::Finishing) return fail("Stop Streaming did not begin finishing");
+        if (!pump(rec::Phase::Idle, 60000)) return fail("the stream never finished");
+        if (!recordLast_.ok) return fail("the stream failed: " + recordLast_.error);
+        if (streaming_ || !recordIndicatorText().empty()) return fail("the stream left its state behind");
+        recordLast_ = rec::CloseResult();
+    }
+
     // 6. ffmpeg gone between the check and the start: the session fails when the first frame opens the encoder; the failure is
     // found by the per-frame poll, stopped on the helper thread, reported once, and the cache is dropped so the next start looks again.
     if (ffmpeg) {

@@ -181,6 +181,9 @@ int main()
     CHECK(!serverProblem("https://h/whip?token=abc").empty());
     CHECK(!serverProblem("rtmp://h/app with space").empty());
     CHECK(!serverProblem("rtmp:///app").empty());
+    CHECK(serverWarning("rtmp://live.example.com/app").empty() && serverWarning("rtmp://live.example.com/app/").empty());
+    CHECK(!serverWarning("rtmp://live.example.com/app/live_123").empty() && !serverWarning("rtmps://h:443/app/key/").empty());
+    CHECK(serverWarning("rtmp://live.example.com").empty() && serverWarning("srt://h:9000/a/b").empty() && serverWarning("rtmp://u:p@h/a/b").empty());
     {
         StreamTarget t;
         std::string err;

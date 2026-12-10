@@ -1,5 +1,6 @@
 #include "record/backend_stream.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -298,6 +299,9 @@ std::unique_ptr<RecordBackend> makeStreamBackend(const StreamBackendConfig& c)
 {
     ReconnectConfig rc;
     rc.maxAttempts = c.settings.maxReconnects;
+    // A connection counts as a good one (the failure count starts again) only after it outlasted the stall time several times over; with the
+    // default 30 s that is always so, and a longer stall setting moves it with it, so a host that swallows packets cannot reset the count at every try.
+    rc.healthyNs = std::max<int64_t>(rc.healthyNs, int64_t(c.settings.stallSeconds) * 4 * 1000000000LL);
     return makeStreamBackendWith(
         c, [](const std::vector<std::string>& argv) { return std::unique_ptr<StreamLink>(new ChildLink(argv)); }, rc, true);
 }

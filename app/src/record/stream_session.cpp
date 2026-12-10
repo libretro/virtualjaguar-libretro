@@ -133,6 +133,7 @@ std::string StreamSender::exitReason(bool stalled)
 bool StreamSender::retryAfter(const std::string& reason)
 {
     link_.release();
+    lastReason_ = reason;
     const ReconnectDecision d = policy_.onFailure(clock_());
     if (!d.retry) {
         std::string msg = cfg_.reconnect.maxAttempts > 0
@@ -154,7 +155,7 @@ bool StreamSender::retryAfter(const std::string& reason)
 void StreamSender::run()
 {
     const double sr = cfg_.fmt.sampleRate ? double(cfg_.fmt.sampleRate) : 48000.0;
-    bool connected = false;
+    bool childUp = false;   // an ffmpeg is running now
     while (!stopping_.load()) {
         stalled_.store(false);
         std::string err;
@@ -168,9 +169,11 @@ void StreamSender::run()
             if (!retryAfter(exitReason(stalled_.load()))) break;
             continue;
         }
-        connected = true;
-        policy_.onConnected(clock_());
-        st_.set(StreamState::Live);
+        childUp = true;
+        // Not LIVE yet: ffmpeg takes the header at once whether or not the server ever answers.  It counts as connected once it has run
+        // for liveAfterNs without exiting (a refused connection ends it long before that); until then the state stays Starting / Reconnecting.
+        const int64_t upAt = clock_();
+        bool live = false;
 
         bool haveBase = false;
         int64_t baseNs = 0, baseSamples = 0;
@@ -180,6 +183,11 @@ void StreamSender::run()
             if (link_.exited(code)) {
                 broke = true;
                 break;
+            }
+            if (!live && clock_() - upAt >= cfg_.reconnect.liveAfterNs) {
+                live = true;
+                policy_.onConnected(clock_());
+                st_.set(StreamState::Live);
             }
             StreamItem it;
             if (!q_.pop(it, 50)) continue;
@@ -197,17 +205,26 @@ void StreamSender::run()
             }
         }
         if (!broke) break;   // stopping
-        if (stopping_.load() && graceful_.load()) break;
-        if (stopping_.load()) break;   // aborted: not a failure to report here (the backend says why)
+        if (stopping_.load()) break;   // aborted, or a normal stop that found ffmpeg gone: the stop below says what to say
+        childUp = false;
         if (!retryAfter(exitReason(stalled_.load()))) break;
     }
-    // A normal stop: let ffmpeg flush what it holds and say goodbye to the server.
-    if (connected && graceful_.load()) {
+    if (childUp && graceful_.load()) {
+        // A normal stop: let ffmpeg flush what it holds and say goodbye to the server.  Its exit status is the proof that the stream got through:
+        // a connection that was never made makes ffmpeg exit with an error even when it had taken every byte we wrote.
         link_.closeInput();
         int code = 0;
-        if (!link_.finish(cfg_.finishTimeoutMs, code)) link_.release();
+        if (!link_.finish(cfg_.finishTimeoutMs, code)) {
+            link_.release();
+        } else if (code != 0 && !st_.failed()) {
+            const std::string tail = redactSecrets(tidyTail(link_.stderrTail()), cfg_.secrets);
+            st_.fail("The stream did not get through: ffmpeg ended with status " + std::to_string(code) + (tail.empty() ? std::string() : ": " + tail));
+        }
     } else {
         link_.release();
+        // Stopped while no ffmpeg was running (waiting to reconnect): the stream was down at the end, which a normal stop should not hide.
+        if (!childUp && graceful_.load() && !lastReason_.empty() && !st_.failed())
+            st_.fail(redactSecrets("The stream was not connected when it ended. " + lastReason_, cfg_.secrets));
     }
     if (!st_.failed()) st_.set(StreamState::Ended);
 }

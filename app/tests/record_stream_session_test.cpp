@@ -37,6 +37,7 @@ struct Plan {
     int okWrites = -1;       // the write after this many succeed returns false (-1 = never)
     bool blockWrites = false;   // writes block until abort()
     std::string stderrText;
+    int exitCode = 0;           // what a normal finish says
 };
 
 struct FakeState {
@@ -96,7 +97,8 @@ public:
     }
     bool finish(int, int& code) override
     {
-        code = 0;
+        std::lock_guard<std::mutex> lk(s_->m);
+        code = s_->cur.exitCode;
         return true;
     }
     void abort() override
@@ -237,6 +239,7 @@ int main()
         SenderConfig sc;
         sc.fmt = fmt();
         sc.reconnect.backoffBaseNs = 20000000;
+        sc.reconnect.liveAfterNs = 30000000;
         sc.secrets = {"SECRETKEY"};
         StreamSender sender(sc, link, q, status, nowNs);
         Feeder feed(q);
@@ -300,6 +303,7 @@ int main()
         sc.fmt = fmt();
         sc.stallNs = 100000000;
         sc.reconnect.backoffBaseNs = 10000000;
+        sc.reconnect.liveAfterNs = 30000000;
         StreamSender sender(sc, link, q, status, nowNs);
         sender.start();
         Feeder feed(q);
@@ -326,6 +330,7 @@ int main()
         bc.settings.fps = 30;
         ReconnectConfig rc;
         rc.backoffBaseNs = 10000000;
+        rc.liveAfterNs = 50000000;
         std::unique_ptr<RecordBackend> b = makeStreamBackendWith(bc, [st](const std::vector<std::string>&) { return std::unique_ptr<StreamLink>(new FakeLink(st)); }, rc, false);
         Format f = fmt();
         std::string err;
@@ -419,6 +424,83 @@ int main()
         CloseResult r = b->close();
         CHECK(!r.ok && !has(r.error, "KEYKEY") && !has(r.detail, "KEYKEY"));
         CHECK(has(r.error, "stopped accepting data"));
+    }
+    // A stream that never connected must not end "OK" (#1275): the ingest refuses every connection (ffmpeg exits at once), and the run ends while
+    // the retries are not used up.  The reason ffmpeg gave is in the failure, the key is not.
+    {
+        auto st = std::make_shared<FakeState>();
+        st->plans = {Plan{false, 0, false, "rtmp://h/app/KEYKEY: Connection refused"}};
+        auto status = std::make_shared<StreamStatus>();
+        StreamBackendConfig bc;
+        bc.status = status;
+        bc.key = "KEYKEY";
+        bc.settings = defaultStreamSettings();
+        bc.settings.server = "rtmp://127.0.0.1:1/live";
+        bc.settings.fps = 30;
+        ReconnectConfig rc;
+        rc.maxAttempts = 50;
+        rc.backoffBaseNs = 20000000;
+        rc.backoffMaxNs = 40000000;
+        rc.liveAfterNs = 100000000;
+        std::unique_ptr<RecordBackend> b = makeStreamBackendWith(bc, [st](const std::vector<std::string>&) { return std::unique_ptr<StreamLink>(new FakeLink(st)); }, rc, false);
+        std::string err;
+        CHECK(b->open(fmt(), kPreset, "", err));
+        std::vector<uint32_t> px(size_t(fmt().width) * fmt().height, 7);
+        VideoPacket v;
+        v.frame = 1;
+        v.pixels = px.data();
+        for (int i = 0; i < 10; ++i) {
+            b->writeVideo(v);
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        CHECK(waitFor([&] { return status->reconnects.load() >= 2; }, 5000));
+        CHECK(status->get() != StreamState::Live);
+        CloseResult r = b->close();
+        CHECK(!r.ok);
+        CHECK(has(r.error, "not connected") && has(r.error, "Connection refused") && !has(r.error, "KEYKEY"));
+    }
+    // ffmpeg took everything but exits with an error when told to finish (the server never answered): not OK either
+    {
+        auto st = std::make_shared<FakeState>();
+        Plan p;
+        p.exitCode = 1;
+        p.stderrText = "Error opening output file rtmp://h/app: Server returned 401";
+        st->plans = {p};
+        auto status = std::make_shared<StreamStatus>();
+        StreamBackendConfig bc;
+        bc.status = status;
+        bc.settings = defaultStreamSettings();
+        bc.settings.server = "rtmp://127.0.0.1:1/live";
+        bc.settings.fps = 30;
+        std::unique_ptr<RecordBackend> b = makeStreamBackendWith(bc, [st](const std::vector<std::string>&) { return std::unique_ptr<StreamLink>(new FakeLink(st)); }, ReconnectConfig(), false);
+        std::string err;
+        CHECK(b->open(fmt(), kPreset, "", err));
+        std::vector<uint32_t> px(size_t(fmt().width) * fmt().height, 7);
+        VideoPacket v;
+        v.frame = 1;
+        v.pixels = px.data();
+        for (int i = 0; i < 5; ++i) {
+            b->writeVideo(v);
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        CloseResult r = b->close();
+        CHECK(!r.ok && has(r.error, "did not get through") && has(r.error, "401"));
+    }
+    // The count of failed tries is not reset by a connection that did not last: a host that swallows packets still ends the stream.
+    {
+        ReconnectConfig c;
+        c.maxAttempts = 3;
+        c.healthyNs = 10000;
+        ReconnectPolicy p(c);
+        int64_t t = 0;
+        int retries = 0;
+        for (int i = 0; i < 20; ++i) {   // every connection "lives" 100 ns: never healthy
+            p.onConnected(t);
+            t += 100;
+            if (!p.onFailure(t).retry) break;
+            ++retries;
+        }
+        CHECK(retries == 3);
     }
     // abort before any write, and open after abort
     {

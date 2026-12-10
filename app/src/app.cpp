@@ -3586,7 +3586,7 @@ int App::runHeadless(const CliArgs& a) {
                 return 1;
             }
         }
-        if (!a.stream.empty()) {   // --stream (#1275): the same start; the key is VJ_STREAM_KEY or the stored one
+        if (!a.stream.empty() && a.recordUiTest.empty()) {   // --stream (#1275): the same start; the key is VJ_STREAM_KEY or the stored one
             std::string streamErr;
             if (!emuCall([&] { return streamHeadlessStart(streamErr); })) {
                 std::fprintf(stderr, "stream: FAIL %s\n", streamErr.c_str());
