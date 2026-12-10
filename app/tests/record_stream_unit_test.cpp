@@ -110,6 +110,13 @@ int main()
     golden("args_stream_srt_hevc.txt",
            buildStreamArgs(s720, jag(), "libx265", "aac", target("srt://ingest.example.com:9000?mode=caller", "streamid=publish/live/KEY123&passphrase=PASS456"), ""));
     golden("args_stream_whip_x264.txt", buildStreamArgs(s720, jag(), "libx264", "libopus", target("https://whip.example.com/ingest", "TOKEN789"), ""));
+    golden("args_stream_rtmp_x264_prescaled.txt", [&] {   // overlays (#1272): the picture is already scaled up by the writer
+        Format f = jag();
+        f.width *= 3;
+        f.height *= 3;
+        f.prescaled = true;
+        return buildStreamArgs(s720, f, "libx264", "aac", target("rtmp://live.example.com/app", "KEY123"), "");
+    }());
     golden("args_stream_rtmp_x264_odd.txt", [] {
         Format f = jag();
         f.width = 351;   // an odd width: the 4:2:0 picture is padded
@@ -133,6 +140,11 @@ int main()
     CHECK(streamScale(s720, jag()) == 3);
     CHECK(streamScale(s1080, jag()) == 4);   // 960 lines: the largest whole step within 1080
     CHECK(streamScale(s30, jag()) == 2);
+    {
+        Format pf = jag();
+        pf.prescaled = true;
+        CHECK(streamScale(s720, pf) == 1);   // already scaled: the encoder adds no step
+    }
     CHECK(streamGop(s720) == 120 && streamGop(s30) == 60);
 
     // every family names a fixed GOP, no B-frames, constant-bitrate options, and the scene cut / look-ahead off where it has them

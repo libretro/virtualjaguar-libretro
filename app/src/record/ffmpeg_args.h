@@ -11,6 +11,10 @@ namespace vj::rec {
 // The VAAPI device used when none was chosen or found (vaapi_device.h looks for one).
 extern const char* const kDefaultVaapiDevice;
 
+// The whole-step upscale a preset gives a picture `height` lines tall: its "scale up by" N, else the least step that reaches "until this tall",
+// else 1.  buildFfmpegArgs applies it with ffmpeg's nearest-neighbour (or bilinear) scale unless the Format says the pictures are prescaled.
+unsigned presetScale(const Preset& p, unsigned height);
+
 // `encoder` is the concrete ffmpeg encoder the caller resolved (the preset's "auto-*" names are not valid here).
 // `out` is the file, or for container "images" the folder, which the caller creates.  `vaapiDevice`: the render node a VAAPI
 // encoder opens ("" = kDefaultVaapiDevice); no other encoder uses it.

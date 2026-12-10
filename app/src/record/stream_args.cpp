@@ -91,7 +91,7 @@ std::string streamProtoUnavailable(StreamProto proto, const std::set<std::string
 
 unsigned streamScale(const StreamSettings& s, const Format& f)
 {
-    if (f.height == 0) return 1;
+    if (f.height == 0 || f.prescaled) return 1;   // (prescaled: the overlay writer already made the picture this big)
     return std::max(1u, unsigned(std::max(s.maxLines, 1)) / f.height);
 }
 

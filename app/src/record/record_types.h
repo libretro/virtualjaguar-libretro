@@ -15,6 +15,9 @@ struct Format {
     double fps = 0;
     unsigned sampleRate = 0;
     float displayAspect = 0;
+    // The pictures already carry the whole-step upscale the encoder would apply (overlays are drawn at output size, #1272): the argument
+    // builders then leave their own scale step out, and `width` x `height` are the pictures' real size.
+    bool prescaled = false;
 };
 
 struct VideoPacket {
