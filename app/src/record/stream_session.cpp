@@ -98,6 +98,7 @@ void StreamSender::stop(bool graceful)
 {
     if (!th_.joinable()) return;
     graceful_.store(graceful);
+    drainUntilNs_.store(graceful ? clock_() + cfg_.drainNs : 0);
     stopping_.store(true);
     q_.close();
     if (!graceful) link_.abort();
@@ -144,8 +145,10 @@ void StreamSender::abortStalledWrite(int64_t nowNs, int64_t limitNs, bool forSto
 
 void StreamSender::checkStall(int64_t nowNs)
 {
-    // Until this connection has been LIVE the server may simply be slow to answer (a TLS or WHIP handshake): the longer limit.
-    const int64_t limit = connLive_.load() ? cfg_.stallNs : std::max(cfg_.stallNs, cfg_.connectStallNs);
+    // The server may simply be slow to answer (a TLS or WHIP handshake) and ffmpeg keeps taking data meanwhile, so what the UI calls LIVE
+    // does not end the grace: the child has to have run for the longer limit itself before a stall counts as a lost connection.
+    const int64_t up = upAtNs_.load();
+    const int64_t limit = (up != 0 && nowNs - up >= cfg_.connectStallNs) ? cfg_.stallNs : std::max(cfg_.stallNs, cfg_.connectStallNs);
     abortStalledWrite(nowNs, limit, stopping_.load());
 }
 
@@ -161,7 +164,12 @@ bool StreamSender::writeGuarded(const void* d, size_t n)
         std::lock_guard<std::mutex> lk(wmu_);
         writeStart_ = 0;
     }
-    return ok && !stopping_.load();
+    return ok;   // (a stop that must not wait aborts the link, which fails this write; a normal stop lets the queue drain through it)
+}
+
+bool StreamSender::draining()
+{
+    return stopping_.load() && graceful_.load() && !st_.failed() && !stopAborted_.load() && q_.size() > 0 && clock_() < drainUntilNs_.load();
 }
 
 std::string StreamSender::exitReason(bool stalled)
@@ -219,7 +227,7 @@ void StreamSender::run()
     while (!done()) {
         stalled_.store(false);
         forced_.store(false);
-        connLive_.store(false);
+        upAtNs_.store(0);
         connLive = false;
         std::string err;
         if (!link_.start(err)) {
@@ -227,6 +235,8 @@ void StreamSender::run()
             continue;
         }
         childUp = true;
+        const int64_t upAt = clock_();
+        upAtNs_.store(upAt);
         std::unique_ptr<MkvStream> mkv(new MkvStream([this](const void* d, size_t n) { return writeGuarded(d, n); }, cfg_.fmt));
         if (!mkv->writeHeader()) {
             if (done()) break;
@@ -236,12 +246,11 @@ void StreamSender::run()
         }
         // Not LIVE yet: ffmpeg takes the header at once whether or not the server ever answers.  It counts as connected once it has run
         // for liveAfterNs without exiting (a refused connection ends it long before that); until then the state stays Starting / Reconnecting.
-        const int64_t upAt = clock_();
 
         bool haveBase = false;
         int64_t baseNs = 0, baseSamples = 0;
         bool broke = false;
-        while (!done()) {
+        while (!done() || draining()) {
             int code;
             if (link_.exited(code)) {
                 broke = true;
@@ -250,7 +259,6 @@ void StreamSender::run()
             if (!connLive && clock_() - upAt >= cfg_.reconnect.liveAfterNs) {
                 connLive = true;
                 everLive_ = true;
-                connLive_.store(true);
                 policy_.onConnected(clock_());
                 st_.set(StreamState::Live);
             }
@@ -274,12 +282,19 @@ void StreamSender::run()
         childUp = false;
         if (!retryAfter(exitReason(stalled_.load()))) break;
     }
+    // What a normal stop could not send: counted and said, never silently dropped (a stream that is stopping while ffmpeg is gone or stuck).
+    size_t unsent = 0;
+    if (graceful_.load() && !st_.failed()) {
+        unsent = q_.size();
+        if (unsent > 0) q_.clear();
+    }
+    const std::string unsentNote = unsent > 0 ? std::to_string(unsent) + " queued packets were not sent when you stopped" : std::string();
     if (childUp && graceful_.load() && !st_.failed()) {
         if (stopAborted_.load()) {
             // The network was not taking data when the user stopped: nothing more can be flushed.  A stream that was up says so in a note;
             // one that never got up was never a stream.
             link_.release();
-            if (connLive) st_.addNote("the connection was not taking data when you stopped; the end of the stream may not have arrived");
+            if (everLive_) st_.addNote("the connection was not taking data when you stopped; the end of the stream may not have arrived");
             else st_.fail("The stream was not connected when you stopped it: ffmpeg was still trying to reach the server.");
         } else {
             // A normal stop: let ffmpeg flush what it holds and say goodbye to the server.  Its exit status is the proof that the stream got
@@ -288,7 +303,9 @@ void StreamSender::run()
             int code = 0;
             if (!link_.finish(cfg_.finishTimeoutMs, code)) {
                 link_.release();
-                st_.addNote("ffmpeg did not finish within " + std::to_string(cfg_.finishTimeoutMs / 1000) + " s after the stop; the end of the stream may not have arrived");
+                const std::string slow = "ffmpeg did not finish within " + std::to_string(cfg_.finishTimeoutMs / 1000) + " s after the stop";
+                if (everLive_) st_.addNote(slow + "; the end of the stream may not have arrived");
+                else st_.fail("The stream was not connected when you stopped it: " + slow + ".");   // (nothing says it ever got through)
             } else if (code != 0) {
                 if (!connLive && everLive_) {   // a brief reconnect was in progress when the user stopped
                     st_.addNote(stopNote());
@@ -302,11 +319,12 @@ void StreamSender::run()
         link_.release();
         // Stopped while no ffmpeg was running (waiting to reconnect).  A stream that had been up and was only briefly down is a normal stop
         // with a note; one that never was up was never connected, which a normal stop should not hide.
-        if (!childUp && graceful_.load() && !lastReason_.empty() && !st_.failed()) {
+        if (!childUp && graceful_.load() && !st_.failed()) {
             if (everLive_) st_.addNote(stopNote());
-            else st_.fail(redactSecrets("The stream was not connected when it ended. " + lastReason_, cfg_.secrets));
+            else st_.fail(redactSecrets("The stream was not connected when it ended." + (lastReason_.empty() ? std::string(" It was stopped before ffmpeg started.") : " " + lastReason_), cfg_.secrets));
         }
     }
+    if (!unsentNote.empty() && !st_.failed()) st_.addNote(unsentNote);
     if (!st_.failed()) st_.set(StreamState::Ended);
     finished_.store(true);
 }

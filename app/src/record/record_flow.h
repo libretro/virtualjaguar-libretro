@@ -59,8 +59,12 @@ class Flow {
 public:
     Phase phase() const { return phase_; }
     bool wantStart() const { return wantStart_; }   // a start is waiting for the check
-    // Start / Stop (F12, the menu).  `ready`: ffmpeg is probed and the encoder tested (or the backend needs neither).
-    FlowAct toggle(bool gameLoaded, bool ready);
+    // What the start that is waiting (or was just released by checkDone) is: a stream or a recording.  The request owns it: it is set by
+    // the toggle that arms the start, cleared by the one that cancels it, and a recording toggle can never inherit a stream (#1285).
+    bool stream() const { return stream_; }
+    // Start / Stop (F12, the menu).  `ready`: ffmpeg is probed and the encoder tested (or the backend needs neither).  `stream`: this
+    // toggle asks for a stream (it only matters when it arms a start).
+    FlowAct toggle(bool gameLoaded, bool ready, bool stream = false);
     // The Recording tab asked for a check with no start behind it (Idle -> Checking).
     void beginBackgroundCheck();
     // The check finished (Checking -> Idle).  True when the recording the user asked for should be started now.
@@ -71,11 +75,12 @@ public:
     void finished() { if (phase_ == Phase::Finishing) phase_ = Phase::Idle; }   // the helper thread is joined
     // The game was closed or replaced (stopRecording runs at every such point): a start still waiting for the check was asked for
     // the old one, so it is withdrawn.  The check itself carries on.
-    void contentChanged() { wantStart_ = false; }
-    void reset() { phase_ = Phase::Idle; wantStart_ = false; }                  // a synchronous stop (content close, quit)
+    void contentChanged() { wantStart_ = false; stream_ = false; }
+    void reset() { phase_ = Phase::Idle; wantStart_ = false; stream_ = false; }                  // a synchronous stop (content close, quit)
 private:
     Phase phase_ = Phase::Idle;
     bool wantStart_ = false;
+    bool stream_ = false;
 };
 
 // What the indicator shows now; "" when nothing is going on.

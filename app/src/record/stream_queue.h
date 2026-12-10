@@ -24,7 +24,11 @@ struct StreamItem {
 
 class SendQueue {
 public:
-    explicit SendQueue(size_t maxItems) : max_(maxItems < 2 ? 2 : maxItems) {}
+    // maxItems: the most packets of both kinds together.  maxVideo / maxAudioFrames (0 = no limit of its own): each kind is also held to its own
+    // length, so a backlog never holds more than that much of either (video is shed first when the total is over, which alone would leave room
+    // for nearly twice the audio once the pictures are gone).
+    explicit SendQueue(size_t maxItems, size_t maxVideo = 0, size_t maxAudioFrames = 0)
+        : max_(maxItems < 2 ? 2 : maxItems), maxVideo_(maxVideo), maxAudioFrames_(maxAudioFrames) {}
     void pushVideo(int64_t streamNs, const Picture& pic);
     void pushAudio(int64_t audioPts, std::vector<int16_t>&& pcm);
     // Waits up to timeoutMs for an item; false when none came (or the queue is closed and empty).
@@ -38,7 +42,9 @@ public:
 
 private:
     void shedLocked();
-    const size_t max_;
+    void shedKindLocked(bool video);
+    const size_t max_, maxVideo_, maxAudioFrames_;
+    size_t audioFrames_ = 0;
     mutable std::mutex m_;
     std::condition_variable cv_;
     std::deque<StreamItem> q_;

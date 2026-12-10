@@ -164,6 +164,13 @@ std::string serverProblem(const std::string& serverIn)
     const std::string auth = server.substr(sep + 3, slash == std::string::npos ? std::string::npos : slash - (sep + 3));
     if (auth.empty()) return "The ingest address has no host.";
     if (auth.find('@') != std::string::npos) return "Take the user name and password out of the address: the key field holds secrets.";
+    if (schemeOf(server) == "http") {   // WHIP carries the stream key as a bearer token: plain HTTP is for an ingest on this machine only
+        std::string host = auth;
+        if (!host.empty() && host[0] == '[') host = host.substr(0, host.find(']') + 1);
+        else host = host.substr(0, host.find(':'));
+        const std::string h = lowerStr(host);
+        if (!(h == "localhost" || h == "[::1]" || h.rfind("127.", 0) == 0)) return "WHIP over plain http:// would send the key unencrypted. Use https:// (http:// is accepted only for localhost).";
+    }
     const size_t q = server.find('?');
     if (q != std::string::npos) {   // the query's parameter NAMES, against the list the redactor uses: one list, so nothing is shown that is not kept out of the config
         std::string query = server.substr(q + 1);
@@ -187,16 +194,20 @@ bool splitStreamNameFromAddress(const std::string& serverIn, std::string& base, 
     const std::string server = trim(serverIn);
     const StreamProto p = streamProtoOf(server);
     if ((p != StreamProto::Rtmp && p != StreamProto::Rtmps) || !serverProblem(server).empty()) return false;
-    if (server.find_first_of("?#") != std::string::npos) return false;
-    const size_t hostEnd = server.find('/', server.find("://") + 3);
+    // The path is split from a query or fragment, which stay on the address (the name goes back in front of them when the target is
+    // composed): a key in the path is moved whatever follows it.
+    const size_t tail = server.find_first_of("?#", server.find("://") + 3);
+    const std::string suffix = tail == std::string::npos ? std::string() : server.substr(tail);
+    const std::string head = server.substr(0, tail);
+    const size_t hostEnd = head.find('/', head.find("://") + 3);
     if (hostEnd == std::string::npos) return false;
-    std::string path = server.substr(hostEnd);   // "/app/key"
+    std::string path = head.substr(hostEnd);   // "/app/key"
     while (path.size() > 1 && path.back() == '/') path.pop_back();
     const size_t last = path.rfind('/');
     if (last == 0 || last == std::string::npos) return false;   // "/app": the application only
     name = path.substr(last + 1);
     if (name.empty()) return false;
-    base = server.substr(0, hostEnd) + path.substr(0, last);
+    base = head.substr(0, hostEnd) + path.substr(0, last) + suffix;
     return true;
 }
 
@@ -205,9 +216,10 @@ std::string serverWarning(const std::string& serverIn)
     const std::string server = trim(serverIn);
     const StreamProto p = streamProtoOf(server);
     if ((p != StreamProto::Rtmp && p != StreamProto::Rtmps) || !serverProblem(server).empty()) return {};
-    const size_t slash = server.find('/', server.find("://") + 3);
+    const std::string head = server.substr(0, server.find_first_of("?#", server.find("://") + 3));   // (the path, not what a query holds)
+    const size_t slash = head.find('/', head.find("://") + 3);
     if (slash == std::string::npos) return {};
-    std::string path = server.substr(slash + 1);
+    std::string path = head.substr(slash + 1);
     while (!path.empty() && path.back() == '/') path.pop_back();
     if (path.find('/') == std::string::npos) return {};
     return "This address has a second part after the application name. A command line stays in the process list and the shell history: if that part is a "
@@ -220,8 +232,8 @@ std::string streamSettingsProblem(const StreamSettings& s)
     if (!e.empty()) return e;
     if (s.fps < 10 || s.fps > 120) return "The frame rate must be between 10 and 120.";
     if (s.videoKbps < 300) return "The video bitrate must be at least 300 kbit/s.";
-    if (s.encoder == "auto-hevc" && streamProtoOf(s.server) != StreamProto::Srt && streamProtoOf(s.server) != StreamProto::Whip)
-        return "HEVC is only used with SRT and WHIP; RTMP ingests take H.264.";
+    if (s.encoder == "auto-hevc" && streamProtoOf(s.server) != StreamProto::Srt)
+        return "HEVC is only used with SRT; RTMP and WHIP take H.264.";
     return {};
 }
 
@@ -246,8 +258,12 @@ bool composeStreamTarget(const std::string& serverIn, const std::string& keyIn, 
     switch (out.proto) {
     case StreamProto::Rtmp:
     case StreamProto::Rtmps:
-        while (server.size() > 1 && server.back() == '/') server.pop_back();
-        out.url = key.empty() ? server : server + "/" + key;
+        {   // the publish name is part of the path: it goes in front of a query or a fragment
+            const size_t tail = server.find_first_of("?#", server.find("://") + 3);
+            std::string head = server.substr(0, tail);
+            while (head.size() > 1 && head.back() == '/') head.pop_back();
+            out.url = head + (key.empty() ? std::string() : "/" + key) + (tail == std::string::npos ? std::string() : server.substr(tail));
+        }
         break;
     case StreamProto::Srt:
         out.url = key.empty() ? server : server + (server.find('?') == std::string::npos ? "?" : "&") + key;
@@ -289,9 +305,15 @@ bool KeyStore::save(const std::string& keyIn, std::string& err)
 {
     const std::string key = trim(keyIn);
     if (key.empty()) {
-        std::error_code ec;
-        std::filesystem::remove(pathFromUtf8(path_), ec);
-        std::filesystem::remove(pathFromUtf8(path_ + ".tmp"), ec);   // (a write that was cut short leaves its temporary file, which holds the key too)
+        // A file that is not there is already removed; any other error means the key may still be on disk and will be used.
+        for (const std::string& f : {path_, path_ + ".tmp"}) {   // (a write that was cut short leaves its temporary file, which holds the key too)
+            std::error_code ec;
+            std::filesystem::remove(pathFromUtf8(f), ec);
+            if (ec && ec != std::errc::no_such_file_or_directory) {
+                err = "Could not remove the key file (" + ec.message() + ").";
+                return false;
+            }
+        }
         return true;
     }
     err = streamKeyProblem(key);

@@ -289,6 +289,7 @@ App::RecReady App::recordReadiness()
     if (!ffmpegChecked_) return RecReady::NeedCheck;
     if (!ffmpegProbed_) return RecReady::NoFfmpeg;
     if (ffmpegInfo_.tooOld) return RecReady::TooOld;
+    if (streamIntent_ && !ffmpegInfo_.streamCapsKnown) return RecReady::NeedCheck;   // a stream needs the protocol list: the background check asks for it (a failed or cancelled ask is asked again there, never from the start call)
     const std::string e = rec::resolveEncoder(wantedEncoder(), ffmpegInfo_);
     if (e.empty()) return RecReady::NoEncoder;
     if (rec::isHardwareEncoder(e) && !ffmpegInfo_.hw.count(e)) return RecReady::NeedCheck;   // not tested yet: the job tests it
@@ -311,7 +312,9 @@ void App::toggleRecording()
         toast(kHaltedToast, 2.5, 2);
         return;
     }
-    if (recFlow_.phase() == rec::Phase::Idle) streamIntent_ = viaStream;   // a plain start cancels a stream start that never finished (the ffmpeg check failed)
+    // The mode belongs to the toggle that arms the start (#1285): an Idle press or one that re-arms a withdrawn start decides it; a press that
+    // cancels a pending start (or stops a session) carries none.  A recording press can therefore never find a stream waiting.
+    streamIntent_ = (recFlow_.phase() == rec::Phase::Idle || (recFlow_.phase() == rec::Phase::Checking && !recFlow_.wantStart())) && viaStream;
     RecordUiState& u = recUi();
     RecReady rd = recordReadiness();
     if (recFlow_.phase() == rec::Phase::Idle && host.isLoaded()) {
@@ -326,7 +329,7 @@ void App::toggleRecording()
             return;
         }
     }
-    switch (recFlow_.toggle(host.isLoaded(), rd == RecReady::Ready)) {
+    switch (recFlow_.toggle(host.isLoaded(), rd == RecReady::Ready, viaStream)) {
     case rec::FlowAct::NeedGame: toast("Load a game to record", 3.0, 2); break;
     case rec::FlowAct::Ignored: break;
     case rec::FlowAct::BeginCheck:
@@ -342,6 +345,7 @@ void App::toggleRecording()
         }
         break;
     }
+    streamIntent_ = recFlow_.phase() == rec::Phase::Checking && recFlow_.wantStart() && recFlow_.stream();   // only a start still waiting for the check keeps it
     recordTick_ = true;
 #endif
 }
@@ -356,7 +360,7 @@ void App::startRecordingFromUi()
             toast("Could not check ffmpeg", 4.0, 2);
             break;
         }
-        if (recFlow_.toggle(host.isLoaded(), false) == rec::FlowAct::BeginCheck) startRecordingJob(false);
+        if (recFlow_.toggle(host.isLoaded(), false, streamIntent_) == rec::FlowAct::BeginCheck) startRecordingJob(false);
         break;
     case RecReady::NoFfmpeg:
     case RecReady::TooOld: showRecordingSettings(true); break;   // the install panel says what to do
@@ -366,10 +370,11 @@ void App::startRecordingFromUi()
         break;
     case RecReady::Ready:
         if (!host.isLoaded()) break;
-        recFlow_.toggle(true, true);   // Idle: StartNow
+        recFlow_.toggle(true, true, streamIntent_);   // Idle: StartNow
         recFlow_.started(beginRecordingNow());
         break;
     }
+    if (recFlow_.phase() != rec::Phase::Checking) streamIntent_ = false;
     recordTick_ = true;
 }
 
@@ -506,7 +511,15 @@ void App::finishRecordingJob()
         ffmpegChecked_ = true;
         u.haveHint = false;
     }
-    if (recFlow_.phase() == rec::Phase::Checking && recFlow_.checkDone(host.isLoaded())) startRecordingFromUi();
+    if (recFlow_.phase() == rec::Phase::Checking) {
+        const bool stream = recFlow_.stream();   // the pending request's own mode, read before checkDone releases it
+        if (recFlow_.checkDone(host.isLoaded())) {
+            streamIntent_ = stream;
+            startRecordingFromUi();
+        } else {
+            streamIntent_ = false;
+        }
+    }
 }
 
 // "Check again" and "Choose ffmpeg...": forget what was learned and look again, off the UI thread.

@@ -143,7 +143,7 @@ public:
         std::lock_guard<std::mutex> lk(partsMu_);
         if (aborted_.load()) return fail(err, "The stream was stopped before it started");
         pacer_.reset(new StreamPacer(pc));
-        queue_.reset(new SendQueue(size_t(4) * size_t(s.fps)));   // two seconds of pictures and audio
+        queue_.reset(new SendQueue(size_t(4) * size_t(s.fps), size_t(2) * size_t(s.fps), size_t(2) * size_t(pc.sampleRate)));   // two seconds of pictures and two of audio
         link_ = factory_(argv);
         sender_.reset(new StreamSender(sc, *link_, *queue_, *st_, steadyNs));
         sender_->start();

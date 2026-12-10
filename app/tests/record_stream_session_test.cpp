@@ -817,6 +817,153 @@ int main()
         { std::lock_guard<std::mutex> lk(st->m); CHECK(st->aborts == 0); }
         sender.stop(false);
     }
+    // ---- #1285: each kind is held to its own two seconds ----------------------------------------------------------------------------------------------
+    {
+        SendQueue q(8, 4, 1000);   // 4 pictures, 1000 audio frames, 8 packets together
+        for (int i = 0; i < 6; ++i) q.pushVideo(i, pic(uint32_t(i)));
+        CHECK(q.size() == 4 && q.droppedVideo() == 2);   // the picture limit holds on its own
+        for (int i = 0; i < 6; ++i) q.pushAudio(i * 400, std::vector<int16_t>(800, 0));   // 400 frames a chunk
+        CHECK(q.droppedAudioChunks() >= 3);               // at most 2 chunks (800 frames) stay: the audio does not grow into the pictures' room
+        size_t audioLeft = 0, pics = 0;
+        StreamItem it;
+        while (q.pop(it, 1)) (it.isVideo ? pics : audioLeft) += it.isVideo ? 1 : it.pcm.size() / 2;
+        CHECK(audioLeft <= 1000 && pics == 4);
+        // pictures gone, audio alone: still no more than its limit (the total cap of 8 chunks would have allowed 3200 frames)
+        SendQueue a(8, 4, 1000);
+        for (int i = 0; i < 8; ++i) a.pushAudio(i * 400, std::vector<int16_t>(800, 0));
+        size_t frames = 0;
+        while (a.pop(it, 1)) frames += it.pcm.size() / 2;
+        CHECK(frames <= 1000 && frames >= 400);
+        SendQueue one(8, 4, 100);   // one chunk longer than the limit is still sent
+        one.pushAudio(0, std::vector<int16_t>(2000, 0));
+        CHECK(one.size() == 1 && one.droppedAudioChunks() == 0);
+    }
+    // ---- #1285: a slow handshake keeps its grace after the UI says LIVE ---------------------------------------------------------------------------------
+    {
+        auto st = std::make_shared<FakeState>();
+        Plan p;
+        p.blockAfter = 60;   // takes data for a while (ffmpeg reads its input before it has connected), then stops
+        st->plans = {p};
+        FakeLink link(st);
+        SendQueue q(400);
+        StreamStatus status;
+        SenderConfig sc;
+        sc.fmt = fmt();
+        sc.reconnect.liveAfterNs = 30000000;   // the UI heuristic: LIVE after 30 ms
+        sc.stallNs = 100000000;
+        sc.connectStallNs = 5000000000;
+        StreamSender sender(sc, link, q, status, nowNs);
+        sender.start();
+        Feeder feed(q);
+        feed.start();
+        CHECK(waitFor([&] { std::lock_guard<std::mutex> lk(st->m); return st->blocked >= 1; }, 5000));
+        CHECK(status.get() == StreamState::Live);
+        // 10x the stall time after it blocked: LIVE by the heuristic, but the child is far younger than the connect limit
+        sender.checkStall(nowNs() + 1000000000LL);
+        { std::lock_guard<std::mutex> lk(st->m); CHECK(st->aborts == 0); }
+        sender.checkStall(nowNs() + 8000000000LL);   // the child is now older than the connect limit: the short limit applies
+        { std::lock_guard<std::mutex> lk(st->m); CHECK(st->aborts >= 1); }
+        feed.stop.store(true);
+        sender.stop(false);
+    }
+    // ---- #1285: a normal stop sends what is queued first -----------------------------------------------------------------------------------------------
+    {
+        auto st = std::make_shared<FakeState>();
+        st->plans = {Plan{}};
+        FakeLink link(st);
+        SendQueue q(400);
+        StreamStatus status;
+        SenderConfig sc;
+        sc.fmt = fmt();
+        sc.reconnect.liveAfterNs = 1000000;
+        StreamSender sender(sc, link, q, status, nowNs);
+        sender.start();
+        CHECK(waitFor([&] { return status.get() == StreamState::Live; }, 3000));
+        uint64_t before;
+        { std::lock_guard<std::mutex> lk(st->m); before = st->bytes; }
+        for (int i = 0; i < 40; ++i) q.pushVideo(int64_t(i) * 33333333, pic(uint32_t(i)));
+        sender.stop(true);
+        uint64_t after;
+        { std::lock_guard<std::mutex> lk(st->m); after = st->bytes; }
+        CHECK(q.size() == 0);
+        CHECK(after - before >= 40 * 90);   // all 40 pictures went to ffmpeg (a picture is at least 8x4x3 bytes)
+        CHECK(!status.failed() && status.notes().empty());
+    }
+    {   // the network stopped taking data: the unsent tail is counted and said, the stop is still bounded
+        auto st = std::make_shared<FakeState>();
+        Plan p;
+        p.blockAfter = 40;
+        st->plans = {p};
+        FakeLink link(st);
+        SendQueue q(400);
+        StreamStatus status;
+        SenderConfig sc;
+        sc.fmt = fmt();
+        sc.reconnect.liveAfterNs = 1000000;
+        sc.stopWriteNs = 50000000;
+        sc.drainNs = 3000000000;
+        StreamSender sender(sc, link, q, status, nowNs);
+        sender.start();
+        CHECK(waitFor([&] { return status.get() == StreamState::Live; }, 3000));
+        for (int i = 0; i < 200; ++i) q.pushVideo(int64_t(i) * 33333333, pic(uint32_t(i)));
+        CHECK(waitFor([&] { std::lock_guard<std::mutex> lk(st->m); return st->blocked >= 1; }, 3000));
+        const auto t0 = std::chrono::steady_clock::now();
+        sender.stop(true);
+        CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(2));
+        CHECK(!status.failed());
+        CHECK(has(status.notes(), "queued packets were not sent"));
+        CHECK(q.size() == 0);
+    }
+    // ---- #1285: a stop that never got a connection is not a success ---------------------------------------------------------------------------------------
+    {   // the first attempt, stopped before it was ever LIVE, and ffmpeg does not finish: a failure
+        auto st = std::make_shared<FakeState>();
+        Plan p;
+        p.finishTimesOut = true;
+        st->plans = {p};
+        FakeLink link(st);
+        SendQueue q(50);
+        StreamStatus status;
+        SenderConfig sc;
+        sc.fmt = fmt();
+        sc.reconnect.liveAfterNs = 60000000000LL;   // never LIVE here
+        StreamSender sender(sc, link, q, status, nowNs);
+        sender.start();
+        CHECK(waitFor([&] { std::lock_guard<std::mutex> lk(st->m); return st->writesThisChild >= 1; }, 3000));
+        sender.stop(true);
+        CHECK(status.failed() && has(status.failure(), "not connected when you stopped"));
+    }
+    {   // the same timeout on a stream that was up: a note
+        auto st = std::make_shared<FakeState>();
+        Plan p;
+        p.finishTimesOut = true;
+        st->plans = {p};
+        FakeLink link(st);
+        SendQueue q(50);
+        StreamStatus status;
+        SenderConfig sc;
+        sc.fmt = fmt();
+        sc.reconnect.liveAfterNs = 1000000;
+        StreamSender sender(sc, link, q, status, nowNs);
+        sender.start();
+        CHECK(waitFor([&] { return status.get() == StreamState::Live; }, 3000));
+        sender.stop(true);
+        CHECK(!status.failed() && has(status.notes(), "did not finish"));
+    }
+    {   // stopped at once: either ffmpeg never started (a failure: nothing was streamed) or it did and its clean exit confirmed the delivery
+        auto st = std::make_shared<FakeState>();
+        st->plans = {Plan{}};
+        FakeLink link(st);
+        SendQueue q(50);
+        StreamStatus status;
+        SenderConfig sc;
+        sc.fmt = fmt();
+        sc.reconnect.liveAfterNs = 60000000000LL;
+        StreamSender sender(sc, link, q, status, nowNs);
+        sender.start();
+        sender.stop(true);   // at once: the thread may or may not have reached ffmpeg; either way no connection was confirmed with a clean exit
+        CHECK(status.failed() || status.notes().empty());
+        if (!status.failed()) CHECK(st->closeInputs >= 1);   // it started, closed the input and ffmpeg's clean exit (0) confirmed the delivery
+    }
     if (g_failures) return 1;
     std::printf("OK record_stream_session\n");
     return 0;

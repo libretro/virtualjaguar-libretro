@@ -284,6 +284,40 @@ try:
     if not os.path.exists(out4) or not [s for s in probe_streams(out4) if s["codec_type"] == "video"]:
         fail("the window-path stream reached the ingest with no video")
     print("case 4 ok: the window's start, hold, one-session and stop paths")
+    # ---- case 5: the threaded RetroAchievements-mock loop holds a stream to real time (#1285) ------------------------------------------------------------
+    key5 = secrets.token_hex(12)
+    KEYS.append(key5)
+    d5 = os.path.join(work, "d5")
+    os.makedirs(d5)
+    out5 = os.path.join(work, "got5.flv")
+    port5, ing5 = new_ingest(key5, out5)
+    if port5 is None:
+        fail("the fifth ingest would not listen (%s)" % ing5)
+    procs.append(ing5)
+    write_config(d5, port5)
+    t0 = time.time()
+    app5 = subprocess.run(app_cmd(d5, port5, 240)[:1] + ["--emu-thread", "on", "--ra-mock", os.path.join(os.path.dirname(os.path.abspath(__file__)), "ra")] + app_cmd(d5, port5, 240)[1:],
+                          env=env_for(key5), capture_output=True, text=True, timeout=120)
+    took = time.time() - t0
+    both5 = app5.stdout + app5.stderr
+    note("case 5: the app's output", both5)
+    if leaks(key5, both5):
+        fail("the stream key is in the output of the mock-mode stream")
+    if app5.returncode != 0 or "stream: OK" not in app5.stdout:
+        fail("the mock-mode stream did not end well (exit %d):\n%s" % (app5.returncode, both5[-1500:]))
+    if took < 3.0:   # 240 frames at the game's rate are about 4 s: a loop with no pacing ends in a fraction of a second
+        fail("the mock-mode stream ran %.2f s for 240 frames: it was not held to real time" % took)
+    print("case 5 ok: the threaded mock loop ran %.1f s for 240 frames" % took)
+
+    # ---- case 6: a run with no frames never streamed (#1285) -------------------------------------------------------------------------------------------
+    d6 = os.path.join(work, "d6")
+    os.makedirs(d6)
+    write_config(d6, 9)
+    app6 = subprocess.run(app_cmd(d6, 9, 0), env=env_for(secrets.token_hex(12)), capture_output=True, text=True, timeout=60)
+    both6 = app6.stdout + app6.stderr
+    if app6.returncode == 0 or "stream: OK" in both6 or "stream: FAIL" not in both6:
+        fail("a stream run with no frames must fail (exit %d):\n%s" % (app6.returncode, both6[-800:]))
+    print("case 6 ok: no frames, no stream, a failure")
     print("OK stream_loopback")
 finally:
     for p in procs:

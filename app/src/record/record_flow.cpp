@@ -138,24 +138,28 @@ std::string indicatorText(Phase phase, const Stats& s, bool paused)
 }
 
 // ---- the state machine -------------------------------------------------------------------------------------------------
-FlowAct Flow::toggle(bool gameLoaded, bool ready)
+FlowAct Flow::toggle(bool gameLoaded, bool ready, bool stream)
 {
     switch (phase_) {
     case Phase::Finishing: return FlowAct::Ignored;
     case Phase::Recording:
         phase_ = Phase::Finishing;
         wantStart_ = false;
+        stream_ = false;
         return FlowAct::StopNow;
     case Phase::Checking:
         if (!gameLoaded) {
             wantStart_ = false;
+            stream_ = false;
             return FlowAct::NeedGame;
         }
         wantStart_ = !wantStart_;
+        stream_ = wantStart_ && stream;   // armed by this toggle: its own mode; cancelled: nothing is left behind
         return wantStart_ ? FlowAct::None : FlowAct::CancelStart;
     case Phase::Idle: break;
     }
     if (!gameLoaded) return FlowAct::NeedGame;
+    stream_ = stream;
     if (!ready) {
         phase_ = Phase::Checking;
         wantStart_ = true;
@@ -178,6 +182,7 @@ bool Flow::checkDone(bool gameLoaded)
     phase_ = Phase::Idle;
     const bool go = wantStart_ && gameLoaded;
     wantStart_ = false;
+    if (!go) stream_ = false;   // (when go, stream() still says what to start until the next toggle)
     return go;
 }
 

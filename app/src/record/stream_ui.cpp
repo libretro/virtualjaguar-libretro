@@ -104,8 +104,7 @@ void App::drawStreamingSection()
     }
     if (streamKeys().exists() && ImGui::Button("Remove the saved key")) {
         std::string err;
-        streamKeys().save("", err);
-        u.streamNote = "The key was removed.";
+        u.streamNote = streamKeys().save("", err) ? "The key was removed." : err + " The saved key is still in use.";
     }
     if (!u.streamNote.empty()) ui::hint("%s", u.streamNote.c_str());
     ui::hint("The key is kept in its own file in the data folder (stream.key), readable by you alone, and is never written to config.ini. "

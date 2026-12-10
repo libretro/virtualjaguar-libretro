@@ -74,12 +74,16 @@ void App::toggleStreaming()
         toggleRecording();
         return;
     }
-    if (ph == rec::Phase::Checking && streamIntent_) {   // asked again while ffmpeg is being checked: cancels the start
-        streamNext_ = true;
-        toggleRecording();
+    if (ph == rec::Phase::Checking && recFlow_.wantStart()) {
+        if (recFlow_.stream()) {   // asked again while ffmpeg is being checked: cancels the start
+            streamNext_ = true;
+            toggleRecording();
+            return;
+        }
+        toast("Stop the recording before you start streaming", 3.5, 2);   // a recording waits for the check
         return;
     }
-    if (ph != rec::Phase::Idle) {
+    if (ph != rec::Phase::Idle && ph != rec::Phase::Checking) {
         toast("Stop the recording before you start streaming", 3.5, 2);
         return;
     }
@@ -207,8 +211,8 @@ bool App::startStreamImpl(std::string& err)
             err = "ffmpeg " + ffmpegInfo_.version.text + " is too old (5.1 or newer is needed)";
             return false;
         }
-        if (!ffmpegInfo_.streamCapsKnown && !rec::probeStreamCaps(ffmpegInfo_)) {   // the background check could not ask (or was cancelled): ask again now (two short runs of ffmpeg)
-            err = "Could not ask ffmpeg which streaming protocols it has";
+        if (!ffmpegInfo_.streamCapsKnown) {   // (recordReadiness sends a stream back to the background check until it knows: ffmpeg is never run from the window's start call)
+            err = "Could not ask ffmpeg which streaming protocols it has. Check ffmpeg again in Settings > Recording.";
             return false;
         }
         const std::string e = rec::resolveEncoder(s.encoder, ffmpegInfo_);

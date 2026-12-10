@@ -371,7 +371,7 @@ address (see "Where the key is kept").
 | restream.io | the server URL of an RTMP encoder in your Restream dashboard | its stream key |
 | Any RTMP or RTMPS server | `rtmp://host/app` or `rtmps://host:443/app` | the last part of the full URL |
 | SRT | `srt://host:port?mode=caller` | what the service gives for `streamid=` and `passphrase=`, as `streamid=...&passphrase=...` |
-| WHIP | the `https://` WHIP endpoint | the bearer token, if the service wants one |
+| WHIP | the `https://` WHIP endpoint (`http://` only for `localhost`, because the key is sent as a bearer token) | the bearer token, if the service wants one |
 
 Only Twitch's address form is written down by the service itself; for the others
 the app shows where to copy the address from and does not guess it.
@@ -436,9 +436,9 @@ The stream keeps its own steady clock; the game does not drive it.
   and the indicator counts what was dropped ("LIVE 01:42  12 dropped"). The game
   is never made to wait for the network.
 - **Lost connection.** When ffmpeg stops reading for the "Lost after" time (5
-  seconds; this applies to a connection that has been up: while the first
-  connection is still being made, the limit is at least 15 seconds, because a
-  slow TLS or WHIP handshake is not a lost connection), or ffmpeg exits, the stream shows "RECONNECTING... 2/5" and starts
+  seconds; this applies once ffmpeg has been running for 15 seconds: before that
+  the limit is at least 15 seconds, because a slow TLS or WHIP handshake is not a
+  lost connection, and ffmpeg takes data before the handshake ends), or ffmpeg exits, the stream shows "RECONNECTING... 2/5" and starts
   ffmpeg again, with a growing pause between tries, up to "Reconnect tries" (5)
   in a row. A connection that held for a while counts as fresh. After the last try
   the stream ends with a plain message, for example "The stream ended: the
@@ -452,7 +452,9 @@ The stream keeps its own steady clock; the game does not drive it.
   as your stop, with a note that the end of the stream may not have arrived. The
   same note appears when ffmpeg does not finish in time, or when you stop during a
   short reconnect of a stream that had been up ("the connection was lost N s before
-  you stopped"). A stream that never connected is a failure, not an end.
+  you stopped"). Pictures and audio still queued at the stop are sent first (up to
+  2 seconds); what could not be sent is counted in the same note. A stream that
+  never connected, or was stopped before ffmpeg started, is a failure, not an end.
 
 ### Where the key is kept
 

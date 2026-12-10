@@ -72,9 +72,10 @@ struct SenderConfig {
     Format fmt;                           // width, height, fps (the stream's), sampleRate
     ReconnectConfig reconnect;
     int64_t stallNs = 5000000000;         // a write blocked this long on an established connection is a lost one
-    int64_t connectStallNs = 15000000000; // ... while the connection is still being made (until it has been LIVE): the handshake of RTMPS / WHIP is slow, not lost
+    int64_t connectStallNs = 15000000000; // ... while the connection may still be being made (until the child has run this long): the handshake of RTMPS / WHIP is slow, not lost.  ffmpeg takes the header and a probe's worth of data before it connects, so uptime and accepted writes prove nothing about the handshake: only time does
     int64_t stopWriteNs = 1000000000;     // a normal stop aborts a write that is still blocked after this long (the network is not coming back for it)
     int finishTimeoutMs = 5000;           // how long a normal stop waits for ffmpeg to flush
+    int64_t drainNs = 2000000000;         // how long a normal stop keeps sending what is still queued before it closes ffmpeg's input
     std::vector<std::string> secrets;     // everything shown goes through redactSecrets with these
 };
 
@@ -101,6 +102,7 @@ private:
     std::string exitReason(bool stalled);
     bool writeGuarded(const void* d, size_t n);
     bool done() const { return stopping_.load() || st_.failed(); }
+    bool draining();   // a normal stop with pictures or audio still queued, inside the drain time and with the network taking data
     void abortStalledWrite(int64_t nowNs, int64_t limitNs, bool forStop);
     std::string stopNote();
 
@@ -111,7 +113,9 @@ private:
     Clock clock_;
     ReconnectPolicy policy_;
     std::thread th_;
-    std::atomic<bool> stopping_{false}, graceful_{false}, stalled_{false}, finished_{false}, forced_{false}, connLive_{false}, stopAborted_{false};
+    std::atomic<bool> stopping_{false}, graceful_{false}, stalled_{false}, finished_{false}, forced_{false}, stopAborted_{false};
+    std::atomic<int64_t> upAtNs_{0};   // when the current ffmpeg was started (0 = none): the connect grace counts from here
+    std::atomic<int64_t> drainUntilNs_{0};   // a normal stop: the queue is sent until then
     std::string lastReason_;   // the sender thread's: why the last connection ended ("" = none has)
     bool everLive_ = false;    // some connection of this stream was LIVE (sender thread)
     int64_t downSinceNs_ = 0;  // when the connection last went away (sender thread)

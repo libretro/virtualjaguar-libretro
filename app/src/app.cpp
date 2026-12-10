@@ -3610,6 +3610,11 @@ int App::runHeadless(const CliArgs& a) {
                     if (!neuroCliUrl.empty()) headlessNeuroFrame(hlT0, i);   // neuroTick (+ syncDebug), then waits for i's time
 #endif
                     if (!headlessAdvance(1)) break;
+#ifndef VJ_MAC_APP_STORE
+                    if (streaming_) {   // a stream: real time and the early end of one that gave up, as in the loops around this (Neuro's own wait already holds the pace)
+                        if (!streamHeadlessPace(neuroCliOn() ? 0u : i + 1, hlT0)) break;   // (0 frames due: no wait, only the failure check)
+                    }
+#endif
                     ach.pump();
                     if ((i & 15) == 15) emuCall([this] { audio.clear(); });
                     host.pinSnapshot();

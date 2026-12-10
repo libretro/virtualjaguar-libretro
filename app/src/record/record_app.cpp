@@ -237,6 +237,13 @@ void App::endRecordingSession(const rec::CloseResult& r) {
     recordLast_ = r;
     const bool wasStream = streaming_;
     streaming_ = false;
+    // The Recorder's own "no frames" result is a success for a file (nothing to write).  A stream that no picture ever reached was never
+    // started: the backend closes with "streamed ..." only when it was opened.
+    if (wasStream && recordLast_.ok && recordLast_.detail.rfind("streamed ", 0) != 0) {
+        recordLast_.ok = false;
+        recordLast_.error = "The stream never started: no picture reached it (the game ran no frames).";
+        recordLast_.detail.clear();
+    }
     if (shaderRec_) {
         shaderCap_.shutdown();
         shaderRec_ = false;

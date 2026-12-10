@@ -11,6 +11,7 @@
 
 #ifndef _WIN32
 #  include <sys/stat.h>
+#  include <unistd.h>
 #endif
 
 #include "config.h"
@@ -209,7 +210,31 @@ int main()
         CHECK(splitStreamNameFromAddress("rtmp://127.0.0.1:1935/live/name", base, name) && name == "name");
         CHECK(!splitStreamNameFromAddress("rtmp://h/app", base, name) && !splitStreamNameFromAddress("rtmp://h/app/", base, name));
         CHECK(!splitStreamNameFromAddress("rtmp://h", base, name) && !splitStreamNameFromAddress("srt://h:1/a/b", base, name));
-        CHECK(!splitStreamNameFromAddress("rtmp://h/app/KEY?x=1", base, name) && !splitStreamNameFromAddress("rtmp://u:p@h/a/b", base, name));
+        CHECK(!splitStreamNameFromAddress("rtmp://u:p@h/a/b", base, name));
+        // #1285: a query or fragment does not hide a key in the path; it stays on the address, in front of which the name is composed
+        CHECK(splitStreamNameFromAddress("rtmp://h/app/KEY?x=1", base, name));
+        EQ(base, "rtmp://h/app?x=1");
+        EQ(name, "KEY");
+        CHECK(splitStreamNameFromAddress("rtmps://h:443/app/inst/KEY/?a=1&b=2#frag", base, name));
+        EQ(base, "rtmps://h:443/app/inst?a=1&b=2#frag");
+        EQ(name, "KEY");
+        CHECK(!splitStreamNameFromAddress("rtmp://h/app?x=1", base, name) && !splitStreamNameFromAddress("rtmp://h/app/?x=1/y", base, name));
+        CHECK(!serverWarning("rtmp://h/app/KEY?x=1").empty() && serverWarning("rtmp://h/app?x=1/y").empty());
+        // an address with a query composes with the key in the path
+        StreamTarget qt;
+        std::string qerr;
+        CHECK(composeStreamTarget("rtmp://h/app?x=1", "K", qt, qerr));
+        EQ(qt.url, "rtmp://h/app/K?x=1");
+        CHECK(composeStreamTarget("rtmp://h/app/?x=1#f", "K", qt, qerr));
+        EQ(qt.url, "rtmp://h/app/K?x=1#f");
+        CHECK(composeStreamTarget("rtmp://h/app?x=1", "", qt, qerr));
+        EQ(qt.url, "rtmp://h/app?x=1");
+        CHECK(composeStreamTarget("rtmp://h?x=1", "K", qt, qerr));
+        EQ(qt.url, "rtmp://h/K?x=1");
+        // plain http is for a local WHIP ingest only: the key is a bearer token
+        CHECK(!serverProblem("http://ingest.example.com/whip").empty() && serverProblem("https://ingest.example.com/whip").empty());
+        CHECK(serverProblem("http://localhost:8889/live/whip").empty() && serverProblem("http://127.0.0.1:8889/w").empty() && serverProblem("http://[::1]:8889/w").empty());
+        CHECK(!serverProblem("http://localhost.evil.example/w").empty());
     }
     CHECK(serverWarning("rtmp://live.example.com/app").empty() && serverWarning("rtmp://live.example.com/app/").empty());
     CHECK(!serverWarning("rtmp://live.example.com/app/live_123").empty() && !serverWarning("rtmps://h:443/app/key/").empty());
@@ -272,6 +297,8 @@ int main()
         CHECK(!streamSettingsProblem(bad).empty());   // RTMP with HEVC
         bad.server = "srt://h:1";
         CHECK(streamSettingsProblem(bad).empty());
+        bad.server = "https://h/whip";   // WHIP takes H.264 only: said now, not after the ffmpeg check
+        CHECK(!streamSettingsProblem(bad).empty());
     }
     CHECK(streamPresets().size() >= 3 && findStreamPreset("720p60 (4500 kbit/s)") && findStreamPreset("720p60 (4500 kbit/s)")->audioKbps == 160);
     {   // services: an address form only where the service's own documentation gives one
@@ -319,7 +346,21 @@ int main()
         }
         CHECK(ks.save("", err));
         CHECK(!ks.exists());
+        CHECK(ks.save("", err));   // already absent: removed
 #ifndef _WIN32
+        // a folder that does not let the file go: not a success (the key would still be used)
+        if (::geteuid() != 0) {
+            const std::string sub = dir + "vj_stream_unit_ro_" + std::to_string((long long)std::rand());
+            ::mkdir(sub.c_str(), 0700);
+            KeyStore ro(sub + "/stream.key");
+            CHECK(ro.save("keep-me", err));
+            ::chmod(sub.c_str(), 0500);
+            CHECK(!ro.save("", err) && err.find("Could not remove") != std::string::npos && err.find("keep-me") == std::string::npos);
+            CHECK(ro.exists() && ro.load() == "keep-me");
+            ::chmod(sub.c_str(), 0700);
+            CHECK(ro.save("", err) && !ro.exists());
+            ::rmdir(sub.c_str());
+        }
         // an unwritable folder: false, and a reason (the box keeps what was typed)
         KeyStore nowhere(dir + "vj_no_such_folder_" + std::to_string((long long)std::rand()) + "/stream.key");
         CHECK(!nowhere.save("abc", err) && err.find("Could not write the key file") != std::string::npos && err.find("(") != std::string::npos);

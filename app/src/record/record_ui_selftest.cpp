@@ -160,6 +160,28 @@ bool App::recordUiSelfTest(const CliArgs& a)
         if (streaming_ || recFlow_.phase() != rec::Phase::Recording) return fail("a stream started on top of a recording");
         stopRecording();
         if (recFlow_.phase() != rec::Phase::Idle || !recordLast_.ok) return fail("the recording before the stream: " + recordLast_.error);
+        // #1285: Stream, cancel it, then press Record before the ffmpeg check ends: it records locally and never streams.
+        discardFfmpegCache();
+        toggleStreaming();
+        if (recFlow_.phase() != rec::Phase::Checking || !recFlow_.wantStart() || !recFlow_.stream()) return fail("the stream start did not wait for the check");
+        toggleStreaming();   // cancels
+        if (recFlow_.wantStart() || recFlow_.stream() || streamIntent_) return fail("a cancelled stream start left its intent behind");
+        toggleRecording();   // arms a RECORDING
+        if (!recFlow_.wantStart() || recFlow_.stream() || streamIntent_) return fail("the recording press did not arm a recording");
+        if (!pump(rec::Phase::Recording, 120000)) return fail("the recording after the cancelled stream never started");
+        if (streaming_) return fail("the recording shortcut started a live stream after a cancelled stream start");
+        stopRecording();
+        if (recFlow_.phase() != rec::Phase::Idle || !recordLast_.ok) return fail("the recording after the cancelled stream: " + recordLast_.error);
+        recordLast_ = rec::CloseResult();
+        // A pending recording is not turned into a stream either.
+        discardFfmpegCache();
+        toggleRecording();
+        toggleStreaming();
+        if (recFlow_.stream() || !recFlow_.wantStart()) return fail("Start Streaming converted a pending recording");
+        if (!pump(rec::Phase::Recording, 120000) || streaming_) return fail("the pending recording became a stream");
+        stopRecording();
+        if (recFlow_.phase() != rec::Phase::Idle) return fail("the pending recording did not stop");
+        recordLast_ = rec::CloseResult();
         toggleStreaming();
         if (!pump(rec::Phase::Recording, 120000) || !streaming_) return fail("the stream never started");
         frames(30);

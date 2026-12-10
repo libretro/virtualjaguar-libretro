@@ -118,6 +118,51 @@ static void testFlow()
         CHECK(f.toggle(true, false) == FlowAct::None && f.wantStart());
         CHECK(f.checkDone(true) == true);
     }
+    // #1285: the request owns its mode.  Stream -> Cancel -> Record before the check ends records; it never streams.
+    {
+        Flow f;
+        CHECK(f.toggle(true, false, true) == FlowAct::BeginCheck && f.stream());
+        CHECK(f.toggle(true, false, false) == FlowAct::CancelStart && !f.wantStart() && !f.stream());
+        CHECK(f.toggle(true, false, false) == FlowAct::None && f.wantStart() && !f.stream());
+        CHECK(f.checkDone(true) == true && !f.stream());
+    }
+    // A recording press while a stream start waits is a cancel, not a conversion.
+    {
+        Flow f;
+        f.toggle(true, false, true);
+        CHECK(f.toggle(true, false, false) == FlowAct::CancelStart && !f.stream());
+        CHECK(f.checkDone(true) == false && !f.stream());
+    }
+    // Cancel, then ask for the stream again: the stream.
+    {
+        Flow f;
+        f.toggle(true, false, true);
+        f.toggle(true, false, true);
+        CHECK(f.toggle(true, false, true) == FlowAct::None && f.wantStart() && f.stream());
+        CHECK(f.checkDone(true) == true && f.stream());
+    }
+    // A background check (the tab's) with no start behind it: a recording press arms a recording.
+    {
+        Flow f;
+        f.beginBackgroundCheck();
+        CHECK(!f.stream());
+        f.toggle(true, false, false);
+        CHECK(f.wantStart() && !f.stream());
+    }
+    // The game closing or a failed check withdraws the stream too.
+    {
+        Flow f;
+        f.toggle(true, false, true);
+        f.contentChanged();
+        CHECK(!f.stream() && !f.wantStart());
+        Flow g;
+        g.toggle(true, false, true);
+        CHECK(g.checkDone(false) == false && !g.stream());
+        Flow h;
+        h.toggle(true, false, true);
+        h.toggle(false, false, true);   // no game
+        CHECK(!h.stream() && !h.wantStart());
+    }
     // The tab's check, then the user presses Start while it runs: the start waits for it.
     {
         Flow f;
