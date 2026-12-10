@@ -288,16 +288,17 @@ bool Child::write(const void* data, size_t size, const std::atomic<bool>* cancel
             spins = 0;
             continue;
         }
-        // The pipe is full.  Give up if the child is gone or abort() killed it, otherwise wait for room.
+        // The pipe is full.  Give up if abort() killed the child or the caller cancels; otherwise wait for room.
         if (m.aborted.load() || (cancel && cancel->load(std::memory_order_relaxed))) return false;
-        {
-            std::lock_guard<std::mutex> lk(m.mu);
-            if (m.pollExitLocked()) return false;
-        }
         if (spins < 64) {   // the child usually has room again within microseconds: give the CPU away, do not sleep
             ++spins;
             std::this_thread::yield();
             continue;
+        }
+        {   // Only a wait long enough to sleep asks whether the child is gone (a waitpid under the lock): a child that closed its pipe is
+            // already found by the write's own error above, so the yields above do not pay for it.
+            std::lock_guard<std::mutex> lk(m.mu);
+            if (m.pollExitLocked()) return false;
         }
         std::this_thread::sleep_for(std::chrono::microseconds(waitUs));
         waitUs = waitUs < 500 ? waitUs * 2 : 1000;
