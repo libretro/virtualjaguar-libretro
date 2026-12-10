@@ -1,0 +1,13 @@
+Input #0, matroska,webm, from '/tmp/master.mkv':
+  Metadata:
+    ENCODER         : Lavf63.16.100
+  Duration: 00:00:02.00, start: 0.000000, bitrate: 2474 kb/s
+  Stream #0:0(eng): Video: ffv1, bgr0(pc, gbr/unknown/unknown, progressive), 320x240, SAR 1:1 DAR 4:3, 60.05 fps, 60.05 tbr, 1k tbn (default)
+    Metadata:
+      ENCODER         : Lavc63.24.100 ffv1
+      DURATION        : 00:00:01.999000000
+  Stream #0:1(eng): Audio: flac, 48044 Hz, stereo, s16 (default)
+    Metadata:
+      ENCODER         : Lavc63.24.100 flac
+      DURATION        : 00:00:01.998000000
+At least one output file must be specified

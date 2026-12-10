@@ -626,6 +626,7 @@ void App::shutdown() {
 #ifndef VJ_MAC_APP_STORE
     stopRecording();                   // while the core and its thread still exist, and never inside the 3 s unload call below
     recordingShutdown();               // the ffmpeg check, should one still run
+    exportShutdown();                  // batch exports: cancelled (their partial files removed) and joined
 #endif
     discordShutdown(*this);            // take the Discord status down (bounded: never waits long on Discord)
 #ifdef VJ_HAVE_NEURO
@@ -2521,6 +2522,13 @@ void App::handleEvent(const SDL_Event& e, bool headless) {
                     break;
                 }
             }
+#ifndef VJ_MAC_APP_STORE
+            {
+                const float dx = (e.drop.x != 0.0f || e.drop.y != 0.0f) ? e.drop.x : dropX_;
+                const float dy = (e.drop.x != 0.0f || e.drop.y != 0.0f) ? e.drop.y : dropY_;
+                if (exportAcceptDrop(path, dx, dy)) break;   // dropped on the Export recordings window: an input, not a game
+            }
+#endif
             handleDrop(path);
         }
         break;
@@ -2836,6 +2844,19 @@ int App::run(const CliArgs& a) {
     // wireHost (the lock) and the --option overrides, so the display rules read what the first game will.
     host.probeOptions();
 
+#ifndef VJ_MAC_APP_STORE
+    if (!a.exportFiles.empty()) {   // --export: no game, no window (main.cpp made it headless); the export queue runs to completion
+        const int xrc = runExport(a);
+        saveConfig();
+        exitCode_ = xrc;
+        shutdown();
+        if (!headlessTmp_.empty()) {
+            std::error_code ec;
+            std::filesystem::remove_all(headlessTmp_, ec);
+        }
+        return xrc;
+    }
+#endif
     int rc = a.headless ? (a.tvTestScript.empty() ? runHeadless(a) : runTvScript(a)) : runInteractive(a);
 
     saveConfig();

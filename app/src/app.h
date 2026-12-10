@@ -71,6 +71,7 @@ namespace vj {
 
 #ifndef VJ_MAC_APP_STORE
 struct RecordUiState;   // record/record_ui.cpp
+struct ExportUi;        // record/export_ui.cpp
 #endif
 
 namespace tv {
@@ -123,6 +124,9 @@ struct CliArgs {
     std::string recordSource = "game";                 // --record-source game|shader
     std::string recordUiTest;                          // dev, headless: --record-ui-test DIR drives the windowed recording path (menu / F12 code) into DIR
     bool recordPresetGiven = false, recordSourceGiven = false;   // the flag was on the command line: it overrides the setting for this run
+    // batch export (#1273): --export FILE re-encodes existing recordings with presets, headless, no game
+    std::vector<std::string> exportFiles, exportPresets;   // --export FILE / --export-preset NAME (repeatable)
+    std::string exportDir;                                   // --export-dir DIR ("" = beside each input)
     // cheats (#835): the command-line twins of the Cheats window, used by the headless tests
     std::string cheatsDir;                    // extra folder of .cht files
     std::string cheatSet;                     // select this cheat set (file stem) for the game
@@ -426,6 +430,17 @@ public:
     void drawRecordingIndicator(ImDrawList* dl, float areaX, float areaY, float areaW);   // top right of the game area (the background list, like the FPS chip)
     void drawRecordingTab();                     // Settings > Recording
     void recordingShutdown();                    // app exit: cancel and join the helper threads (idempotent)
+    // ---- batch export (#1273; export_ui.cpp, export_app.cpp): re-encode existing recordings, apart from the Recorder ----
+    void showExportRecordings();                 // File > Export recordings...: open the window (UI thread)
+    void drawExportWindow();                     // the ImGui window, while exportWindowOpen() (called from drawUi)
+    bool exportWindowOpen() const { return exportOpen_; }
+    bool exportBusy() const;                     // a job is queued or running (the window may be closed meanwhile)
+    void exportFrame();                          // once per UI frame while exportBusy() or just ended: the "finished" toast
+    bool exportAcceptDrop(const std::string& path, float x, float y);   // a file dropped on the window becomes an input; false = not ours
+    void exportShutdown();                       // app exit: cancel every job, join (idempotent)
+    int runExport(const CliArgs& a);             // --export: headless, runs the queue to completion; the exit status
+    bool exportOpen_ = false;
+    std::shared_ptr<ExportUi> exportUi_;   // made on first use (export_ui.cpp)
 #endif
     bool bootServerPatch(const ContentServerTab::PatchLaunch& launch, std::string& error);
     void drawIpsPatch();

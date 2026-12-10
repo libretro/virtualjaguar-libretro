@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdlib>
+#include <exception>
 #include <filesystem>
 #include <functional>
 #include <mutex>
@@ -139,9 +140,11 @@ struct Child::Impl {
     SDL_IOStream* in = nullptr;         // owned by proc; used only by the feeding thread
     std::atomic<bool> aborted{false};
     std::atomic<bool> stopReader{false};
-    std::thread reader;
+    std::thread reader, outReader;      // stderr, and (spawnReading) stdout
     mutable std::mutex errMu;
     std::string errBuf;
+    std::mutex outMu;
+    std::string outBuf;
 
     static constexpr size_t kErrCap = 64 * 1024;
 
@@ -161,6 +164,7 @@ struct Child::Impl {
     {
         stopReader = true;
         if (reader.joinable()) reader.join();
+        if (outReader.joinable()) outReader.join();
     }
 };
 
@@ -176,7 +180,18 @@ Child::~Child()
     impl_->in = nullptr;
 }
 
-bool Child::spawn(const std::vector<std::string>& argv, std::string& err)
+bool Child::spawn(const std::vector<std::string>& argv, std::string& err) { return spawnImpl(argv, err, false); }
+bool Child::spawnReading(const std::vector<std::string>& argv, std::string& err) { return spawnImpl(argv, err, true); }
+
+std::string Child::takeStdout()
+{
+    std::lock_guard<std::mutex> g(impl_->outMu);
+    std::string s;
+    s.swap(impl_->outBuf);
+    return s;
+}
+
+bool Child::spawnImpl(const std::vector<std::string>& argv, std::string& err, bool readStdout)
 {
     Impl& m = *impl_;
     std::lock_guard<std::mutex> lk(m.mu);
@@ -184,12 +199,14 @@ bool Child::spawn(const std::vector<std::string>& argv, std::string& err)
         err = "already spawned";
         return false;
     }
-    SDL_Process* p = createProcess(argv, SDL_PROCESS_STDIO_APP, SDL_PROCESS_STDIO_NULL, err);
+    SDL_Process* p = createProcess(argv, readStdout ? SDL_PROCESS_STDIO_NULL : SDL_PROCESS_STDIO_APP,
+                                   readStdout ? SDL_PROCESS_STDIO_APP : SDL_PROCESS_STDIO_NULL, err);
     if (!p) return false;
     m.proc = p;
-    m.in = SDL_GetProcessInput(p);
+    m.in = readStdout ? nullptr : SDL_GetProcessInput(p);
     SDL_IOStream* errIo = stderrOf(p);
-    if (!m.in || !errIo) {
+    SDL_IOStream* outIo = readStdout ? SDL_GetProcessOutput(p) : nullptr;
+    if ((!readStdout && !m.in) || !errIo || (readStdout && !outIo)) {
         err = "the child's pipes were not created";
         SDL_KillProcess(p, true);
         SDL_WaitProcess(p, true, nullptr);
@@ -206,6 +223,26 @@ bool Child::spawn(const std::vector<std::string>& argv, std::string& err)
             if (s.errBuf.size() > Impl::kErrCap) s.errBuf.erase(0, s.errBuf.size() - Impl::kErrCap);
         });
     });
+    if (outIo) {
+        try {
+            m.outReader = std::thread([this, outIo] {
+                Impl& s = *impl_;
+                drain(outIo, s.stopReader, [&s](const char* d, size_t n) {
+                    std::lock_guard<std::mutex> g(s.outMu);
+                    s.outBuf.append(d, n);
+                    if (s.outBuf.size() > Impl::kErrCap) s.outBuf.erase(0, s.outBuf.size() - Impl::kErrCap);
+                });
+            });
+        } catch (const std::exception&) {
+            err = "could not start a reader thread";
+            SDL_KillProcess(p, true);
+            SDL_WaitProcess(p, true, nullptr);
+            m.joinReaderLocked();
+            SDL_DestroyProcess(p);
+            m.proc = nullptr;
+            return false;
+        }
+    }
     return true;
 }
 
@@ -310,6 +347,24 @@ std::string Child::stderrTail(size_t maxLines) const
         out += lines[i];
     }
     return out;
+}
+
+std::string sanitizedStderrTail(const Child& c, size_t maxLines, size_t maxBytes)
+{
+    std::string t = c.stderrTail(maxLines);
+    for (char& ch : t) {
+        const unsigned char u = (unsigned char)ch;
+        if (u < 0x20 && ch != '\n') ch = '?';
+        else if (u == 0x7f) ch = '?';
+    }
+    if (t.size() > maxBytes) {
+        t.erase(0, t.size() - maxBytes);
+        size_t nl = t.find('\n');
+        if (nl != std::string::npos && nl < 80) t.erase(0, nl + 1);
+        t.insert(0, "...");
+    }
+    while (!t.empty() && (t.back() == '\n' || t.back() == ' ')) t.pop_back();
+    return t;
 }
 
 bool isExecutableFile(const std::string& path)

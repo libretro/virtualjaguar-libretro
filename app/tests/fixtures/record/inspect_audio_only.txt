@@ -1,0 +1,4 @@
+Input #0, flac, from 'song.flac':
+  Duration: 00:03:00.00, start: 0.000000, bitrate: 900 kb/s
+  Stream #0:0: Audio: flac, 44100 Hz, stereo, s16
+At least one output file must be specified

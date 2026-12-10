@@ -320,6 +320,66 @@ folder the Flatpak can read.
   instead of dropping frames, but for 40 seconds at the most: then the recording
   ends as a failure ("The encoder stopped responding") and the run goes on.
 
+## Batch export
+
+File > Export recordings (also a button in Settings > Recording) re-encodes
+recordings you already have, into several formats or presets in one go. It needs
+ffmpeg like recording does, and works while a game runs or is being recorded: it
+uses its own worker and never touches the recorder.
+
+1. **Add files** (several at once), or drop them on the window.
+2. Tick the presets, built-in and your own. A preset this ffmpeg cannot run (no
+   such encoder) shows the reason beside its tick; if you export with it anyway,
+   its jobs fail with that reason and the other presets go on. The Lossless
+   preset's files make the best sources. The window follows Settings > Recording:
+   choose another ffmpeg there and the window uses it from the next job on
+   (**Check again** looks anew, for an ffmpeg you have just installed).
+3. Pick the folder (default: the recording folder) and press **Start export**.
+
+Every file is made once per ticked preset. The table shows each job with a
+progress bar, **Cancel** (one job, or **Cancel all**) and, when it is done,
+**Show in folder**. A failed job shows ffmpeg's last line; hover for more.
+Closing the window does not stop the jobs, and a toast tells you when the batch
+ends. Jobs run one at a time, in order.
+
+- **Names.** `<input name> <preset name>.<extension>`, for example
+  `Fighter 2026-12-09 20.15.01 Share (H.264 MP4).mp4`. An image sequence is a
+  folder with the same name and no extension. A name that is taken (by a file, by
+  another job of the batch, or by one of the inputs) gets ` (2)`, ` (3)` before
+  the extension. Nothing is ever overwritten, and an output is never its own input.
+- **What a preset does.** The same as when recording with it: the encoder, quality
+  or bitrate, speed, pixel format, colour tags, the integer scaling (computed
+  from the input's height), the frame rate (0 = the input's), the audio codec and
+  the container. Differences: the Encoder setting of Settings > Recording does not
+  apply (a preset uses its own encoder); an input without sound gives a file
+  without sound; MP4 and MOV exports are ordinary files with the index at the
+  front (`+faststart`), not the fragmented layout recording uses to survive a crash.
+- **Same arguments as recording.** An export goes through the same code as a
+  recording, so extra arguments are split the same way (double quotes group), the
+  encoder speed is mapped to the encoder's own word, and a VAAPI encoder opens the
+  render node set in Settings > Recording. A preset that breaks the preset rules
+  (shown as "needs fixing" in Settings) is greyed with its reason in the window;
+  exported anyway, its jobs fail with "The preset ... cannot be used: ...", and
+  `--export-preset` with such a preset exits 2 with the reason.
+- **Input.** Any file ffmpeg can read that has a picture. Its size, frame rate,
+  picture shape and length are read first (with ffmpeg; ffprobe is not needed).
+  The frame rate is not repeated to the encoder, so the export has the input's
+  exact rate (a 60.05445 fps recording stays at 60.05445); a preset with its own
+  frame rate sets that rate instead. A file that asks for a quarter turn (a phone
+  video with a rotation flag) is exported upright, with its width and height
+  swapped, and the preset's scaling is worked out from the turned picture.
+- **Failure and cancel.** A job whose encoder this ffmpeg lacks, whose input cannot
+  be read, or whose ffmpeg fails, is Failed with a plain reason; the others go on.
+  A failed or cancelled job removes the file or folder it was writing, because the
+  input is still there and a half-written file would look like a result. (A live
+  recording keeps its partial file, as there is no second chance at the game.)
+  A job removes only what it made itself: it creates the output exclusively
+  (an empty file, or the one folder of an image sequence) before ffmpeg writes onto
+  it, so a file or folder that appears at that name from elsewhere makes the job
+  fail ("already exists") and is never touched.
+- **Quitting.** Quitting while exports run cancels them (ffmpeg is stopped, the
+  partial files are removed) and the app exits at once; there is no prompt.
+
 ## Command line
 
 | Flag | Meaning |
@@ -328,6 +388,9 @@ folder the Flatpak can read.
 | `--record-preset NAME` | A built-in preset by its exact name, for example `"Lossless (FFV1 + FLAC, MKV)"`. Default: `Share (H.264 MP4)`. An unknown name is an error. |
 | `--record-source game\|shader` | The picture to record. `shader` needs a window and is an error with `--headless`. |
 | `--record-backend ffmpeg\|null` | `null` counts and hashes frames and sound and writes nothing. Used for testing. Default: `ffmpeg`. |
+| `--export FILE` | Batch export (see above), headless, with no game: re-encode FILE with each `--export-preset`. Repeat it for more files. The app exits 0 when every job is done, 1 when any failed, and 2 for a bad command line. It prints one line per job: `export: OK <file> [<preset>] -> <output>` (stdout) or `export: FAIL <file> [<preset>]: <reason>` (stderr), then `export: N job(s), M failed`. Cannot be combined with a game or `--record*` flags. |
+| `--export-preset NAME` | A preset to export with, built-in or one of yours (found in the data folder; use `--data-dir` to name it). Repeat it for more. Default: `Share (H.264 MP4)`. An unknown name exits 2. |
+| `--export-dir DIR` | Where the exports go; made if missing. Default: beside each input file. |
 
 Headless: each game on the command line is recorded in turn, from its first
 frame to the end of the run. After the first game the file gets ` (2)`, ` (3)`
@@ -349,6 +412,9 @@ virtualjaguar --headless --frames 1800 --record clip.mp4 game.j64
 
 # windowed: record with the shader, lossless, into a folder of your choice
 virtualjaguar --record-source shader --record-preset "Lossless (FFV1 + FLAC, MKV)" --record ~/Videos/run.mkv game.j64
+
+# batch export: two lossless masters to H.264 and an image sequence, into ~/Videos/exports
+virtualjaguar --export a.mkv --export b.mkv --export-preset "Share (H.264 MP4)" --export-preset "Image sequence (PNG + FLAC)" --export-dir ~/Videos/exports
 ```
 
 ## Not in this version
@@ -357,7 +423,6 @@ These are planned follow-ups, not part of this release:
 
 - stats overlays drawn into the recording;
 - OS-native encoders without ffmpeg (AVFoundation, Media Foundation);
-- batch re-encoding of finished recordings;
 - applying shaders to an existing recording;
 - live streaming (RTMP).
 
@@ -378,3 +443,13 @@ These are planned follow-ups, not part of this release:
 `--record-ui-test DIR` (headless, with `--record-backend`) drives the window's
 start, pause and stop code without a window. The CTest tests for recording carry
 the label `record`: `ctest --preset release -L record`.
+
+Batch export is in `app/src/record/`: `export_queue` (a job queue with one worker;
+a job is anything that implements `ExportJob`: run, report progress, watch for a
+cancel, return a result), `export_job_ffmpeg` (the re-encode job),
+`export_plan` (jobs, names, usable presets, row text: all pure),
+`export_session` (queue plus ffmpeg, shared by the window `export_ui.cpp` and
+`--export` in `export_cli`), and `ffmpeg_inspect` (the input and progress
+parsers). Progress comes from `-progress pipe:1` on ffmpeg's stdout; `Child`
+has `spawnReading()` for it. A job that does something else with a recording
+(such as applying a shader chain) only has to implement `ExportJob`.

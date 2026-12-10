@@ -37,6 +37,10 @@ public:
     Child& operator=(const Child&) = delete;
 
     bool spawn(const std::vector<std::string>& argv, std::string& err);   // stdin piped, stderr captured on a reader thread
+    // For a child that reads nothing and reports on stdout (ffmpeg -progress pipe:1): stdin is null (write() returns false), and
+    // stdout is captured on a second reader thread; take it with takeStdout().  Same ownership and threading as spawn().
+    bool spawnReading(const std::vector<std::string>& argv, std::string& err);
+    std::string takeStdout();                                               // what stdout produced since the last call (thread-safe; the newest 64 KiB at most)
     bool write(const void* data, size_t size);                              // false once the child closed its end, died, or was aborted
     void closeInput();                                                      // idempotent; write() afterwards returns false
     bool wait(int timeoutMs, int& exitCode);                                // true once exited (then exitCode is set); a negative timeout waits forever
@@ -45,9 +49,15 @@ public:
     std::string stderrTail(size_t maxLines = 12) const;                     // the last lines of stderr (thread-safe against the reader)
 
 private:
+    bool spawnImpl(const std::vector<std::string>& argv, std::string& err, bool readStdout);
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
+
+// The child's last words, safe to show in a message: control characters (an ANSI escape from a codec library) become '?', each line is
+// cut, and the whole is capped to `maxBytes` from the front so the end (the actual error) survives.  Shared by the recording backend and
+// the export jobs.
+std::string sanitizedStderrTail(const Child& c, size_t maxLines, size_t maxBytes);
 
 // Executable lookup shared by the ffmpeg search and the package-manager detection.  On Windows the names are tried
 // with .exe/.cmd/.bat appended.  Returns the full path, or "" when none of `dirs` holds an executable `name`.

@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 
+#include "record/ffmpeg_inspect.h"
 #include "record/record_presets.h"
 
 namespace vj::rec {
@@ -28,6 +29,21 @@ std::vector<std::string> splitExtraArgs(const std::string& s);
 // no speed (it is then not passed), or when the encoder is not one this code knows.  The words are x264's; NVENC, Quick Sync and
 // SVT-AV1 have their own scales, onto which the x264 words are mapped (see presetFor in ffmpeg_args.cpp).
 std::string speedError(const std::string& encoder, const std::string& speed);
+
+// The command line that re-encodes an existing file with the preset (#1273): the encoder, scaling, rate, pixel format, colour tags,
+// audio codec and container are those a live recording with the preset gets (the same functions build them), with the file for
+// input in place of the Matroska pipe and the input's own size, rate and display aspect for the game's.  `inputPath` and `out` (the
+// file, or for container "images" the folder) are used as given: the caller makes them absolute.  Differences from a recording:
+//   - the frame rate: a preset's own rate is passed as `-r`; with none (0), only `-fps_mode cfr`, so the output has the input's rate exactly (ffmpeg
+//     knows it to the last digit, where InputInfo::fps has the two decimals ffmpeg prints, which would drop a frame every few minutes); an input
+//     that states no rate keeps its timestamps (`-fps_mode passthrough`);
+//   - `-y`: the output is a file (or folder) the caller has just created exclusively and so owns; ffmpeg writes onto it.  Overwriting is
+//     prevented by that exclusive create, not by ffmpeg;
+//   - `-progress pipe:1 -nostats`: stdout carries the progress report (ProgressParser), stderr only warnings and errors;
+//   - the audio stream is mapped only when the input has one (a silent input stays silent);
+//   - MP4 and MOV get `+faststart`, not the fragmented layout a recording uses so that a crash leaves a playable file.
+std::vector<std::string> buildExportArgs(const Preset& p, const InputInfo& in, const std::string& encoder, const std::string& inputPath, const std::string& out,
+                                              const std::string& vaapiDevice = std::string());
 
 // The ffmpeg encoder a preset needs to exist: its videoEncoder, or for container "images" the image format's own (png, mjpeg,
 // libwebp): an image sequence ignores the preset's videoEncoder (and so the "record.encoder" override), so it must not be required.

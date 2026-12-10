@@ -82,6 +82,9 @@ static void usage(const char* argv0) {
         "  --record FILE         record the game's video and audio to FILE (each game of a headless run in turn; windowed: starts once the game shows a picture)\n"
         "  --record-preset NAME  the built-in encoder preset (default: Share (H.264 MP4))\n"
         "  --record-backend ffmpeg|null   null counts and hashes the frames and audio and writes nothing (default: ffmpeg)\n"
+        "  --export FILE         re-encode an existing recording with --export-preset, headless, no game (repeatable; see docs/app-recording.md)\n"
+        "  --export-preset NAME  an encoder preset to export with, built-in or your own (repeatable; default: Share (H.264 MP4))\n"
+        "  --export-dir DIR      where the exports go (default: beside each input); one line per job, exit 1 if any failed\n"
         "  --record-ui-test DIR  dev, headless: drive the window's start / pause / stop code into DIR, then check it (use with --record-backend)\n"
         "  --record-source game|shader   record the core's picture or the shader chain's output (shader needs a window)\n"
         "  --tv-test-script FILE replay FILE's key / pad / focus events against the TV menu (format: tests/tv_menu_headless.txt.in).\n"
@@ -316,7 +319,14 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "recording is not available in the Mac App Store build\n");
             return 2;
         }
+        else if (!std::strncmp(s, "--export", 8)) {
+            std::fprintf(stderr, "exporting recordings is not available in the Mac App Store build\n");
+            return 2;
+        }
 #else
+        else if (!std::strcmp(s, "--export")) a.exportFiles.emplace_back(need(s));
+        else if (!std::strcmp(s, "--export-preset")) a.exportPresets.emplace_back(need(s));
+        else if (!std::strcmp(s, "--export-dir")) a.exportDir = need(s);
         else if (!std::strcmp(s, "--record")) a.record = need(s);
         else if (!std::strcmp(s, "--record-ui-test")) a.recordUiTest = need(s);
         else if (!std::strcmp(s, "--record-preset")) { a.recordPreset = need(s); a.recordPresetGiven = true; }
@@ -392,6 +402,23 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "unknown --record-preset '%s'\n", a.recordPreset.c_str());
             return 2;
         }
+    }
+    if (a.exportFiles.empty() && (!a.exportPresets.empty() || !a.exportDir.empty())) {
+        std::fprintf(stderr, "--export-preset and --export-dir need --export FILE\n");
+        return 2;
+    }
+    for (const std::string& f : a.exportFiles) {
+        if (f.empty()) {
+            std::fprintf(stderr, "--export wants a file name, and the one given is empty\n");
+            return 2;
+        }
+    }
+    if (!a.exportFiles.empty()) {
+        if (!a.record.empty() || a.recordPresetGiven || a.recordSourceGiven || !a.recordUiTest.empty() || !a.content.empty() || a.noContent) {
+            std::fprintf(stderr, "--export runs on its own: give it no game and no --record flags\n");
+            return 2;
+        }
+        a.headless = true;   // no window: exporting needs none
     }
     if (!a.recordUiTest.empty() && (!a.headless || !a.record.empty())) {
         std::fprintf(stderr, "--record-ui-test is a headless check and does not go with --record\n");

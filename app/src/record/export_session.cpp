@@ -1,0 +1,62 @@
+#include "record/export_session.h"
+
+#include <system_error>
+#include <utility>
+
+namespace vj::rec {
+
+ExportSession::ExportSession(const FfmpegHandle::Config& cfg, const FfmpegInfo& seed) : ff_(std::make_shared<FfmpegHandle>(cfg, seed)) {}
+
+ExportSession::~ExportSession()
+{
+    stop_.store(true);    // the probe thread's child processes end at once
+    queue_.cancelAll();   // (the queue's own destructor would too: this lets the worker stop while the probe thread is joined)
+    if (probe_.joinable()) probe_.join();
+}
+
+std::vector<PlannedJob> ExportSession::start(const ExportRequest& request)
+{
+    ExportRequest req = request;
+    for (const JobView& v : queue_.snapshot())   // a second batch started while the first still waits must not plan the first's names
+        if (v.state == JobState::Queued || v.state == JobState::Running) req.taken.push_back(v.info.output);
+    std::vector<PlannedJob> plan = planExport(req);
+    for (const PlannedJob& j : plan) {
+        JobInfo info;
+        info.input = j.input;
+        info.preset = j.preset.name;
+        info.output = j.output;
+        queue_.add(makeFfmpegExportJob(ff_, j.preset, j.input, j.output), info);
+    }
+    return plan;
+}
+
+bool ExportSession::configure(const FfmpegHandle::Config& cfg)
+{
+    if (!ff_->configure(cfg)) return false;
+    probeAsync();
+    return true;
+}
+
+void ExportSession::recheck()
+{
+    ff_->forget();
+    probeAsync();
+}
+
+void ExportSession::probeAsync()
+{
+    if (probing_.load()) return;
+    if (probe_.joinable()) probe_.join();   // an earlier probe that has finished
+    probing_.store(true);
+    try {
+        probe_ = std::thread([this] {
+            std::string err;
+            ff_->ensureProbed(err, &stop_);   // the answer is in snapshot(); a failure shows as the job's own error
+            probing_.store(false);
+        });
+    } catch (const std::system_error&) {
+        probing_.store(false);
+    }
+}
+
+}  // namespace vj::rec

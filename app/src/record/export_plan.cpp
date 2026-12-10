@@ -1,0 +1,142 @@
+#include "record/export_plan.h"
+
+#include <cctype>
+#include <cstddef>
+#include <filesystem>
+#include <set>
+#include <string>
+#include <system_error>
+#include <vector>
+
+#include "record/ffmpeg_args.h"
+#include "record/path_utf8.h"
+#include "record/record_flow.h"
+
+namespace vj::rec {
+
+namespace {
+
+namespace fs = std::filesystem;
+
+// The key two paths are compared by: absolute, normalised, ASCII-lowercased.
+std::string key(const std::string& path)
+{
+    std::error_code ec;
+    fs::path a = fs::absolute(pathFromUtf8(path), ec);
+    std::string s = pathToUtf8(ec ? pathFromUtf8(path).lexically_normal() : a.lexically_normal());
+    for (char& c : s) c = (char)std::tolower((unsigned char)c);
+    return s;
+}
+
+}  // namespace
+
+std::vector<PlannedJob> planExport(const ExportRequest& req)
+{
+    std::vector<PlannedJob> out;
+    std::set<std::string> reserved;   // keys of every input, and of every output made so far
+    for (const std::string& t : req.taken) reserved.insert(key(t));
+    std::vector<std::string> inputs;
+    for (const std::string& in : req.inputs) {
+        if (in.empty() || reserved.count(key(in))) continue;
+        reserved.insert(key(in));
+        inputs.push_back(in);
+    }
+    std::vector<const Preset*> presets;
+    std::set<std::string> seen;
+    for (const Preset& p : req.presets)
+        if (seen.insert(p.name).second) presets.push_back(&p);
+
+    for (const std::string& in : inputs) {
+        const fs::path inPath = pathFromUtf8(in);
+        const std::string stem = safeFileStem(pathToUtf8(inPath.stem()));
+        const fs::path dir = req.folder.empty() ? inPath.parent_path() : pathFromUtf8(req.folder);
+        for (const Preset* p : presets) {
+            const std::string ext = p->container == "images" ? std::string() : "." + p->container;
+            const std::string name = stem + " " + safeFileStem(p->name);
+            std::string path = pathToUtf8(dir / pathFromUtf8(name + ext));
+            std::error_code ec;
+            for (int n = 2; reserved.count(key(path)) || fs::exists(pathFromUtf8(path), ec); ++n)
+                path = pathToUtf8(dir / pathFromUtf8(name + " (" + std::to_string(n) + ")" + ext));
+            reserved.insert(key(path));
+            out.push_back({in, *p, path});
+        }
+    }
+    return out;
+}
+
+ExportRequest requestFromSelection(const ExportSelection& sel)
+{
+    ExportRequest r;
+    r.inputs = sel.files;
+    for (const Preset& p : sel.presets)
+        if (sel.ticked.count(p.name)) r.presets.push_back(p);
+    const size_t a = sel.folderText.find_first_not_of(" \t");
+    r.folder = a == std::string::npos ? sel.defaultFolder : sel.folderText.substr(a, sel.folderText.find_last_not_of(" \t") - a + 1);
+    return r;
+}
+
+std::vector<PresetChoice> exportPresetChoices(const std::vector<Preset>& presets, const FfmpegInfo& info)
+{
+    std::vector<PresetChoice> out;
+    for (const Preset& p : presets) {
+        PresetChoice c;
+        c.name = p.name;
+        const std::vector<std::string> errs = presetErrors(p);
+        if (!errs.empty()) {
+            c.usable = false;
+            c.why = errs.front();
+        } else if (!info.path.empty()) {
+            const std::string want = videoEncoderFor(p);
+            if (resolveEncoder(want, info).empty()) {
+                c.usable = false;
+                c.why = want == "auto-h264" || want == "auto-hevc" ? "This ffmpeg has no " + std::string(want == "auto-h264" ? "H.264" : "HEVC") + " encoder"
+                                                                    : "This ffmpeg has no " + want + " encoder";
+            }
+        }
+        out.push_back(std::move(c));
+    }
+    return out;
+}
+
+std::string fileNameOf(const std::string& path)
+{
+    const size_t s = path.find_last_of("/\\");
+    return s == std::string::npos ? path : path.substr(s + 1);
+}
+
+std::string jobStateText(const JobView& v)
+{
+    switch (v.state) {
+    case JobState::Queued: return "Waiting";
+    case JobState::Running:
+        if (v.progress < 0) return "Encoding";
+        return "Encoding " + std::to_string((int)(v.progress * 100.0 + 0.5)) + "%";
+    case JobState::Done: return "Done";
+    case JobState::Failed: return "Failed";
+    case JobState::Cancelled: return "Cancelled";
+    }
+    return {};
+}
+
+std::string jobDescription(const JobView& v) { return fileNameOf(v.info.input) + "  ->  " + v.info.preset; }
+
+std::string exportSummary(const std::vector<JobView>& jobs)
+{
+    if (jobs.empty()) return {};
+    size_t done = 0, failed = 0, cancelled = 0;
+    for (const JobView& v : jobs) {
+        if (v.state == JobState::Done) ++done;
+        else if (v.state == JobState::Failed) ++failed;
+        else if (v.state == JobState::Cancelled) ++cancelled;
+    }
+    std::string s = std::to_string(done) + " of " + std::to_string(jobs.size()) + " done";
+    if (failed) s += ", " + std::to_string(failed) + " failed";
+    if (cancelled) s += ", " + std::to_string(cancelled) + " cancelled";
+    return s;
+}
+
+bool canReveal(const JobView& v) { return v.state == JobState::Done && !v.info.output.empty(); }
+
+std::string revealTarget(const JobView& v) { return absoluteOperand(v.info.output); }   // absolute, as the Recording tab's Show in folder is
+
+}  // namespace vj::rec
