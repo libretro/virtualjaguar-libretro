@@ -351,6 +351,130 @@ virtualjaguar --headless --frames 1800 --record clip.mp4 game.j64
 virtualjaguar --record-source shader --record-preset "Lossless (FFV1 + FLAC, MKV)" --record ~/Videos/run.mkv game.j64
 ```
 
+## Streaming
+
+Virtual Jaguar can send the game live through the same ffmpeg it records with:
+File > Start Streaming (or the stream key, below). It is one session at a time:
+a recording and a stream cannot run together, and each refuses to start while the
+other runs. Settings > Recording > Streaming holds everything described here.
+
+### Set up a service
+
+You need an ingest address and a stream key from the service. Paste the address
+into **Server** and the key into **Stream key**; the key is kept apart from the
+address (see "Where the key is kept").
+
+| Service | Address (Server) | Key |
+| --- | --- | --- |
+| Twitch | `rtmp://<ingest server>/app`, a server from Twitch's ingest list | the stream key from your dashboard |
+| YouTube | the stream URL from YouTube Studio > Go live > Stream (the lock icon gives the `rtmps://` form) | the stream key from the same page |
+| restream.io | the server URL of an RTMP encoder in your Restream dashboard | its stream key |
+| Any RTMP or RTMPS server | `rtmp://host/app` or `rtmps://host:443/app` | the last part of the full URL |
+| SRT | `srt://host:port?mode=caller` | what the service gives for `streamid=` and `passphrase=`, as `streamid=...&passphrase=...` |
+| WHIP | the `https://` WHIP endpoint | the bearer token, if the service wants one |
+
+Only Twitch's address form is written down by the service itself; for the others
+the app shows where to copy the address from and does not guess it.
+A server address that already contains a key, a token, a passphrase or a user name
+is refused, so those are never stored in `config.ini`.
+
+Not every ffmpeg can send everything. The app asks ffmpeg which protocols and
+containers it has; ones it lacks are listed greyed with the reason, and starting
+one says so. RTMP and RTMPS need only a normal ffmpeg. SRT needs ffmpeg built with
+libsrt (the Homebrew build on macOS this was tested with has none). WHIP needs
+ffmpeg with the `whip` muxer (7.1 or newer) and uses Opus audio.
+
+### What is sent
+
+- H.264 video and AAC audio (Opus for WHIP), 4:2:0, BT.709, constant bit rate
+  (`-b:v`, `-maxrate` and a two-second `-bufsize`), a key frame every 2 seconds
+  (`-g`, `-keyint_min`, scene-cut detection off), no B-frames, and each encoder
+  family's low-latency options. HEVC is offered for SRT only: RTMP services take
+  H.264, and ffmpeg's WHIP muxer refused HEVC when this was tried.
+- The picture is scaled up by a whole number of times (nearest neighbour), as
+  large as fits the preset's height. Presets: 720p60 at 4500 kbit/s (the
+  default), 1080p60 at 6000, 720p30 at 3000, 480p30 at 1500; audio 160 kbit/s.
+  The bit rates are editable. The audio is always 48 kHz.
+- The picture is the game's (not the shader's output), and the stream's frame
+  rate is the preset's, whatever the game's own rate (59.92 Hz becomes 60 fps by
+  repeating a frame now and then).
+- Mute does not silence the stream, as it does not silence a recording.
+
+### Pause, fast-forward and a bad network
+
+The stream keeps its own steady clock; the game does not drive it.
+
+- **Pause.** While the game is paused (or the debugger has it halted) the stream
+  holds the last picture and sends silence, so viewers see a still image, not a
+  dropped stream. The recording's pause key does this too ("Hold stream picture").
+  Settings > Streaming > While paused can instead end the stream after N seconds.
+- **Fast-forward.** The stream stays at normal speed. Pictures the stream has no
+  time for are dropped, and the audio that goes with them is dropped too, so
+  sound and picture stay together; viewers hear short pieces of the game, not a
+  fast-forward squeal.
+- **A slow or stalled network.** Pictures and sound wait in a send queue of two
+  seconds; when it is full the oldest pictures go first, then the oldest sound,
+  and the indicator counts what was dropped ("LIVE 01:42  12 dropped"). The game
+  is never made to wait for the network.
+- **Lost connection.** When ffmpeg stops reading for the "Lost after" time (5
+  seconds), or ffmpeg exits, the stream shows "RECONNECTING... 2/5" and starts
+  ffmpeg again, with a growing pause between tries, up to "Reconnect tries" (5)
+  in a row. A connection that held for a while counts as fresh. After the last try
+  the stream ends with a plain message, for example "The stream ended: the
+  connection was lost and 5 reconnect attempts failed. ...", and ffmpeg's last
+  error lines. The viewers' player may show a break at each reconnect: a new
+  connection is a new publish to the service.
+
+### Where the key is kept
+
+- The key is never put in `config.ini`. It lives in its own file, `stream.key`,
+  in the data folder. On macOS and Linux that file is created readable by you
+  alone (mode 0600, from the first byte). On Windows the app does not change the
+  file's permissions: it relies on the data folder being inside your own profile.
+- The key box is masked (with a Show tick). It always starts empty: the saved key
+  is never read back onto the screen. "Remove the saved key" deletes the file.
+- Nothing in the app prints the key: ffmpeg's messages, toasts, the Details box in
+  Settings and the headless output pass through one redaction step that also
+  removes rtmp stream names, `user:password@` parts, `streamid`, `passphrase`,
+  `key` and `token` query values, bearer tokens, and the key when it is quoted
+  percent-encoded or inside other text.
+- **The key is on ffmpeg's command line while a stream runs.** ffmpeg has no other
+  way to take an RTMP key or a WHIP token, so other programs running as you can see
+  it in the process list (`ps`). Do not stream on a shared machine you do not trust.
+  The key is never accepted on Virtual Jaguar's own command line: for a headless
+  run set `VJ_STREAM_KEY` in the environment (it wins over the stored key).
+
+### Keys and menu
+
+File > Start Streaming / Stop Streaming. A key for it can be chosen in Settings >
+Recording > Keys ("Start / stop streaming"); there is no default, because no key
+is known to be free on every keyboard layout. F12 (record) does not stop a stream;
+use the stream key or the menu.
+
+### Command line
+
+```sh
+# headless: stream 1800 frames to an RTMP ingest, at the game's own speed
+VJ_STREAM_KEY=live_xxxx virtualjaguar --headless --frames 1800 --stream rtmp://live.example.com/app game.j64
+```
+
+`--stream URL` takes the address without the key, in a window (starts when the
+game shows its first picture) or headless. A headless stream runs in real time, not
+as fast as the host can. It prints the ffmpeg command line with the key replaced
+by `***`, and at the end `stream: OK streamed N s ...` or `stream: FAIL ...` (exit
+1). The other settings (preset, encoder, reconnect limits) come from `config.ini`
+(`stream.*`). `--stream` is not in the Mac App Store edition, and does not go with
+`--record`.
+
+### Limits
+
+- "Stream and save a copy" (a tee) is not built: record in a second session, or
+  have the service record the stream.
+- The shader's output is not streamed, only the game's picture.
+- One ffmpeg, one destination.
+- This is not an ultra-low-latency path: the delay viewers see is mostly the
+  service's own player buffer plus the two-second key frame interval.
+
 ## Not in this version
 
 These are planned follow-ups, not part of this release:
@@ -359,7 +483,7 @@ These are planned follow-ups, not part of this release:
 - OS-native encoders without ffmpeg (AVFoundation, Media Foundation);
 - batch re-encoding of finished recordings;
 - applying shaders to an existing recording;
-- live streaming (RTMP).
+- streaming and saving a copy at the same time (see Streaming, below).
 
 ## Known limits
 
