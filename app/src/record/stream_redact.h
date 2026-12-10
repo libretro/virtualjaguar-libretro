@@ -20,7 +20,9 @@ extern const char* const kRedacted;   // "***"
 std::string redactSecrets(const std::string& text, const std::vector<std::string>& secrets);
 
 // Whether a URL query parameter of this name (any case) carries a secret.  The one list the redactor and the address check share.
-bool sensitiveQueryName(const std::string& name);
+bool sensitiveQueryName(const std::string& name);   // (the name is percent-decoded, repeatedly, and compared without case: %6Bey, k%65y and KEY are all "key")
+// `s` with its %XX escapes decoded (and '+' as a space when `plus`); the one routine the validation, the key split and the redaction share.
+std::string percentDecode(const std::string& s, bool plus = false);
 
 // An argument list as one line for a log or a dump: each argument redacted, quoted when it holds a blank, and the value after
 // -authorization (WHIP's bearer token) replaced whatever it is.

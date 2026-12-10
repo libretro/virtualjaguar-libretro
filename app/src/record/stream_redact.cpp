@@ -11,14 +11,37 @@ namespace vj::rec {
 
 const char* const kRedacted = "***";
 
+std::string percentDecode(const std::string& s, bool plus)
+{
+    std::string o;
+    for (size_t i = 0; i < s.size(); i++) {
+        auto hv = [](char c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1; };
+        if (s[i] == '%' && i + 2 < s.size() + 0 && hv(s[i + 1]) >= 0 && hv(s[i + 2]) >= 0) {
+            o += char(hv(s[i + 1]) * 16 + hv(s[i + 2]));
+            i += 2;
+        } else if (s[i] == '+' && plus) {
+            o += ' ';
+        } else {
+            o += s[i];
+        }
+    }
+    return o;
+}
+
 bool sensitiveQueryName(const std::string& nameIn)
 {
     static const char* const names[] = {"streamid", "passphrase", "key", "token", "secret", "password", "pass", "pwd", "auth", "authorization",
                                         "apikey", "api_key", "access_token", "stream_key", "streamkey", "sig", "signature", "bearer"};
     std::string n = nameIn;
-    for (char& c : n) c = (char)std::tolower((unsigned char)c);
-    for (const char* x : names)
-        if (n == x) return true;
+    for (int round = 0; round < 4; round++) {   // (a name encoded twice is still a name; four rounds cover any sane spelling)
+        std::string l = n;
+        for (char& c : l) c = (char)std::tolower((unsigned char)c);
+        for (const char* x : names)
+            if (l == x) return true;
+        const std::string d = percentDecode(n, true);
+        if (d == n) break;
+        n = d;
+    }
     return false;
 }
 

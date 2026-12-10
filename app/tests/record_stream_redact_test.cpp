@@ -45,6 +45,14 @@ int main()
     EQ(redactSecrets("srt://token123@host:9000", {}), "srt://***@host:9000");
     // query strings
     EQ(redactSecrets("srt://host:9000?streamid=abc&latency=120&passphrase=zzzz", {}), "srt://host:9000?streamid=***&latency=120&passphrase=***");
+    // #1285: encoded spellings of a sensitive name are the same name
+    EQ(redactSecrets("srt://host:9000?%73treamid=abc&latency=120", {}), "srt://host:9000?%73treamid=***&latency=120");
+    EQ(redactSecrets("https://h/whip?%6Bey=SECRET&x=1", {}), "https://h/whip?%6Bey=***&x=1");
+    EQ(redactSecrets("https://h/whip?k%65y=SECRET", {}), "https://h/whip?k%65y=***");
+    EQ(redactSecrets("https://h/whip?KeY=SECRET", {}), "https://h/whip?KeY=***");
+    EQ(redactSecrets("https://h/whip?%254Bey=SECRET", {}), "https://h/whip?%254Bey=***");   // encoded twice
+    EQ(percentDecode("a%2Fb+c%zz%4"), "a/b+c%zz%4");
+    EQ(percentDecode("a+b", true), "a b");
     EQ(redactSecrets("https://host/whip?token=abc&x=1", {}), "https://host/whip?token=***&x=1");
     EQ(redactSecrets("https://host/path?KEY=abc", {}), "https://host/path?KEY=***");
     EQ(redactSecrets("srt://host:1?mode=caller&latency=50", {}), "srt://host:1?mode=caller&latency=50");

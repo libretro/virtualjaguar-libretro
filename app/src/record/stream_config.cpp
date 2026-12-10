@@ -152,6 +152,51 @@ void streamSettingsToConfig(const StreamSettings& s, vj::Config& c)
     c.setInt("stream.max_reconnects", s.maxReconnects);
 }
 
+bool isLoopbackAuthority(const std::string& auth)
+{
+    std::string host = auth, port;
+    if (!host.empty() && host[0] == '[') {   // an IPv6 literal: only [::1]
+        const size_t close = host.find(']');
+        if (close == std::string::npos) return false;
+        port = host.substr(close + 1);
+        host = host.substr(0, close + 1);
+        if (host != "[::1]") return false;
+    } else {
+        const size_t colon = host.find(':');
+        if (colon != std::string::npos) {
+            port = host.substr(colon);
+            host = host.substr(0, colon);
+        }
+    }
+    if (!port.empty()) {   // ":" and digits
+        if (port.size() < 2 || port[0] != ':') return false;
+        for (size_t i = 1; i < port.size(); i++)
+            if (port[i] < '0' || port[i] > '9') return false;
+    }
+    host = lowerStr(host);
+    if (host == "localhost" || host == "[::1]") return true;
+    // Only a plain dotted quad in 127.0.0.0/8: four decimal parts, no leading zeros (octal), no single-number or hex forms, no trailing dot,
+    // and nothing else that merely starts with "127." (a DNS name resolves anywhere).
+    int parts = 0, first = -1;
+    size_t i = 0;
+    while (i <= host.size()) {
+        const size_t dot = host.find('.', i);
+        const std::string part = host.substr(i, dot == std::string::npos ? std::string::npos : dot - i);
+        if (part.empty() || part.size() > 3 || (part.size() > 1 && part[0] == '0')) return false;
+        int v = 0;
+        for (char c : part) {
+            if (c < '0' || c > '9') return false;
+            v = v * 10 + (c - '0');
+        }
+        if (v > 255) return false;
+        if (parts == 0) first = v;
+        ++parts;
+        if (dot == std::string::npos) break;
+        i = dot + 1;
+    }
+    return parts == 4 && first == 127;
+}
+
 std::string serverProblem(const std::string& serverIn)
 {
     const std::string server = trim(serverIn);
@@ -165,11 +210,7 @@ std::string serverProblem(const std::string& serverIn)
     if (auth.empty()) return "The ingest address has no host.";
     if (auth.find('@') != std::string::npos) return "Take the user name and password out of the address: the key field holds secrets.";
     if (schemeOf(server) == "http") {   // WHIP carries the stream key as a bearer token: plain HTTP is for an ingest on this machine only
-        std::string host = auth;
-        if (!host.empty() && host[0] == '[') host = host.substr(0, host.find(']') + 1);
-        else host = host.substr(0, host.find(':'));
-        const std::string h = lowerStr(host);
-        if (!(h == "localhost" || h == "[::1]" || h.rfind("127.", 0) == 0)) return "WHIP over plain http:// would send the key unencrypted. Use https:// (http:// is accepted only for localhost).";
+        if (!isLoopbackAuthority(auth)) return "WHIP over plain http:// would send the key unencrypted. Use https:// (http:// is accepted only for localhost).";
     }
     const size_t q = server.find('?');
     if (q != std::string::npos) {   // the query's parameter NAMES, against the list the redactor uses: one list, so nothing is shown that is not kept out of the config

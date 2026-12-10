@@ -237,6 +237,24 @@ int main()
         CHECK(!serverProblem("http://ingest.example.com/whip").empty() && serverProblem("https://ingest.example.com/whip").empty());
         CHECK(serverProblem("http://localhost:8889/live/whip").empty() && serverProblem("http://127.0.0.1:8889/w").empty() && serverProblem("http://[::1]:8889/w").empty());
         CHECK(!serverProblem("http://localhost.evil.example/w").empty());
+        // #1285: loopback is exact: localhost, a dotted quad 127.x.y.z, [::1], with or without a port; nothing that only looks like one
+        for (const char* ok : {"http://localhost/w", "http://LOCALHOST:8889/w", "http://127.0.0.1/w", "http://127.255.0.3:80/w", "http://[::1]/w", "http://[::1]:8889/w"})
+            CHECK(serverProblem(ok).empty());
+        for (const char* bad : {"http://127.example.com/whip", "http://127.0.0.1.evil.example/w", "http://127.0.0.1@evil.example/w", "http://localhost@evil.example/w",
+                                "http://localhost./w", "http://127.0.0.1./w", "http://2130706433/w", "http://0x7f.0.0.1/w", "http://0x7f000001/w", "http://0177.0.0.1/w",
+                                "http://127.1/w", "http://127.0.0/w", "http://127.0.0.1.1/w", "http://127.0.0.256/w", "http://128.0.0.1/w", "http://[::2]/w",
+                                "http://[::ffff:127.0.0.1]/w", "http://127.0.0.1:/w", "http://127.0.0.1:80x/w", "http://127.00.0.1/w", "http://127.0.0.+1/w", "http:///w"})
+            CHECK(!serverProblem(bad).empty());
+        CHECK(isLoopbackAuthority("127.0.0.1:8080") && !isLoopbackAuthority("127.example.com") && !isLoopbackAuthority(""));
+        // encoded or oddly cased query names are the same names
+        for (const char* enc : {"https://h/whip?%6Bey=S", "https://h/whip?k%65y=S", "https://h/whip?KEY=S", "https://h/whip?%4Bey=S", "https://h/whip?x=1&To%6Ben=S",
+                                "srt://h:1?mode=caller&%73treamid=a", "srt://h:1?pass%77ord=a", "srt://h:1?%2570asspHrase=a"})
+            CHECK(!serverProblem(enc).empty());
+        CHECK(serverProblem("srt://h:1?mode=caller&latency=%31%30%30").empty());
+        {   // an address that carries a key under an encoded name is refused whole, never split or stored
+            std::string b2, n2;
+            CHECK(!splitStreamNameFromAddress("rtmp://h/app/KEY?%6Bey=S", b2, n2));
+        }
     }
     CHECK(serverWarning("rtmp://live.example.com/app").empty() && serverWarning("rtmp://live.example.com/app/").empty());
     CHECK(!serverWarning("rtmp://live.example.com/app/live_123").empty() && !serverWarning("rtmps://h:443/app/key/").empty());
