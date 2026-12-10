@@ -28,6 +28,19 @@ std::string key(const std::string& path)
     return s;
 }
 
+// The same file?  Two paths that both exist are the same when the filesystem says so (a symlink, a hard link, or a case-insensitive
+// volume's other spelling); a name that is not there yet can only be compared by its text, which is the lowercased key.
+bool sameFile(const std::string& a, const std::string& b)
+{
+    std::error_code ec;
+    const fs::path pa = pathFromUtf8(a), pb = pathFromUtf8(b);
+    if (fs::exists(pa, ec) && fs::exists(pb, ec)) {
+        const bool eq = fs::equivalent(pa, pb, ec);
+        if (!ec) return eq;
+    }
+    return key(a) == key(b);
+}
+
 }  // namespace
 
 std::vector<PlannedJob> planExport(const ExportRequest& req)
@@ -37,8 +50,12 @@ std::vector<PlannedJob> planExport(const ExportRequest& req)
     for (const std::string& t : req.taken) reserved.insert(key(t));
     std::vector<std::string> inputs;
     for (const std::string& in : req.inputs) {
-        if (in.empty() || reserved.count(key(in))) continue;
-        reserved.insert(key(in));
+        if (in.empty()) continue;
+        bool dup = false;
+        for (const std::string& t : req.taken) dup = dup || sameFile(in, t);
+        for (const std::string& i : inputs) dup = dup || sameFile(in, i);
+        if (dup) continue;
+        reserved.insert(key(in));   // (a name an output must not take, whatever the filesystem's case rules)
         inputs.push_back(in);
     }
     std::vector<const Preset*> presets;

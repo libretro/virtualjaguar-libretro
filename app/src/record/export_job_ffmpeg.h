@@ -35,6 +35,10 @@ public:
     // old; a failure is not remembered (the next call looks again, as the user may have installed it meanwhile).  `cancel` (may be null) ends the
     // child processes early, as it does a wait for another probe in progress; the answer is then false with "Cancelled".
     bool ensureProbed(std::string& err, const std::atomic<bool>* cancel = nullptr);
+    // The finder and prober (tests inject their own): fills `info` for `cfg`; false + `err` when there is no ffmpeg or it cannot be used
+    // (a cancel gives "Cancelled").  The default looks for one (findFfmpeg) and probes it (probeFfmpeg).
+    using Prober = std::function<bool(const Config& cfg, FfmpegInfo& info, std::string& err, const std::atomic<bool>* cancel)>;
+    void setProber(Prober p);
     // ensureProbed() and then the encoder `wanted` ("auto-h264", "libx265", ...) resolved to a concrete one, testing the hardware
     // candidates on the way (up to 10 s each, once).  `cancel` is checked between tests.
     // `vaapiDevice` is the render node the arguments of a VAAPI encoder name ("" for any other encoder or the default).
@@ -42,7 +46,11 @@ public:
     FfmpegInfo snapshot() const;   // what is known so far; an empty path = not probed
 
 private:
-    mutable std::mutex mu_;        // cfg_, info_, generation_
+    // ensureProbed() that also hands back the info it vouches for and the generation that info belongs to, taken together: a caller that
+    // reads info_ afterwards could meet the empty one a configure() left in between.
+    bool probed(std::string& err, const std::atomic<bool>* cancel, FfmpegInfo& info, unsigned long long& gen);
+    mutable std::mutex mu_;        // cfg_, info_, generation_, prober_
+    Prober prober_;
     std::mutex probeMu_;           // one probe at a time
     Config cfg_;
     FfmpegInfo info_;
@@ -54,6 +62,30 @@ private:
 // cannot.  The job owns what it created until it succeeds; removeExportOutput() takes it away again (the file, or the folder and its pictures).
 bool claimExportOutput(const std::string& outputUtf8, bool images, std::string& err);
 void removeExportOutput(const std::string& outputUtf8, bool images);
+
+// The output of one job, from claim to result (#1274 review).  The final name is claimed exclusively (an empty file, or an empty folder for
+// an image sequence), as claimExportOutput() does, and what ffmpeg writes is a second, unique name beside it (`workPath()`, hidden by a
+// leading dot, same extension), made exclusively too.  Nothing writes to the final name: when the work is done, publish() moves the work over the
+// placeholder, but only if the placeholder is still the very file (device and file index) this job created; a replacement another
+// process put there is left alone and the job fails.  discard() removes the work and, under the same identity check, the placeholder.
+// What remains is the instant between the identity check and the rename, which no portable call closes.
+class OutputClaim {
+public:
+    OutputClaim(std::string finalPathUtf8, bool images) : final_(std::move(finalPathUtf8)), images_(images) {}
+    OutputClaim(const OutputClaim&) = delete;
+    OutputClaim& operator=(const OutputClaim&) = delete;
+    bool claim(std::string& err);
+    bool owned() const { return owned_; }
+    const std::string& workPath() const { return work_; }
+    bool publish(std::string& err);
+    void discard();
+
+private:
+    std::string final_, work_;
+    bool images_;
+    bool owned_ = false;
+    unsigned long long idA_ = 0, idB_ = 0;   // the placeholder's identity
+};
 
 // A job that makes `output` from `input` with `preset`: inspects the input, resolves the encoder, runs ffmpeg with buildExportArgs
 // and follows its -progress report.  Never writes over an existing file: it creates the output itself (exclusively, so a file that

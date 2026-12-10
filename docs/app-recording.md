@@ -421,6 +421,20 @@ on screen does, and a window: it is not part of `--headless` runs.
   (pictures at uneven times: paused, dropped or merged from other files) is
   refused with a plain reason instead of being made at one even rate, which would
   drift from the sound; make it without a shader, or export it at a fixed rate first.
+  The same goes for a file whose picture times cannot be read at all (the job
+  says so instead of guessing). One limit stays: a file whose time base is as
+  coarse as the frame period (a tick per picture, as AVI keeps) shows one lost
+  picture as a step of two ticks, which is caught; a *hundred* lost pictures in a
+  file of steps that are all two ticks would not be. A preset that sets its own
+  frame rate keeps a late first picture where it is (the picture rate is
+  converted from the first picture on, with no copies filling the gap before it).
+  Cover art attached to a file is never exported: the first real video stream is
+  the movie, for the shader export and the plain one alike.
+- **Where the file is made.** A new file is made beside its final name under a
+  hidden work name and moved over the empty placeholder when it is complete, so a
+  second window or process never sees a half-made file under the real name, and a
+  placeholder someone else replaced meanwhile is left alone (the job fails
+  instead of overwriting it).
 - **How it runs.** The recording is decoded by ffmpeg, each picture goes through a
   chain of its own on the graphics card (the shader on your screen, and the
   game, are not disturbed), is read back, and is encoded by a second ffmpeg that
@@ -450,8 +464,8 @@ on screen does, and a window: it is not part of `--headless` runs.
 | `--record-preset NAME` | A built-in preset by its exact name, for example `"Lossless (FFV1 + FLAC, MKV)"`. Default: `Share (H.264 MP4)`. An unknown name is an error. |
 | `--record-source game\|shader` | The picture to record. `shader` needs a window and is an error with `--headless`. |
 | `--record-backend ffmpeg\|null` | `null` counts and hashes frames and sound and writes nothing. Used for testing. Default: `ffmpeg`. |
-| `--export FILE` | Batch export (see above), with no game and no visible window (headless; with `--export-shader` a hidden graphics context is made): re-encode FILE with each `--export-preset`. An export run uses a private, empty data folder (removed afterwards) unless you give `--data-dir`, takes no instance of your own folder, and never writes `config.ini`: ctrl-C or SIGTERM cancels it, removes the files it was making and exits 1. Repeat it for more files. The app exits 0 when every job is done, 1 when any failed, and 2 for a bad command line. It prints one line per job: `export: OK <file> [<preset>] -> <output>` (stdout) or `export: FAIL <file> [<preset>]: <reason>` (stderr), then `export: N job(s), M failed`. Cannot be combined with a game or `--record*` flags. |
-| `--export-preset NAME` | A preset to export with, built-in or one of yours (found in the data folder of the run, a private empty one unless you name yours with `--data-dir`, for plain and shader exports alike). Repeat it for more. Default: `Share (H.264 MP4)`. An unknown name exits 2. |
+| `--export FILE` | Batch export (see above), with no game and no visible window (headless; with `--export-shader` a hidden graphics context is made): re-encode FILE with each `--export-preset`. An export run **reads** your data folder (your own presets, the ffmpeg path and VAAPI device from Settings > Recording, shader presets; `--data-dir` names another folder to read) and **writes nothing in it**: no `config.ini`, no instance slot (a running window keeps its own), no temporary folder, no subfolders made (if the folder does not exist at all, the OS's empty per-user folder is all that is created): ctrl-C or SIGTERM cancels it, removes the files it was making and exits 1. Repeat it for more files. The app exits 0 when every job is done, 1 when any failed, and 2 for a bad command line. It prints one line per job: `export: OK <file> [<preset>] -> <output>` (stdout) or `export: FAIL <file> [<preset>]: <reason>` (stderr), then `export: N job(s), M failed`. Cannot be combined with a game or `--record*` flags. |
+| `--export-preset NAME` | A preset to export with, built-in or one of yours (found in the data folder the run reads: yours, or the one `--data-dir` names, for plain and shader exports alike). Repeat it for more. Default: `Share (H.264 MP4)`. An unknown name exits 2. |
 | `--export-dir DIR` | Where the exports go; made if missing. Default: beside each input file. |
 | `--export-shader NAME` | Instead of the plain re-encode, run each `--export FILE` through this shader preset (repeatable): a name in the bundled shaders such as `vj-scanlines` or `crt/crt-easymode`, or the path of a `.slangp` file. With shaders, only the shaded files `<input> <shader>.<ext>` are made, encoded with the one `--export-preset` (default `Share (H.264 MP4)`; more than one is an error). Needs a window: with `--headless` the app exits 2 and says `--export-shader needs a window`. The app makes a hidden graphics context for the run (a machine with no OpenGL 3.3 exits 2 and says so; on Windows the bundled software OpenGL is tried first, as at a normal start), shows nothing, and exits as `--export` does. An unknown shader exits 2. |
 | `--export-shader-size SIZE` | The shaded picture's size: a multiple of the input such as `4x` (default), or a height in lines such as `1080` (up to 1440). Needs `--export-shader`. |

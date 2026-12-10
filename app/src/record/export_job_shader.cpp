@@ -44,7 +44,8 @@ std::string fileLabel(const std::string& path)
 
 class ShaderExportJob : public ExportJob {
 public:
-    ShaderExportJob(std::shared_ptr<FfmpegHandle> ff, ShaderLaneHost* host, const ShaderJobSpec& spec) : ff_(std::move(ff)), host_(host), spec_(spec) {}
+    ShaderExportJob(std::shared_ptr<FfmpegHandle> ff, ShaderLaneHost* host, const ShaderJobSpec& spec)
+        : ff_(std::move(ff)), host_(host), spec_(spec), claim_(spec.output, spec.preset.container == "images") {}
 
     // However the work ends, what this job made is not left behind: a throw after the output was claimed (an allocation that fails, a
     // host that throws) comes out as a failed job, and the Children of the work have been killed and reaped by then (their destructors
@@ -85,21 +86,23 @@ private:
         std::string terr;
         const bool haveTiming = inspectFrameTiming(ffmpeg, spec_.input, &ctl.cancelFlag(), timing, terr);
         if (ctl.cancelled()) return fail("Cancelled");
-        if (haveTiming && !timing.evenlySpaced)
+        // Without the picture times neither the even rate nor where the video starts is known; a nominal rate and a start of zero would be a
+        // guess that can drift from the sound without a word, so the job says why it cannot go on.
+        if (!haveTiming) return fail("Could not read the picture times of " + fileLabel(spec_.input) + ", which a shaded copy needs to keep the sound in step: " + terr);
+        if (!timing.evenlySpaced)
             return fail("The recording's pictures are not evenly spaced (a variable frame rate), and a shaded copy would put them at an even rate, "
                         "out of step with the sound.  Make it without a shader, or export it at a fixed rate first");
-        const FrameRate rate = haveTiming ? frameRateFromTiming(timing, in.fps) : frameRateFromFps(in.fps);
+        const FrameRate rate = frameRateFromTiming(timing, in.fps);
         if (!rate.valid()) return fail("The file states no frame rate, which a shader needs to keep the pictures in step with the sound");
         unsigned outW = 0, outH = 0;
         if (!shaderOutputSize(in.width, in.height, in.displayAspect, spec_.size, outW, outH, err)) return fail(err);
         // Where the first picture sits on the file's timeline (the audio, copied from the file, keeps its own times): a video that starts
         // later than the sound is later in the copy too.
-        const double startSec = haveTiming && timing.firstPts > 0 ? double(timing.firstPts) * double(timing.tbNum) / double(timing.tbDen) : 0.0;
-        const unsigned long long expected = haveTiming ? timing.packets : framesForDuration(in.durationSec, rate);
+        const double startSec = double(timing.firstPts) * double(timing.tbNum) / double(timing.tbDen);   // (negative: the audio is the one placed later)
+        const unsigned long long expected = timing.packets;
 
         const bool images = preset.container == "images";
-        if (!claimExportOutput(spec_.output, images, err)) return fail(err);
-        made_ = true;
+        if (!claim_.claim(err)) return fail(err);
 
         LaneParams lp;
         lp.presetPath = spec_.shaderPath;
@@ -118,7 +121,7 @@ private:
 
         std::vector<std::string> dargv{ffmpeg}, eargv{ffmpeg};
         for (std::string& a : buildShaderDecodeArgs(absoluteOperand(spec_.input))) dargv.push_back(std::move(a));
-        for (std::string& a : buildShaderEncodeArgs(preset, in, outW, outH, rate, encoder, absoluteOperand(spec_.input), absoluteOperand(spec_.output), vaapi, startSec))
+        for (std::string& a : buildShaderEncodeArgs(preset, in, outW, outH, rate, encoder, absoluteOperand(spec_.input), absoluteOperand(claim_.workPath()), vaapi, startSec))
             eargv.push_back(std::move(a));
 
         Child dec, enc;   // (their destructors kill and reap whatever still runs, on this thread)
@@ -248,23 +251,19 @@ private:
         if (written != read || lane->picturesOut() != written) {
             return bail("The shader returned " + std::to_string(written) + " of " + std::to_string(read) + " pictures", tail);
         }
-        const fs::path out = pathFromUtf8(spec_.output);
-        if (!images && (fs::file_size(out, ec) == 0 || ec)) return bail("ffmpeg finished but wrote no data", tail);
+        if (!images && (fs::file_size(pathFromUtf8(claim_.workPath()), ec) == 0 || ec)) return bail("ffmpeg finished but wrote no data", tail);
+        if (!claim_.publish(err)) return bail(err, tail);   // the work becomes the output (only over the placeholder this job made)
         CloseResult ok;
         ok.detail = tail;
-        if (haveTiming && read != timing.packets)
+        if (read != timing.packets)
             ok.detail += std::string(ok.detail.empty() ? "" : "\n") + "ffmpeg decoded " + std::to_string(read) + " pictures; the file has " + std::to_string(timing.packets) + " picture packets";
-        made_ = false;   // it is a result now
         ctl.setProgress(1.0);
         return ok;
     }
 
     CloseResult fail(const std::string& text)
     {
-        if (made_) {
-            made_ = false;
-            removeExportOutput(spec_.output, spec_.preset.container == "images");
-        }
+        claim_.discard();
         CloseResult r;
         r.ok = false;
         r.error = text;
@@ -274,7 +273,7 @@ private:
     std::shared_ptr<FfmpegHandle> ff_;
     ShaderLaneHost* host_;
     ShaderJobSpec spec_;
-    bool made_ = false;   // worker thread only: the output was created by this job and is not yet a result
+    OutputClaim claim_;   // worker thread only: the output this job created and has not yet published
 };
 
 }  // namespace

@@ -35,7 +35,7 @@ const std::vector<FrameRate>& usualRates()
         std::vector<FrameRate> v;
         for (long long n = 1; n <= 240; ++n) v.push_back({n, 1});
         for (long long n = 8; n <= 240; ++n) v.push_back(reduced(n * 1000, 1001));
-        v.push_back(reduced(6005445, 100000));   // the Jaguar's NTSC field rate, 60.05445 Hz
+        v.push_back(reduced(6005445, 100000));   // the Jaguar's NTSC field rate, 60.05445 Hz (the core's own: src/core/jaguar.h, 1e6 / (halflines * halfline_us))
         v.push_back(reduced(5008013, 100000));   // and its PAL one, 50.08013 Hz
         return v;
     }();

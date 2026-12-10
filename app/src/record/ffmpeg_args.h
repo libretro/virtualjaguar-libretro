@@ -69,7 +69,8 @@ std::vector<std::string> buildShaderDecodeArgs(const std::string& inputPath);
 //   - no scaling of the picture: the preset's scale multiple and minimum lines are not applied (the shader already made it the size asked for);
 //   - the display aspect is the input's (`in.displayAspect`, else its width over its height), not the shaded picture's own shape;
 //   - the pictures start `startOffsetSec` into the timeline (`-itsoffset` on the pipe: a master whose video starts after its audio, as
-//     the container says it does, keeps that gap; the audio keeps the timestamps of the original);
+//     the container says it does, keeps that gap; the audio keeps the timestamps of the original).  A negative offset puts the audio that
+//     much later instead.  A preset with its own frame rate then resamples with the `fps` filter, which keeps the first picture's time;
 //   - the audio is the original's first audio stream, copied when the output container holds its codec (containerHoldsAudio), else encoded
 //     with the preset's codec; a silent input stays silent.  The streams are not cut to the shorter (no -shortest).
 // `inputPath` and `out` are used as given (the caller makes them absolute).

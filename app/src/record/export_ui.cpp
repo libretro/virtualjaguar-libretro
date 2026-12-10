@@ -12,6 +12,8 @@
 #include <cfloat>
 #include <cstdio>
 #include <memory>
+#include <atomic>
+#include <cstdint>
 #include <mutex>
 #include <set>
 #include <string>
@@ -22,6 +24,7 @@
 #include "paths.h"
 #include "platform/file_access.h"
 #include "platform/platform.h"
+#include "record/export_mailbox.h"
 #include "record/export_plan.h"
 #include "record/export_session.h"
 #include "record/export_shader_gl.h"
@@ -36,23 +39,10 @@ namespace vj {
 
 namespace {
 
-std::mutex g_mu;
-std::vector<std::string> g_files;   // chosen in the dialog, not yet taken
-std::string g_folder;
-bool g_folderSet = false;
+rec::ExportMailbox g_mail;   // the dialogs' answers, by opening of the window (export_mailbox.h)
 
-void SDLCALL filesPicked(void*, const char* const* list, int)
-{
-    std::lock_guard<std::mutex> lk(g_mu);
-    for (; list && *list; ++list) g_files.emplace_back(*list);   // cancelled or failed: nothing
-}
-
-void SDLCALL folderPicked(void*, const char* const* list, int)
-{
-    std::lock_guard<std::mutex> lk(g_mu);
-    g_folderSet = true;
-    g_folder = list && list[0] ? list[0] : "";
-}
+void SDLCALL filesPicked(void* token, const char* const* list, int) { g_mail.filesPicked(token, list); }
+void SDLCALL folderPicked(void* token, const char* const* list, int) { g_mail.folderPicked(token, list); }
 
 #ifdef __APPLE__
 const char* const kReveal = "Show in Finder";
@@ -124,6 +114,7 @@ static ExportUi& exportUi(std::shared_ptr<ExportUi>& slot, const rec::FfmpegInfo
 void App::showExportRecordings()
 {
     ExportUi& u = exportUi(exportUi_, ffmpegProbed_ ? &ffmpegInfo_ : nullptr, recFfmpegUser_, recVaapiDevice_);
+    if (!exportOpen_) g_mail.reopened();   // a new opening: a dialog asked in an earlier one no longer has an answer to give
     exportOpen_ = true;
     if (!u.shaderHost && !headless_ && gl_) {   // a window with its GL context: shaders can run
         u.shaderHost.reset(new rec::ExportShaderHost(paths.root));
@@ -134,11 +125,6 @@ void App::showExportRecordings()
         for (const std::string& path : shaderPresetPaths(*this)) u.shaders.push_back({pathStem(path), path});
     }
     u.nextRefresh = 0;
-    {
-        std::lock_guard<std::mutex> lk(g_mu);
-        g_files.clear();   // an answer to a dialog from an earlier opening
-        g_folderSet = false;
-    }
     if (u.ticked.empty()) u.ticked.insert(effectiveRecordPresetName());
     u.session->configure(ffmpegConfig(recFfmpegUser_, recVaapiDevice_));   // the setting may have changed since the window was last open
     u.session->probeAsync();
@@ -179,12 +165,20 @@ void App::exportFrame()
     u.wasBusy = busy;
 }
 
-bool App::exportAcceptDrop(const std::string& path, float x, float y)
+bool App::exportAcceptDrop(const std::string& path, float x, float y, SDL_WindowID window)
 {
     if (!exportOpen_ || !exportUi_ || !exportUi_->haveWin) return false;
     ExportUi& u = *exportUi_;
-    const ImVec2 vp = ImGui::GetMainViewport()->Pos;
-    const float px = x + vp.x, py = y + vp.y;
+    // ImGui's window positions are on the desktop once windows can leave the main one, so a drop is placed there: the origin of the window it
+    // landed on (an extra OS window, or the main viewport) plus where in it.
+    ImVec2 origin = ImGui::GetMainViewport()->Pos;
+    if (window != 0 && window_ && window != SDL_GetWindowID(window_)) {
+        SDL_Window* w = SDL_GetWindowFromID(window);
+        int wx = 0, wy = 0;
+        if (!w || !SDL_GetWindowPosition(w, &wx, &wy)) return false;
+        origin = ImVec2((float)wx, (float)wy);
+    }
+    const float px = x + origin.x, py = y + origin.y;
     if (px < u.winPos.x || py < u.winPos.y || px > u.winPos.x + u.winSize.x || py > u.winPos.y + u.winSize.y) return false;
     addFile(u, path);
     return true;
@@ -205,13 +199,7 @@ void App::drawExportWindow()
         std::vector<std::string> files;
         std::string folder;
         bool folderSet = false;
-        {
-            std::lock_guard<std::mutex> lk(g_mu);
-            files.swap(g_files);
-            folderSet = g_folderSet;
-            g_folderSet = false;
-            folder = g_folder;
-        }
+        g_mail.take(files, folderSet, folder);
         for (const std::string& f : files) addFile(u, f);
         if (folderSet && !folder.empty()) {
             std::snprintf(u.folderBuf, sizeof u.folderBuf, "%s", folder.c_str());
@@ -262,7 +250,7 @@ void App::drawExportWindow()
             static const SDL_DialogFileFilter kFilters[] = {{"Videos", "mkv;mp4;mov;webm;avi;m4v;ts"}, {"All files", "*"}};
             const char* videos = SDL_GetUserFolder(SDL_FOLDER_VIDEOS);
             const std::string start = rec::recordingFolder(recFolder_, videos ? videos : "", paths.portable, paths.root);
-            files::openFile(filesPicked, nullptr, window(), kFilters, 2, start.c_str(), true);
+            files::openFile(filesPicked, g_mail.token(), window(), kFilters, 2, start.c_str(), true);
             recordTick_ = true;
         }
         ImGui::EndDisabled();
@@ -391,7 +379,7 @@ void App::drawExportWindow()
         ImGui::InputTextWithHint("Folder##export", eff.c_str(), u.folderBuf, sizeof u.folderBuf);
         ImGui::SameLine();
         if (ImGui::Button("Choose\xE2\x80\xA6##exfolder") && window()) {
-            files::openFolder(folderPicked, nullptr, window(), u.folderBuf[0] ? u.folderBuf : eff.c_str(), false);
+            files::openFolder(folderPicked, g_mail.token(), window(), u.folderBuf[0] ? u.folderBuf : eff.c_str(), false);
             recordTick_ = true;
         }
         ui::hint("Named after the file and the preset. Nothing is overwritten: a taken name gets (2).");

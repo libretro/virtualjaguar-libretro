@@ -648,7 +648,12 @@ static void ffmpegJob()
     CHECK(args.find("\n-progress\npipe:1\n") != std::string::npos && args.find("\n-y\n") != std::string::npos);
     CHECK(args.find("\n-i\n" + absoluteOperand(in) + "\n") != std::string::npos);   // an absolute operand
     CHECK(args.find("-f\nmatroska\n-i\npipe:0") == std::string::npos);   // no pipe
-    CHECK(args.size() >= 3 && args.substr(args.size() - 1 - absoluteOperand(out).size()) == absoluteOperand(out) + "\n");
+    {   // the output is written under a hidden work name beside the final one, and moved over it at the end
+        const std::string last = args.substr(args.rfind('\n', args.size() - 2) + 1);
+        const std::string leafName = pathToUtf8(pathFromUtf8(out).filename());
+        CHECK(last.find("/.vjexport-") != std::string::npos && last == absoluteOperand(pathToUtf8(pathFromUtf8(out).parent_path())) + "/" + last.substr(last.rfind('/') + 1));
+        CHECK(last.size() > leafName.size() && last.compare(last.size() - 1 - leafName.size(), leafName.size(), leafName) == 0);
+    }
 
     // A warning on stderr is kept as the detail of a Done job.
     const std::string out2 = pathToUtf8(d / "out" / "warn.mkv");

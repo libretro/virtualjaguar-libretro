@@ -422,7 +422,7 @@ std::vector<std::string> buildExportArgs(const Preset& p, const InputInfo& in, c
     hwDeviceArgs(a, encoder, vaapiDevice);
     a.push_back("-i");
     a.push_back(inputPath);
-    push(a, {"-map", "0:v:0"});
+    push(a, {"-map", "0:V:0"});
     if (!images && in.hasAudio) push(a, {"-map", "0:a:0"});
     videoEncodeArgs(a, p, f, encoder, images, true);
 
@@ -449,7 +449,7 @@ std::vector<std::string> buildShaderDecodeArgs(const std::string& inputPath)
     std::vector<std::string> a;
     push(a, {"-hide_banner", "-loglevel", "warning", "-nostdin", "-i"});
     a.push_back(inputPath);
-    push(a, {"-map", "0:v:0", "-an", "-sn", "-dn", "-fps_mode", "passthrough", "-pix_fmt", "bgr0", "-f", "rawvideo", "pipe:1"});
+    push(a, {"-map", "0:V:0", "-an", "-sn", "-dn", "-fps_mode", "passthrough", "-pix_fmt", "bgr0", "-f", "rawvideo", "pipe:1"});
     return a;
 }
 
@@ -474,27 +474,53 @@ std::vector<std::string> buildShaderEncodeArgs(const Preset& preset, const Input
     a.push_back("-framerate");
     a.push_back(rate.text());
     // An image sequence has no timeline to start late on (its pictures are numbered, its audio is a file of its own): no offset there.
-    const bool offset = startOffsetSec > 0.0005 && !images;
-    if (offset) {
-        char buf[48];
-        std::snprintf(buf, sizeof buf, "%.6f", startOffsetSec);
+    // A positive offset puts the pictures that far into the timeline; a negative one (the video starts before the file's zero) puts the audio
+    // that far later instead, which is the same gap, since the pictures themselves start at 0.
+    const bool videoLate = startOffsetSec > 0.0005 && !images;
+    const bool audioLate = startOffsetSec < -0.0005 && !images && in.hasAudio;
+    char offBuf[48];
+    std::snprintf(offBuf, sizeof offBuf, "%.6f", startOffsetSec < 0 ? -startOffsetSec : startOffsetSec);
+    if (videoLate) {
         a.push_back("-itsoffset");
-        a.push_back(buf);
+        a.push_back(offBuf);
     }
     push(a, {"-i", "pipe:0"});
     if (in.hasAudio) {
+        if (audioLate) {
+            a.push_back("-itsoffset");
+            a.push_back(offBuf);
+        }
         a.push_back("-i");
         a.push_back(inputPath);
     }
     push(a, {"-map", "0:v:0"});
     if (!images && in.hasAudio) push(a, {"-map", "1:a:0"});   // (an image sequence's audio is its own output, below)
     videoEncodeArgs(a, p, f, encoder, images, true);
-    if (offset && p.fps <= 0) {
+    if (videoLate) {
         // The pictures are already on the file's own even grid, so their times stand: `cfr` would fill the gap before the first one with
-        // copies of it, which starts the video at 0 again and adds pictures the master does not have.  (A preset that sets its own
-        // frame rate resamples, and keeps `cfr`: there the late start shows as the first picture held until the real one.)
-        for (size_t i = 0; i + 1 < a.size(); ++i)
-            if (a[i] == "-fps_mode" && a[i + 1] == "cfr") a[i + 1] = "passthrough";
+        // copies of it, which starts the video at 0 again and adds pictures the master does not have.  A preset that sets its own frame
+        // rate resamples with the `fps` filter instead (it keeps the first picture's time: no padding before it) and `passthrough`.
+        for (size_t i = 0; i + 1 < a.size(); ++i) {
+            if (a[i] != "-fps_mode" || a[i + 1] != "cfr") continue;
+            a[i + 1] = "passthrough";
+            if (p.fps > 0 && i + 3 < a.size() && a[i + 2] == "-r") {
+                const std::string filter = "fps=" + a[i + 3];
+                a.erase(a.begin() + (long)i + 2, a.begin() + (long)i + 4);
+                size_t vf = 0;
+                for (; vf + 1 < a.size(); ++vf)
+                    if (a[vf] == "-vf") break;
+                if (vf + 1 < a.size()) {
+                    a[vf + 1] = filter + "," + a[vf + 1];
+                } else {   // no filter chain yet: one for the rate alone, just before the encoder
+                    for (size_t k = 0; k + 1 < a.size(); ++k)
+                        if (a[k] == "-c:v") {
+                            a.insert(a.begin() + (long)k, {"-vf", filter});
+                            break;
+                        }
+                }
+            }
+            break;
+        }
     }
 
     const bool copyAudio = in.hasAudio && containerHoldsAudio(p.container, in.audioCodec);

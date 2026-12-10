@@ -9,7 +9,7 @@ pipe:1
 -i
 in.mkv
 -map
-0:v:0
+0:V:0
 -fps_mode
 cfr
 -c:v

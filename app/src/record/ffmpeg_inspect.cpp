@@ -4,6 +4,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdlib>
+#include <limits>
 #include <locale>
 #include <sstream>
 #include <string>
@@ -245,7 +246,7 @@ bool parseFrameTiming(const std::string& text, FrameTiming& out)
                 ++col;
                 b = e + 1;
             }
-            if (!have) continue;   // "N/A": a packet with no presentation time says nothing about the rate
+            if (!have || pts == std::numeric_limits<long long>::min()) continue;   // "N/A" (or ffmpeg's none-value): says nothing about the rate
             if (!any || pts < t.firstPts) t.firstPts = pts;
             if (!any || pts > t.lastPts) t.lastPts = pts;
             any = true;
@@ -267,7 +268,9 @@ bool parseFrameTiming(const std::string& text, FrameTiming& out)
                 maxStep = std::max(maxStep, all[i] - all[i - 1]);
             }
         }
-        t.evenlySpaced = worst <= 1.0 + 1e-6 && maxStep - minStep <= 1;
+        // Steps of at most a tick or so are the time base as coarse as the frame period: there a step of two among steps of one is a lost
+        // picture, not rounding (rounding shows only when the period is not a whole number of ticks, which a base this coarse never is).
+        t.evenlySpaced = worst <= 1.0 + 1e-6 && maxStep - minStep <= 1 && !(minStep <= 1 && maxStep != minStep);
     }
     out = t;
     return true;
@@ -275,7 +278,7 @@ bool parseFrameTiming(const std::string& text, FrameTiming& out)
 
 bool inspectFrameTiming(const std::string& ffmpegPath, const std::string& file, const std::atomic<bool>* cancel, FrameTiming& out, std::string& err)
 {
-    const ProcResult r = runCapture({ffmpegPath, "-hide_banner", "-nostdin", "-v", "error", "-i", absoluteOperand(file), "-map", "0:v:0", "-c", "copy", "-f", "framecrc", "-"}, 120000, cancel);
+    const ProcResult r = runCapture({ffmpegPath, "-hide_banner", "-nostdin", "-v", "error", "-i", absoluteOperand(file), "-map", "0:V:0", "-c", "copy", "-f", "framecrc", "-"}, 120000, cancel);
     if (!r.started) {
         err = "Could not start ffmpeg: " + r.err;
         return false;

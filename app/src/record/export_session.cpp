@@ -59,16 +59,31 @@ void ExportSession::recheck()
 
 void ExportSession::probeAsync()
 {
-    if (probing_.load()) return;
+    {
+        std::lock_guard<std::mutex> lk(probeStateMu_);
+        if (probing_.load()) {   // one is running: it looks once more when it ends (the setting or the demand may have changed since it began)
+            again_ = true;
+            return;
+        }
+        probing_.store(true);
+        again_ = false;
+    }
     if (probe_.joinable()) probe_.join();   // an earlier probe that has finished
-    probing_.store(true);
     try {
         probe_ = std::thread([this] {
-            std::string err;
-            ff_->ensureProbed(err, &stop_);   // the answer is in snapshot(); a failure shows as the job's own error
-            probing_.store(false);
+            for (;;) {
+                std::string err;
+                ff_->ensureProbed(err, &stop_);   // the answer is in snapshot(); a failure shows as the job's own error
+                std::lock_guard<std::mutex> lk(probeStateMu_);
+                if (!again_ || stop_.load()) {
+                    probing_.store(false);
+                    return;
+                }
+                again_ = false;
+            }
         });
     } catch (const std::system_error&) {
+        std::lock_guard<std::mutex> lk(probeStateMu_);
         probing_.store(false);
     }
 }

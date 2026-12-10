@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <mutex>
 #include <new>
 #include <set>
 #include <sstream>
@@ -21,6 +22,7 @@
 #include "record/export_cli.h"
 #include "record/export_job_ffmpeg.h"
 #include "record/export_job_shader.h"
+#include "record/export_mailbox.h"
 #include "record/export_plan.h"
 #include "record/export_queue.h"
 #include "record/export_session.h"
@@ -231,6 +233,26 @@ static void framecrcParser()
         for (int i = 0; i < 12; ++i) jitter += "0, 0, " + std::to_string(i * 40 + (i == 7 ? 15 : 0)) + ", 40, 100, 0x0\n";
         CHECK(parseFrameTiming(jitter, t) && !t.evenlySpaced);
     }
+    // ffmpeg's none-value is not a time.
+    {
+        std::string nopts = "#tb 0: 1/1000\n0, 0, -9223372036854775808, 40, 100, 0x0\n";
+        for (int i = 0; i < 6; ++i) nopts += "0, 0, " + std::to_string(i * 40) + ", 40, 100, 0x0\n";
+        CHECK(parseFrameTiming(nopts, t) && t.firstPts == 0 && t.packets == 6 && t.evenlySpaced);
+    }
+    // A time base as coarse as the frame period (one tick a picture): one lost picture is a step of two among steps of one.
+    {
+        std::string coarse = "#tb 0: 1/25\n", dropped = coarse, half = "#tb 0: 1/60\n", halfDrop = half;
+        for (int i = 0; i < 30; ++i) {
+            coarse += "0, 0, " + std::to_string(i) + ", 1, 100, 0x0\n";
+            if (i != 14) dropped += "0, 0, " + std::to_string(i) + ", 1, 100, 0x0\n";
+            half += "0, 0, " + std::to_string(i * 2) + ", 2, 100, 0x0\n";
+            if (i != 14) halfDrop += "0, 0, " + std::to_string(i * 2) + ", 2, 100, 0x0\n";
+        }
+        CHECK(parseFrameTiming(coarse, t) && t.evenlySpaced);
+        CHECK(parseFrameTiming(dropped, t) && !t.evenlySpaced);
+        CHECK(parseFrameTiming(half, t) && t.evenlySpaced);
+        CHECK(parseFrameTiming(halfDrop, t) && !t.evenlySpaced);
+    }
     // The first picture's own time is kept (a video that starts after the sound does).
     {
         std::string late = "#tb 0: 1/1000\n";
@@ -260,6 +282,7 @@ static void args()
     CHECK(has(d, "pipe:1") && has(d, "rawvideo") && has(d, "bgr0") && has(d, "-an") && has(d, "passthrough") && d.back() == "pipe:1");
     CHECK(indexOf(d, "-i") >= 0 && d[(size_t)indexOf(d, "-i") + 1] == "/in/a b.mkv");
     CHECK(has(d, "-nostdin"));
+    CHECK(has(d, "0:V:0") && !has(d, "0:v:0"));   // V: the first real video stream, never cover art
 
     const Preset& share = builtin("Share (H.264 MP4)");
     const Preset& lossless = builtin("Lossless (FFV1 + FLAC, MKV)");
@@ -309,6 +332,22 @@ static void args()
     CHECK(!has(e, "-itsoffset") && e[(size_t)indexOf(e, "-fps_mode") + 1] == "cfr");
     e = buildShaderEncodeArgs(images, info(320, 240, 60.0, true, "flac"), 640, 480, ntsc, "png", "/in/a.mkv", "/out/seq", "", 0.5);
     CHECK(!has(e, "-itsoffset"));   // an image sequence has no timeline to start late on
+    // A video that starts before the file's zero: the audio is the one placed later (the same gap), the pictures start at 0.
+    e = buildShaderEncodeArgs(share, info(320, 240, 60.0, true, "aac"), 640, 480, ntsc, "libx264", "/in/a.mp4", "/out/a.mp4", "", -0.25);
+    CHECK(has(e, "-itsoffset") && e[(size_t)indexOf(e, "-itsoffset") + 1] == "0.250000");
+    CHECK(indexOf(e, "-itsoffset") > indexOf(e, "pipe:0") && indexOf(e, "-itsoffset") + 2 == indexOf(e, "/in/a.mp4") - 1);   // (before the audio's -i, after the pipe's)
+    CHECK(e[(size_t)indexOf(e, "-fps_mode") + 1] == "cfr");
+    // A preset with its own frame rate and a late start: the `fps` filter resamples from the first picture on; no copies of it fill the gap.
+    {
+        Preset fps15 = share;
+        fps15.fps = 15;
+        e = buildShaderEncodeArgs(fps15, info(320, 240, 60.0, true, "aac"), 640, 480, ntsc, "libx264", "/in/a.mp4", "/out/a.mp4", "", 0.5);
+        CHECK(e[(size_t)indexOf(e, "-fps_mode") + 1] == "passthrough" && !has(e, "-r"));
+        const std::string vf = e[(size_t)indexOf(e, "-vf") + 1];
+        CHECK(vf.compare(0, 3, "fps") == 0 && vf.find("fps=15") == 0);
+        e = buildShaderEncodeArgs(fps15, info(320, 240, 60.0, true, "aac"), 640, 480, ntsc, "libx264", "/in/a.mp4", "/out/a.mp4", "", 0.0);
+        CHECK(e[(size_t)indexOf(e, "-fps_mode") + 1] == "cfr" && has(e, "-r"));   // no late start: the plain rate conversion
+    }
     // Stable: the same call gives the same arguments.
     CHECK(buildShaderEncodeArgs(share, info(320, 240, 60.0, true, "aac"), 640, 480, ntsc, "libx264", "/in/a.mp4", "/out/a.mp4") == buildShaderEncodeArgs(share, info(320, 240, 60.0, true, "aac"), 640, 480, ntsc, "libx264", "/in/a.mp4", "/out/a.mp4"));
 }
@@ -378,6 +417,28 @@ static void planning()
     t.shaderEncoder = lossless;
     plan = planExport(t);
     CHECK(plan.size() == 2 && plan[0].output != t.inputs[1] && plan[0].output != plan[1].output);
+    // Two inputs are the same file when the filesystem says so, not when their lowercased names agree: names that differ only by case are two
+    // jobs on a case-sensitive volume (and one input on a case-insensitive one, where they are one file); a symlink to a file is that file.
+    {
+        touch(d / "case" / "Take.mkv");
+        touch(d / "case" / "take.mkv");
+        size_t files = 0;
+        for (const fs::directory_entry& e : fs::directory_iterator(d / "case")) { (void)e; ++files; }
+        ExportRequest c;
+        c.inputs = {pathToUtf8(d / "case" / "Take.mkv"), pathToUtf8(d / "case" / "take.mkv")};
+        c.shaders = {scan};
+        c.shaderEncoder = lossless;
+        CHECK(planExport(c).size() == files);   // (2 on a case-sensitive volume, 1 on a case-insensitive one)
+        std::error_code lec;
+        fs::create_symlink(d / "case" / "Take.mkv", d / "case" / "link.mkv", lec);
+        if (!lec) {
+            ExportRequest l;
+            l.inputs = {pathToUtf8(d / "case" / "Take.mkv"), pathToUtf8(d / "case" / "link.mkv")};
+            l.shaders = {scan};
+            l.shaderEncoder = lossless;
+            CHECK(planExport(l).size() == 1);
+        }
+    }
     // The job's description names the shader and the encoder.
     CHECK(planExport(ExportRequest()).empty());
 }
@@ -635,7 +696,7 @@ static void writeFake()
          "for a in \"$@\"; do case \"$a\" in\n"
          "  -version) echo 'ffmpeg version 7.0 Copyright (c) the FFmpeg developers'; exit 0;;\n"
          "  -encoders) printf 'Encoders:\\n ------\\n V....D libx264 x\\n V.S..D ffv1 x\\n A....D flac x\\n A....D aac x\\n'; exit 0;;\n"
-         "  framecrc) if [ -f \"$D/pts\" ]; then while read -r P; do case \"$P\" in '#'*) echo \"$P\";; *) echo \"0, $P, $P, 1, 1024, 0x0\";; esac; done < \"$D/pts\"; exit 0; fi; echo '#tb 0: 1/25'; PACKETS=$(cat \"$D/packets\"); i=0; while [ $i -lt $PACKETS ]; do echo \"0, $i, $i, 1, 1024, 0x0\"; i=$((i+1)); done; exit 0;;\n"
+         "  framecrc) if [ -f \"$D/nocrc\" ]; then echo 'moov atom not found' >&2; exit 1; fi; if [ -f \"$D/pts\" ]; then while read -r P; do case \"$P\" in '#'*) echo \"$P\";; *) echo \"0, $P, $P, 1, 1024, 0x0\";; esac; done < \"$D/pts\"; exit 0; fi; echo '#tb 0: 1/25'; PACKETS=$(cat \"$D/packets\"); i=0; while [ $i -lt $PACKETS ]; do echo \"0, $i, $i, 1, 1024, 0x0\"; i=$((i+1)); done; exit 0;;\n"
          "  pipe:1) DEC=1;;\n"
          "  pipe:0) ENC=1;;\n"
          "esac; done\n"
@@ -671,6 +732,7 @@ static void setFake(const std::string& mode, unsigned frames, unsigned packets)
     touch(fs::path(fakeDir) / "frames", std::to_string(frames));
     touch(fs::path(fakeDir) / "packets", std::to_string(packets));
     touch(fs::path(fakeDir) / "inspect.txt", kInspect);
+    std::remove((fakeDir + "/nocrc").c_str());
     std::remove((fakeDir + "/pts").c_str());   // (a test that wants other times writes the file after this call)
     std::remove((fakeDir + "/decpid").c_str());
     std::remove((fakeDir + "/encpid").c_str());
@@ -780,7 +842,7 @@ static void shaderJob()
     setFake("empty", 0, 0);
     const std::string out6 = pathToUtf8(d / "out" / "empty.mkv");
     v = runJob(&pump, spec(in, out6));
-    CHECK(v.state == JobState::Failed && v.error.find("no pictures") != std::string::npos && !fs::exists(pathFromUtf8(out6)));
+    CHECK(v.state == JobState::Failed && v.error.find("picture times") != std::string::npos && !fs::exists(pathFromUtf8(out6)));   // (a file with no picture packets has no timing)
 
     // The encoder dies: its reason, and the decoder is ended too.
     setFake("encdie", 50, 50);
@@ -845,6 +907,24 @@ static void shaderJobTimingAndThrow()
     CHECK(v.state == JobState::Failed && v.error.find("not evenly spaced") != std::string::npos && !fs::exists(pathFromUtf8(out3)));
     CHECK(slurp(fakeDir + "/decpid").empty());   // no decoder was started
 
+    // A timing probe that fails: the job says so (no guess from the printed rate), and makes nothing.
+    setFake("ok", 3, 3);
+    touch(fs::path(fakeDir) / "nocrc", "1");
+    const std::string out5 = pathToUtf8(d / "out" / "nocrc.mkv");
+    v = runJob(&pump, spec(in, out5));
+    CHECK(v.state == JobState::Failed && v.error.find("Could not read the picture times") != std::string::npos && v.error.find("in.mkv") != std::string::npos);
+    CHECK(!fs::exists(pathFromUtf8(out5)) && slurp(fakeDir + "/decpid").empty());
+
+    // The output is made beside its name and moved over the placeholder at the end: the encoder was given a hidden work name, never the final one.
+    setFake("ok", 4, 4);
+    const std::string out6 = pathToUtf8(d / "out" / "staged.mkv");
+    v = runJob(&pump, spec(in, out6));
+    CHECK(v.state == JobState::Done);
+    const std::string eargs6 = slurp(fakeDir + "/encargs");
+    CHECK(eargs6.find(".vjexport-") != std::string::npos && eargs6.find("\n" + out6 + "\n") == std::string::npos);
+    CHECK(slurp(out6).size() == 4u * kFrameBytes);
+    for (const fs::directory_entry& e : fs::directory_iterator(d / "out")) CHECK(e.path().filename().string().compare(0, 10, ".vjexport-") != 0);   // no work file left
+
     // A throw after the output was claimed: a failed job, and the claimed (empty) file is gone.
     setFake("ok", 3, 3);
     ThrowingHost bad;
@@ -852,6 +932,172 @@ static void shaderJobTimingAndThrow()
     v = runJob(&bad, spec(in, out4));
     CHECK(v.state == JobState::Failed && v.error.find("stopped unexpectedly") != std::string::npos);
     CHECK(!fs::exists(pathFromUtf8(out4)));
+}
+
+// What the claim does when another process replaces the placeholder: the replacement is never overwritten and never removed.
+static void outputClaimIdentity()
+{
+    const fs::path d = vj::rectest::makeTestDir("vj_record_export_shader", "claim");
+    const std::string fin = pathToUtf8(d / "o" / "x.mkv");
+    {   // the plain run: claim, write the work, publish
+        OutputClaim c(fin, false);
+        std::string err;
+        CHECK(c.claim(err) && fs::exists(pathFromUtf8(fin)) && fs::exists(pathFromUtf8(c.workPath())) && c.workPath() != fin);
+        touch(pathFromUtf8(c.workPath()), "result");
+        CHECK(c.publish(err) && slurp(fin) == "result" && !c.owned());
+    }
+    {   // a second claim of the same name fails and touches nothing
+        OutputClaim c(fin, false);
+        std::string err;
+        CHECK(!c.claim(err) && slurp(fin) == "result" && !c.owned());
+    }
+    const std::string fin2 = pathToUtf8(d / "o" / "y.mkv");
+    {   // the placeholder is replaced by another file before the end: the job fails, the other file stays, the work goes
+        OutputClaim c(fin2, false);
+        std::string err;
+        CHECK(c.claim(err));
+        const std::string work = c.workPath();
+        fs::remove(pathFromUtf8(fin2));
+        touch(pathFromUtf8(fin2), "someone else's");
+        touch(pathFromUtf8(work), "result");
+        CHECK(!c.publish(err) && err.find("replaced") != std::string::npos);
+        CHECK(slurp(fin2) == "someone else's" && !fs::exists(pathFromUtf8(work)));
+    }
+    const std::string fin3 = pathToUtf8(d / "o" / "z.mkv");
+    {   // discard() removes the placeholder only while it is still the one this claim made
+        OutputClaim c(fin3, false);
+        std::string err;
+        CHECK(c.claim(err));
+        const std::string work = c.workPath();
+        c.discard();
+        CHECK(!fs::exists(pathFromUtf8(fin3)) && !fs::exists(pathFromUtf8(work)));
+        OutputClaim c2(fin3, false);
+        CHECK(c2.claim(err));
+        fs::remove(pathFromUtf8(fin3));
+        touch(pathFromUtf8(fin3), "theirs");
+        c2.discard();
+        CHECK(slurp(fin3) == "theirs");
+    }
+    const std::string seq = pathToUtf8(d / "o" / "seq");
+    {   // an image sequence: the folder is the result
+        OutputClaim c(seq, true);
+        std::string err;
+        CHECK(c.claim(err) && fs::is_directory(pathFromUtf8(c.workPath())));
+        touch(pathFromUtf8(c.workPath()) / "frame_000001.png", "p");
+        CHECK(c.publish(err) && fs::exists(pathFromUtf8(seq) / "frame_000001.png"));
+    }
+}
+
+// The dialogs' answers belong to the opening of the window that asked.
+static void mailbox()
+{
+    ExportMailbox m;
+    const char* const two[] = {"/a.mkv", "/b.mkv", nullptr};
+    const char* const folder[] = {"/out", nullptr};
+    std::vector<std::string> files;
+    std::string dir;
+    bool dirSet = false;
+    void* first = m.token();
+    m.filesPicked(first, two);
+    m.folderPicked(first, folder);
+    m.take(files, dirSet, dir);
+    CHECK(files.size() == 2 && dirSet && dir == "/out");
+    m.take(files, dirSet, dir);
+    CHECK(files.empty() && !dirSet);
+    // A dialog asked in one opening answers after the window was closed and opened again: nothing lands in the new list.
+    m.filesPicked(first, two);
+    m.reopened();
+    m.filesPicked(first, two);
+    m.folderPicked(first, folder);
+    m.take(files, dirSet, dir);
+    CHECK(files.empty() && !dirSet);
+    m.filesPicked(m.token(), two);   // the new opening's own dialog is heard
+    m.take(files, dirSet, dir);
+    CHECK(files.size() == 2);
+    m.folderPicked(m.token(), nullptr);   // a cancelled folder dialog: an answer of nothing
+    m.take(files, dirSet, dir);
+    CHECK(dirSet && dir.empty());
+}
+
+// The shared ffmpeg handle when the setting changes under a probe (an injected prober stands in for finding and running ffmpeg).
+static FfmpegInfo infoAt(const std::string& path)
+{
+    FfmpegInfo i;
+    i.path = path;
+    i.version.known = true;
+    i.version.major = 7;
+    i.version.text = "7.0";
+    i.encoders = {"libx264", "ffv1", "flac", "aac"};
+    return i;
+}
+
+static void handleGeneration()
+{
+    FfmpegHandle::Config a;
+    a.userPath = "/a/ffmpeg";
+    FfmpegHandle::Config b = a;
+    b.userPath = "/b/ffmpeg";
+    {   // a failure that belongs to the old setting is not the answer: the probe looks again with the new one
+        FfmpegHandle h(a);
+        std::vector<std::string> seen;
+        h.setProber([&](const FfmpegHandle::Config& c, FfmpegInfo& info, std::string& err, const std::atomic<bool>*) {
+            seen.push_back(c.userPath);
+            if (seen.size() == 1) {
+                h.configure(b);   // the person corrected the setting while the first probe ran
+                err = "ffmpeg was not found";
+                return false;
+            }
+            info = infoAt(c.userPath);
+            return true;
+        });
+        std::string err;
+        CHECK(h.ensureProbed(err) && seen.size() == 2 && seen[1] == "/b/ffmpeg" && h.snapshot().path == "/b/ffmpeg");
+    }
+    {   // a success for the old setting is not stored either, and resolve() answers with the new one
+        FfmpegHandle h(a);
+        int calls = 0;
+        h.setProber([&](const FfmpegHandle::Config& c, FfmpegInfo& info, std::string&, const std::atomic<bool>*) {
+            info = infoAt(c.userPath);
+            if (++calls == 1) h.configure(b);
+            return true;
+        });
+        std::string path, enc, vaapi, err;
+        std::atomic<bool> cancel{false};
+        CHECK(h.resolve("auto-h264", cancel, path, enc, vaapi, err) && calls == 2 && path == "/b/ffmpeg" && enc == "libx264");
+    }
+    {   // a probe that ends after the setting changed and still fails: the failure is for the setting now in use, which is reported
+        FfmpegHandle h(a);
+        h.setProber([&](const FfmpegHandle::Config& c, FfmpegInfo&, std::string& err, const std::atomic<bool>*) {
+            err = "no ffmpeg at " + c.userPath;
+            return false;
+        });
+        std::string err;
+        CHECK(!h.ensureProbed(err) && err == "no ffmpeg at /a/ffmpeg");
+        h.configure(b);
+        CHECK(!h.ensureProbed(err) && err == "no ffmpeg at /b/ffmpeg");
+    }
+    {   // the window's probe thread: a probeAsync() that comes while one runs is not lost
+        ExportSession session(a);
+        std::atomic<bool> release{false};
+        std::atomic<int> calls{0};
+        std::mutex mu;
+        std::string last;
+        session.ffmpeg()->setProber([&](const FfmpegHandle::Config& c, FfmpegInfo& info, std::string&, const std::atomic<bool>*) {
+            ++calls;
+            while (!release.load()) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            info = infoAt(c.userPath);
+            std::lock_guard<std::mutex> lk(mu);
+            last = c.userPath;
+            return true;
+        });
+        session.probeAsync();
+        while (calls.load() == 0) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        session.configure(b);   // while the first probe is inside the prober
+        release = true;
+        const auto t0 = Clock::now();
+        while ((session.probing() || session.ffmpeg()->snapshot().path != "/b/ffmpeg") && msSince(t0) < kPromptMs) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        CHECK(!session.probing() && session.ffmpeg()->snapshot().path == "/b/ffmpeg");
+    }
 }
 
 static void plainJobThrow()
@@ -1039,6 +1285,9 @@ int main()
     shaderJob();
     shaderJobTimingAndThrow();
     plainJobThrow();
+    outputClaimIdentity();
+    handleGeneration();
+    mailbox();
     shaderJobShaderFails();
     shaderJobCancel();
     cliShaders();

@@ -26,7 +26,7 @@ bool parseInputInfo(const std::string& ffmpegStderr, InputInfo& out, std::string
 bool inspectInput(const std::string& ffmpegPath, const std::string& file, const std::atomic<bool>* cancel, InputInfo& out, std::string& err);
 
 // What the container says about the picture packets of a file (#1274): their count and the first and last presentation time, from
-// `ffmpeg -i FILE -map 0:v:0 -c copy -f framecrc -` (a stream copy: no decoding, so a long file takes a moment).  This is where an
+// `ffmpeg -i FILE -map 0:V:0 -c copy -f framecrc -` (a stream copy: no decoding, so a long file takes a moment).  This is where an
 // exact frame rate comes from: the "fps" printed above has two decimals, which is off by a frame every few minutes.
 struct FrameTiming {
     unsigned long long packets = 0;        // picture packets (= pictures for the files this app makes and the usual ones)
@@ -34,7 +34,7 @@ struct FrameTiming {
     long long firstPts = 0, lastPts = 0;   // the smallest and the largest presentation time, in ticks
     // The pictures sit on one even grid: every presentation time within a tick (the container's rounding) of where an even step from the
     // first to the last puts it.  A recording with gaps, a paused or a dropped picture is not (variable frame rate).
-    bool evenlySpaced = true;
+    bool evenlySpaced = true;   // (a time base as coarse as the frame period, one tick a picture, asks for every step to be the same)
     bool ok() const { return packets > 0 && tbNum > 0 && tbDen > 0; }
 };
 // `framecrcText` is what the command above prints on stdout.  False when it holds no packet lines or no time base.

@@ -4,6 +4,7 @@
 
 #include <atomic>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -34,7 +35,7 @@ public:
     const ExportQueue& queue() const { return queue_; }
     std::shared_ptr<FfmpegHandle> ffmpeg() const { return ff_; }
 
-    // Finds and probes ffmpeg on a helper thread, so the window can tell which presets will work.  probing() is true meanwhile; a call while one runs does nothing, and a call after one ended looks again (Check again).
+    // Finds and probes ffmpeg on a helper thread, so the window can tell which presets will work.  probing() is true meanwhile; a call while one runs makes it look once more when it ends (the setting may have changed meanwhile), and a call after one ended looks again (Check again).
     void probeAsync();
     bool probing() const { return probing_.load(); }
     // Follow the setting: when `cfg` differs from the one in use, forget the ffmpeg that was found and look again (on the probe thread).
@@ -49,6 +50,8 @@ private:
     ShaderLaneHost* shaderHost_ = nullptr;
     std::atomic<bool> probing_{false}, stop_{false};   // stop_: the probe thread gives up (the destructor)
     std::thread probe_;
+    std::mutex probeStateMu_;   // probing_ / again_ change together
+    bool again_ = false;        // a probeAsync() came while one ran
     ExportQueue queue_;   // last: destroyed first, so no job outlives the handle's users
 };
 
