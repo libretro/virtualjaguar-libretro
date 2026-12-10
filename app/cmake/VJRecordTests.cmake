@@ -218,6 +218,20 @@ vj_emu_thread_warnings(vj_record_export_test)
 add_test(NAME record_export_unit COMMAND vj_record_export_test)
 set_tests_properties(record_export_unit PROPERTIES TIMEOUT 180 LABELS record FAIL_REGULAR_EXPRESSION "FAIL ")
 
+# Shaders on existing recordings (#1274), without GL or a real ffmpeg: size and timing arithmetic, the framecrc parser, the decoder and
+# encoder arguments, planning, the pump's budget and back-pressure with a fake processor, the job against fake ffmpeg scripts.
+add_executable(vj_record_export_shader_test tests/record_export_shader_test.cpp src/record/export_queue.cpp src/record/export_plan.cpp
+    src/record/export_job_ffmpeg.cpp src/record/export_session.cpp src/record/export_cli.cpp src/record/ffmpeg_inspect.cpp
+    src/record/record_flow.cpp src/record/record_presets.cpp src/record/ffmpeg_probe.cpp src/record/ffmpeg_args.cpp src/record/proc.cpp
+    src/record/vaapi_device.cpp src/config.cpp src/paths.cpp
+    src/record/export_shader_plan.cpp src/record/export_job_shader.cpp src/record/shader_lane.cpp)
+target_include_directories(vj_record_export_shader_test PRIVATE src tests)
+target_link_libraries(vj_record_export_shader_test PRIVATE ${VJ_SDL3_TARGET} Threads::Threads)
+target_compile_definitions(vj_record_export_shader_test PRIVATE VJ_TEST_FIXTURES="${_rec_fx}")
+vj_emu_thread_warnings(vj_record_export_shader_test)
+add_test(NAME record_export_shader_unit COMMAND vj_record_export_shader_test)
+set_tests_properties(record_export_shader_unit PROPERTIES TIMEOUT 180 LABELS record FAIL_REGULAR_EXPRESSION "FAIL ")
+
 if(NOT VJ_MAC_APP_STORE AND Python3_FOUND)
     add_test(NAME record_export_e2e
         COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tests/record_export_e2e.py $<TARGET_FILE:virtualjaguar> ${VJ_ROMS}/yarc.j64)
