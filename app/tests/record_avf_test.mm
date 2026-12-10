@@ -25,6 +25,7 @@
 #include "record/backend_avf.h"
 #include "record/backend_select.h"
 #include "record/record_presets.h"
+#include "record/overlay_hook.h"
 #include "record/recorder.h"
 #include "record_test_dir.h"
 
@@ -77,6 +78,7 @@ struct Run {
     bool shader = false;
     std::string path;
     std::function<void(unsigned, Recorder&)> each;   // called after frame n has been given to the Recorder
+    std::shared_ptr<FrameOverlay> overlay;           // an overlay on the session (#1272)
 };
 
 // Red, green, blue and grey quadrants, and a white square that moves, so every frame differs.
@@ -117,6 +119,7 @@ static Outcome runSession(Run& r)
         sp.shaderWidth = r.w;
         sp.shaderHeight = r.h;
     }
+    sp.overlay = r.overlay;
     out.started = rec.start(makeAvfBackend(r.opt), r.preset, sp, out.startErr);
     if (!out.started) return out;
     std::vector<int16_t> pcm(size_t(r.audioPerFrame) * 2);
@@ -410,6 +413,38 @@ static void hevcMp4AndScale()
         CHECK(v.find("codec_name=hevc") != std::string::npos && v.find("codec_tag_string=hvc1") != std::string::npos);   // QuickTime opens hvc1
         CHECK(v.find("color_space=bt709") != std::string::npos && v.find("color_range=tv") != std::string::npos);
     }
+}
+
+// An overlay is on (#1272): the Recorder's writer scales the picture up before the backend sees it (Format::prescaled), so the backend
+// must not apply the preset's scale a second time: x3 gives 1056 x 720, not 3168 x 2160.  (A fixed multiple shows it; a "at least N lines"
+// rule gives 1 for a picture that is already tall enough.)
+static void overlayPictureIsNotScaledTwice()
+{
+    struct MarkOverlay : FrameOverlay {
+        unsigned scaleFor(unsigned, unsigned) override { return 3; }   // what the app's rule (neutralScale) gives for this preset
+        void compose(uint32_t* px, const uint32_t* base, unsigned w, unsigned h, const FrameInfo&) override {
+            std::memcpy(px, base, size_t(w) * h * sizeof(uint32_t));
+            ++composed;
+            lastW = w;
+            lastH = h;
+        }
+        unsigned composed = 0, lastW = 0, lastH = 0;
+    };
+    Run r;
+    r.preset = plain("mp4", "auto-h264");
+    r.preset.scaleMultiple = 3;
+    r.path = path("overlay-prescaled.mp4");
+    r.frames = 30;
+    auto ov = std::make_shared<MarkOverlay>();
+    r.overlay = ov;
+    const Outcome o = runSession(r);
+    CHECK(o.result.ok);
+    if (!o.result.ok) std::printf("  error: %s\n", o.result.error.c_str());
+    CHECK(ov->composed == 30 && ov->lastW == 1056 && ov->lastH == 720);
+    const Info i = inspect(r.path);
+    CHECK(i.width == 1056 && i.height == 720);
+    CHECK(i.videoSamples == 30);
+    checkQuadrants(r.path, 1056, 720, 12);
 }
 
 static void oddSizeIsPadded()
@@ -936,6 +971,7 @@ int main(int argc, char** argv)
         } else {
             h264Mp4();
             hevcMp4AndScale();
+            overlayPictureIsNotScaledTwice();
             oddSizeIsPadded();
             proresMov();
             prores4444Mov();

@@ -189,8 +189,10 @@ void App::loadRecordingSettings()
     recFolder_ = cfg.get("record.folder", "");
     recFfmpegUser_ = cfg.get("record.ffmpeg", "");
     recBackendSetting_ = rec::backendSettingName(rec::parseBackendSetting(cfg.get("record.backend", "auto")));
+    recOverlayName_ = cfg.get("record.overlay", "");
     recVaapiDevice_ = cfg.get("record.vaapi_device", "");
     rec::recordKeysFromSettings(cfg.get(rec::kRecordToggleKeySetting, ""), cfg.get(rec::kRecordPauseKeySetting, ""), recKeyToggle_, recKeyPause_);
+    loadStreamSettings();   // (#1275; after the keys: the stream key may not equal either)
 }
 
 void App::setRecordingSetting(const char* key, const std::string& value)
@@ -203,8 +205,9 @@ void App::setRecordingSetting(const char* key, const std::string& value)
     else if (k == "record.ffmpeg") recFfmpegUser_ = value;
     else if (k == "record.backend") recBackendSetting_ = rec::backendSettingName(rec::parseBackendSetting(value));
     else if (k == "record.vaapi_device") recVaapiDevice_ = value;
+    else if (k == "record.overlay") recOverlayName_ = value;
     if (value.empty() && (k == "record.encoder" || k == "record.folder" || k == "record.ffmpeg" || k == "record.vaapi_device" || k == "record.backend" ||
-                          k == rec::kRecordToggleKeySetting || k == rec::kRecordPauseKeySetting))
+                          k == "record.overlay" || k == rec::kRecordToggleKeySetting || k == rec::kRecordPauseKeySetting || k == rec::kRecordStreamKeySetting))
         cfg.erase(key);   // unset = the default
     else cfg.set(key, value);
     cfg.save();
@@ -236,6 +239,10 @@ bool App::recordingKeyHandled(const SDL_KeyboardEvent& k)
         toggleRecordingPause();
         return true;
     }
+    if (recKeyStream_.valid() && rec::hotKeyMatches(recKeyStream_, k.key, k.mod)) {
+        toggleStreaming();
+        return true;
+    }
     return false;
 }
 
@@ -264,8 +271,18 @@ bool App::recordingKeyCaptured(const SDL_KeyboardEvent& k)
     if (k.key == SDLK_LSHIFT || k.key == SDLK_RSHIFT || k.key == SDLK_LCTRL || k.key == SDLK_RCTRL || k.key == SDLK_LALT || k.key == SDLK_RALT ||
         k.key == SDLK_LGUI || k.key == SDLK_RGUI)
         return true;   // the modifier of a chord; wait for the key
+    if (u.keyWait == RecordUiState::KeyWait::Stream) {   // the stream key: no default, must differ from the other two
+        u.keyNote = rec::hotKeyProblem(got, recKeyToggle_);
+        if (u.keyNote.empty() && got == recKeyPause_) u.keyNote = rec::hotKeyLabel(got) + " is the other recording key.";
+        if (!u.keyNote.empty()) return true;
+        recKeyStream_ = got;
+        setRecordingSetting(rec::kRecordStreamKeySetting, rec::hotKeyToString(got));
+        u.keyWait = RecordUiState::KeyWait::None;
+        return true;
+    }
     const bool toggle = u.keyWait == RecordUiState::KeyWait::Toggle;
     u.keyNote = rec::hotKeyProblem(got, toggle ? recKeyPause_ : recKeyToggle_);
+    if (u.keyNote.empty() && recKeyStream_.valid() && got == recKeyStream_) u.keyNote = rec::hotKeyLabel(got) + " is the stream key.";
     if (!u.keyNote.empty()) return true;
     const rec::HotKey def = toggle ? rec::defaultRecordToggleKey() : rec::defaultRecordPauseKey();
     (toggle ? recKeyToggle_ : recKeyPause_) = got;
@@ -324,17 +341,20 @@ rec::BackendChoice App::recordChoice(const rec::Preset& preset)
 
 App::RecReady App::recordReadiness()
 {
-    if (recordBackend_ == "null") return RecReady::Ready;
-    const rec::BackendChoice c = recordChoice();
-    if (!c.decided) return RecReady::NeedCheck;
-    if (c.kind == rec::BackendKind::Os) return c.error.empty() ? RecReady::Ready : RecReady::NoEncoder;   // says why and opens the tab
+    if (recordBackend_ == "null" && !streamIntent_) return RecReady::Ready;   // (a stream has no null backend: it needs ffmpeg)
+    if (!streamIntent_) {   // a stream is always ffmpeg's (#1275): the backend choice is for recordings
+        const rec::BackendChoice c = recordChoice();
+        if (!c.decided) return RecReady::NeedCheck;
+        if (c.kind == rec::BackendKind::Os) return c.error.empty() ? RecReady::Ready : RecReady::NoEncoder;   // says why and opens the tab
+    }
 #if !VJ_RECORD_FFMPEG
-    return RecReady::NoEncoder;   // (never reached: the Store edition's choice is the OS encoder)
+    return RecReady::NoEncoder;   // (never reached: the Store edition's choice is the OS encoder, and it has no streaming)
 #else
     if (!ffmpegChecked_) return RecReady::NeedCheck;
     if (!ffmpegProbed_) return RecReady::NoFfmpeg;
     if (ffmpegInfo_.tooOld) return RecReady::TooOld;
-    const std::string e = rec::resolveEncoder(rec::videoEncoderFor(effectiveRecordPreset()), ffmpegInfo_);
+    if (streamIntent_ && !ffmpegInfo_.streamCapsKnown) return RecReady::NeedCheck;   // a stream needs the protocol list: the background check asks for it (a failed or cancelled ask is asked again there, never from the start call)
+    const std::string e = rec::resolveEncoder(wantedEncoder(), ffmpegInfo_);
     if (e.empty()) return RecReady::NoEncoder;
     if (rec::isHardwareEncoder(e) && !ffmpegInfo_.hw.count(e)) return RecReady::NeedCheck;   // not tested yet: the job tests it
     return RecReady::Ready;
@@ -343,11 +363,22 @@ App::RecReady App::recordReadiness()
 
 void App::toggleRecording()
 {
+    const bool viaStream = streamNext_;   // (taken first: every return below leaves it cleared)
+    streamNext_ = false;
     if (!recordingAvailable()) return;
+    // One session at a time (#1275): the recording key does not stop a stream (the stream's own key and File > Stop Streaming do), and a
+    // Start Streaming asked for while a recording runs was refused by toggleStreaming().
+    if (!viaStream && streaming_ && recFlow_.phase() != rec::Phase::Idle) {
+        toast("A stream is running. Stop it from File > Stop Streaming.", 3.5, 2);
+        return;
+    }
     if (recFlow_.phase() == rec::Phase::Idle && haltedNow() && !threaded()) {   // a START only: inline, the UI runs inside retro_run and the core cannot be re-entered (stop and pause never touch the core)
         toast(kHaltedToast, 2.5, 2);
         return;
     }
+    // The mode belongs to the toggle that arms the start (#1285): an Idle press or one that re-arms a withdrawn start decides it; a press that
+    // cancels a pending start (or stops a session) carries none.  A recording press can therefore never find a stream waiting.
+    streamIntent_ = (recFlow_.phase() == rec::Phase::Idle || (recFlow_.phase() == rec::Phase::Checking && !recFlow_.wantStart())) && viaStream;
     RecordUiState& u = recUi();
     RecReady rd = recordReadiness();
     if (recFlow_.phase() == rec::Phase::Idle && host.isLoaded()) {
@@ -365,7 +396,7 @@ void App::toggleRecording()
             return;
         }
     }
-    switch (recFlow_.toggle(host.isLoaded(), rd == RecReady::Ready)) {
+    switch (recFlow_.toggle(host.isLoaded(), rd == RecReady::Ready, viaStream)) {
     case rec::FlowAct::NeedGame: toast("Load a game to record", 3.0, 2); break;
     case rec::FlowAct::Ignored: break;
     case rec::FlowAct::BeginCheck:
@@ -381,6 +412,7 @@ void App::toggleRecording()
         }
         break;
     }
+    streamIntent_ = recFlow_.phase() == rec::Phase::Checking && recFlow_.wantStart() && recFlow_.stream();   // only a start still waiting for the check keeps it
     recordTick_ = true;
 }
 
@@ -394,15 +426,15 @@ void App::startRecordingFromUi()
             toast("Could not check ffmpeg", 4.0, 2);
             break;
         }
-        if (recFlow_.toggle(host.isLoaded(), false) == rec::FlowAct::BeginCheck) startRecordingJob(false);
+        if (recFlow_.toggle(host.isLoaded(), false, streamIntent_) == rec::FlowAct::BeginCheck) startRecordingJob(false);
         break;
     case RecReady::NoFfmpeg:
     case RecReady::TooOld: showRecordingSettings(true); break;   // the install panel says what to do
     case RecReady::NoEncoder:
-        if (const rec::BackendChoice c = recordChoice(); c.decided && c.kind == rec::BackendKind::Os)
+        if (const rec::BackendChoice c = recordChoice(); !streamIntent_ && c.decided && c.kind == rec::BackendKind::Os)
             toast(c.error.empty() ? "The macOS encoder cannot record this preset. Pick another in Settings > Recording." : c.error, 8.0, 2);
 #if VJ_RECORD_FFMPEG
-        else toast("No usable encoder for " + rec::videoEncoderFor(effectiveRecordPreset()) + ". Pick another in Settings > Recording.", 6.0, 2);
+        else toast("No usable encoder for " + wantedEncoder() + ". Pick another in Settings > Recording.", 6.0, 2);
 #else
         else toast("This preset cannot be recorded. Pick another in Settings > Recording.", 6.0, 2);
 #endif
@@ -410,16 +442,18 @@ void App::startRecordingFromUi()
         break;
     case RecReady::Ready:
         if (!host.isLoaded()) break;
-        recFlow_.toggle(true, true);   // Idle: StartNow
+        recFlow_.toggle(true, true, streamIntent_);   // Idle: StartNow
         recFlow_.started(beginRecordingNow());
         break;
     }
+    if (recFlow_.phase() != rec::Phase::Checking) streamIntent_ = false;
     recordTick_ = true;
 }
 
 // Idle, ffmpeg ready.  Picks the preset, the folder and the file; starts the session; false (with a toast) when it cannot.
 bool App::beginRecordingNow()
 {
+    if (streamIntent_) return beginStreamingNow();   // (stream_app.cpp: the same start, a stream's settings and backend)
     RecordUiState& u = recUi();
     std::string err;
     const bool cli = u.useCliPath && !recCliPath_.empty();
@@ -473,6 +507,8 @@ bool App::beginRecordingNow()
     if (!ok) {
         toast("Could not start recording: " + err, 6.0, 2);
         u.failureDetail = err;
+    } else if (windowedRecording()) {
+        reportOverlayNotes(overlayNotes_);
     }
     return ok;
 }
@@ -491,7 +527,7 @@ void App::startRecordingJob(bool sweep)
     const std::string exeDir = base ? base : "";
     const std::string userPath = recFfmpegUser_;
     const std::string vaapiUser = recVaapiDevice_;
-    const std::string wanted = rec::videoEncoderFor(effectiveRecordPreset());
+    const std::string wanted = wantedEncoder();
     rec::FfmpegInfo seed = ffmpegProbed_ ? ffmpegInfo_ : rec::FfmpegInfo();
     RecordUiState::Job& j = u.job;
     j.done.store(false);
@@ -516,6 +552,7 @@ void App::startRecordingJob(bool sweep)
             }
             if (found && !info.tooOld) {
                 rec::chooseVaapiDevice(info, vaapiUser);   // the setting, else the first render node this user can open
+                if (!info.streamCapsKnown) rec::probeStreamCaps(info, &j.abort);   // the protocols and containers: Settings > Streaming greys what is missing
                 rec::chooseEncoder(wanted, info, &j.abort);   // the chain the start will walk: tested here, never on the UI or core thread
                 if (sweep)
                     for (const std::string& e : rec::untestedHardware(info)) {
@@ -552,7 +589,15 @@ void App::finishRecordingJob()
         ffmpegChecked_ = true;
         u.haveHint = false;
     }
-    if (recFlow_.phase() == rec::Phase::Checking && recFlow_.checkDone(host.isLoaded())) startRecordingFromUi();
+    if (recFlow_.phase() == rec::Phase::Checking) {
+        const bool stream = recFlow_.stream();   // the pending request's own mode, read before checkDone releases it
+        if (recFlow_.checkDone(host.isLoaded())) {
+            streamIntent_ = stream;
+            startRecordingFromUi();
+        } else {
+            streamIntent_ = false;
+        }
+    }
 }
 
 // "Check again" and "Choose ffmpeg...": forget what was learned and look again, off the UI thread.
@@ -671,6 +716,9 @@ void App::recordingFrame()
     }
     if (u.job.running && u.job.done.load(std::memory_order_acquire)) finishRecordingJob();
     if (u.finishThr.joinable() && u.finishDone.load(std::memory_order_acquire)) joinRecordingFinish();
+    publishOverlayValues(false);   // (a session with overlays: fps, speed, title...)
+    pollOverlayProblems(false);
+    streamFrame();   // a stream that gave up (a paused game never reaches the Recorder, so the Recorder cannot say)
     if (recFlow_.phase() == rec::Phase::Recording) {
         rec::CloseResult f;
         if (recorder.takeFailure(f)) {   // the Recorder ended the session itself (ffmpeg died, the encoder stalled)
@@ -693,13 +741,24 @@ void App::recordingFrame()
             toggleRecording();
         }
     }
+    if (recAutoStream_ && !host.isLoaded()) {
+        // --stream in a window with no game yet: it starts when one shows a picture (the usage text says so); the wait counts from then
+    } else if (recAutoStream_) {   // --stream in a window: when the game shows a picture
+        if (recFlow_.phase() != rec::Phase::Idle || ++recAutoWait_ > 1800) {
+            if (recAutoWait_ > 1800 && host.isLoaded()) toast("Could not start the stream: there was nothing to stream", 5.0, 2);
+            recAutoStream_ = false;
+        } else if (!u.job.running && video.hasFrame()) {
+            recAutoStream_ = false;
+            toggleStreaming();
+        }
+    }
     exportFrame();   // batch export (export_ui.cpp): the "finished" toast
     bool dialogPending;
     {
         std::lock_guard<std::mutex> lk(g_mailMu);
         dialogPending = g_dialogsOpen > 0 || g_mailFfmpegSet || g_mailFolderSet;
     }
-    recordTick_ = exportBusy() || exportGlPending() || exportOpen_ || recAutoStart_ || dialogPending || u.job.running || u.finishThr.joinable() || recFlow_.phase() != rec::Phase::Idle ||
+    recordTick_ = exportBusy() || exportGlPending() || exportOpen_ || recAutoStart_ || recAutoStream_ || dialogPending || u.job.running || u.finishThr.joinable() || recFlow_.phase() != rec::Phase::Idle ||
                   u.revealUntil > now();
 }
 
@@ -707,6 +766,7 @@ void App::recordingFrame()
 
 std::string App::recordIndicatorText() const
 {
+    if (streaming_ && recFlow_.phase() == rec::Phase::Recording) return streamIndicatorText();
     return rec::indicatorText(recFlow_.phase(), recorder.stats(), recorder.state() == rec::State::Paused);
 }
 
@@ -715,8 +775,9 @@ void App::drawRecordingIndicator(ImDrawList* dl, float areaX, float areaY, float
     const rec::Phase ph = recFlow_.phase();
     if (ph != rec::Phase::Idle) {
         const bool paused = ph == rec::Phase::Recording && recorder.state() == rec::State::Paused;
+        const bool reconnecting = streaming_ && streamStatus_ && streamStatus_->get() == rec::StreamState::Reconnecting;
         std::string text;
-        if (ph == rec::Phase::Recording) text = rec::indicatorTail(recorder.stats());   // the glyph is drawn, not typed: the font has neither
+        if (ph == rec::Phase::Recording) text = streaming_ ? streamIndicatorText() : rec::indicatorTail(recorder.stats());   // the glyph is drawn, not typed: the font has neither
         else text = rec::indicatorText(ph, rec::Stats(), false);
         const float fs = ImGui::GetFontSize();
         const bool glyph = ph == rec::Phase::Recording;
@@ -726,7 +787,7 @@ void App::drawRecordingIndicator(ImDrawList* dl, float areaX, float areaY, float
         const float w = padX * 2 + glyphW + gap + ts.x, h = ts.y + padY * 2;
         const ImVec2 p0(areaX + areaW - w - 8.0f, areaY + 6.0f), p1(p0.x + w, p0.y + h);
         dl->AddRectFilled(p0, p1, ui::u32(ui::overlay().fpsBg), 4.0f);
-        const ImU32 col = ui::u32(paused ? ui::overlay().osdWarn : ui::overlay().toastRed);   // red recording, amber paused
+        const ImU32 col = ui::u32(paused || reconnecting ? ui::overlay().osdWarn : ui::overlay().toastRed);   // red recording, amber paused or reconnecting
         const float cy = p0.y + h * 0.5f, x = p0.x + padX;
         if (glyph && !paused) {
             dl->AddCircleFilled(ImVec2(x + glyphW * 0.5f, cy), fs * 0.32f, col);
@@ -1024,7 +1085,7 @@ void App::drawRecordingTab()
     // Start / stop
     {
         const rec::Phase ph = recFlow_.phase();
-        const char* label = ph == rec::Phase::Recording ? "Stop recording" : "Start recording";
+        const char* label = ph == rec::Phase::Recording ? (streaming_ ? "Stop streaming" : "Stop recording") : "Start recording";
         const rec::Preset used = effectiveRecordPreset();
         const std::string blocked = ph == rec::Phase::Idle ? rec::presetBlockReason(used, choice.kind) : std::string();
 #if VJ_RECORD_FFMPEG
@@ -1032,18 +1093,23 @@ void App::drawRecordingTab()
         ImGui::SameLine();
 #endif
         ImGui::BeginDisabled(ph == rec::Phase::Finishing || (ph == rec::Phase::Idle && (!host.isLoaded() || !blocked.empty())));
-        if (ImGui::Button(label)) toggleRecording();
+        if (ImGui::Button(label)) {
+            if (streaming_) toggleStreaming();
+            else toggleRecording();
+        }
         ImGui::EndDisabled();
         if (!blocked.empty()) ui::hint("The preset needs fixing first (see above).");
         const std::string t = recordIndicatorText();
         if (ph != rec::Phase::Idle) {
             ImGui::SameLine();
-            ImGui::TextUnformatted(ph == rec::Phase::Recording ? rec::indicatorTail(recorder.stats()).c_str() : t.c_str());
+            ImGui::TextUnformatted(ph == rec::Phase::Recording && !streaming_ ? rec::indicatorTail(recorder.stats()).c_str() : t.c_str());
         } else if (!host.isLoaded()) {
             ImGui::SameLine();
             ImGui::TextDisabled("Load a game to record.");
         }
     }
+
+    drawOverlaysSection();   // (overlay_ui.cpp)
 
     // ---- the keys, and (Linux) the VAAPI device ---------------------------------------------------------------------------------------------
     {
@@ -1067,6 +1133,17 @@ void App::drawRecordingTab()
         ImGui::SeparatorText("Keys");
         keyRow("rectoggle", "Start / stop", recKeyToggle_, RecordUiState::KeyWait::Toggle);
         keyRow("recpause", "Pause / resume", recKeyPause_, RecordUiState::KeyWait::Pause);
+#if VJ_RECORD_FFMPEG
+        keyRow("recstream", "Start / stop streaming", recKeyStream_, RecordUiState::KeyWait::Stream);
+        if (recKeyStream_.valid()) {   // there is no default to go back to: clearing is how a stream key is given up
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Clear##streamkey")) {
+                recKeyStream_ = rec::HotKey{};
+                setRecordingSetting(rec::kRecordStreamKeySetting, "");
+                u.keyWait = RecordUiState::KeyWait::None;
+            }
+        }
+#endif
         if (!u.keyNote.empty() && u.keyWait != RecordUiState::KeyWait::None) ui::coloredWrapped(ui::vec4(ui::pal().error), u.keyNote.c_str());
         const bool isDefault = recKeyToggle_ == rec::defaultRecordToggleKey() && recKeyPause_ == rec::defaultRecordPauseKey();
         if (!isDefault) {
@@ -1179,6 +1256,8 @@ void App::drawRecordingTab()
     }
 
 #if VJ_RECORD_FFMPEG
+    drawStreamingSection();   // (stream_ui.cpp)
+
     // ---- ffmpeg -----------------------------------------------------------------------------------------------------------------------------
     ImGui::Spacing();
     ImGui::SeparatorText("ffmpeg");

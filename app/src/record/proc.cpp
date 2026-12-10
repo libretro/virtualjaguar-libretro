@@ -144,6 +144,7 @@ struct Child::Impl {
     std::thread reader, outReader;      // stderr, and (spawnReading) stdout
     mutable std::mutex errMu;
     std::string errBuf;
+    bool errCut = false;                // the front of errBuf was dropped: its first line may be a fragment
     std::mutex outMu;
     std::string outBuf;
 
@@ -239,7 +240,10 @@ bool Child::spawnImpl(const std::vector<std::string>& argv, std::string& err, bo
         drain(errIo, s.stopReader, [&s](const char* d, size_t n) {
             std::lock_guard<std::mutex> g(s.errMu);
             s.errBuf.append(d, n);
-            if (s.errBuf.size() > Impl::kErrCap) s.errBuf.erase(0, s.errBuf.size() - Impl::kErrCap);
+            if (s.errBuf.size() > Impl::kErrCap) {
+                s.errBuf.erase(0, s.errBuf.size() - Impl::kErrCap);
+                s.errCut = true;
+            }
         });
     });
     if (streamStdout) m.streamOut = outIo;   // the owner reads it itself: no thread
@@ -360,9 +364,15 @@ void Child::abort()
 std::string Child::stderrTail(size_t maxLines) const
 {
     std::string copy;
+    bool cut = false;
     {
         std::lock_guard<std::mutex> g(impl_->errMu);
         copy = impl_->errBuf;
+        cut = impl_->errCut;
+    }
+    if (cut) {   // the buffer starts mid-line: that fragment could be the end of an address with a key in it, which nothing downstream could recognise
+        const size_t nl = copy.find_first_of("\r\n");
+        copy.erase(0, nl == std::string::npos ? copy.size() : nl);
     }
     // ffmpeg's progress line ends in \r, so \r separates lines like \n does.
     std::vector<std::string> lines;

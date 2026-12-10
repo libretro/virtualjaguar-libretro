@@ -118,6 +118,51 @@ static void testFlow()
         CHECK(f.toggle(true, false) == FlowAct::None && f.wantStart());
         CHECK(f.checkDone(true) == true);
     }
+    // #1285: the request owns its mode.  Stream -> Cancel -> Record before the check ends records; it never streams.
+    {
+        Flow f;
+        CHECK(f.toggle(true, false, true) == FlowAct::BeginCheck && f.stream());
+        CHECK(f.toggle(true, false, false) == FlowAct::CancelStart && !f.wantStart() && !f.stream());
+        CHECK(f.toggle(true, false, false) == FlowAct::None && f.wantStart() && !f.stream());
+        CHECK(f.checkDone(true) == true && !f.stream());
+    }
+    // A recording press while a stream start waits is a cancel, not a conversion.
+    {
+        Flow f;
+        f.toggle(true, false, true);
+        CHECK(f.toggle(true, false, false) == FlowAct::CancelStart && !f.stream());
+        CHECK(f.checkDone(true) == false && !f.stream());
+    }
+    // Cancel, then ask for the stream again: the stream.
+    {
+        Flow f;
+        f.toggle(true, false, true);
+        f.toggle(true, false, true);
+        CHECK(f.toggle(true, false, true) == FlowAct::None && f.wantStart() && f.stream());
+        CHECK(f.checkDone(true) == true && f.stream());
+    }
+    // A background check (the tab's) with no start behind it: a recording press arms a recording.
+    {
+        Flow f;
+        f.beginBackgroundCheck();
+        CHECK(!f.stream());
+        f.toggle(true, false, false);
+        CHECK(f.wantStart() && !f.stream());
+    }
+    // The game closing or a failed check withdraws the stream too.
+    {
+        Flow f;
+        f.toggle(true, false, true);
+        f.contentChanged();
+        CHECK(!f.stream() && !f.wantStart());
+        Flow g;
+        g.toggle(true, false, true);
+        CHECK(g.checkDone(false) == false && !g.stream());
+        Flow h;
+        h.toggle(true, false, true);
+        h.toggle(false, false, true);   // no game
+        CHECK(!h.stream() && !h.wantStart());
+    }
     // The tab's check, then the user presses Start while it runs: the start waits for it.
     {
         Flow f;
@@ -617,6 +662,17 @@ static void testHotKeys()
     CHECK(t.key == SDLK_J && p == sf12);
     CHECK(std::string(kRecordToggleKeySetting) == "record.key.toggle" && std::string(kRecordPauseKeySetting) == "record.key.pause");
     CHECK(!hotKeyLabel(f12).empty() && hotKeyLabel(HotKey{}) == "none");
+    // The stream key (#1275): none unless set; never the toggle or pause key, never a key the app already uses.
+    CHECK(std::string(kRecordStreamKeySetting) == "record.key.stream");
+    CHECK(!streamKeyFromSetting("", f12, sf12).valid());
+    CHECK(!streamKeyFromSetting("nonsense", f12, sf12).valid());
+    CHECK(!streamKeyFromSetting("F5", f12, sf12).valid());          // save state
+    CHECK(!streamKeyFromSetting("F12", f12, sf12).valid());         // the toggle key
+    CHECK(!streamKeyFromSetting("Shift+F12", f12, sf12).valid());   // the pause key
+    {
+        const HotKey sk = streamKeyFromSetting("Ctrl+F13", f12, sf12);
+        CHECK(sk.key == SDLK_F13 && sk.mods == kHotCtrl);
+    }
 }
 
 static void testFolder()

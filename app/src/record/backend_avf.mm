@@ -202,8 +202,14 @@ public:
             const NeutralPreset n = describePreset(p);
             fmt_ = f;
             if (!(fmt_.fps > 0)) fmt_.fps = 60.0;
-            scale_ = neutralScale(n, f.height);
-            neutralSize(n, f.width, f.height, outW_, outH_);
+            if (f.prescaled) {   // an overlay is on (#1272): the Recorder's writer made the picture output size already
+                scale_ = 1;
+                outW_ = f.width + (f.width & 1u);
+                outH_ = f.height + (f.height & 1u);
+            } else {
+                scale_ = neutralScale(n, f.height);
+                neutralSize(n, f.width, f.height, outW_, outH_);
+            }
             frameNs_ = std::llround(1e9 / fmt_.fps);
 
             // ffmpeg is run with -y: a plain file in the way is replaced, and so it is here, but only once the new recording is finished:

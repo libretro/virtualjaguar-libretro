@@ -55,11 +55,15 @@
 #include "record/backend_select.h"
 #include "record/ffmpeg_probe.h"    // (types only: the Store edition links none of ffmpeg's code)
 #include "record/record_edition.h"
+#include "record/overlay_engine.h"
+#include "record/overlay_store.h"
 #include "record/record_flow.h"
 #include "record/record_hotkeys.h"
 #include "record/record_presets.h"
 #include "record/recorder.h"
 #include "record/shader_capture.h"
+#include "record/stream_config.h"
+#include "record/stream_status.h"
 #include "theme_custom.h"
 #include "tv/tv_mode.h"
 #include "video.h"
@@ -121,8 +125,10 @@ struct CliArgs {
     std::string recordPreset = "Share (H.264 MP4)";    // --record-preset NAME: a built-in preset
     std::string recordBackend;                         // --record-backend auto|ffmpeg|os|null ("" = the record.backend setting)
     std::string recordSource = "game";                 // --record-source game|shader
+    std::string recordOverlay;                         // --record-overlay NAME|none: an overlay set from recording-overlays.ini (#1272; streaming uses it too)
+    std::string stream;                                // --stream URL: stream each game to URL (no key in it; VJ_STREAM_KEY or the stored key)
     std::string recordUiTest;                          // dev, headless: --record-ui-test DIR drives the windowed recording path (menu / F12 code) into DIR
-    bool recordPresetGiven = false, recordSourceGiven = false;   // the flag was on the command line: it overrides the setting for this run
+    bool recordPresetGiven = false, recordSourceGiven = false, recordOverlayGiven = false;   // the flag was on the command line: it overrides the setting for this run
     // batch export (#1273): --export FILE re-encodes existing recordings with presets, headless, no game
     std::vector<std::string> exportFiles, exportPresets;   // --export FILE / --export-preset NAME (repeatable)
     std::string exportDir;                                   // --export-dir DIR ("" = beside each input)
@@ -417,6 +423,14 @@ public:
     const rec::HotKey& recordPauseKey() const { return recKeyPause_; }     // Shift+F12 unless rebound
     bool recordingPauseShown() const;            // the Pause / Resume menu item says Resume: the pause was asked for (before the core applies it)
     bool recordingKeyHandled(const SDL_KeyboardEvent& k);   // handleHotkey: true when k is a recording key and was acted on
+    // ---- streaming (#1275; src/record/stream_app.cpp, stream_ui.cpp): one session at a time, recording or streaming ----
+    void toggleStreaming();                      // Start / Stop Streaming (File menu, the stream key): UI thread
+    bool streamingLive() const;                  // the session now running is a stream
+    const rec::HotKey& recordStreamKey() const { return recKeyStream_; }   // none unless the user chose one (Settings > Recording > Streaming)
+    std::string streamIndicatorText() const;     // "LIVE 01:42", "RECONNECTING... 2/5"; "" when not streaming
+    bool streamHeadlessStart(std::string& err);  // --stream: the core's thread starts the session (headless)
+    bool streamHeadlessPace(unsigned framesDone, uint64_t t0);   // --stream, headless: holds the loop to real time; false = the stream has failed, stop the loop
+    bool streamRequested() const { return !streamCliUrl_.empty(); }
     // ---- the windowed side (record_ui.cpp): menu, hotkeys, indicator, Settings > Recording ----
     // The state machine and which thread performs each transition are written at the top of record_ui.cpp.
     bool recordingAvailable() const;             // false in the Mac App Store build and in a headless run (except --record-ui-test)
@@ -753,7 +767,42 @@ private:
     rec::ConsumedKeys recConsumed_;            // the recording keys held down: hidden from the game (record_hotkeys.h)
     bool recordingKeyWaiting() const;          // Settings > Recording waits for a new recording key (and its tab is still drawn)
     bool recordingKeyCaptured(const SDL_KeyboardEvent& k);   // a key pressed while Settings waits for a new recording key: true when taken
+    // Streaming (stream_app.cpp).  streamIntent_: the start now in progress (the ffmpeg check may take a moment) is a stream; streamNext_:
+    // the next toggleRecording() call comes from toggleStreaming(); streaming_: the live session is a stream.
+    rec::StreamSettings streamSettings_;
+    rec::HotKey recKeyStream_;                 // record.key.stream; key 0 = none (no default: no key is known to be free)
+    bool streaming_ = false, streamIntent_ = false, streamNext_ = false;
+    std::shared_ptr<rec::StreamStatus> streamStatus_;
+    std::string streamCliUrl_;                 // --stream URL ("" = not given)
+    std::unique_ptr<rec::KeyStore> streamKeyStore_;
+    double streamPaceFps_ = 60.0;              // headless pacing: the core's frame rate, read on the core's thread at the start
+    bool recAutoStream_ = false;               // --stream in a window: start streaming once the game shows a picture
+    rec::KeyStore& streamKeys();               // <data folder>/stream.key (user-only)
+    void loadStreamSettings();                 // loadConfig
+    void saveStreamSettings();                 // the Settings changed streamSettings_: config.ini (never the key)
+    bool startStreamImpl(std::string& err);    // the core's thread: ffmpeg, the stream backend, the Recorder
+    bool beginStreamingNow();                  // UI thread, phase Idle and ffmpeg ready: the settings, the key, then the session
+    void streamFrame();                        // recordingFrame(): the stream gave up?
+    void reportStreaming(const rec::CloseResult& r);
+    rec::StreamSettings effectiveStreamSettings() const;   // the settings with --stream's address, if given
+    std::string wantedEncoder();               // the encoder the next start needs (the stream's or the preset's)
+    void drawStreamingSection();               // Settings > Recording > Streaming (stream_ui.cpp)
     std::string recCliSource_, recCliPreset_, recCliPath_;   // --record-source / --record-preset / --record FILE ("" = not given)
+    // Overlays (#1272; src/record/overlay_app.cpp, overlay_ui.cpp): a set from <data folder>/recording-overlays.ini drawn on the recording or the stream.
+    std::string recOverlayName_, recCliOverlay_;   // record.overlay / --record-overlay ("" = none; the flag may say "none" to override the setting)
+    std::shared_ptr<rec::OverlayValues> overlayValues_;   // the live session's values: the app publishes into them about ten times a second
+    std::vector<std::string> overlayNotes_;        // what the last start had to say about its set (shown or printed once)
+    double overlayPublishedAt_ = 0, overlayPolledAt_ = 0;
+    std::shared_ptr<rec::OverlayEngine> overlayEngine_;   // the live session's engine (its problems are read while recording)
+    std::vector<std::string> overlayReported_;     // problems already shown for this session
+    void pollOverlayProblems(bool finalSweep);     // UI thread: new problems of the live overlay -> a toast (windowed) or stderr (headless)
+    void reportOverlayNotes(const std::vector<std::string>& notes);   // a toast (windowed) or stderr lines (headless); marks them reported
+    std::string effectiveOverlayName() const;
+    rec::OverlayStore& overlayStore();             // the store, re-read from the file (UI or core thread; one at a time)
+    // The overlay for the next session, or null for none.  false + err: --record-overlay named a set that is not there.
+    bool makeOverlay(bool forStream, unsigned baseW, unsigned baseH, std::shared_ptr<rec::FrameOverlay>& out, std::string& err);
+    void publishOverlayValues(bool force);         // UI thread (or headless start): fps, speed, title, crc, debugger state
+    void drawOverlaysSection();                    // Settings > Recording > Overlays (overlay_ui.cpp)
     bool recUiTest_ = false;                   // --record-ui-test: headless, but the windowed rules (cached ffmpeg, async stop, toasts)
     bool windowedRecording() const { return !headless_ || recUiTest_; }
     bool recAutoStart_ = false;                // --record in a window: start once the game shows a picture

@@ -109,7 +109,7 @@ static void testRecordingMenu() {
         s.recordingAvailable = false;
         s.recording = true;
         MenuBar bar = buildMenuBar(s);
-        CHECK(!findCmd(bar, Cmd::RecordToggle) && !findCmd(bar, Cmd::RecordPause) && !findCmd(bar, Cmd::RecordSettings) && !findCmd(bar, Cmd::RecordExport));
+        CHECK(!findCmd(bar, Cmd::RecordToggle) && !findCmd(bar, Cmd::RecordPause) && !findCmd(bar, Cmd::RecordSettings) && !findCmd(bar, Cmd::StreamToggle) && !findCmd(bar, Cmd::RecordExport));
     }
     // The default state is "not available": nothing to remove from an old caller's MenuState.
     CHECK(!MenuState().recordingAvailable);
@@ -154,6 +154,46 @@ static void testRecordingMenu() {
     CHECK(!findCmd(bar, Cmd::RecordToggle)->enabled && !findCmd(bar, Cmd::RecordPause)->enabled);
     s.recordingBusy = false;
 
+    // Streaming (#1275): Start / Stop Streaming sits in File; one session at a time.
+    {
+        MenuState st = idle();
+        st.recordingAvailable = true;
+        st.gameLoaded = true;
+        {   // an edition without ffmpeg (the Mac App Store one, #1271): recording stays, streaming and export are not listed
+            MenuState ns = st;
+            ns.streamAvailable = false;
+            ns.exportAvailable = false;
+            const MenuBar nb = buildMenuBar(ns);
+            CHECK(findCmd(nb, Cmd::RecordToggle) && findCmd(nb, Cmd::RecordPause) && findCmd(nb, Cmd::RecordSettings));
+            CHECK(!findCmd(nb, Cmd::StreamToggle) && !findCmd(nb, Cmd::RecordExport));
+            CHECK(!(ns == st));
+        }
+        MenuBar sb = buildMenuBar(st);
+        const MenuItem* sm = findCmd(sb, Cmd::StreamToggle);
+        CHECK(sm && sm->title == "Start Streaming" && sm->enabled && sm->key.empty());
+        CHECK(findTop(sb, "File") && findCmd(findTop(sb, "File")->sub, Cmd::StreamToggle));
+        st.gameLoaded = false;
+        sb = buildMenuBar(st);
+        CHECK(!findCmd(sb, Cmd::StreamToggle)->enabled);
+        st.gameLoaded = true;
+        st.recording = true;   // a recording runs: no stream
+        sb = buildMenuBar(st);
+        CHECK(!findCmd(sb, Cmd::StreamToggle)->enabled);
+        st.recording = false;
+        st.streaming = true;   // a stream runs: Stop is on, a new recording is not, the pause item holds the picture
+        sb = buildMenuBar(st);
+        sm = findCmd(sb, Cmd::StreamToggle);
+        CHECK(sm && sm->title == "Stop Streaming" && sm->enabled);
+        CHECK(!findCmd(sb, Cmd::RecordToggle)->enabled);
+        CHECK(findCmd(sb, Cmd::RecordPause)->enabled && findCmd(sb, Cmd::RecordPause)->title == "Hold Stream Picture");
+        st.recordingBusy = true;
+        sb = buildMenuBar(st);
+        CHECK(!findCmd(sb, Cmd::StreamToggle)->enabled && !findCmd(sb, Cmd::RecordPause)->enabled);
+        MenuState x = idle(), y = idle();
+        y.streaming = true;
+        CHECK(x != y);
+    }
+
     // Every field reaches the native menu.
     MenuState a = idle(), b = idle();
     b.recordingAvailable = true;
@@ -172,7 +212,7 @@ static void testRecordingMenu() {
     std::vector<Cmd> tray, dock;
     collectCommands(buildTrayMenu(s), tray);
     collectCommands(buildDockMenu(s), dock);
-    for (Cmd c : {Cmd::RecordToggle, Cmd::RecordPause, Cmd::RecordSettings, Cmd::RecordExport}) {
+    for (Cmd c : {Cmd::RecordToggle, Cmd::RecordPause, Cmd::RecordSettings, Cmd::StreamToggle, Cmd::RecordExport}) {
         for (Cmd x : tray) CHECK(x != c);
         for (Cmd x : dock) CHECK(x != c);
     }
@@ -522,6 +562,7 @@ struct Recorder : Actions {
     void quit() override { rec("quit"); }
     void toggleRecording() override { rec("toggleRecording"); }
     void toggleRecordingPause() override { rec("toggleRecordingPause"); }
+    void toggleStreaming() override { rec("toggleStreaming"); }
     void showRecordingSettings() override { rec("showRecordingSettings"); }
     void showExportRecordings() override { rec("showExportRecordings"); }
     void togglePause() override { rec("togglePause"); }
@@ -602,6 +643,7 @@ static void testDispatch() {
     CHECK(one(Cmd::Quit, 0) == "quit");
     CHECK(one(Cmd::RecordToggle, 0) == "toggleRecording");
     CHECK(one(Cmd::RecordPause, 0) == "toggleRecordingPause");
+    CHECK(one(Cmd::StreamToggle, 0) == "toggleStreaming");
     CHECK(one(Cmd::RecordSettings, 0) == "showRecordingSettings");
     CHECK(one(Cmd::RecordExport, 0) == "showExportRecordings");
     CHECK(one(Cmd::ShowWindow, 0) == "showWindow");

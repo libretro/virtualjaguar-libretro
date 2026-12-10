@@ -25,8 +25,8 @@ bool MenuState::operator==(const MenuState& o) const {
            netplayConfigured == o.netplayConfigured && fileManager == o.fileManager && tools == o.tools &&
            toolsOn == o.toolsOn && halted == o.halted && attached == o.attached && toolsWhy == o.toolsWhy &&
            breakAtBoot == o.breakAtBoot && reloadOnChange == o.reloadOnChange && toolsHardcore == o.toolsHardcore &&
-           recordingAvailable == o.recordingAvailable && exportAvailable == o.exportAvailable && recording == o.recording &&
-           recordingPaused == o.recordingPaused && recordingBusy == o.recordingBusy;
+           recordingAvailable == o.recordingAvailable && exportAvailable == o.exportAvailable && streamAvailable == o.streamAvailable && recording == o.recording &&
+           recordingPaused == o.recordingPaused && recordingBusy == o.recordingBusy && streaming == o.streaming;
 }
 
 const char* pauseTitle(bool paused) { return paused ? "Resume" : "Pause"; }
@@ -115,9 +115,12 @@ MenuBar buildMenuBar(const MenuState& s) {
             // the key strings stay empty and the native menu does not show them (like F8 on Pause).
             f.push_back(sep());
             f.push_back(item(Cmd::RecordToggle, s.recording ? "Stop Recording" : "Start Recording", "",
-                             s.recording ? !s.recordingBusy : s.gameLoaded && !s.recordingBusy));
-            f.push_back(item(Cmd::RecordPause, s.recordingPaused ? "Resume Recording" : "Pause Recording", "",
-                             s.recording && !s.recordingBusy));
+                             s.recording ? !s.recordingBusy : s.gameLoaded && !s.recordingBusy && !s.streaming));
+            f.push_back(item(Cmd::RecordPause, s.recordingPaused ? (s.streaming ? "Resume Stream Hold" : "Resume Recording") : (s.streaming ? "Hold Stream Picture" : "Pause Recording"), "",
+                             (s.recording || s.streaming) && !s.recordingBusy));
+            if (s.streamAvailable)
+                f.push_back(item(Cmd::StreamToggle, s.streaming ? "Stop Streaming" : "Start Streaming", "",
+                                 s.streaming ? !s.recordingBusy : s.gameLoaded && !s.recordingBusy && !s.recording));
             f.push_back(item(Cmd::RecordSettings, "Recording Settings" ELL));
             if (s.exportAvailable) f.push_back(item(Cmd::RecordExport, "Export Recordings" ELL));
         }
@@ -296,6 +299,7 @@ bool dispatch(Cmd cmd, int arg, Actions& a, int recentCount, int discCount, int 
     case Cmd::Quit: a.quit(); return true;
     case Cmd::RecordToggle: a.toggleRecording(); return true;
     case Cmd::RecordPause: a.toggleRecordingPause(); return true;
+    case Cmd::StreamToggle: a.toggleStreaming(); return true;
     case Cmd::RecordSettings: a.showRecordingSettings(); return true;
     case Cmd::RecordExport: a.showExportRecordings(); return true;
     case Cmd::Pause: a.togglePause(); return true;

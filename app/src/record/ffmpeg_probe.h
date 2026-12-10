@@ -21,6 +21,11 @@ Version parseVersion(const std::string& versionOutput);
 // The encoder names listed by `ffmpeg -encoders` (video, audio and subtitle); legend and header lines are not names.
 std::set<std::string> parseEncoders(const std::string& encodersOutput);
 
+// What `ffmpeg -protocols` lists under "Output:" (a protocol this ffmpeg can send to), and what `ffmpeg -muxers` lists (the second column).
+// Both ignore headers and legends; an unparseable text is an empty set (#1275).
+std::set<std::string> parseOutputProtocols(const std::string& protocolsOutput);
+std::set<std::string> parseMuxers(const std::string& muxersOutput);
+
 enum class HwState { Untested, Usable, Unusable };
 
 struct FfmpegInfo {
@@ -29,6 +34,9 @@ struct FfmpegInfo {
     bool tooOld = false;   // known to be older than 5.1; an unknown version is never too old
     std::set<std::string> encoders;
     std::map<std::string, std::pair<HwState, std::string>> hw;   // encoder -> state and, when unusable, the reason
+    std::set<std::string> outputProtocols, muxers;   // probeStreamCaps (streaming only): what ffmpeg can send to, and the containers it writes
+    std::set<std::string> constantBitRate;           // probeStreamCaps: VideoToolbox encoders that took -constant_bit_rate 1 (macOS 13 or newer; older systems refuse it)
+    bool streamCapsKnown = false;                    // probeStreamCaps ran and found both lists
     std::vector<std::string> vaapiAlternatives;   // the render nodes found when no device was configured: a failed VAAPI test tries them in turn
     std::map<std::string, std::string> vaapiNodes;   // VAAPI encoder -> the render node its test passed on (each encoder has its own)
     std::string vaapiKey;                             // the device setting the VAAPI verdicts above were made under ("" = detected)
@@ -55,6 +63,9 @@ std::string findFfmpeg(const std::string& userPath, const std::string& exeDir, c
 // Runs `-version` and `-encoders`.  False when `path` cannot be run or fails.  `cancel` (optional): set by another thread, it kills the
 // child that is running and makes the call return false at once (the app is quitting).
 bool probeFfmpeg(const std::string& path, FfmpegInfo& out, const std::atomic<bool>* cancel = nullptr);
+// Runs `-protocols` and `-muxers` for a stream (#1275).  Separate from probeFfmpeg so a recording never depends on it; false (the sets
+// stay empty, streamCapsKnown false) when either fails.  `cancel` as in probeFfmpeg.
+bool probeStreamCaps(FfmpegInfo& info, const std::atomic<bool>* cancel = nullptr);
 // One-frame encode to nowhere with `encoder`, through the video arguments a recording uses (buildProbeArgs); records Usable, or Unusable with the reason, in `info.hw`.
 // `cancel` (optional) as in probeFfmpeg: a test that is cancelled is not recorded at all (the encoder stays untested).
 void testHardwareEncoder(FfmpegInfo& info, const std::string& encoder, const std::atomic<bool>* cancel = nullptr);

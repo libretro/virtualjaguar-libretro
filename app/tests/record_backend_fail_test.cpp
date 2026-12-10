@@ -443,6 +443,8 @@ static void recorderStopTimeout()
     const CloseResult shortT = recordWithStopTimeout(std::chrono::milliseconds(1000), "slowflush_a");
     CHECK(!shortT.ok);
     CHECK(contains(shortT.error, "stopped responding"));
+    if (!shortT.ok && !contains(shortT.error, "stopped responding"))
+        std::printf("  stop timeout: error=[%s] detail=[%s]\n", shortT.error.c_str(), shortT.detail.c_str());   // what it said instead
     const CloseResult longT = recordWithStopTimeout(std::chrono::milliseconds(5000), "slowflush_b");
     CHECK(longT.ok);
     CHECK(longT.error.empty());

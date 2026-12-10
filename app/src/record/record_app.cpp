@@ -57,6 +57,8 @@ void App::configureRecording(const CliArgs& a) {
     recCliPath_ = a.record;
     recCliPreset_ = a.recordPresetGiven ? a.recordPreset : std::string();
     recCliSource_ = a.recordSourceGiven ? a.recordSource : std::string();
+    streamCliUrl_ = a.stream;
+    recCliOverlay_ = a.recordOverlayGiven ? a.recordOverlay : std::string();
 }
 
 // Called where the core cannot be inside onAudio / onFrameEnd: headless, on the core's thread after a load and before
@@ -66,6 +68,7 @@ bool App::startRecording(std::string& err) {
 }
 
 bool App::startRecordingImpl(rec::Source source, unsigned shaderW, unsigned shaderH, std::string& err) {
+    if (streaming_) return startStreamImpl(err);   // a stream is this Recorder session with another backend (stream_app.cpp)
     if (recordPath_.empty()) {
         err = "no --record file";
         return false;
@@ -169,7 +172,12 @@ bool App::startRecordingImpl(rec::Source source, unsigned shaderW, unsigned shad
     sp.displayAspect = rec::recordingDisplayAspect(source, host.aspect(), shaderW, shaderH);
     sp.blockWhenFull = headless_;
     sp.path = recordOutPath_;
-    if (!recorder.start(std::move(backend), recordPreset_, sp, err)) return false;
+    if (!makeOverlay(false, source == rec::Source::Shader ? shaderW : 0, source == rec::Source::Shader ? shaderH : 0, sp.overlay, err)) return false;
+    if (!recorder.start(std::move(backend), recordPreset_, sp, err)) {
+        overlayValues_.reset();
+        overlayEngine_.reset();
+        return false;
+    }
     recordSession_ = true;
     recordUsedPaths_.insert(recordOutPath_);
     return true;
@@ -273,6 +281,18 @@ void App::stopRecording() {
 // runs before it is destroyed), the result kept, and reported.
 void App::endRecordingSession(const rec::CloseResult& r) {
     recordLast_ = r;
+    pollOverlayProblems(true);   // what went wrong while drawing, once more, before the engine goes
+    overlayValues_.reset();
+    overlayEngine_.reset();
+    const bool wasStream = streaming_;
+    streaming_ = false;
+    // The Recorder's own "no frames" result is a success for a file (nothing to write).  A stream that no picture ever reached was never
+    // started: the backend closes with "streamed ..." only when it was opened.
+    if (wasStream && recordLast_.ok && recordLast_.detail.rfind("streamed ", 0) != 0) {
+        recordLast_.ok = false;
+        recordLast_.error = "The stream never started: no picture reached it (the game ran no frames).";
+        recordLast_.detail.clear();
+    }
     if (shaderRec_) {
         shaderCap_.shutdown();
         shaderRec_ = false;
@@ -285,7 +305,14 @@ void App::endRecordingSession(const rec::CloseResult& r) {
         if (!recordLast_.ok) std::fprintf(stderr, "record: FAIL %s\n", recordLast_.error.c_str());
     }
     if (windowedRecording()) {
-        reportRecording(recordLast_);
+        if (wasStream) reportStreaming(recordLast_);
+        else reportRecording(recordLast_);
+        return;
+    }
+    if (wasStream) {   // headless (#1275): the failure text is already redacted by the backend
+        if (!recordLast_.ok) std::fprintf(stderr, "stream: FAIL %s\n", recordLast_.error.c_str());
+        else std::printf("stream: OK %s\n", recordLast_.detail.c_str());
+        std::fflush(stdout);
         return;
     }
     if (!recordLast_.ok) std::fprintf(stderr, "record: FAIL %s\n", recordLast_.error.c_str());

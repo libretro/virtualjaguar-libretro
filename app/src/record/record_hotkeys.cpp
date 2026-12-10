@@ -12,6 +12,7 @@ namespace vj::rec {
 
 const char* const kRecordToggleKeySetting = "record.key.toggle";
 const char* const kRecordPauseKeySetting = "record.key.pause";
+const char* const kRecordStreamKeySetting = "record.key.stream";
 
 namespace {
 
@@ -252,6 +253,14 @@ HotKey recordKeyFromSetting(const std::string& value, const HotKey& fallback)
     // A stored key that the rules now refuse (or one the app has since taken) falls back, so a recording key never shadows another function.
     // (The "other key" rule is the caller's: the two settings are read together.)
     return hotKeyProblem(k, HotKey{}).empty() ? k : fallback;
+}
+
+HotKey streamKeyFromSetting(const std::string& value, const HotKey& toggle, const HotKey& pause)
+{
+    HotKey k;
+    if (value.empty() || !parseHotKey(value, k)) return HotKey{};
+    if (!hotKeyProblem(k, toggle).empty() || k == pause) return HotKey{};
+    return k;
 }
 
 void recordKeysFromSettings(const std::string& toggleValue, const std::string& pauseValue, HotKey& toggle, HotKey& pause)

@@ -44,10 +44,12 @@ platform::MenuState App::menuState() {
     }
     s.recents = recents;
     s.recordingAvailable = recordingAvailable();
-    s.recording = recFlow_.phase() == rec::Phase::Recording;
+    s.streaming = streamingLive();
+    s.recording = recFlow_.phase() == rec::Phase::Recording && !s.streaming;
     s.recordingPaused = recordingPauseShown();   // the pause asked for, not the one the core has applied yet
     s.recordingBusy = recFlow_.phase() == rec::Phase::Finishing;
     s.exportAvailable = VJ_RECORD_FFMPEG != 0;   // batch export runs ffmpeg: not in the Store edition
+    s.streamAvailable = VJ_RECORD_FFMPEG != 0;   // nor does a stream
     s.achAvailable = ach.available();
     s.achSignedIn = ach.signedIn();
     s.achBusy = ach.loginBusy();
@@ -97,6 +99,7 @@ void App::runNativeCommand(platform::Cmd cmd, int arg) {
         void quit() override { a.quit = true; }
         void toggleRecording() override { a.toggleRecording(); }
         void toggleRecordingPause() override { a.toggleRecordingPause(); }
+        void toggleStreaming() override { a.toggleStreaming(); }
         void showRecordingSettings() override { a.showRecordingSettings(); }
         void showExportRecordings() override { a.showExportRecordings(); }
         void togglePause() override { a.togglePause(); }

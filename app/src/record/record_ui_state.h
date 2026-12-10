@@ -13,6 +13,8 @@
 
 #include "record/ffmpeg_probe.h"
 #include "record/install_hint.h"
+#include "record/overlay_editor.h"
+#include "record/overlay_store.h"
 #include "record/record_presets.h"
 #include "record/record_types.h"
 
@@ -59,6 +61,14 @@ struct RecordUiState {
     // Settings > Recording
     std::unique_ptr<rec::PresetStore> store;
     PresetEditor ed;
+    std::unique_ptr<rec::OverlayStore> overlays;   // (#1272) created on first use
+    rec::OverlayEditor ovl;                        // Settings > Recording > Overlays: the editor's working state (overlay_ui.cpp)
+    unsigned ovlPreviewTex = 0;                    // its preview picture (a GL texture; UI thread)
+    uint64_t ovlPreviewGen = 0;                    // the editor revision the texture shows
+    int ovlPreviewW = 0, ovlPreviewH = 0;
+    double ovlPreviewAt = 0;
+    int ovlLastFrame = -10;                        // the ImGui frame the section last drew in
+    std::vector<std::string> ovlNotes;             // what the preview could not draw
     char folderBuf[512] = {};
     bool folderEdited = false;
     char vaapiBuf[256] = {};
@@ -69,10 +79,17 @@ struct RecordUiState {
     std::string cmdBuf;
 
     // Settings > Recording > Keys: which recording key is waiting for the user's key press ("" = none), and what the last try said.
-    enum class KeyWait { None, Toggle, Pause };
+    enum class KeyWait { None, Toggle, Pause, Stream };
     KeyWait keyWait = KeyWait::None;
     std::string keyNote;
     int keyWaitFrame = 0;   // ImGui frame count when the Keys section last drew with a wait active: a wait nobody draws any more (the tab was left) is dropped
+
+    // Settings > Recording > Streaming (stream_ui.cpp).  The key is typed into keyBuf and wiped as soon as it is saved: the stored key is never read back into the screen.
+    char streamServerBuf[256] = {};
+    bool streamServerEdited = false;
+    char streamKeyBuf[512] = {};
+    bool streamKeyShown = false;
+    std::string streamNote;               // what the last key save said
 
     ~RecordUiState()
     {

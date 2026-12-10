@@ -318,9 +318,10 @@ earlier one behind. Nothing is deleted; choose another folder.
 
 The Mac App Store build records with the macOS encoder only. It has no ffmpeg, no
 child processes, no ffmpeg check and no export that needs ffmpeg
-(none of that code is compiled in): `--export*` and `--record-backend ffmpeg`
-say so and exit with status 2. `--record*` works, with
-the presets above; presets the macOS encoder cannot write (MKV, FFV1, AV1,
+(none of that code is compiled in): `--export*`, `--stream` and
+`--record-backend ffmpeg` say so and exit with status 2, and the menus and
+Settings show no streaming or export control. `--record*` works, overlays
+included (`--record-overlay`), with the presets above; presets the macOS encoder cannot write (MKV, FFV1, AV1,
 pictures) are refused with a sentence that does not mention ffmpeg.
 
 Where recordings go:
@@ -421,6 +422,70 @@ folder the Flatpak can read.
 - **An encoder that stops reading** in a headless run. The run waits for it
   instead of dropping frames, but for 40 seconds at the most: then the recording
   ends as a failure ("The encoder stopped responding") and the run goes on.
+
+## Overlays
+
+An overlay draws text, live numbers or pictures on top of what is recorded or streamed: a frame counter, the game's name, a logo, a score a tool writes to a file. It is drawn into the recording and the stream only. The game on your screen is not touched. Settings > Recording > Overlays lists the sets, and Edit opens an editor with a live preview.
+
+With no overlay chosen (the default), recording works exactly as before: the same bytes reach the encoder.
+
+### Sets and items
+
+A set is a named list of up to 32 items, stored with the other overlay sets in `recording-overlays.ini` in the data folder (up to 64 sets). Choose one in Settings, or with `--record-overlay NAME` (`--record-overlay none` turns the saved choice off for that run; an empty name is an error). The same choice is used for streaming. A name given on the command line that does not exist is an error; a saved choice whose set is gone records without an overlay and says so.
+
+| Kind | Draws |
+| --- | --- |
+| Text | Your text, with `${name}` variables, several lines allowed. |
+| Stats | One line per value you tick: `fps`, `speed`, `dropped`, `time`, ... |
+| Image | A PNG, JPEG, GIF (animated GIFs play) or SVG file. |
+
+Each item has an anchor (nine positions: corners, edge middles, centre), an offset from it and a size, both in percent of the picture (a negative offset moves the item the other way, partly or wholly off the picture; what is outside is cut off), a font (the bundled Cousine, or a TrueType `.ttf` file), a text colour, a background colour, padding, an opacity and an on/off switch. Colours are `#RRGGBB` or `#AARRGGBB`; a background with alpha 0 is none.
+
+### Variables
+
+`${name}` in a Text item is replaced by the value of `name`. Only the names below exist: there is no environment, file or command expansion. `$$` is a literal `$`, an unknown name stays as written (the editor warns about it), and a value is never searched for further variables.
+
+| Name | Value |
+| --- | --- |
+| `frame` | the recorded frame number, from 1 |
+| `time`, `time.ms` | the time recorded so far, `H:MM:SS` or `H:MM:SS.mmm`. This is the recording's own time, not the clock's: the same run always shows the same numbers. |
+| `dropped` | pictures the recording dropped so far |
+| `fps`, `speed` | the app's measured frame rate and the game's speed in percent |
+| `title`, `crc` | the game's name and CRC-32 |
+| `date`, `clock` | the wall clock, `YYYY-MM-DD` and `HH:MM:SS` |
+| `debug.state`, `debug.target`, `debug.pc` | the debugger's state: running or halted, which processor, its program counter |
+| your own | the set's static values (Edit > Values), and the watched file |
+
+Order of precedence: the app's own values, then the watched file, then the set's static values.
+
+### The watched file
+
+A set can name a file the overlay reads about ten times a second. A script, a tracker or another program writes it; the overlay shows the newest values. The file is plain text with one `name=value` per line:
+
+```
+# lines starting with # are ignored
+score=12500
+lives=3
+level=Stage 2
+```
+
+Names are 1 to 48 of letters, digits, `_`, `.` and `-`. Replacing the file (write a new one and rename it over the old) is always safe. If a program truncates and rewrites it in place, the last values stay for about a second, and a last line that has no line end yet is used only once it stays the same for two reads. A UTF-8 byte order mark at the start is ignored; a file saved as UTF-16 is reported ("save it as UTF-8") and the last values stay. A file bigger than 64 KiB is ignored, a file that does not exist means no values (the text shows `${score}` as written), and at most 256 entries are read.
+
+### Size, fonts and images
+
+The overlay is drawn at the size of the recorded picture, so text stays sharp. When an overlay is on, the game's picture (a small one, such as 352 x 240) is first enlarged by whole steps with no smoothing, by the same rule the preset or the stream uses for its own scaling, and the encoder is told not to scale again; for a preset that scales without smoothing the video is the same as without the overlay, with the overlay on top. A preset with **Smooth scaling** on is the exception: while an overlay is on, the picture is enlarged without smoothing (smooth scaling would blur the overlay's text), and you are told so when the recording starts (a message in the window, an `overlay:` line on stderr when headless). The shader source is treated the same way: its picture is enlarged by the preset's whole step first, then the overlay is drawn, then the encoder gets the finished picture and does not scale it. So with an overlay on, a game or shader recording never has the overlay scaled by ffmpeg, whether the preset scales by a fixed step, to a minimum number of lines, smoothly or not at all. The recorded picture is limited to 8192 pixels on a side and 16 million pixels; the step is lowered until it fits.
+
+An item is drawn again only when what it shows changes (its text, a frame of a GIF), and only the item's rectangle is blended into the picture.
+
+Everything an overlay reads from outside is bounded: a text item holds 2048 bytes and shows 4096 after substitution, at most 64 lines; a variable value is 512 bytes; the sets file over 1 MiB is not read (and is then never rewritten: Save and Delete refuse, so the file is not lost); an image file up to 16 MiB (SVG 2 MiB, at most 10000 shapes, 20000 paths and 200000 points, coordinates within 100000 units; one too detailed to draw in about half a second at its size is left out, and a parsed SVG is charged for what it holds), at most 8192 pixels on a side, a GIF at most 500 frames and 128 MiB decoded (a GIF with no loop count plays once and rests on its last frame, as in a browser; with one it loops that many times or for ever); a font file at most 16 MiB and it must be a plain TrueType file (OpenType with CFF outlines and font collections are refused); a font is checked glyph by glyph, and a glyph whose data is damaged is drawn as an empty box instead of being read; the font size is limited to 2400 pixels. An image or font path must be a regular file: a folder, a pipe or a device is refused at once, not opened. All the images and fonts of one set together may need at most 192 MiB of memory (a file used by several items counts once); an item that would go over is left out and said so. What is drawn at the final size is kept for reuse, up to 48 MiB for an animation's frames, and the finished pictures of all the items together may need at most 128 MiB at the recorded size (an item that would go over is left out and said so). One glyph's bitmap is at most 8 MiB; a larger outline (only a crafted font has one) is drawn as the box. A file that cannot be used is reported when the recording starts, in the editor, and (headless) on stderr as `overlay: ...`; the item is left out and the recording goes on. If drawing an overlay fails while recording, the overlay is dropped for the rest of the recording and the video continues without it.
+
+### Cost
+
+A stream holds pictures only up to a byte budget (64 MiB waiting for the pacer and 96 MiB in the send queue, so about 160 MiB plus a few pictures even at 2160 lines); when a slow network fills it, the oldest pictures are dropped and counted, not kept.
+
+Measured on the development machine (Apple silicon, release build, 4x scale of a 352 x 240 picture, 60 fps): composing one text item takes about 0.9 ms per picture and eight items about 4.2 ms, on the writer thread, not the emulator's. No picture was dropped in either run. An overlay never changes what the emulator computes: the `record_overlay_does_not_change_emulation` test checks the emulator's frame hash with an overlay on.
+
+Third-party code used by overlays: stb_image and stb_truetype (public domain / MIT), NanoSVG (zlib), and the Cousine font (SIL OFL 1.1). Their licences are in `THIRD-PARTY-NOTICES.txt`.
 
 ## Batch export
 
@@ -565,6 +630,7 @@ on screen does, and a window: it is not part of `--headless` runs.
 | `--record FILE` | Record to FILE, replacing a file of that name that already exists. The container comes from the preset. If FILE ends in another extension, the app exits with code 2 and says `--record: FILE ends in .x but the preset writes .y`. With no extension, the preset's is added (`clip` becomes `clip.mp4`). A FILE that ends in `/` or `\` names a folder: the app exits with code 2 and says `--record: FILE names a folder; give a file name`. On Windows a FILE whose name is a device name (`NUL`, `con.mp4`, `COM1` ..., also with a drive prefix such as `C:NUL.mp4`; not `COM0` or `LPT0`) is refused too: `--record: NUL is a reserved file name on Windows; pick another name`. For an image-sequence preset FILE is the folder name and is not checked. (The `null` backend takes any name.) |
 | `--record-preset NAME` | A built-in preset by its exact name, for example `"Lossless (FFV1 + FLAC, MKV)"`. Default: `Share (H.264 MP4)`. An unknown name is an error. |
 | `--record-source game\|shader` | The picture to record. `shader` needs a window and is an error with `--headless`. |
+| `--record-overlay NAME\|none` | Draw the overlay set NAME on the recording (or the stream); `none` draws nothing. Needs `--record` or `--stream`. An unknown name is an error. See Overlays. |
 | `--record-backend auto\|ffmpeg\|os\|null` | Who writes the file: `auto` (ffmpeg when found, else the macOS encoder), `ffmpeg`, `os` (the macOS encoder; on a build without one this fails with a plain message), or `null`, which counts and hashes frames and sound and writes nothing (testing). Default: the `record.backend` setting, `auto`. |
 | `--export FILE` | Batch export (see above), with no game and no visible window (headless; with `--export-shader` a hidden graphics context is made): re-encode FILE with each `--export-preset`. An export run **reads** your data folder (your own presets, the ffmpeg path and VAAPI device from Settings > Recording, shader presets; `--data-dir` names another folder to read) and **writes nothing in it**: no `config.ini`, no instance slot (a running window keeps its own), no temporary folder, no subfolders made (if the folder does not exist at all, the OS's empty per-user folder is all that is created): ctrl-C or SIGTERM cancels it, removes the files it was making and exits 1. Repeat it for more files. The app exits 0 when every job is done, 1 when any failed, and 2 for a bad command line. It prints one line per job: `export: OK <file> [<preset>] -> <output>` (stdout) or `export: FAIL <file> [<preset>]: <reason>` (stderr), then `export: N job(s), M failed`. Cannot be combined with a game or `--record*` flags. |
 | `--export-preset NAME` | A preset to export with, built-in or one of yours (found in the data folder the run reads: yours, or the one `--data-dir` names, for plain and shader exports alike). Repeat it for more. Default: `Share (H.264 MP4)`. An unknown name exits 2. |
@@ -600,13 +666,181 @@ virtualjaguar --export a.mkv --export b.mkv --export-preset "Share (H.264 MP4)" 
 virtualjaguar --export a.mkv --export-shader vj-scanlines --export-shader crt/crt-easymode --export-shader-size 4x --export-dir ~/Videos/exports
 ```
 
+## Streaming
+
+Virtual Jaguar can send the game live through the same ffmpeg it records with:
+File > Start Streaming (or the stream key, below). It is one session at a time:
+a recording and a stream cannot run together, and each refuses to start while the
+other runs. Settings > Recording > Streaming holds everything described here.
+
+### Set up a service
+
+You need an ingest address and a stream key from the service. Paste the address
+into **Server** and the key into **Stream key**; the key is kept apart from the
+address (see "Where the key is kept").
+
+| Service | Address (Server) | Key |
+| --- | --- | --- |
+| Twitch | `rtmp://<ingest server>/app`, a server from Twitch's ingest list | the stream key from your dashboard |
+| YouTube | the stream URL from YouTube Studio > Go live > Stream (the lock icon gives the `rtmps://` form) | the stream key from the same page |
+| restream.io | the server URL of an RTMP encoder in your Restream dashboard | its stream key |
+| Any RTMP or RTMPS server | `rtmp://host/app` or `rtmps://host:443/app` | the last part of the full URL |
+| SRT | `srt://host:port?mode=caller` | what the service gives for `streamid=` and `passphrase=`, as `streamid=...&passphrase=...` |
+| WHIP | the `https://` WHIP endpoint (`http://` only for `localhost`, because the key is sent as a bearer token) | the bearer token, if the service wants one |
+
+Only Twitch's address form is written down by the service itself; for the others
+the app shows where to copy the address from and does not guess it.
+A server address with a user name or password (`user:pass@`), or a query
+parameter named like a secret (`key`, `token`, `streamid`, `passphrase`,
+`api_key`, `access_token`, `authorization` and the like) is refused. An RTMP
+address that ends in a stream name after the application
+(`rtmp://host/app/NAME`) cannot be told from a longer path that is meant, so it is
+not refused: in Settings the last part is moved into the key file and the address
+keeps `rtmp://host/app` (a line under the box says so). On the command line the
+address is used as given, with a warning, because a local ingest takes
+`rtmp://127.0.0.1:PORT/live/name` legitimately.
+
+Not every ffmpeg can send everything. The app asks ffmpeg which protocols and
+containers it has; ones it lacks are listed greyed with the reason, and starting
+one says so. RTMP and RTMPS need only a normal ffmpeg. SRT needs ffmpeg built with
+libsrt (the Homebrew build on macOS this was tested with has none). WHIP needs
+ffmpeg with the `whip` muxer (7.1 or newer) and uses Opus audio.
+
+### What is sent
+
+- H.264 video and AAC audio (Opus for WHIP), 4:2:0, BT.709, constant bit rate
+  where the encoder supports it (`-b:v`, `-maxrate` and a two-second `-bufsize`;
+  VideoToolbox gets `-constant_bit_rate 1` instead, on macOS 13 or newer where a
+  test run at start-up showed it works, because its `-maxrate` made it undershoot
+  by about a fifth; with no constant mode it keeps the average rate), a key frame every 2 seconds
+  (`-g`, `-keyint_min`, scene-cut detection off), no B-frames, and each encoder
+  family's low-latency options. HEVC is offered for SRT only: RTMP services take
+  H.264, and ffmpeg's WHIP muxer refused HEVC when this was tried.
+- The picture is scaled up by a whole number of times (nearest neighbour), as
+  large as fits the preset's height. Presets: 720p60 at 4500 kbit/s (the
+  default), 1080p60 at 6000, 720p30 at 3000, 480p30 at 1500; audio 160 kbit/s.
+  The bit rates are editable. The audio is always 48 kHz.
+- The picture is the game's (not the shader's output), and the stream's frame
+  rate is the preset's, whatever the game's own rate. This core runs at 60.05445 Hz
+  (NTSC) or 50.08013 Hz (PAL): a 60 fps stream of an NTSC game drops about one
+  picture every 18 seconds (the game is a hair faster than the stream), and a 60 fps
+  stream of a PAL game repeats a picture about 10 times a second (the stream is
+  faster than the game); pick the preset's rate to match the game for the cleanest
+  motion.
+- The sound is resampled slightly (at most 0.5 %) to follow the stream's clock:
+  the game's audio rate and the wall clock never agree exactly (the core's is
+  about 48044 Hz, a display-matched run follows the display's), and without this the
+  sound would run dry or pile up every half minute, with a gap in the sound and a
+  frozen picture each time.
+- Mute does not silence the stream, as it does not silence a recording.
+
+### Pause, fast-forward and a bad network
+
+The stream keeps its own steady clock; the game does not drive it.
+
+- **Pause.** While the game is paused (or the debugger has it halted) the stream
+  holds the last picture and sends silence, so viewers see a still image, not a
+  dropped stream. The recording's pause key does this too ("Hold stream picture").
+  Settings > Streaming > While paused can instead end the stream after N seconds.
+- **Fast-forward.** The stream stays at normal speed. Pictures the stream has no
+  time for are dropped, and the audio that goes with them is dropped too, so
+  sound and picture stay together; viewers hear short pieces of the game, not a
+  fast-forward squeal.
+- **A slow or stalled network.** Pictures and sound wait in a send queue of two
+  seconds; when it is full the oldest pictures go first, then the oldest sound,
+  and the indicator counts what was dropped ("LIVE 01:42  12 dropped"). The game
+  is never made to wait for the network.
+- **Lost connection.** When ffmpeg stops reading for the "Lost after" time (5
+  seconds; this applies once ffmpeg has been running for 15 seconds: before that
+  the limit is at least 15 seconds, because a slow TLS or WHIP handshake is not a
+  lost connection, and ffmpeg takes data before the handshake ends), or ffmpeg exits, the stream shows "RECONNECTING... 2/5" and starts
+  ffmpeg again, with a growing pause between tries, up to "Reconnect tries" (5)
+  in a row. A connection that held for a while counts as fresh. After the last try
+  the stream ends with a plain message, for example "The stream ended: the
+  connection was lost and 5 reconnect attempts failed. ...", and ffmpeg's last
+  error lines. The viewers' player may show a break at each reconnect: a new
+  connection is a new publish to the service. If the computer sleeps or the program
+  is stopped for more than a few seconds, the stream is restarted the same way
+  rather than sending minutes of silence.
+- **Stopping.** A normal stop lets ffmpeg finish and say goodbye. If the network
+  has stopped taking data, the stop does not wait for it (about a second): it ends
+  as your stop, with a note that the end of the stream may not have arrived. The
+  same note appears when ffmpeg does not finish in time, or when you stop during a
+  short reconnect of a stream that had been up ("the connection was lost N s before
+  you stopped"). Pictures and audio still queued at the stop are sent first (up to
+  2 seconds); what could not be sent is counted in the same note. A stream that
+  never connected, or was stopped before ffmpeg started, is a failure, not an end.
+
+### Where the key is kept
+
+- Settings never writes the key to `config.ini`. It lives in its own file,
+  `stream.key`, in the data folder (a key typed after the application name in the
+  address is moved there too). On macOS and Linux that file is created readable by
+  you alone (mode 0600, from the first byte). On Windows the app does not change the
+  file's permissions: it relies on the data folder being inside your own profile.
+  **In Windows portable mode** the data folder is next to the program, not in your
+  profile, so the file has only the folder's own permissions: keep a portable copy
+  on a drive only you can read, or use `VJ_STREAM_KEY`. A key that is hand-written
+  into `stream.server` in `config.ini` is used as it stands, and is not protected.
+  A key with a control character in it (a second line, a tab) is refused, from the
+  file or the variable: paste it again as one line.
+- The key box is masked (with a Show tick). It always starts empty: the saved key
+  is never read back onto the screen. "Remove the saved key" deletes the file and
+  any leftover temporary file. If the key cannot be saved (a folder that cannot be
+  written), the box keeps what you typed and says why.
+- Nothing in the app prints the key: ffmpeg's messages, toasts, the Details box in
+  Settings and the headless output pass through one redaction step that also
+  removes rtmp stream names, `user:password@` parts, the values of query
+  parameters named like a secret, bearer tokens, and the key itself wherever it
+  occurs, in any mix of plain and percent-encoded characters or inside other
+  text. It runs before ffmpeg's messages are shortened, so a cut never leaves a
+  piece of the key.
+- **The key is on ffmpeg's command line while a stream runs.** ffmpeg has no other
+  way to take an RTMP key or a WHIP token, so other programs running as you can see
+  it in the process list (`ps`). Do not stream on a shared machine you do not trust.
+  Virtual Jaguar has no command-line option for the key: for a headless run set
+  `VJ_STREAM_KEY` in the environment (it wins over the stored key). Whatever you put
+  in `--stream URL` is used as given (a stream name after the application gets a
+  warning, not a refusal), and a command line stays in the process list and the
+  shell history.
+
+### Keys and menu
+
+File > Start Streaming / Stop Streaming. A key for it can be chosen in Settings >
+Recording > Keys ("Start / stop streaming"); there is no default, because no key
+is known to be free on every keyboard layout. F12 (record) does not stop a stream;
+use the stream key or the menu.
+
+### Command line
+
+```sh
+# headless: stream 1800 frames to an RTMP ingest, at the game's own speed
+VJ_STREAM_KEY=live_xxxx virtualjaguar --headless --frames 1800 --stream rtmp://live.example.com/app game.j64
+```
+
+`--stream URL` takes the address without the key, in a window (starts when the
+game shows its first picture) or headless. A headless stream runs in real time, not
+as fast as the host can. It prints the ffmpeg command line with the key replaced
+by `***`, and at the end `stream: OK streamed N s ...` or `stream: FAIL ...` (exit
+1). The other settings (preset, encoder, reconnect limits) come from `config.ini`
+(`stream.*`). `--stream` is not in the Mac App Store edition, and does not go with
+`--record`.
+
+### Limits
+
+- "Stream and save a copy" (a tee) is not built: record in a second session, or
+  have the service record the stream.
+- The shader's output is not streamed, only the game's picture.
+- One ffmpeg, one destination.
+- This is not an ultra-low-latency path: the delay viewers see is mostly the
+  service's own player buffer plus the two-second key frame interval.
+
 ## Not in this version
 
 These are planned follow-ups, not part of this release:
 
-- stats overlays drawn into the recording;
 - the Windows Media Foundation encoder (the macOS one is in; Windows and Linux still need ffmpeg);
-- live streaming (RTMP).
+- streaming and saving a copy at the same time (see Streaming, above).
 
 ## Known limits
 
