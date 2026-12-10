@@ -171,6 +171,11 @@ bool parseInputInfo(const std::string& text, InputInfo& out, std::string& err)
                 }
             }
         } else if (haveInput && line.compare(0, 12, "  Stream #0:") == 0 && line.find(": Audio: ") != std::string::npos) {
+            if (!info.hasAudio) {   // the first one: the one an export maps
+                const size_t a = line.find(": Audio: ") + 9;
+                const size_t e = line.find_first_of(" ,(", a);
+                info.audioCodec = line.substr(a, e == std::string::npos ? std::string::npos : e - a);
+            }
             info.hasAudio = true;
         }
     }
@@ -192,6 +197,84 @@ bool parseInputInfo(const std::string& text, InputInfo& out, std::string& err)
         info.rotated = true;
     }
     out = info;
+    return true;
+}
+
+bool parseFrameTiming(const std::string& text, FrameTiming& out)
+{
+    FrameTiming t;
+    int ptsCol = 2;   // "stream, dts, pts, duration, size, hash": the column order of every framecrc so far (a newer ffmpeg prints no header line for it)
+    bool any = false;
+    std::istringstream in(text);
+    std::string line;
+    while (std::getline(in, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.compare(0, 4, "#tb ") == 0) {   // "#tb 0: 1/1000"
+            const size_t c = line.find(':');
+            const size_t sl = line.find('/', c == std::string::npos ? 0 : c);
+            if (c == std::string::npos || sl == std::string::npos || t.tbDen > 0) continue;   // the first stream's only
+            t.tbNum = std::atoll(line.c_str() + c + 1);
+            t.tbDen = std::atoll(line.c_str() + sl + 1);
+        } else if (line.compare(0, 9, "#stream#,") == 0) {   // "#stream#, dts, pts, duration, size, hash"
+            int col = 0;
+            size_t b = 0;
+            while (b <= line.size()) {
+                size_t e = line.find(',', b);
+                if (e == std::string::npos) e = line.size();
+                size_t s0 = line.find_first_not_of(' ', b);
+                if (s0 != std::string::npos && s0 < e && line.compare(s0, 3, "pts") == 0 && e - s0 == 3) ptsCol = col;
+                ++col;
+                b = e + 1;
+            }
+        } else if (!line.empty() && line[0] != '#') {
+            int col = 0;
+            size_t b = 0;
+            long long pts = 0;
+            bool have = false;
+            while (b <= line.size()) {
+                size_t e = line.find(',', b);
+                if (e == std::string::npos) e = line.size();
+                if (col == ptsCol) {
+                    char* endp = nullptr;
+                    const char* s0 = line.c_str() + b;
+                    pts = std::strtoll(s0, &endp, 10);
+                    have = endp != s0;
+                    break;
+                }
+                ++col;
+                b = e + 1;
+            }
+            if (!have) continue;   // "N/A": a packet with no presentation time says nothing about the rate
+            if (!any || pts < t.firstPts) t.firstPts = pts;
+            if (!any || pts > t.lastPts) t.lastPts = pts;
+            any = true;
+            ++t.packets;
+        }
+    }
+    if (!t.ok()) return false;
+    out = t;
+    return true;
+}
+
+bool inspectFrameTiming(const std::string& ffmpegPath, const std::string& file, const std::atomic<bool>* cancel, FrameTiming& out, std::string& err)
+{
+    const ProcResult r = runCapture({ffmpegPath, "-hide_banner", "-nostdin", "-v", "error", "-i", absoluteOperand(file), "-map", "0:v:0", "-c", "copy", "-f", "framecrc", "-"}, 120000, cancel);
+    if (!r.started) {
+        err = "Could not start ffmpeg: " + r.err;
+        return false;
+    }
+    if (r.cancelled) {
+        err = "Cancelled";
+        return false;
+    }
+    if (r.timedOut) {
+        err = "ffmpeg took too long to read the file";
+        return false;
+    }
+    if (r.exitCode != 0 || !parseFrameTiming(r.out, out)) {
+        err = "ffmpeg did not report the picture timing";
+        return false;
+    }
     return true;
 }
 

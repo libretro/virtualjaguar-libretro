@@ -166,6 +166,12 @@ bool createNewFile(const fs::path& path)
 #endif
 }
 
+std::string labelOf(const std::string& path)
+{
+    const size_t s = path.find_last_of("/\\");
+    return s == std::string::npos ? path : path.substr(s + 1);
+}
+
 class FfmpegExportJob : public ExportJob {
 public:
     FfmpegExportJob(std::shared_ptr<FfmpegHandle> ff, const Preset& p, const std::string& in, const std::string& out)
@@ -180,7 +186,7 @@ public:
         }
         std::string ffmpeg, encoder, vaapi, err;
         std::error_code ec;
-        if (!fs::is_regular_file(pathFromUtf8(input_), ec)) return fail("The file " + fileLabel(input_) + " does not exist");
+        if (!fs::is_regular_file(pathFromUtf8(input_), ec)) return fail("The file " + labelOf(input_) + " does not exist");
         if (!ff_->resolve(videoEncoderFor(preset_), ctl.cancelFlag(), ffmpeg, encoder, vaapi, err)) return fail(err);
         if (ctl.cancelled()) return fail("Cancelled");
 
@@ -188,20 +194,12 @@ public:
         if (!inspectInput(ffmpeg, input_, &ctl.cancelFlag(), in, err)) return fail(err);
         if (ctl.cancelled()) return fail("Cancelled");
 
-        // The output must be new, and the job removes only what it made.  So it makes the output itself, exclusively: an empty file (or
-        // the one folder of an image sequence), and only after that owns it.  ffmpeg then writes onto that file (-y).  Something that
-        // appears at the name before this point makes the job fail and is left alone.
+        // The output must be new, and the job removes only what it made.  So it makes the output itself, exclusively (claimExportOutput):
+        // an empty file (or the one folder of an image sequence), and only after that owns it.  ffmpeg then writes onto that file (-y).
+        // Something that appears at the name before this point makes the job fail and is left alone.
         const fs::path out = pathFromUtf8(output_);
         const bool images = preset_.container == "images";
-        if (out.has_parent_path()) {
-            fs::create_directories(out.parent_path(), ec);   // (a folder the person typed that is not there yet)
-            if (ec) return fail("Could not create the folder " + pathToUtf8(out.parent_path()) + ": " + ec.message());
-        }
-        if (images) {
-            if (!fs::create_directory(out, ec)) return fail(ec ? "Could not create the folder " + output_ + ": " + ec.message() : "The output " + fileLabel(output_) + " already exists");
-        } else if (!createNewFile(out)) {
-            return fail("The output " + fileLabel(output_) + (fs::exists(out, ec) ? " already exists" : " could not be created"));
-        }
+        if (!claimExportOutput(output_, images, err)) return fail(err);
         made_ = true;
 
         std::vector<std::string> argv;
@@ -240,12 +238,6 @@ public:
     }
 
 private:
-    static std::string fileLabel(const std::string& path)
-    {
-        const size_t s = path.find_last_of("/\\");
-        return s == std::string::npos ? path : path.substr(s + 1);
-    }
-
     // The failure; what this job made is removed first (and only that: made_ is set once this job created the output itself).
     CloseResult fail(const std::string& text)
     {
@@ -260,10 +252,7 @@ private:
     {
         if (!made_) return;
         made_ = false;
-        std::error_code ec;
-        const fs::path out = pathFromUtf8(output_);
-        if (preset_.container == "images") fs::remove_all(out, ec);   // the folder this job created
-        else fs::remove(out, ec);
+        removeExportOutput(output_, preset_.container == "images");
     }
 
     std::shared_ptr<FfmpegHandle> ff_;
@@ -273,6 +262,37 @@ private:
 };
 
 }  // namespace
+
+bool claimExportOutput(const std::string& outputUtf8, bool images, std::string& err)
+{
+    std::error_code ec;
+    const fs::path out = pathFromUtf8(outputUtf8);
+    if (out.has_parent_path()) {
+        fs::create_directories(out.parent_path(), ec);   // (a folder the person typed that is not there yet)
+        if (ec) {
+            err = "Could not create the folder " + pathToUtf8(out.parent_path()) + ": " + ec.message();
+            return false;
+        }
+    }
+    if (images) {
+        if (!fs::create_directory(out, ec)) {
+            err = ec ? "Could not create the folder " + outputUtf8 + ": " + ec.message() : "The output " + labelOf(outputUtf8) + " already exists";
+            return false;
+        }
+    } else if (!createNewFile(out)) {
+        err = "The output " + labelOf(outputUtf8) + (fs::exists(out, ec) ? " already exists" : " could not be created");
+        return false;
+    }
+    return true;
+}
+
+void removeExportOutput(const std::string& outputUtf8, bool images)
+{
+    std::error_code ec;
+    const fs::path out = pathFromUtf8(outputUtf8);
+    if (images) fs::remove_all(out, ec);   // the folder this job created
+    else fs::remove(out, ec);
+}
 
 std::unique_ptr<ExportJob> makeFfmpegExportJob(std::shared_ptr<FfmpegHandle> ffmpeg, const Preset& preset, const std::string& input, const std::string& output)
 {

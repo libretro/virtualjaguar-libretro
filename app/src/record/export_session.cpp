@@ -3,6 +3,8 @@
 #include <system_error>
 #include <utility>
 
+#include "record/export_job_shader.h"
+
 namespace vj::rec {
 
 ExportSession::ExportSession(const FfmpegHandle::Config& cfg, const FfmpegInfo& seed) : ff_(std::make_shared<FfmpegHandle>(cfg, seed)) {}
@@ -23,9 +25,21 @@ std::vector<PlannedJob> ExportSession::start(const ExportRequest& request)
     for (const PlannedJob& j : plan) {
         JobInfo info;
         info.input = j.input;
-        info.preset = j.preset.name;
         info.output = j.output;
-        queue_.add(makeFfmpegExportJob(ff_, j.preset, j.input, j.output), info);
+        if (j.shaderPath.empty()) {
+            info.preset = j.preset.name;
+            queue_.add(makeFfmpegExportJob(ff_, j.preset, j.input, j.output), info);
+        } else {
+            ShaderJobSpec spec;
+            spec.preset = j.preset;
+            spec.input = j.input;
+            spec.output = j.output;
+            spec.shaderPath = j.shaderPath;
+            spec.shaderName = j.shaderName;
+            spec.size = j.shaderSize;
+            info.preset = j.shaderName + " + " + j.preset.name;
+            queue_.add(makeShaderExportJob(ff_, shaderHost_, spec), info);
+        }
     }
     return plan;
 }

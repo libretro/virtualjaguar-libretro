@@ -11,6 +11,7 @@
 #include "record/export_job_ffmpeg.h"
 #include "record/export_plan.h"
 #include "record/export_queue.h"
+#include "record/shader_lane.h"
 
 namespace vj::rec {
 
@@ -24,6 +25,10 @@ public:
     // Plans the request (planExport; the outputs of jobs still queued or running count as taken) and queues one ffmpeg job per planned output.  Returns the plan, which is also what the table
     // will show.  Never blocks.
     std::vector<PlannedJob> start(const ExportRequest& req);
+
+    // Where shader jobs (#1274) get their GL (the app's ExportShaderHost; nullptr = none: a shader job then fails at once, as in a headless run).
+    // Set it before start(); it must outlive the session.
+    void setShaderHost(ShaderLaneHost* host) { shaderHost_ = host; }
 
     ExportQueue& queue() { return queue_; }
     const ExportQueue& queue() const { return queue_; }
@@ -41,6 +46,7 @@ public:
 
 private:
     std::shared_ptr<FfmpegHandle> ff_;
+    ShaderLaneHost* shaderHost_ = nullptr;
     std::atomic<bool> probing_{false}, stop_{false};   // stop_: the probe thread gives up (the destructor)
     std::thread probe_;
     ExportQueue queue_;   // last: destroyed first, so no job outlives the handle's users

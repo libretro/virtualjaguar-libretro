@@ -8,6 +8,8 @@
 #include <SDL3/SDL.h>
 
 #include <algorithm>
+#include <cctype>
+#include <cfloat>
 #include <cstdio>
 #include <memory>
 #include <mutex>
@@ -22,9 +24,11 @@
 #include "platform/platform.h"
 #include "record/export_plan.h"
 #include "record/export_session.h"
+#include "record/export_shader_gl.h"
 #include "record/record_flow.h"
 #include "record/record_presets.h"
 #include "record/record_ui_state.h"
+#include "shaders_ui.h"
 #include "ui_util.h"
 #include "window_chrome.h"
 
@@ -74,6 +78,14 @@ struct ExportUi {
     std::vector<rec::PresetChoice> choices;
     ImVec2 winPos{0, 0}, winSize{0, 0};   // last frame's, for a dropped file
     bool haveWin = false;
+    // Shaders on the recordings (#1274).  The host does the GL work on this thread, a few milliseconds per UI frame (exportFrame).
+    std::unique_ptr<rec::ExportShaderHost> shaderHost;
+    std::vector<rec::ShaderChoice> shaders;   // what the screen's shader list offers, refreshed when the window opens
+    std::set<std::string> tickedShaders;      // their paths
+    char shaderFilter[64] = "";
+    bool plain = true;                        // "None": the plain re-encodes of the ticked presets
+    std::string shaderEncoder;                // the preset the shaded files are encoded with ("" = the recording preset in use)
+    rec::ShaderOutputSize shaderSize;
 };
 
 namespace {
@@ -111,6 +123,14 @@ void App::showExportRecordings()
 {
     ExportUi& u = exportUi(exportUi_, ffmpegProbed_ ? &ffmpegInfo_ : nullptr, recFfmpegUser_, recVaapiDevice_);
     exportOpen_ = true;
+    if (!u.shaderHost && !headless_ && gl_) {   // a window with its GL context: shaders can run
+        u.shaderHost.reset(new rec::ExportShaderHost(paths.root));
+        u.session->setShaderHost(u.shaderHost.get());
+    }
+    if (u.shaderHost) {
+        u.shaders.clear();
+        for (const std::string& path : shaderPresetPaths(*this)) u.shaders.push_back({pathStem(path), path});
+    }
     u.nextRefresh = 0;
     {
         std::lock_guard<std::mutex> lk(g_mu);
@@ -128,7 +148,11 @@ bool App::exportBusy() const { return exportUi_ && exportUi_->session && exportU
 void App::exportShutdown()
 {
     exportOpen_ = false;
-    exportUi_.reset();   // ~ExportSession: every job cancelled (partial outputs removed), the worker and the probe joined
+    if (exportUi_) {
+        exportUi_->session.reset();   // ~ExportSession: every job cancelled (partial outputs removed), the worker and the probe joined
+        if (exportUi_->shaderHost) exportUi_->shaderHost->shutdown();   // then the GL objects of a lane that was cut short (the context is still current)
+    }
+    exportUi_.reset();
 }
 
 // Once per UI frame while recordTick_ is set (record_ui.cpp keeps it set while exportBusy()): tells the person when the batch ends,
@@ -137,6 +161,7 @@ void App::exportFrame()
 {
     if (!exportUi_ || !exportUi_->session) return;
     ExportUi& u = *exportUi_;
+    if (u.shaderHost && !u.shaderHost->idle()) u.shaderHost->run(4000000);   // the shader jobs' GL work: about 4 ms of this frame (the context is current)
     const bool busy = u.session->queue().busy();
     if (u.wasBusy && !busy) {
         const std::vector<rec::JobView> jobs = u.session->queue().snapshot();
@@ -277,6 +302,81 @@ void App::drawExportWindow()
     }
     ui::hint("The Lossless preset's files make the best sources. Presets are edited in Settings > Recording.");
 
+    // Shaders
+    if (u.shaderHost) {
+        ImGui::SeparatorText("Shaders");
+        ImGui::TextWrapped("Run each recording through shader presets (CRT, scanlines ...), one file per shader, to compare them or to publish. Best from a recording of the game's own picture (the Lossless preset).");
+        ImGui::Checkbox("None: re-encode as is, with the presets above", &u.plain);
+        if (!video.shader.libraryLoaded() && !video.shader.probeLibrary())
+            ui::coloredWrapped(ui::vec4(ui::pal().warning), "The shader runtime was not found, so a shader job will fail. See Settings > Video > Shader.");
+        ImGui::SetNextItemWidth(ui::em(14));
+        ImGui::InputTextWithHint("##exshfilter", "Filter", u.shaderFilter, sizeof u.shaderFilter);
+        ImGui::SameLine();
+        ImGui::Text("%llu ticked", (unsigned long long)u.tickedShaders.size());
+        std::string filt = u.shaderFilter;
+        for (char& c : filt) c = (char)std::tolower((unsigned char)c);
+        if (ImGui::BeginListBox("##exshaders", ImVec2(-FLT_MIN, ui::em(9)))) {
+            if (u.shaders.empty()) ui::hint("No shader presets were found.");
+            for (const rec::ShaderChoice& c : u.shaders) {
+                if (!filt.empty()) {
+                    std::string low = c.path;
+                    for (char& ch : low) ch = (char)std::tolower((unsigned char)ch);
+                    if (low.find(filt) == std::string::npos) continue;
+                }
+                const bool on = u.tickedShaders.count(c.path) > 0;
+                if (ImGui::Selectable((c.name + "##exsh" + c.path).c_str(), on)) {
+                    if (on) u.tickedShaders.erase(c.path);
+                    else u.tickedShaders.insert(c.path);
+                }
+                ImGui::SetItemTooltip("%s", c.path.c_str());
+            }
+            ImGui::EndListBox();
+        }
+        // Size
+        {
+            bool lines = u.shaderSize.kind == rec::ShaderOutputSize::Kind::Lines;
+            if (ImGui::RadioButton("A multiple of the picture", !lines)) {
+                u.shaderSize.kind = rec::ShaderOutputSize::Kind::Multiple;
+                if (u.shaderSize.value < 1 || u.shaderSize.value > rec::kShaderMaxMultiple) u.shaderSize.value = 4;
+            }
+            ImGui::SameLine();
+            if (ImGui::RadioButton("A height in lines", lines)) {
+                u.shaderSize.kind = rec::ShaderOutputSize::Kind::Lines;
+                if (u.shaderSize.value < 16 || u.shaderSize.value > rec::kShaderExportMaxLines) u.shaderSize.value = 1080;
+            }
+            lines = u.shaderSize.kind == rec::ShaderOutputSize::Kind::Lines;
+            ImGui::SetNextItemWidth(ui::em(8));
+            if (!lines) {
+                int m = (int)u.shaderSize.value;
+                if (ImGui::SliderInt("##exshmul", &m, 1, (int)rec::kShaderMaxMultiple, "%dx")) u.shaderSize.value = (unsigned)m;
+            } else {
+                static const unsigned kLines[] = {480, 720, 1080, 1440};
+                std::string cur = std::to_string(u.shaderSize.value) + " lines";
+                if (ImGui::BeginCombo("##exshlines", cur.c_str())) {
+                    for (unsigned l : kLines)
+                        if (ImGui::Selectable((std::to_string(l) + " lines").c_str(), l == u.shaderSize.value)) u.shaderSize.value = l;
+                    ImGui::EndCombo();
+                }
+            }
+            ImGui::SameLine();
+            ui::hint("Taller than %u lines is scaled down to that.", rec::kShaderExportMaxLines);
+        }
+        // Encoder
+        {
+            if (u.shaderEncoder.empty()) u.shaderEncoder = effectiveRecordPresetName();
+            ImGui::SetNextItemWidth(ui::em(16));
+            if (ImGui::BeginCombo("Encode shaded files with", u.shaderEncoder.c_str())) {
+                for (size_t i = 0; i < u.choices.size() && i < u.presets.size(); ++i) {
+                    ImGui::BeginDisabled(!u.choices[i].usable);
+                    if (ImGui::Selectable(u.choices[i].name.c_str(), u.choices[i].name == u.shaderEncoder)) u.shaderEncoder = u.choices[i].name;
+                    ImGui::EndDisabled();
+                }
+                ImGui::EndCombo();
+            }
+        }
+        ui::hint("Each shaded file is named after the recording and the shader. The shaders run at their default settings, on the graphics card, a little at a time while you use the app.");
+    }
+
     // Folder
     ImGui::SeparatorText("Folder");
     {
@@ -302,8 +402,13 @@ void App::drawExportWindow()
         sel.ticked = u.ticked;
         sel.folderText = u.folderBuf;
         sel.defaultFolder = rec::recordingFolder(recFolder_, videos ? videos : "", paths.portable, paths.root);
+        sel.shaders = u.shaders;
+        sel.tickedShaders = u.tickedShaders;
+        sel.shaderEncoderName = u.shaderEncoder;
+        sel.shaderSize = u.shaderSize;
+        sel.plain = u.plain;
         const rec::ExportRequest req = rec::requestFromSelection(sel);
-        const bool can = !req.inputs.empty() && !req.presets.empty();
+        const bool can = !req.inputs.empty() && (!req.presets.empty() || !req.shaders.empty());
         ImGui::BeginDisabled(!can);
         if (ImGui::Button("Start export")) {
             session.start(req);
@@ -313,9 +418,9 @@ void App::drawExportWindow()
         ImGui::EndDisabled();
         ImGui::SameLine();
         if (req.inputs.empty()) ui::hint("Add one or more recordings.");
-        else if (req.presets.empty()) ui::hint("Tick at least one preset.");
-        else ui::hint("%llu file(s) x %llu preset(s) = %llu job(s)", (unsigned long long)req.inputs.size(), (unsigned long long)req.presets.size(),
-                      (unsigned long long)(req.inputs.size() * req.presets.size()));
+        else if (req.presets.empty() && req.shaders.empty()) ui::hint("Tick at least one preset (or a shader).");
+        else ui::hint("%llu file(s) x %llu preset(s) and %llu shader(s) = %llu job(s)", (unsigned long long)req.inputs.size(), (unsigned long long)req.presets.size(),
+                      (unsigned long long)req.shaders.size(), (unsigned long long)rec::exportJobCount(req));
     }
 
     // The jobs

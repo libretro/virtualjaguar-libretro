@@ -209,7 +209,8 @@ endif()
 add_executable(vj_record_export_test tests/record_export_test.cpp src/record/export_queue.cpp src/record/export_plan.cpp
     src/record/export_job_ffmpeg.cpp src/record/export_session.cpp src/record/export_cli.cpp src/record/ffmpeg_inspect.cpp
     src/record/record_flow.cpp src/record/record_presets.cpp src/record/ffmpeg_probe.cpp src/record/ffmpeg_args.cpp src/record/proc.cpp
-    src/record/vaapi_device.cpp src/config.cpp src/paths.cpp)
+    src/record/vaapi_device.cpp src/config.cpp src/paths.cpp
+    src/record/export_shader_plan.cpp src/record/export_job_shader.cpp src/record/shader_lane.cpp)
 target_include_directories(vj_record_export_test PRIVATE src)
 target_link_libraries(vj_record_export_test PRIVATE ${VJ_SDL3_TARGET} Threads::Threads)
 target_compile_definitions(vj_record_export_test PRIVATE VJ_TEST_FIXTURES="${_rec_fx}")

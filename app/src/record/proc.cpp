@@ -138,6 +138,7 @@ struct Child::Impl {
     bool exited = false;
     int exitCode = -1;
     SDL_IOStream* in = nullptr;         // owned by proc; used only by the feeding thread
+    SDL_IOStream* streamOut = nullptr;  // spawnStreaming: owned by proc; read only by the owner's thread (readOut)
     std::atomic<bool> aborted{false};
     std::atomic<bool> stopReader{false};
     std::thread reader, outReader;      // stderr, and (spawnReading) stdout
@@ -178,10 +179,28 @@ Child::~Child()
     if (impl_->proc) SDL_DestroyProcess(impl_->proc);   // closes whatever pipe ends are still open
     impl_->proc = nullptr;
     impl_->in = nullptr;
+    impl_->streamOut = nullptr;
 }
 
 bool Child::spawn(const std::vector<std::string>& argv, std::string& err) { return spawnImpl(argv, err, false); }
 bool Child::spawnReading(const std::vector<std::string>& argv, std::string& err) { return spawnImpl(argv, err, true); }
+bool Child::spawnStreaming(const std::vector<std::string>& argv, std::string& err) { return spawnImpl(argv, err, true, true); }
+
+size_t Child::readOut(void* buf, size_t size, bool& eof)
+{
+    eof = false;
+    SDL_IOStream* io = impl_->streamOut;
+    if (!io) {
+        eof = true;
+        return 0;
+    }
+    const size_t n = SDL_ReadIO(io, buf, size);   // the pipe is non-blocking: nothing to take is 0 with NOT_READY
+    if (n == 0) {
+        const SDL_IOStatus st = SDL_GetIOStatus(io);
+        eof = st == SDL_IO_STATUS_EOF || st == SDL_IO_STATUS_ERROR;
+    }
+    return n;
+}
 
 std::string Child::takeStdout()
 {
@@ -191,7 +210,7 @@ std::string Child::takeStdout()
     return s;
 }
 
-bool Child::spawnImpl(const std::vector<std::string>& argv, std::string& err, bool readStdout)
+bool Child::spawnImpl(const std::vector<std::string>& argv, std::string& err, bool readStdout, bool streamStdout)
 {
     Impl& m = *impl_;
     std::lock_guard<std::mutex> lk(m.mu);
@@ -223,7 +242,8 @@ bool Child::spawnImpl(const std::vector<std::string>& argv, std::string& err, bo
             if (s.errBuf.size() > Impl::kErrCap) s.errBuf.erase(0, s.errBuf.size() - Impl::kErrCap);
         });
     });
-    if (outIo) {
+    if (streamStdout) m.streamOut = outIo;   // the owner reads it itself: no thread
+    else if (outIo) {
         try {
             m.outReader = std::thread([this, outIo] {
                 Impl& s = *impl_;
@@ -246,7 +266,9 @@ bool Child::spawnImpl(const std::vector<std::string>& argv, std::string& err, bo
     return true;
 }
 
-bool Child::write(const void* data, size_t size)
+bool Child::write(const void* data, size_t size) { return write(data, size, nullptr); }
+
+bool Child::write(const void* data, size_t size, const std::atomic<bool>* cancel)
 {
     Impl& m = *impl_;
     if (!m.in || m.aborted.load()) return false;
@@ -260,7 +282,7 @@ bool Child::write(const void* data, size_t size)
         if (st != SDL_IO_STATUS_NOT_READY && st != SDL_IO_STATUS_READY) return false;   // EPIPE etc.: the child closed its end
         if (n > 0) continue;
         // The pipe is full.  Give up if the child is gone or abort() killed it, otherwise wait for room.
-        if (m.aborted.load()) return false;
+        if (m.aborted.load() || (cancel && cancel->load(std::memory_order_relaxed))) return false;
         {
             std::lock_guard<std::mutex> lk(m.mu);
             if (m.pollExitLocked()) return false;

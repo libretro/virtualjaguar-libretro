@@ -46,30 +46,54 @@ std::vector<PlannedJob> planExport(const ExportRequest& req)
     for (const Preset& p : req.presets)
         if (seen.insert(p.name).second) presets.push_back(&p);
 
+    std::vector<const ShaderChoice*> shaders;
+    std::set<std::string> seenShaders;
+    for (const ShaderChoice& s : req.shaders)
+        if (!s.path.empty() && seenShaders.insert(s.path).second) shaders.push_back(&s);
+    const Preset encoder = req.shaderEncoder.name.empty() ? builtinPresets().front() : req.shaderEncoder;
+
     for (const std::string& in : inputs) {
         const fs::path inPath = pathFromUtf8(in);
         const std::string stem = safeFileStem(pathToUtf8(inPath.stem()));
         const fs::path dir = req.folder.empty() ? inPath.parent_path() : pathFromUtf8(req.folder);
-        for (const Preset* p : presets) {
-            const std::string ext = p->container == "images" ? std::string() : "." + p->container;
-            const std::string name = stem + " " + safeFileStem(p->name);
+        // The first free name for "<stem> <what>.<ext>" (never an input, an output of this request, or a file that exists).
+        auto freePath = [&](const std::string& what, const Preset& p) {
+            const std::string ext = p.container == "images" ? std::string() : "." + p.container;
+            const std::string name = stem + " " + safeFileStem(what);
             std::string path = pathToUtf8(dir / pathFromUtf8(name + ext));
             std::error_code ec;
             for (int n = 2; reserved.count(key(path)) || fs::exists(pathFromUtf8(path), ec); ++n)
                 path = pathToUtf8(dir / pathFromUtf8(name + " (" + std::to_string(n) + ")" + ext));
             reserved.insert(key(path));
-            out.push_back({in, *p, path});
-        }
+            return path;
+        };
+        for (const Preset* p : presets) out.push_back({in, *p, freePath(p->name, *p), std::string(), std::string(), ShaderOutputSize()});
+        for (const ShaderChoice* s : shaders) out.push_back({in, encoder, freePath(s->name, encoder), s->name, s->path, req.shaderSize});
     }
     return out;
 }
+
+size_t exportJobCount(const ExportRequest& req) { return req.inputs.size() * (req.presets.size() + req.shaders.size()); }
 
 ExportRequest requestFromSelection(const ExportSelection& sel)
 {
     ExportRequest r;
     r.inputs = sel.files;
-    for (const Preset& p : sel.presets)
-        if (sel.ticked.count(p.name)) r.presets.push_back(p);
+    if (sel.plain)
+        for (const Preset& p : sel.presets)
+            if (sel.ticked.count(p.name)) r.presets.push_back(p);
+    for (const ShaderChoice& s : sel.shaders)
+        if (sel.tickedShaders.count(s.path)) r.shaders.push_back(s);
+    if (!r.shaders.empty()) {   // its encoder: the one named, else the first ticked, else the first there is
+        const Preset* enc = nullptr;
+        for (const Preset& p : sel.presets)
+            if (!sel.shaderEncoderName.empty() && p.name == sel.shaderEncoderName) enc = &p;
+        for (const Preset& p : sel.presets)
+            if (!enc && sel.ticked.count(p.name)) enc = &p;
+        if (!enc && !sel.presets.empty()) enc = &sel.presets.front();
+        if (enc) r.shaderEncoder = *enc;
+    }
+    r.shaderSize = sel.shaderSize;
     const size_t a = sel.folderText.find_first_not_of(" \t");
     r.folder = a == std::string::npos ? sel.defaultFolder : sel.folderText.substr(a, sel.folderText.find_last_not_of(" \t") - a + 1);
     return r;

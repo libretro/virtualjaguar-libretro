@@ -443,6 +443,63 @@ std::vector<std::string> buildExportArgs(const Preset& p, const InputInfo& in, c
     return a;
 }
 
+std::vector<std::string> buildShaderDecodeArgs(const std::string& inputPath)
+{
+    std::vector<std::string> a;
+    push(a, {"-hide_banner", "-loglevel", "warning", "-nostdin", "-i"});
+    a.push_back(inputPath);
+    push(a, {"-map", "0:v:0", "-an", "-sn", "-dn", "-fps_mode", "passthrough", "-pix_fmt", "bgr0", "-f", "rawvideo", "pipe:1"});
+    return a;
+}
+
+std::vector<std::string> buildShaderEncodeArgs(const Preset& preset, const InputInfo& in, unsigned outW, unsigned outH, const FrameRate& rate, const std::string& encoder,
+                                               const std::string& inputPath, const std::string& out, const std::string& vaapiDevice)
+{
+    Preset p = preset;
+    p.scaleMultiple = 0;   // the shader made the picture the size that was asked for
+    p.minLines = 0;
+    const bool images = p.container == "images";
+    Format f;
+    f.width = outW;
+    f.height = outH;
+    f.fps = rate.value();
+    f.displayAspect = in.displayAspect > 0 ? float(in.displayAspect) : (in.height ? float(double(in.width) / double(in.height)) : 0.0f);
+
+    std::vector<std::string> a;
+    push(a, {"-hide_banner", "-loglevel", "warning", "-y"});
+    hwDeviceArgs(a, encoder, vaapiDevice);
+    push(a, {"-f", "rawvideo", "-pix_fmt", "bgr0", "-s"});
+    a.push_back(std::to_string(outW) + "x" + std::to_string(outH));
+    a.push_back("-framerate");
+    a.push_back(rate.text());
+    push(a, {"-i", "pipe:0"});
+    if (in.hasAudio) {
+        a.push_back("-i");
+        a.push_back(inputPath);
+    }
+    push(a, {"-map", "0:v:0"});
+    if (!images && in.hasAudio) push(a, {"-map", "1:a:0"});   // (an image sequence's audio is its own output, below)
+    videoEncodeArgs(a, p, f, encoder, images, true);
+
+    const bool copyAudio = in.hasAudio && containerHoldsAudio(p.container, in.audioCodec);
+    if (images) {
+        appendExtra(a, p.extraArgs);
+        a.push_back(escapePercent(out) + "/frame_%06d." + p.imageFormat);
+        if (in.hasAudio) {
+            push(a, {"-map", "1:a:0", "-c:a", copyAudio ? "copy" : "flac"});
+            a.push_back(out + "/audio.flac");
+        }
+        return a;
+    }
+    if (!in.hasAudio) a.push_back("-an");
+    else if (copyAudio) push(a, {"-c:a", "copy"});
+    else audioEncodeArgs(a, p);
+    if (p.container == "mp4" || p.container == "mov") push(a, {"-movflags", "+faststart"});
+    appendExtra(a, p.extraArgs);
+    a.push_back(out);
+    return a;
+}
+
 std::vector<std::string> buildProbeArgs(const std::string& encoder, const std::string& vaapiDevice)
 {
     Preset p;

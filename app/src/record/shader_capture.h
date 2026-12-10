@@ -32,6 +32,17 @@ namespace vj::rec {
 
 class Recorder;
 
+// Where a captured picture goes (#1274): the Recorder (through the overloads below) or any other taker, such as the export of a recording
+// through a shader chain, which reads back the same way.  Called on the thread that polls, with the pixels mapped from the read-back buffer.
+class ShaderFrameSink {
+public:
+    virtual ~ShaderFrameSink() = default;
+    // As Recorder::pushShaderFrame: `pixels` is read once, then `stillValid(ctx)` (unmaps the buffer) tells whether the data survived; the
+    // frame is kept only if it did.  Returns whether it was kept.
+    virtual bool pushFrame(uint64_t frame, const uint32_t* pixels, unsigned w, unsigned h, bool (*stillValid)(void*), void* ctx) = 0;
+    virtual void noteSkipped(uint64_t count) = 0;   // pictures between the last delivered one and this that never came
+};
+
 class ShaderCapture {
 public:
     ShaderCapture() = default;
@@ -65,6 +76,17 @@ public:
     // At stop: waits for every read in flight and hands it over.
     void flush(Recorder& r);
 
+    // The same for any sink (#1274).  captureTo() never drops a picture the caller has room for: the caller checks inFlight() < kRing (and
+    // calls collectOldestTo() when it is full), where the live recording skips the picture instead (overflowDrops()).
+    void captureTo(unsigned srcTex, unsigned srcW, unsigned srcH, uint64_t recFrame, ShaderFrameSink& sink, bool nearest = false);
+    void pollTo(ShaderFrameSink& sink);
+    void flushTo(ShaderFrameSink& sink);
+    // Waits for the oldest read in flight and hands it to the sink; false when none is in flight.  (The one wait a caller that is not the
+    // live present path may choose to make.)
+    bool collectOldestTo(ShaderFrameSink& sink);
+    static constexpr int kRingSize = 3;   // reads in flight at most
+    int inFlight() const { return count_; }
+
     unsigned width() const { return w_; }
     unsigned height() const { return h_; }
     uint64_t lastCaptured() const { return lastCaptured_; }
@@ -77,7 +99,7 @@ public:
     struct Gl;   // the entry points, fetched once in init() (public so the .cpp's state guard can name it)
 
 private:
-    static constexpr int kRing = 3;
+    static constexpr int kRing = kRingSize;
 
     struct Pending {
         unsigned pbo = 0;
@@ -86,8 +108,11 @@ private:
         bool used = false;
     };
 
-    void deliver(Pending& p, Recorder& r);   // map, push (which unmaps), the fence is deleted
-    bool collectOldest(Recorder* r, bool wait);          // the oldest in-flight read; false: not finished (wait == false)
+    void deliver(Pending& p, ShaderFrameSink& r);   // map, push (which unmaps), the fence is deleted
+    bool collectOldest(ShaderFrameSink* r, bool wait);   // the oldest in-flight read; false: not finished (wait == false)
+    void captureImpl(unsigned srcTex, unsigned srcW, unsigned srcH, uint64_t recFrame, ShaderFrameSink* r, bool nearest);
+    void pollImpl(ShaderFrameSink& r);
+    void flushImpl(ShaderFrameSink& r);
     bool oldestFinished();                               // its fence has signalled (asks the GPU, changes no state; never waits)
 
     bool ready_ = false;

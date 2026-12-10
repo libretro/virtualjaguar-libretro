@@ -7,14 +7,26 @@
 #include <vector>
 
 #include "record/export_queue.h"
+#include "record/export_shader_plan.h"
 #include "record/ffmpeg_probe.h"
 #include "record/record_presets.h"
 
 namespace vj::rec {
 
+// A shader the export can apply (#1274): what its outputs are called and the .slangp to run.
+struct ShaderChoice {
+    std::string name;   // "crt-easymode": the preset file's name without its folder and extension
+    std::string path;   // the full path of the .slangp
+};
+
 struct ExportRequest {
     std::vector<std::string> inputs;
     std::vector<Preset> presets;
+    // Shaders on the recordings (#1274): every input against every shader, each shaded and encoded with the one `shaderEncoder` preset (an
+    // empty name = the first built-in one), `shaderSize` big.  Planned after the input's plain re-encodes (`presets`), which may be none.
+    std::vector<ShaderChoice> shaders;
+    Preset shaderEncoder;
+    ShaderOutputSize shaderSize;
     std::string folder;   // where the outputs go; "" = beside each input
     std::vector<std::string> taken;   // outputs of jobs queued earlier that may not be on disk yet: not used again
 };
@@ -27,6 +39,13 @@ struct ExportSelection {
     std::set<std::string> ticked;
     std::string folderText;
     std::string defaultFolder;
+    // Shaders (#1274): every one the window lists, the paths of those ticked, the encoder preset for them (by name; "" or unknown = the first
+    // ticked preset, else the first one), the size, and whether the plain re-encodes of the ticked presets are wanted too (the "None" choice).
+    std::vector<ShaderChoice> shaders;
+    std::set<std::string> tickedShaders;
+    std::string shaderEncoderName;
+    ShaderOutputSize shaderSize;
+    bool plain = true;
 };
 // The request Start makes of it.  Every ticked preset goes in, usable or not: one this ffmpeg cannot run becomes a Failed job that says why
 // (a silent skip would leave the person wondering where the file is).  A blank folder box means the default folder; spaces around the
@@ -37,6 +56,9 @@ struct PlannedJob {
     std::string input;
     Preset preset;
     std::string output;   // a file (the container's extension), or for "images" a folder
+    // A shader job (#1274) has the shader here (the path is empty for a plain re-encode); `preset` is then its encoder.
+    std::string shaderName, shaderPath;
+    ShaderOutputSize shaderSize;
 };
 
 // The jobs of a request: every input against every preset, input by input (an input's presets stay together), in the order given.
@@ -44,7 +66,11 @@ struct PlannedJob {
 // by safeFileStem; an image sequence is a folder with no extension), made free with " (2)", " (3)", ... before the extension when a file or
 // folder of that name exists, when another job of this request has it, or when it is any of the inputs: an output is never the input
 // (compared without regard to case, so a case-folding file system cannot make two jobs share a file either).
+// A shader job's output is "<folder>/<input stem> <shader name>.<ext>" by the same rules (the ext from its encoder preset); a repeated shader
+// path counts once.
 std::vector<PlannedJob> planExport(const ExportRequest& req);
+// How many jobs the request makes before names and repeats are looked at: inputs x (presets + shaders).  What the window shows beside Start.
+size_t exportJobCount(const ExportRequest& req);
 
 // ---- which presets this ffmpeg can run ------------------------------------------------------------------------------------------------
 struct PresetChoice {
@@ -59,7 +85,7 @@ std::vector<PresetChoice> exportPresetChoices(const std::vector<Preset>& presets
 
 // ---- the job table ------------------------------------------------------------------------------------------------------------------------
 std::string jobStateText(const JobView& v);     // "Waiting", "Encoding 42%", "Encoding", "Done", "Cancelled", "Failed"
-std::string jobDescription(const JobView& v);   // "<input file name>  ->  <preset name>"
+std::string jobDescription(const JobView& v);   // "<input file name>  ->  <preset name>" (a shader job: "<shader name> + <preset name>")
 std::string fileNameOf(const std::string& path);
 // "3 of 5 done, 1 failed" for the line above the table; "" for no jobs.
 std::string exportSummary(const std::vector<JobView>& jobs);

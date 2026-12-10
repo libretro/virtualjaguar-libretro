@@ -48,6 +48,12 @@ private:
     unsigned long long generation_ = 0;   // counts configure()/forget(): a probe that began before one does not store its answer
 };
 
+// How a job takes its output (shared with the shader job, export_job_shader.h): makes the folder it goes in, then creates the file (for an
+// image sequence the folder itself) exclusively, so a file that appears first is never written over.  False + `err` (one sentence) when it
+// cannot.  The job owns what it created until it succeeds; removeExportOutput() takes it away again (the file, or the folder and its pictures).
+bool claimExportOutput(const std::string& outputUtf8, bool images, std::string& err);
+void removeExportOutput(const std::string& outputUtf8, bool images);
+
 // A job that makes `output` from `input` with `preset`: inspects the input, resolves the encoder, runs ffmpeg with buildExportArgs
 // and follows its -progress report.  Never writes over an existing file: it creates the output itself (exclusively, so a file that
 // appears first makes the job fail and is left alone) and ffmpeg then writes onto that placeholder.  A failed or cancelled job removes what it wrote: the input

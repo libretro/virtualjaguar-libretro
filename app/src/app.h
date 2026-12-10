@@ -127,6 +127,8 @@ struct CliArgs {
     // batch export (#1273): --export FILE re-encodes existing recordings with presets, headless, no game
     std::vector<std::string> exportFiles, exportPresets;   // --export FILE / --export-preset NAME (repeatable)
     std::string exportDir;                                   // --export-dir DIR ("" = beside each input)
+    std::vector<std::string> exportShaders;                  // --export-shader NAME (repeatable, #1274): needs a window, which --export otherwise does without
+    std::string exportShaderSize;                            // --export-shader-size N: "4x" or "1080" ("" = 4x)
     // cheats (#835): the command-line twins of the Cheats window, used by the headless tests
     std::string cheatsDir;                    // extra folder of .cht files
     std::string cheatSet;                     // select this cheat set (file stem) for the game

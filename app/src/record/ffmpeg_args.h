@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 
+#include "record/export_shader_plan.h"
 #include "record/ffmpeg_inspect.h"
 #include "record/record_presets.h"
 
@@ -55,5 +56,22 @@ std::string videoEncoderFor(const Preset& p);
 std::vector<std::string> buildProbeArgs(const std::string& encoder, const std::string& vaapiDevice = std::string());
 // The pixel format the hardware test asks `encoder` for: yuv422p10le for ProRes (the Editing preset's), yuv420p for the rest.
 std::string probePixFmt(const std::string& encoder);
+
+// ---- shaders on an existing recording (#1274) ----------------------------------------------------------------------------------------
+// The decoder: the input's first picture as raw 32-bit frames (bgr0, blue first, the fourth byte unused: what the live shader recording
+// reads back) on stdout, at the file's own size, each decoded picture once and in order (`-fps_mode passthrough`: no picture is repeated or
+// dropped to fit a rate), a quarter turn applied as ffmpeg does for any re-encode.  No audio.  `inputPath` is used as given.
+std::vector<std::string> buildShaderDecodeArgs(const std::string& inputPath);
+// The encoder of the shaded pictures: input 0 is the raw bgr0 pictures on stdin, `outW` x `outH`, one every 1/`rate` (picture n is shown
+// at n/rate: the file's own timing), input 1 the original file for its audio.  Like buildExportArgs the encoder, rate handling (the
+// preset's own rate, else the input's), pixel format, colour tags, audio codec and container are those of a live recording with the preset,
+// with these differences:
+//   - no scaling of the picture: the preset's scale multiple and minimum lines are not applied (the shader already made it the size asked for);
+//   - the display aspect is the input's (`in.displayAspect`, else its width over its height), not the shaded picture's own shape;
+//   - the audio is the original's first audio stream, copied when the output container holds its codec (containerHoldsAudio), else encoded
+//     with the preset's codec; a silent input stays silent.  The streams are not cut to the shorter (no -shortest).
+// `inputPath` and `out` are used as given (the caller makes them absolute).
+std::vector<std::string> buildShaderEncodeArgs(const Preset& p, const InputInfo& in, unsigned outW, unsigned outH, const FrameRate& rate, const std::string& encoder,
+                                               const std::string& inputPath, const std::string& out, const std::string& vaapiDevice = std::string());
 
 }  // namespace vj::rec
