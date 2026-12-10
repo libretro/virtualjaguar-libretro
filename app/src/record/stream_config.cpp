@@ -350,15 +350,16 @@ bool KeyStore::save(const std::string& keyIn, std::string& err)
     {   // Windows has no mode bits to set here: the data folder is in the user's own profile, which other accounts cannot read
         std::ofstream f(pathFromUtf8(tmp), std::ios::binary | std::ios::trunc);
         if (!f || !f.write(data.data(), (std::streamsize)data.size())) {
-            err = "Could not write the key file.";
+            err = "Could not write the key file (" + std::string(std::strerror(errno)) + ").";
             return false;
         }
     }
     std::error_code ec;
     std::filesystem::rename(pathFromUtf8(tmp), pathFromUtf8(path_), ec);   // (replaces an existing file, unlike std::rename on Windows)
     if (ec) {
+        const std::string why = ec.message();
         std::filesystem::remove(pathFromUtf8(tmp), ec);
-        err = "Could not write the key file.";
+        err = "Could not write the key file (" + why + ").";
         return false;
     }
     return true;

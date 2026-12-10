@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <set>
 #include <sstream>
@@ -62,7 +63,8 @@ static void golden(const std::string& name, const std::vector<std::string>& args
         std::ofstream(fx(name), std::ios::binary) << text;
         return;
     }
-    const std::string want = slurp(fx(name));
+    std::string want = slurp(fx(name));
+    want.erase(std::remove(want.begin(), want.end(), '\r'), want.end());   // (a Windows checkout may have turned the fixture's line ends into CRLF; no argument holds a CR)
     if (want != text) {
         std::printf("FAIL fixture %s differs\n--- want\n%s--- got\n%s", name.c_str(), want.c_str(), text.c_str());
         ++g_failures;
@@ -312,12 +314,13 @@ int main()
 
     // ---- the key file -------------------------------------------------------------------------------------------------------------------
     {
-        const std::string dir = std::string(std::getenv("TMPDIR") ? std::getenv("TMPDIR") : "/tmp") + "/";
+        // (the platform's temporary folder: Windows has no TMPDIR and no /tmp, so the key file had nowhere to go)
+        const std::string dir = std::filesystem::temp_directory_path().generic_string() + "/";
         const std::string path = dir + "vj_stream_unit_key_" + std::to_string((long long)std::rand()) + ".key";
         KeyStore ks(path);
         std::string err;
         CHECK(ks.load().empty() && !ks.exists());
-        CHECK(ks.save("  live_abc123\n", err));
+        CHECK(ks.save("  live_abc123\n", err) || (std::printf("save error: %s (%s)\n", err.c_str(), path.c_str()), false));
         EQ(ks.load(), "live_abc123");
         CHECK(ks.exists());
 #ifndef _WIN32
