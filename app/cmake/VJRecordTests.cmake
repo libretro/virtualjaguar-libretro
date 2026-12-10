@@ -51,6 +51,38 @@ vj_emu_thread_warnings(vj_record_probe_test)
 add_test(NAME record_probe_unit COMMAND vj_record_probe_test)
 set_tests_properties(record_probe_unit PROPERTIES TIMEOUT 120 LABELS record FAIL_REGULAR_EXPRESSION "FAIL " SKIP_RETURN_CODE 77)
 
+# record_neutral_unit  the neutral preset layer, the OS capability checks and the backend choice (#1271): pure, every platform
+add_executable(vj_record_neutral_test tests/record_neutral_test.cpp src/record/record_flow.cpp src/record/record_presets.cpp
+    src/record/ffmpeg_probe.cpp src/record/ffmpeg_args.cpp src/record/proc.cpp src/config.cpp src/paths.cpp)
+target_include_directories(vj_record_neutral_test PRIVATE src)
+target_link_libraries(vj_record_neutral_test PRIVATE vj_record_neutral ${VJ_SDL3_TARGET} Threads::Threads)
+target_compile_definitions(vj_record_neutral_test PRIVATE VJ_TEST_FIXTURES="${_rec_fx}")
+vj_emu_thread_warnings(vj_record_neutral_test)
+add_test(NAME record_neutral_unit COMMAND vj_record_neutral_test)
+set_tests_properties(record_neutral_unit PROPERTIES TIMEOUT 60 LABELS record FAIL_REGULAR_EXPRESSION "FAIL " SKIP_RETURN_CODE 77)
+
+if(APPLE)
+# The macOS backend (#1271), through the real Recorder, verified with AVFoundation itself (no ffmpeg needed; ffprobe cross-checks where it is installed).
+#   record_avf       H.264 / HEVC / ProRes files: tracks, codecs, sizes, colour tags, pixel aspect, pictures, durations; the shader source; the
+#                    hardware preference; refusal of what it cannot write; a stalled encoder and an abort inside a write
+#   record_avf_long  a ten-minute synthetic run: every frame is there and the two streams end together
+add_executable(vj_record_avf_test tests/record_avf_test.mm src/record/recorder.cpp src/record/record_presets.cpp src/config.cpp src/paths.cpp)
+set_source_files_properties(tests/record_avf_test.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc;-Wno-deprecated-declarations")
+target_include_directories(vj_record_avf_test PRIVATE src tests)
+target_link_libraries(vj_record_avf_test PRIVATE vj_record_avf ${VJ_SDL3_TARGET} Threads::Threads)
+vj_emu_thread_warnings(vj_record_avf_test)
+# The OS encoder through the real app, headless (no ffmpeg anywhere on the path): a file, the same emulation, a refused preset, ffprobe if present.
+find_program(VJ_FFPROBE ffprobe HINTS /opt/homebrew/bin /usr/local/bin)
+add_test(NAME record_os_e2e
+    COMMAND ${CMAKE_COMMAND} -DAPP=$<TARGET_FILE:virtualjaguar> -DROM=${VJ_ROMS}/yarc.j64 -DFRAMES=300 "-DFFPROBE=${VJ_FFPROBE}"
+            -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/record_os_e2e -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/record_os_e2e.cmake)
+set_tests_properties(record_os_e2e PROPERTIES TIMEOUT 120 LABELS record FAIL_REGULAR_EXPRESSION "FAIL ")
+add_test(NAME record_avf COMMAND vj_record_avf_test basic)
+add_test(NAME record_avf_long COMMAND vj_record_avf_test long)
+set_tests_properties(record_avf PROPERTIES TIMEOUT 300 LABELS record FAIL_REGULAR_EXPRESSION "FAIL ")
+set_tests_properties(record_avf_long PROPERTIES TIMEOUT 900 LABELS record FAIL_REGULAR_EXPRESSION "FAIL ")
+endif()
+
 if(NOT VJ_MAC_APP_STORE)
 # ---------------------------------------------------------------------------------------------------------------------
 # Recording end to end, headless, null backend (Task 3).  Needs the ROMs the smoke tests use (VJSmokeTests.cmake).
@@ -171,7 +203,7 @@ set_tests_properties(record_shader_plan PROPERTIES TIMEOUT 60 LABELS record FAIL
 add_executable(vj_record_ui_smoke tests/record_ui_smoke.cpp src/record/record_flow.cpp src/record/record_presets.cpp
     src/record/ffmpeg_probe.cpp src/record/ffmpeg_args.cpp src/record/proc.cpp src/record/record_hotkeys.cpp src/platform/commands.cpp src/platform/file_url.cpp src/config.cpp src/paths.cpp)
 target_include_directories(vj_record_ui_smoke PRIVATE src)
-target_link_libraries(vj_record_ui_smoke PRIVATE ${VJ_SDL3_TARGET} Threads::Threads)
+target_link_libraries(vj_record_ui_smoke PRIVATE vj_record_neutral ${VJ_SDL3_TARGET} Threads::Threads)
 vj_emu_thread_warnings(vj_record_ui_smoke)
 add_test(NAME record_ui_smoke COMMAND vj_record_ui_smoke)
 set_tests_properties(record_ui_smoke PROPERTIES TIMEOUT 60 LABELS record FAIL_REGULAR_EXPRESSION "FAIL ")
@@ -212,7 +244,7 @@ add_executable(vj_record_export_test tests/record_export_test.cpp src/record/exp
     src/record/vaapi_device.cpp src/config.cpp src/paths.cpp
     src/record/export_shader_plan.cpp src/record/export_job_shader.cpp src/record/shader_lane.cpp)
 target_include_directories(vj_record_export_test PRIVATE src)
-target_link_libraries(vj_record_export_test PRIVATE ${VJ_SDL3_TARGET} Threads::Threads)
+target_link_libraries(vj_record_export_test PRIVATE vj_record_neutral ${VJ_SDL3_TARGET} Threads::Threads)
 target_compile_definitions(vj_record_export_test PRIVATE VJ_TEST_FIXTURES="${_rec_fx}")
 vj_emu_thread_warnings(vj_record_export_test)
 add_test(NAME record_export_unit COMMAND vj_record_export_test)
@@ -226,7 +258,7 @@ add_executable(vj_record_export_shader_test tests/record_export_shader_test.cpp 
     src/record/vaapi_device.cpp src/config.cpp src/paths.cpp
     src/record/export_shader_plan.cpp src/record/export_job_shader.cpp src/record/shader_lane.cpp)
 target_include_directories(vj_record_export_shader_test PRIVATE src tests)
-target_link_libraries(vj_record_export_shader_test PRIVATE ${VJ_SDL3_TARGET} Threads::Threads)
+target_link_libraries(vj_record_export_shader_test PRIVATE vj_record_neutral ${VJ_SDL3_TARGET} Threads::Threads)
 target_compile_definitions(vj_record_export_shader_test PRIVATE VJ_TEST_FIXTURES="${_rec_fx}")
 vj_emu_thread_warnings(vj_record_export_shader_test)
 add_test(NAME record_export_shader_unit COMMAND vj_record_export_shader_test)
@@ -243,7 +275,7 @@ if(NOT VJ_MAC_APP_STORE AND VJ_SHADERS_AVAILABLE)
         src/record/ffmpeg_probe.cpp src/record/record_flow.cpp src/record/record_presets.cpp src/record/proc.cpp src/record/vaapi_device.cpp
         src/record/recorder.cpp src/video.cpp src/gl_context.cpp src/shaders.cpp src/present_util.cpp src/paths.cpp src/config.cpp)
     target_include_directories(vj_record_export_shader_gl_test PRIVATE src tests ${VJ_CORE_INCLUDES})
-    target_link_libraries(vj_record_export_shader_gl_test PRIVATE vj_file_access vj_imgui ${VJ_SDL3_TARGET} Threads::Threads)
+    target_link_libraries(vj_record_export_shader_gl_test PRIVATE vj_record_neutral vj_file_access vj_imgui ${VJ_SDL3_TARGET} Threads::Threads)
     if(WIN32)
         target_sources(vj_record_export_shader_gl_test PRIVATE src/platform/software_gl_windows.cpp)
     endif()

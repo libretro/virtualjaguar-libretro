@@ -545,6 +545,26 @@ endif()
 
 include(VJShaders)   # librashader headers (pinned), vj_app_shaders(), shader tests
 
+# Video recording (#1261).  The neutral preset layer and the backend choice (#1271) are plain C++ with no OS API: one small library
+# that the executable and every test that compiles record_flow.cpp link.
+add_library(vj_record_neutral STATIC src/record/preset_neutral.cpp src/record/backend_select.cpp)
+target_include_directories(vj_record_neutral PUBLIC src)
+if(MSVC)
+    target_compile_options(vj_record_neutral PRIVATE /W3 /utf-8)
+else()
+    target_compile_options(vj_record_neutral PRIVATE -Wall -Wextra -Wno-unused-parameter)
+endif()
+
+# The macOS recording backend (#1271): AVFoundation / VideoToolbox in this process.  A library so the backend tests link it too.
+if(APPLE)
+    add_library(vj_record_avf STATIC src/record/backend_avf.mm)
+    set_source_files_properties(src/record/backend_avf.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc;-Wno-deprecated-declarations")
+    target_include_directories(vj_record_avf PUBLIC src)
+    target_compile_options(vj_record_avf PRIVATE -Wall -Wextra -Wno-unused-parameter)
+    target_link_libraries(vj_record_avf PUBLIC vj_record_neutral "-framework Foundation" "-framework AVFoundation" "-framework CoreMedia"
+        "-framework CoreVideo" "-framework VideoToolbox" "-framework AudioToolbox")
+endif()
+
 # Video recording (#1261): none of src/record/ is compiled into the Mac App Store edition (no ffmpeg child process in the sandbox).
 if(NOT VJ_MAC_APP_STORE)
     list(APPEND VJ_APP_SOURCES
@@ -555,6 +575,12 @@ if(NOT VJ_MAC_APP_STORE)
         src/record/ffmpeg_inspect.cpp src/record/export_queue.cpp src/record/export_plan.cpp src/record/export_job_ffmpeg.cpp
         src/record/export_session.cpp src/record/export_cli.cpp src/record/export_app.cpp src/record/export_ui.cpp
         src/record/export_shader_plan.cpp src/record/shader_lane.cpp src/record/export_shader_gl.cpp src/record/export_job_shader.cpp)
+    if(NOT APPLE)
+        list(APPEND VJ_APP_SOURCES src/record/backend_os_none.cpp)
+    endif()
+endif()
+if(APPLE)
+    set(VJ_RECORD_AVF_LIB vj_record_avf)
 endif()
 add_executable(virtualjaguar ${VJ_APP_SOURCES})
 if(VJ_MAC_DIRECT_SPARKLE_SDK)
@@ -576,7 +602,7 @@ vj_app_shader_assets(virtualjaguar)
 set_target_properties(virtualjaguar PROPERTIES OUTPUT_NAME virtualjaguar)
 vj_optimise(virtualjaguar)
 target_include_directories(virtualjaguar PRIVATE src src/debug "${VJ_ROOT}/src/debug")
-target_link_libraries(virtualjaguar PRIVATE vj_core vj_library vj_file_access vj_imgui vj_rcheevos ${VJ_SDL3_TARGET} ${VJ_ACH_LIBS} ${VJ_SECRET_LIBS})
+target_link_libraries(virtualjaguar PRIVATE vj_core vj_library vj_file_access vj_imgui vj_rcheevos vj_record_neutral ${VJ_RECORD_AVF_LIB} ${VJ_SDL3_TARGET} ${VJ_ACH_LIBS} ${VJ_SECRET_LIBS})
 target_link_libraries(virtualjaguar PRIVATE vj_build_channel)
 target_compile_definitions(virtualjaguar PRIVATE ${VJ_ACH_DEFS})
 if(VJ_APP_NEURO)
