@@ -1104,6 +1104,7 @@ the Mac App Store build. The guide, with the install commands and the known limi
 | `--record FILE` | record to FILE, replacing a file of that name; its extension must match the preset's container (none: added; a name ending in `/` is refused; image sequences: a folder name) (headless: each game in turn; windowed: starts at the first picture) |
 | `--record-preset NAME` | a built-in preset by name (default `Share (H.264 MP4)`) |
 | `--record-source game\|shader` | the game's picture, or the shader chain's output (needs a window) |
+| `--record-overlay NAME\|none` | draw the overlay set NAME (text, stats, images; `recording-overlays.ini` in the data folder) on the recording or stream; `none` = no overlay; see [Overlays](../docs/app-recording.md#overlays) |
 | `--record-backend ffmpeg\|null` | `null` counts and hashes the frames and audio, writes nothing |
 | `--stream URL` | stream the game live to an ingest address (`rtmp://`, `rtmps://`, `srt://` or `https://` for WHIP), without the key: the key is `VJ_STREAM_KEY` or the one saved in Settings > Recording > Streaming. Headless runs in real time. Refused in the Mac App Store build and together with `--record`; see [Recording](../docs/app-recording.md#streaming) |
 

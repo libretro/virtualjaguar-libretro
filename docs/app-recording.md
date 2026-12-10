@@ -320,6 +320,68 @@ folder the Flatpak can read.
   instead of dropping frames, but for 40 seconds at the most: then the recording
   ends as a failure ("The encoder stopped responding") and the run goes on.
 
+## Overlays
+
+An overlay draws text, live numbers or pictures on top of what is recorded or streamed: a frame counter, the game's name, a logo, a score a tool writes to a file. It is drawn into the recording and the stream only. The game on your screen is not touched. Settings > Recording > Overlays lists the sets, and Edit opens an editor with a live preview.
+
+With no overlay chosen (the default), recording works exactly as before: the same bytes reach the encoder.
+
+### Sets and items
+
+A set is a named list of up to 32 items, stored with the other overlay sets in `recording-overlays.ini` in the data folder (up to 64 sets). Choose one in Settings, or with `--record-overlay NAME` (`--record-overlay none` turns the saved choice off for that run). The same choice is used for streaming. A name given on the command line that does not exist is an error; a saved choice whose set is gone records without an overlay and says so.
+
+| Kind | Draws |
+| --- | --- |
+| Text | Your text, with `${name}` variables, several lines allowed. |
+| Stats | One line per value you tick: `fps`, `speed`, `dropped`, `time`, ... |
+| Image | A PNG, JPEG, GIF (animated GIFs play) or SVG file. |
+
+Each item has an anchor (nine positions: corners, edge middles, centre), an offset from it and a size, both in percent of the picture, a font (the bundled Cousine, or a TrueType `.ttf` file), a text colour, a background colour, padding, an opacity and an on/off switch. Colours are `#RRGGBB` or `#AARRGGBB`; a background with alpha 0 is none.
+
+### Variables
+
+`${name}` in a Text item is replaced by the value of `name`. Only the names below exist: there is no environment, file or command expansion. `$$` is a literal `$`, an unknown name stays as written (the editor warns about it), and a value is never searched for further variables.
+
+| Name | Value |
+| --- | --- |
+| `frame` | the recorded frame number, from 1 |
+| `time`, `time.ms` | the time recorded so far, `H:MM:SS` or `H:MM:SS.mmm`. This is the recording's own time, not the clock's: the same run always shows the same numbers. |
+| `dropped` | pictures the recording dropped so far |
+| `fps`, `speed` | the app's measured frame rate and the game's speed in percent |
+| `title`, `crc` | the game's name and CRC-32 |
+| `date`, `clock` | the wall clock, `YYYY-MM-DD` and `HH:MM:SS` |
+| `debug.state`, `debug.target`, `debug.pc` | the debugger's state: running or halted, which processor, its program counter |
+| your own | the set's static values (Edit > Values), and the watched file |
+
+Order of precedence: the app's own values, then the watched file, then the set's static values.
+
+### The watched file
+
+A set can name a file the overlay reads about ten times a second. A script, a tracker or another program writes it; the overlay shows the newest values. The file is plain text with one `name=value` per line:
+
+```
+# lines starting with # are ignored
+score=12500
+lives=3
+level=Stage 2
+```
+
+Names are 1 to 48 of letters, digits, `_`, `.` and `-`. Replacing the file (write a new one and rename it over the old) is always safe. If a program truncates and rewrites it in place, the last values stay for about a second, and a last line that has no line end yet is used only once it stays the same for two reads. A file bigger than 64 KiB is ignored, a file that does not exist means no values (the text shows `${score}` as written), and at most 256 entries are read.
+
+### Size, fonts and images
+
+The overlay is drawn at the size of the recorded picture, so text stays sharp. When an overlay is on, the game's picture (a small one, such as 352 x 240) is first enlarged by whole steps with no smoothing, by the same rule the preset or the stream uses for its own scaling, and the encoder is told not to scale again; the video is the same as without the overlay, with the overlay on top. The shader source is drawn on as it is. The recorded picture is limited to 8192 pixels on a side and 16 million pixels; the step is lowered until it fits.
+
+An item is drawn again only when what it shows changes (its text, a frame of a GIF), and only the item's rectangle is blended into the picture.
+
+Everything an overlay reads from outside is bounded: a text item holds 2048 bytes and shows 4096 after substitution, at most 64 lines; a variable value is 512 bytes; the sets file over 1 MiB is not read; an image file up to 16 MiB (SVG 2 MiB), at most 8192 pixels on a side, a GIF at most 500 frames and 128 MiB decoded; a font file at most 16 MiB and it must be a plain TrueType file (OpenType with CFF outlines and font collections are refused). A file that cannot be used is reported when the recording starts, in the editor, and (headless) on stderr as `overlay: ...`; the item is left out and the recording goes on. If drawing an overlay fails while recording, the overlay is dropped for the rest of the recording and the video continues without it.
+
+### Cost
+
+Measured on the development machine (Apple silicon, release build, 4x scale of a 352 x 240 picture, 60 fps): composing one text item takes about 0.9 ms per picture and eight items about 4.2 ms, on the writer thread, not the emulator's. No picture was dropped in either run. An overlay never changes what the emulator computes: the `record_overlay_does_not_change_emulation` test checks the emulator's frame hash with an overlay on.
+
+Third-party code used by overlays: stb_image and stb_truetype (public domain / MIT), NanoSVG (zlib), and the Cousine font (SIL OFL 1.1). Their licences are in `THIRD-PARTY-NOTICES.txt`.
+
 ## Command line
 
 | Flag | Meaning |
@@ -327,6 +389,7 @@ folder the Flatpak can read.
 | `--record FILE` | Record to FILE, replacing a file of that name that already exists. The container comes from the preset. If FILE ends in another extension, the app exits with code 2 and says `--record: FILE ends in .x but the preset writes .y`. With no extension, the preset's is added (`clip` becomes `clip.mp4`). A FILE that ends in `/` or `\` names a folder: the app exits with code 2 and says `--record: FILE names a folder; give a file name`. On Windows a FILE whose name is a device name (`NUL`, `con.mp4`, `COM1` ..., also with a drive prefix such as `C:NUL.mp4`; not `COM0` or `LPT0`) is refused too: `--record: NUL is a reserved file name on Windows; pick another name`. For an image-sequence preset FILE is the folder name and is not checked. (The `null` backend takes any name.) |
 | `--record-preset NAME` | A built-in preset by its exact name, for example `"Lossless (FFV1 + FLAC, MKV)"`. Default: `Share (H.264 MP4)`. An unknown name is an error. |
 | `--record-source game\|shader` | The picture to record. `shader` needs a window and is an error with `--headless`. |
+| `--record-overlay NAME\|none` | Draw the overlay set NAME on the recording (or the stream); `none` draws nothing. Needs `--record` or `--stream`. An unknown name is an error. See Overlays. |
 | `--record-backend ffmpeg\|null` | `null` counts and hashes frames and sound and writes nothing. Used for testing. Default: `ffmpeg`. |
 
 Headless: each game on the command line is recorded in turn, from its first
@@ -524,7 +587,6 @@ by `***`, and at the end `stream: OK streamed N s ...` or `stream: FAIL ...` (ex
 
 These are planned follow-ups, not part of this release:
 
-- stats overlays drawn into the recording;
 - OS-native encoders without ffmpeg (AVFoundation, Media Foundation);
 - batch re-encoding of finished recordings;
 - applying shaders to an existing recording;
