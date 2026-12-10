@@ -118,6 +118,7 @@ void App::showExportRecordings()
     exportOpen_ = true;
     if (!u.shaderHost && !headless_ && gl_) {   // a window with its GL context: shaders can run
         u.shaderHost.reset(new rec::ExportShaderHost(paths.root));
+        u.shaderHost->probeLimits();   // (the context is current here) so the first job already knows the driver's texture limit
         u.session->setShaderHost(u.shaderHost.get());
     }
     if (u.shaderHost) {

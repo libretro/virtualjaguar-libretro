@@ -70,7 +70,11 @@ void removeExportOutput(const std::string& outputUtf8, bool images);
 // process put there is left alone and the job fails.  discard() removes the work and, under the same identity check, the placeholder.
 // On POSIX the placeholder is held open for as long as the claim owns it: a deleted file's inode number is otherwise reused at once
 // (Linux), and the replacement would pass for the placeholder.  It must also still be empty.
-// What remains is the instant between the identity check and the rename, which no portable call closes.
+// The move itself (#1288): on macOS and Linux the work and the placeholder change places in one atomic step (renamex_np RENAME_SWAP,
+// renameat2 RENAME_EXCHANGE), and what then sits under the work name is checked: if it is not the placeholder, something replaced it in the
+// instant after the check, so the two are changed back and the job fails with the other file untouched.  Nothing is ever renamed over a
+// name whose content has not been seen.  Elsewhere (Windows, a filesystem without the exchange) that instant between the identity check
+// and a plain rename remains.
 class OutputClaim {
 public:
     OutputClaim(std::string finalPathUtf8, bool images) : final_(std::move(finalPathUtf8)), images_(images) {}
@@ -80,13 +84,16 @@ public:
     bool claim(std::string& err);
     bool owned() const { return owned_; }
     const std::string& workPath() const { return work_; }
-    bool publish(std::string& err);
+    // `beforeMove` (tests only) runs between the identity check and the move, where another process could act.
+    bool publish(std::string& err, const std::function<void()>& beforeMove = {});
+    bool publishedAtomically() const { return atomic_; }   // the last publish() used the atomic exchange
     void discard();
 
 private:
     std::string final_, work_;
     bool images_;
     bool owned_ = false;
+    bool atomic_ = false;
     unsigned long long idA_ = 0, idB_ = 0;   // the placeholder's identity
     int hold_ = -1;   // POSIX: the placeholder held open while it is ours, so its inode number cannot be given to a file that replaces it
 };

@@ -4,6 +4,7 @@
 
 #include <atomic>
 #include <string>
+#include <vector>
 
 namespace vj::rec {
 
@@ -37,11 +38,44 @@ struct FrameTiming {
     bool evenlySpaced = true;   // (a time base as coarse as the frame period, one tick a picture, asks for every step to be the same)
     bool ok() const { return packets > 0 && tbNum > 0 && tbDen > 0; }
 };
+// How much of that listing is read (#1288): a file with more packets, or a listing longer than this, is refused, not held in memory.
+struct FrameTimingLimits {
+    unsigned long long maxBytes = 512ull << 20;     // of listing (a packet line is about 60 bytes)
+    unsigned long long maxPackets = 4000000ull;     // packet lines, with a time or without (one 8-byte time each is kept while the spacing is checked): 18 hours at 60 pictures a second
+};
+// The listing, taken in pieces of any size as ffmpeg prints it (a line may be split between two): nothing of the text is kept but the
+// line being read, and of the packets one time each.
+class FrameTimingParser {
+public:
+    enum class Limit { None, Bytes, Packets };
+    explicit FrameTimingParser(const FrameTimingLimits& limits = FrameTimingLimits());
+    // False once a limit is passed (then nothing more is taken: stop the process).
+    bool feed(const char* data, size_t size);
+    Limit limit() const { return limit_; }
+    unsigned long long packets() const { return t_.packets; }   // those with a time
+    // One plain sentence for the limit that was passed ("" when none was).
+    std::string limitText() const;
+    // The listing is over.  False when it held no packet lines or no time base, or a limit was passed.
+    bool finish(FrameTiming& out);
+
+private:
+    void line();
+    FrameTimingLimits lim_;
+    Limit limit_ = Limit::None;
+    FrameTiming t_;
+    std::vector<long long> all_;
+    std::string line_;
+    bool lineTooLong_ = false;
+    unsigned long long bytes_ = 0, rows_ = 0;
+    int ptsCol_ = 2;   // "stream, dts, pts, duration, size, hash": the column order of every framecrc so far (a newer ffmpeg prints no header line for it)
+    bool any_ = false;
+};
 // `framecrcText` is what the command above prints on stdout.  False when it holds no packet lines or no time base.
 bool parseFrameTiming(const std::string& framecrcText, FrameTiming& out);
-// Runs the command above.  Blocks (up to 120 s); `cancel` (may be null) ends it early.  False + `err` on failure (the caller falls
-// back to InputInfo::fps).
-bool inspectFrameTiming(const std::string& ffmpegPath, const std::string& file, const std::atomic<bool>* cancel, FrameTiming& out, std::string& err);
+// Runs the command above, reading its listing as it comes.  Blocks (up to 120 s); `cancel` (may be null) ends it early.  False + `err`
+// on failure, among them a file past `limits` (ffmpeg is stopped at once and the message says the file is too long).
+bool inspectFrameTiming(const std::string& ffmpegPath, const std::string& file, const std::atomic<bool>* cancel, FrameTiming& out, std::string& err,
+                        const FrameTimingLimits& limits = FrameTimingLimits());
 
 // `-progress pipe:1` writes blocks of "key=value" lines, the block ending with "progress=continue" or "progress=end".  Feed it
 // the stdout bytes as they arrive, in pieces of any size (a line may be split between two).

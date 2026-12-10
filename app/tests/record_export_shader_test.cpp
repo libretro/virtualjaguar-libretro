@@ -118,6 +118,23 @@ static void sizes()
     CHECK(!shaderOutputSize(320, 240, 0, bad, w, h, err));
     CHECK(!shaderOutputSize(0, 240, 0, m4, w, h, err));
     CHECK(shaderOutputSizeText(m4) == "4x" && shaderOutputSizeText(l) == "1080 lines");
+
+    // What a shaded export may hold (#1288): the usual sizes fit, a picture past the memory budget or the driver's texture limit does not.
+    CHECK(shaderFrameBudget(326, 240, 1304, 960, 16384, err));
+    CHECK(shaderFrameBudget(3840, 2160, 2560, 1440, 16384, err));
+    CHECK(shaderFrameBudget(3840, 2160, 2560, 1440, 0, err));   // the limit not known yet: the memory alone
+    CHECK(!shaderFrameBudget(16384, 16384, 1440, 1440, 16384, err) && err.find("too large to put through a shader") != std::string::npos && err.find("16384 x 16384") != std::string::npos);
+    CHECK(!shaderFrameBudget(4294967295u, 4294967295u, 16, 16, 0, err));   // no overflow into "fits"
+    CHECK(!shaderFrameBudget(5000, 240, 1304, 960, 4096, err) && err.find("larger than this graphics driver can take (4096 a side)") != std::string::npos);
+    CHECK(!shaderFrameBudget(326, 240, 8000, 960, 4096, err) && err.find("Choose a smaller size") != std::string::npos);
+    {   // exactly the budget fits; a row more of either picture does not (an output-heavy job counts its own, larger, share)
+        const unsigned long long exact = 16ull * 16 * 4 * kShaderExportInputsHeld + 64ull * 64 * 4 * kShaderExportOutputsHeld;
+        CHECK(shaderFrameBudget(16, 16, 64, 64, 64, err, exact) && !shaderFrameBudget(16, 16, 64, 65, 0, err, exact) && !shaderFrameBudget(16, 17, 64, 64, 0, err, exact));
+        CHECK(kShaderExportOutputsHeld > kShaderExportInputsHeld);
+    }
+    // Two pictures whose sizes each fit 64 bits but whose sum would wrap: refused, at any budget.
+    CHECK(!shaderFrameBudget(4294967295u, 4294967295u, 4294967295u, 4294967295u, 0, err, ~0ull));
+    CHECK(!shaderFrameBudget(16, 16, 4294967295u, 4294967295u, 0, err, ~0ull));
 }
 
 static bool near(double a, double b, double eps) { return a > b - eps && a < b + eps; }
@@ -232,6 +249,54 @@ static void framecrcParser()
         std::string jitter = "#tb 0: 1/1000\n";
         for (int i = 0; i < 12; ++i) jitter += "0, 0, " + std::to_string(i * 40 + (i == 7 ? 15 : 0)) + ", 40, 100, 0x0\n";
         CHECK(parseFrameTiming(jitter, t) && !t.evenlySpaced);
+    }
+    // The listing in pieces of any size gives what the whole gives; a limit stops it and is named (#1288).
+    {
+        std::string list = "#tb 0: 1/1000\r\n";
+        for (int i = 0; i < 50; ++i) list += "0, 0, " + std::to_string(i * 40) + ", 40, 100, 0x0\n";
+        list += "0, 0, 2000, 40, 100, 0x0";   // the last line has no newline
+        for (size_t piece : {size_t(1), size_t(7), size_t(4096)}) {
+            FrameTimingParser p;
+            bool fed = true;
+            for (size_t o = 0; o < list.size(); o += piece) fed = fed && p.feed(list.data() + o, std::min(piece, list.size() - o));
+            FrameTiming s;
+            CHECK(fed && p.finish(s) && s.packets == 51 && s.firstPts == 0 && s.lastPts == 2000 && s.tbDen == 1000 && s.evenlySpaced);
+        }
+        FrameTimingLimits few;
+        few.maxPackets = 10;
+        FrameTimingParser p(few);
+        FrameTiming s;
+        CHECK(!p.feed(list.data(), list.size()) && p.limit() == FrameTimingParser::Limit::Packets && p.packets() == 10 && !p.finish(s));
+        CHECK(!p.feed("0, 0, 1, 1, 1, 0x0\n", 19));   // stays refused
+        FrameTimingLimits small;
+        small.maxBytes = 200;
+        FrameTimingParser q(small);
+        CHECK(!q.feed(list.data(), list.size()) && q.limit() == FrameTimingParser::Limit::Bytes && !q.finish(s));
+        FrameTimingLimits exact;
+        exact.maxPackets = 51;
+        exact.maxBytes = list.size();
+        FrameTimingParser r(exact);
+        CHECK(r.feed(list.data(), list.size()) && r.finish(s) && s.packets == 51);   // exactly at the limits is within them
+        // Packet lines with no time count toward the limit too: a file is as long as its packets, timed or not.
+        {
+            std::string mixed = "#tb 0: 1/1000\n";
+            for (int i = 0; i < 30; ++i) mixed += i % 3 ? "0, 0, N/A, 40, 100, 0x0\n" : "0, 0, " + std::to_string(i * 40) + ", 40, 100, 0x0\n";
+            FrameTimingParser m(few);   // 10 timed among 30 lines; the limit is 10 packets
+            CHECK(!m.feed(mixed.data(), mixed.size()) && m.limit() == FrameTimingParser::Limit::Packets && m.packets() < 10);
+            CHECK(m.limitText().find("more than 10 pictures") != std::string::npos);
+        }
+        // The packet past the limit as a last line with no newline: found at the end, and still named.
+        {
+            std::string tail = "#tb 0: 1/1000\n";
+            for (int i = 0; i < 10; ++i) tail += "0, 0, " + std::to_string(i * 40) + ", 40, 100, 0x0\n";
+            tail += "0, 0, 400, 40, 100, 0x0";
+            FrameTimingParser e(few);
+            CHECK(e.feed(tail.data(), tail.size()) && !e.finish(s) && e.limit() == FrameTimingParser::Limit::Packets && !e.limitText().empty());
+        }
+        // A line no listing has (megabytes with no newline) is not held and is not a packet.
+        FrameTimingParser junk;
+        const std::string longLine(300000, '7');
+        CHECK(junk.feed(longLine.data(), longLine.size()) && junk.feed("\n#tb 0: 1/25\n0, 0, 0, 1, 1, 0x0\n0, 1, 1, 1, 1, 0x0\n", 51) && junk.finish(s) && s.packets == 2);
     }
     // ffmpeg's none-value is not a time.
     {
@@ -866,6 +931,15 @@ static void shaderJob()
     CHECK(v.state == JobState::Failed && v.error == "The file nothere.mkv does not exist");
 }
 
+// A host whose graphics driver takes only small pictures.
+struct SmallTextureHost : ShaderLaneHost {
+    ShaderLaneHost* inner;
+    unsigned limit;
+    SmallTextureHost(ShaderLaneHost* i, unsigned l) : inner(i), limit(l) {}
+    std::shared_ptr<ShaderLane> openLane(const LaneParams& p) override { return inner->openLane(p); }
+    unsigned maxTextureSize() const override { return limit; }
+};
+
 // A host that throws once the output has been claimed, as an allocation that fails would.
 struct ThrowingHost : ShaderLaneHost {
     std::shared_ptr<ShaderLane> openLane(const LaneParams&) override { throw std::bad_alloc(); }
@@ -915,6 +989,33 @@ static void shaderJobTimingAndThrow()
     CHECK(v.state == JobState::Failed && v.error.find("Could not read the picture times") != std::string::npos && v.error.find("in.mkv") != std::string::npos);
     CHECK(!fs::exists(pathFromUtf8(out5)) && slurp(fakeDir + "/decpid").empty());
 
+    // A file past the timing limits: ffmpeg is stopped and the reason is the file's length, not a silent wait or a guess (#1288).
+    {
+        setFake("ok", 3, 3);
+        touch(fs::path(fakeDir) / "packets", "40");
+        FrameTimingLimits few;
+        few.maxPackets = 5;
+        FrameTiming ft;
+        std::string terr;
+        CHECK(!inspectFrameTiming(fakeDir + "/ffmpeg", in, nullptr, ft, terr, few) && terr.find("too long to check its picture times (more than 5 pictures)") != std::string::npos);
+        FrameTimingLimits tiny;
+        tiny.maxBytes = 64;
+        CHECK(!inspectFrameTiming(fakeDir + "/ffmpeg", in, nullptr, ft, terr, tiny) && terr.find("too long to check its picture times") != std::string::npos);
+        CHECK(inspectFrameTiming(fakeDir + "/ffmpeg", in, nullptr, ft, terr) && ft.packets == 40 && ft.tbDen == 25 && ft.evenlySpaced);
+        std::atomic<bool> stop{true};
+        CHECK(!inspectFrameTiming(fakeDir + "/ffmpeg", in, &stop, ft, terr) && terr == "Cancelled");
+    }
+
+    // A picture larger than the graphics driver takes: refused before anything is made or started (#1288).
+    {
+        setFake("ok", 3, 3);
+        SmallTextureHost small(&pump, 8);   // the fake input is 16 x 16
+        const std::string out7 = pathToUtf8(d / "out" / "toolarge.mkv");
+        v = runJob(&small, spec(in, out7));
+        CHECK(v.state == JobState::Failed && v.error.find("larger than this graphics driver can take (8 a side)") != std::string::npos);
+        CHECK(!fs::exists(pathFromUtf8(out7)) && slurp(fakeDir + "/decpid").empty());
+    }
+
     // The output is made beside its name and moved over the placeholder at the end: the encoder was given a hidden work name, never the final one.
     setFake("ok", 4, 4);
     const std::string out6 = pathToUtf8(d / "out" / "staged.mkv");
@@ -962,6 +1063,37 @@ static void outputClaimIdentity()
         touch(pathFromUtf8(work), "result");
         CHECK(!c.publish(err) && err.find("replaced") != std::string::npos);
         CHECK(slurp(fin2) == "someone else's" && !fs::exists(pathFromUtf8(work)));
+    }
+    // Replaced in the instant between the check and the move (#1288): where the move is an atomic exchange, the other file keeps its
+    // name and its content and the result goes; nothing is renamed over it.
+    for (const bool images : {false, true}) {
+        const std::string probe = pathToUtf8(d / "o" / (images ? "probe_seq" : "probe.mkv"));
+        OutputClaim pc(probe, images);
+        std::string err;
+        CHECK(pc.claim(err) && pc.publish(err));
+#if defined(__APPLE__) || defined(__linux__)
+        if (!pc.publishedAtomically()) std::puts("note: this filesystem has no atomic exchange; the race case is not run");
+#endif
+        if (!pc.publishedAtomically()) continue;
+        const std::string finR = pathToUtf8(d / "o" / (images ? "race_seq" : "race.mkv"));
+        OutputClaim c(finR, images);
+        CHECK(c.claim(err));
+        const std::string work = c.workPath();
+        if (images) touch(pathFromUtf8(work) / "frame_000001.png", "p");
+        else touch(pathFromUtf8(work), "result");
+        const bool ok = c.publish(err, [&] {
+            fs::remove(pathFromUtf8(finR));
+            if (images) {
+                fs::create_directory(pathFromUtf8(finR));
+                touch(pathFromUtf8(finR) / "theirs.txt", "someone else's");
+            } else {
+                touch(pathFromUtf8(finR), "someone else's");
+            }
+        });
+        CHECK(!ok && err.find("replaced") != std::string::npos && !c.owned());
+        CHECK(slurp(images ? pathToUtf8(pathFromUtf8(finR) / "theirs.txt") : finR) == "someone else's");
+        CHECK(!fs::exists(pathFromUtf8(work)));
+        if (images) CHECK(!fs::exists(pathFromUtf8(finR) / "frame_000001.png"));
     }
     const std::string fin3 = pathToUtf8(d / "o" / "z.mkv");
     {   // discard() removes the placeholder only while it is still the one this claim made

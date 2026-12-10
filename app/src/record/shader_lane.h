@@ -109,6 +109,8 @@ public:
     virtual ~ShaderLaneHost() = default;
     // Called by a job on the worker thread.  Never blocks on the GL thread.
     virtual std::shared_ptr<ShaderLane> openLane(const LaneParams& p) = 0;
+    // The longest side of a picture the graphics driver takes (GL_MAX_TEXTURE_SIZE); 0 = not known (yet).  Any thread.
+    virtual unsigned maxTextureSize() const { return 0; }
 };
 
 class ShaderPump : public ShaderLaneHost {

@@ -11,6 +11,7 @@
 
 #include "config.h"
 #include "present_util.h"
+#include "record/export_shader_plan.h"
 #include "record/shader_capture.h"
 #include "shaders.h"
 
@@ -29,7 +30,7 @@ constexpr unsigned kNearest = 0x2600, kTextureMinFilter = 0x2801, kTextureMagFil
 constexpr int kClampToEdge = 0x812F;
 constexpr unsigned kTextureSwizzleA = 0x8E45, kTextureMaxLevel = 0x813D, kOne = 1;
 constexpr unsigned kUnpackAlignment = 0x0CF5, kUnpackRowLength = 0x0CF2, kUnpackSkipPixels = 0x0CF4, kUnpackSkipRows = 0x0CF3;
-constexpr unsigned kTexture0 = 0x84C0, kActiveTexture = 0x84E0;
+constexpr unsigned kTexture0 = 0x84C0, kActiveTexture = 0x84E0, kMaxTextureSize = 0x0D33;
 
 struct UploadGl {
     void(VJ_GLCALL* genTextures)(int, unsigned*) = nullptr;
@@ -92,6 +93,11 @@ public:
         if (!gl_.init()) {
             err = "The graphics driver lacks what a shader export needs";
             return false;
+        }
+        {   // the job checked this when it could (the limit is known once the pump has run); here it is certain
+            int maxTex = 0;
+            gl_.getIntegerv(kMaxTextureSize, &maxTex);
+            if (!shaderFrameBudget(p.inW, p.inH, p.outW, p.outH, maxTex > 0 ? unsigned(maxTex) : 0u, err)) return false;
         }
         {
             Guard g(gl_);
@@ -247,7 +253,26 @@ ExportShaderHost::ExportShaderHost(const std::string& dataRoot)
 ExportShaderHost::~ExportShaderHost() = default;
 
 std::shared_ptr<ShaderLane> ExportShaderHost::openLane(const LaneParams& p) { return pump_.openLane(p); }
-ShaderPump::Result ExportShaderHost::run(int64_t budgetNs) { return pump_.run(budgetNs); }
+void ExportShaderHost::probeLimits()
+{
+    if (maxTexture_.load(std::memory_order_relaxed)) return;
+    using GetIntegerv = void(VJ_GLCALL*)(unsigned, int*);
+    if (GetIntegerv get = reinterpret_cast<GetIntegerv>(SDL_GL_GetProcAddress("glGetIntegerv"))) {
+        int v = 0;
+        get(kMaxTextureSize, &v);
+        if (v > 0) maxTexture_.store(unsigned(v), std::memory_order_relaxed);
+    }
+}
+
+ShaderPump::Result ExportShaderHost::run(int64_t budgetNs)
+{
+    probeLimits();
+    return pump_.run(budgetNs);
+}
+
+// The budget's counts (export_shader_plan.h) are these.
+static_assert(kShaderExportLaneBuffers == ShaderLane::kInDepth + ShaderLane::kOutDepth + 3, "the frame budget counts the lane's buffers");
+static_assert(kShaderExportRing == unsigned(ShaderCapture::kRingSize), "the frame budget counts the read-back ring");
 bool ExportShaderHost::idle() const { return pump_.idle(); }
 void ExportShaderHost::shutdown() { pump_.shutdown(); }
 
