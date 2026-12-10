@@ -21,7 +21,8 @@
 //
 // GL state: capture/poll/flush change the read/draw framebuffer bindings, the pixel-pack buffer binding, the pixel-pack
 // store state and GL_SCISSOR_TEST, and put every one back before returning.  init() also touches the 2D texture
-// binding and puts it back.  The active texture unit is never changed.
+// binding and puts it back.  The active texture unit is never changed.  The state is read (eight glGet / glIsEnabled calls) only when
+// something is about to change it: a poll() whose oldest read is not finished yet reads and changes nothing but asks the fence.
 #pragma once
 
 #include <cstddef>
@@ -71,6 +72,7 @@ public:
     uint64_t overflowReclaims() const { return overflowReclaims_; }   // captures that found the ring full and freed the oldest read
     uint64_t overflowDrops() const { return overflowDrops_; }         // captures skipped: the ring was full and the oldest not done
     uint64_t droppedReads() const { return droppedReads_; }    // overflow with no Recorder to take the frame
+    uint64_t stateReads() const { return stateReads_; }        // times the GL state was read to be put back (init, each capture, each poll or flush that did work)
 
     struct Gl;   // the entry points, fetched once in init() (public so the .cpp's state guard can name it)
 
@@ -86,6 +88,7 @@ private:
 
     void deliver(Pending& p, Recorder& r);   // map, push (which unmaps), the fence is deleted
     bool collectOldest(Recorder* r, bool wait);          // the oldest in-flight read; false: not finished (wait == false)
+    bool oldestFinished();                               // its fence has signalled (asks the GPU, changes no state; never waits)
 
     bool ready_ = false;
     unsigned w_ = 0, h_ = 0;
@@ -93,7 +96,7 @@ private:
     Pending ring_[kRing];
     int head_ = 0, count_ = 0;   // oldest in flight, how many
     uint64_t lastCaptured_ = 0, lastDelivered_ = 0;
-    uint64_t delivered_ = 0, overflowReclaims_ = 0, overflowDrops_ = 0, droppedReads_ = 0;
+    uint64_t delivered_ = 0, overflowReclaims_ = 0, overflowDrops_ = 0, droppedReads_ = 0, stateReads_ = 0;
     Gl* gl_ = nullptr;
 };
 

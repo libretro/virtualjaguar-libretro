@@ -158,12 +158,13 @@ bool ShaderCapture::init(unsigned width, unsigned height)
     w_ = width;
     h_ = height;
     lastCaptured_ = lastDelivered_ = 0;
-    delivered_ = overflowReclaims_ = overflowDrops_ = droppedReads_ = 0;
+    delivered_ = overflowReclaims_ = overflowDrops_ = droppedReads_ = stateReads_ = 0;
     head_ = count_ = 0;
 
     bool complete = false;
     {
         GlStateGuard guard(*g);
+        ++stateReads_;
         GLint_ prevTex = 0;
         g->getIntegerv(kTextureBinding2D, &prevTex);
 
@@ -259,6 +260,14 @@ void ShaderCapture::deliver(Pending& p, Recorder& r)
     p.used = false;
 }
 
+bool ShaderCapture::oldestFinished()
+{
+    if (count_ == 0) return false;
+    // A zero timeout with the flush bit: never waits, but makes sure the commands are on their way to the GPU.  No binding or store state is touched.
+    const GLenum_ s = gl_->clientWaitSync(ring_[head_].sync, kSyncFlushCommandsBit, 0);
+    return s == kAlreadySignaled || s == kConditionSatisfied;
+}
+
 // The oldest read in flight.  wait == false: only if its fence has signalled (never waits).
 bool ShaderCapture::collectOldest(Recorder* r, bool wait)
 {
@@ -287,6 +296,7 @@ void ShaderCapture::capture(unsigned srcTex, unsigned srcW, unsigned srcH, uint6
     if (!ready_ || !srcTex || !srcW || !srcH || recFrame == 0 || recFrame <= lastCaptured_) return;
     Gl& g = *gl_;
     GlStateGuard guard(g);
+    ++stateReads_;
 
     if (count_ == kRing) {   // the UI thread had not polled for three captures: take the oldest read if the GPU is done with it
         if (!collectOldest(r, false)) {   // it is not: never wait for the GPU on the present path, skip this picture instead
@@ -320,8 +330,9 @@ void ShaderCapture::capture(unsigned srcTex, unsigned srcW, unsigned srcH, uint6
 
 void ShaderCapture::poll(Recorder& r)
 {
-    if (!ready_ || count_ == 0) return;
+    if (!ready_ || count_ == 0 || !oldestFinished()) return;   // most polls: the GPU is not done, and nothing of the GL state is read or changed
     GlStateGuard guard(*gl_);
+    ++stateReads_;
     while (count_ > 0 && collectOldest(&r, false)) {
     }
 }
@@ -330,6 +341,7 @@ void ShaderCapture::flush(Recorder& r)
 {
     if (!ready_ || count_ == 0) return;
     GlStateGuard guard(*gl_);
+    ++stateReads_;
     while (count_ > 0) collectOldest(&r, true);
 }
 
