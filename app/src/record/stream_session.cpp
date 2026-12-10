@@ -311,7 +311,9 @@ void StreamSender::run()
                     st_.addNote(stopNote());
                 } else {
                     const std::string tail = tidyTail(link_.stderrTail(), cfg_.secrets);
-                    st_.fail("The stream did not get through: ffmpeg ended with status " + std::to_string(code) + (tail.empty() ? std::string() : ": " + tail));
+                    // (a stream that was never LIVE says so, in the words every other never-connected end uses)
+                    st_.fail(std::string(everLive_ ? "The stream did not get through" : "The stream did not get through (it was not connected when you stopped it)") + ": ffmpeg ended with status " +
+                             std::to_string(code) + (tail.empty() ? std::string() : ": " + tail));
                 }
             }
         }

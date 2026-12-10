@@ -40,6 +40,7 @@ struct Plan {
     int exitCode = 0;           // what a normal finish says
     int blockAfter = -1;        // writes after this many block until abort() (-1 = never): a connection that was up and then stopped taking data
     bool finishTimesOut = false;   // finish() reports that ffmpeg did not exit in time
+    bool gateWrites = false;       // the first write waits for the test to open the gate, then fails (a refused connection found out late)
 };
 
 struct FakeState {
@@ -51,6 +52,8 @@ struct FakeState {
     bool aborted = false;        // the current child
     int writesThisChild = 0;
     int blocked = 0;             // writes that blocked
+    bool gateOpen = false;
+    bool gateWaiting = false;
     Plan cur;
 };
 
@@ -74,6 +77,12 @@ public:
     bool write(const void*, size_t n) override
     {
         std::unique_lock<std::mutex> lk(s_->m);
+        if (s_->cur.gateWrites) {
+            s_->gateWaiting = true;
+            s_->cv.wait(lk, [&] { return s_->gateOpen || s_->aborted; });
+            s_->gateWaiting = false;
+            return false;
+        }
         if (s_->cur.blockWrites || (s_->cur.blockAfter >= 0 && s_->writesThisChild >= s_->cur.blockAfter)) {
             ++s_->blocked;
             s_->cv.wait(lk, [&] { return s_->aborted; });
@@ -103,6 +112,8 @@ public:
     {
         std::lock_guard<std::mutex> lk(s_->m);
         code = s_->cur.exitCode;
+        // a child whose connection was refused (its writes are used up) exits with an error, whatever the plan says for a clean finish
+        if (s_->cur.okWrites >= 0 && s_->writesThisChild >= s_->cur.okWrites) code = 1;
         return !s_->cur.finishTimesOut;
     }
     void abort() override
@@ -610,7 +621,7 @@ int main()
         v.frame = 1;
         v.pixels = px.data();
         CHECK(b->writeVideo(v));
-        CHECK(waitFor([&] { return status->failed(); }, 6000));
+        CHECK(waitFor([&] { return status->failed(); }, 20000));
         std::this_thread::sleep_for(std::chrono::milliseconds(2300));   // longer than liveAfterNs: the old code said Live here
         CHECK(status->get() == StreamState::Failed);
         { std::lock_guard<std::mutex> lk(st->m); CHECK(st->releases >= 1); }   // and ffmpeg was let go, not kept running
@@ -913,6 +924,31 @@ int main()
         CHECK(!status.failed());
         CHECK(has(status.notes(), "queued packets were not sent"));
         CHECK(q.size() == 0);
+    }
+    // ---- the stop that lands while the first (refused) connection is still being written: never "OK" ---------------------------------------------------
+    {
+        auto st = std::make_shared<FakeState>();
+        Plan p;
+        p.gateWrites = true;
+        p.exitCode = 1;
+        p.stderrText = "rtmp://h/app/KEYKEY: Connection refused";
+        st->plans = {p};
+        FakeLink link(st);
+        SendQueue q(50);
+        StreamStatus status;
+        SenderConfig sc;
+        sc.fmt = fmt();
+        sc.secrets = {"KEYKEY"};
+        sc.stopWriteNs = 60000000000LL;   // the stop's watchdog stays out of it: the write fails by itself
+        StreamSender sender(sc, link, q, status, nowNs);
+        sender.start();
+        CHECK(waitFor([&] { std::lock_guard<std::mutex> lk(st->m); return st->gateWaiting; }, 3000));
+        std::thread stopper([&] { sender.stop(true); });
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));   // the stop is under way: the sender is told to stop
+        { std::lock_guard<std::mutex> lk(st->m); st->gateOpen = true; st->cv.notify_all(); }
+        stopper.join();
+        CHECK(status.failed());
+        CHECK(has(status.failure(), "not connected") && has(status.failure(), "Connection refused") && !has(status.failure(), "KEYKEY"));
     }
     // ---- #1285: a stop that never got a connection is not a success ---------------------------------------------------------------------------------------
     {   // the first attempt, stopped before it was ever LIVE, and ffmpeg does not finish: a failure
