@@ -119,10 +119,10 @@ std::vector<std::string> OverlayEngine::prepare()
                         std::string err;
                         std::unique_ptr<FontFace> u = FontFace::fromFile(key, err);
                         if (!u) note(who + err + " The bundled font is used instead.");
-                        else if (assetBytes_ + kFontPadBytes + 4096 > cfg_.assetBudget) note(who + "the font was left out (memory budget). The bundled font is used instead.");
+                        else if (assetBytes_ + u->retainedBytes() > cfg_.assetBudget) note(who + "the font was left out (memory budget). The bundled font is used instead.");
                         else {
                             if (u->unsafeGlyphCount()) note(who + std::to_string(u->unsafeGlyphCount()) + " glyph(s) of this font are not usable and are drawn as boxes.");
-                            assetBytes_ += kFontPadBytes;
+                            assetBytes_ += u->retainedBytes();   // the whole padded copy the face keeps, not only the padding
                             face = std::move(u);
                         }
                     }

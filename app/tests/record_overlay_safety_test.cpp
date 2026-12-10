@@ -554,6 +554,24 @@ static void engineBudgets(const fs::path& dir)
         OverlayEngine e(cfg);
         CHECK(e.prepare().empty() && e.assetBytes() == 0);
     }
+    {   // fonts: a font file is charged with all the bytes the face keeps, and a second one over the budget is left out
+        std::vector<unsigned char> fb(vj::rec::kBundledFontData, vj::rec::kBundledFontData + vj::rec::kBundledFontSize);
+        const std::string bytes(fb.begin(), fb.end());
+        const std::string f1 = wr("budget1.ttf", bytes), f2 = wr("budget2.ttf", bytes);
+        const uint64_t one = fb.size() + kFontPadBytes;
+        EngineConfig cfg;
+        cfg.assetBudget = one + one / 2;
+        OverlayItem t1, t2;
+        t1.text = "a";
+        t1.font = f1;
+        t2.text = "b";
+        t2.font = f2;
+        cfg.set.items = {t1, t2};
+        OverlayEngine e(cfg);
+        const std::vector<std::string> notes = e.prepare();
+        CHECK(e.assetBytes() == one);
+        CHECK(notes.size() == 1 && notes[0].find("memory budget") != std::string::npos);
+    }
     // an animated image: the first picture is made by warm(), the cache budget is kept, and with no room the frames are still right
     {
         const std::string gif = makeGif(16, 16, {0, 1, 2}, {10, 10, 10}, 0);

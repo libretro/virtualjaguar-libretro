@@ -58,6 +58,7 @@ public:
     VMetrics metrics(int emPx) const;
     // The advance (pixels to the next glyph) without drawing the glyph: the same value glyph(cp, emPx).advance has.
     int advance(uint32_t cp, int emPx);
+    size_t retainedBytes() const;    // the font data this object keeps for itself (0 for the bundled font, which is shared)
     size_t cacheBytes() const;       // what the glyph cache holds now (never more than kGlyphCacheBytes plus one glyph)
     uint64_t rasterized() const;     // glyph bitmaps made so far (cache misses), for tests
     // Glyphs the scan refused (they are drawn as the fallback box).

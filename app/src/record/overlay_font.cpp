@@ -337,6 +337,7 @@ std::unique_ptr<FontFace> FontFace::fromFile(const std::string& path, std::strin
     return fromBytes(bytes, err);
 }
 
+size_t FontFace::retainedBytes() const { return impl_->own.size(); }
 size_t FontFace::cacheBytes() const { return impl_->cacheBytes; }
 uint64_t FontFace::rasterized() const { return impl_->rasterized; }
 
