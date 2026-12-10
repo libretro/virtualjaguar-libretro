@@ -25,6 +25,7 @@
 #include <vector>
 
 #include "frame.h"
+#include "record/overlay_hook.h"
 #include "record/record_backend.h"
 #include "record/record_types.h"
 
@@ -37,6 +38,11 @@ struct StartParams {
     float displayAspect = 0;
     unsigned shaderWidth = 0, shaderHeight = 0;   // Source::Shader: the fixed recording size
     bool blockWhenFull = false;                   // headless: wait for the writer instead of dropping
+    // Overlays (#1272).  Drawn by the writer thread onto each picture before the backend sees it.  Source::Game: the picture is first scaled
+    // up by overlay->scaleFor() (nearest neighbour, whole steps; at most kOverlayMaxOutputSide / kOverlayMaxOutputPixels) and the backend's
+    // Format says so (Format::prescaled); Source::Shader: drawn as it is, the encoder's own scale still applies.  null = no overlays, and then
+    // nothing here runs.
+    std::shared_ptr<FrameOverlay> overlay;
     std::string path;
 };
 

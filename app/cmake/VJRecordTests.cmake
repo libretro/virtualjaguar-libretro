@@ -262,3 +262,13 @@ target_link_libraries(vj_record_overlay_test PRIVATE vj_record_overlay ${VJ_SDL3
 vj_emu_thread_warnings(vj_record_overlay_test)
 add_test(NAME record_overlay_unit COMMAND vj_record_overlay_test)
 set_tests_properties(record_overlay_unit PROPERTIES TIMEOUT 300 LABELS record FAIL_REGULAR_EXPRESSION "FAIL ")
+
+#   record_overlay_pipeline  the Recorder's writer with the real engine: nothing changes with an empty set (the same pictures as no overlay),
+#                            items draw only inside their rectangles, the whole-step upscale is replication, a shader picture is not
+#                            upscaled, an overlay that throws is dropped, a size change keeps the format.  `--bench` measures the cost.
+add_executable(vj_record_overlay_pipeline_test tests/record_overlay_pipeline_test.cpp src/record/recorder.cpp src/record/backend_null.cpp)
+target_include_directories(vj_record_overlay_pipeline_test PRIVATE src)
+target_link_libraries(vj_record_overlay_pipeline_test PRIVATE vj_record_overlay Threads::Threads)
+vj_emu_thread_warnings(vj_record_overlay_pipeline_test)
+add_test(NAME record_overlay_pipeline COMMAND vj_record_overlay_pipeline_test)
+set_tests_properties(record_overlay_pipeline PROPERTIES TIMEOUT 120 LABELS record FAIL_REGULAR_EXPRESSION "FAIL ")

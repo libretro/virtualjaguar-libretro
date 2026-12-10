@@ -1,5 +1,8 @@
 #include "record/recorder.h"
 
+#include "record/overlay_blend.h"
+#include "record/overlay_types.h"
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -353,6 +356,26 @@ void Recorder::writerMain()
 
     bool opened = false, closed = false;
     std::vector<uint32_t> last;   // the last frame as written, at the format's size
+    // Overlays (#1272): `last` is then the CLEAN picture at the output size and `comp` the same with the overlays drawn, which is what the
+    // backend gets.  A repeated picture is composed again (its number and time changed), onto `comp` as it stands.
+    FrameOverlay* ov = sp_.overlay.get();
+    std::vector<uint32_t> comp, tmp;
+    unsigned ovK = 1, baseW = 0, baseH = 0;
+    bool ovOk = true;   // an overlay that throws (out of memory) is dropped for the rest of the session: the pictures go out without it
+    auto composeOver = [&](bool fresh, uint64_t frame, int64_t pts) -> const uint32_t* {
+        try {
+            if (fresh) std::memcpy(comp.data(), last.data(), last.size() * sizeof(uint32_t));
+            FrameInfo fi;
+            fi.frame = frame;
+            fi.ptsNs = pts;
+            fi.dropped = dropped_.load(std::memory_order_relaxed);
+            ov->compose(comp.data(), last.data(), fmt.width, fmt.height, fi);
+            return comp.data();
+        } catch (...) {
+            ovOk = false;
+            return last.data();
+        }
+    };
     bool haveLast = false;
     uint64_t audioPos = 0;        // samples written; the next audio packet's pts
     uint64_t lastFrame = 0;       // the number of the newest video packet written
@@ -394,6 +417,18 @@ void Recorder::writerMain()
             if (sp_.source == Source::Game) {
                 fmt.width = s.w;
                 fmt.height = s.h;
+                if (ov) {   // the whole-step upscale moves from the encoder to here, so the overlay is drawn at the size that is recorded
+                    unsigned k = std::max(1u, ov->scaleFor(s.w, s.h));
+                    while (k > 1 && (uint64_t(s.w) * k > kOverlayMaxOutputSide || uint64_t(s.h) * k > kOverlayMaxOutputSide ||
+                                     uint64_t(s.w) * k * uint64_t(s.h) * k > kOverlayMaxOutputPixels))
+                        --k;
+                    ovK = k;
+                    baseW = s.w;
+                    baseH = s.h;
+                    fmt.width = s.w * k;
+                    fmt.height = s.h * k;
+                    fmt.prescaled = true;
+                }
             }
             {
                 std::lock_guard<std::mutex> lk(abortMu_);
@@ -408,6 +443,7 @@ void Recorder::writerMain()
             }
             opened = true;
             last.assign(size_t(fmt.width) * fmt.height, 0);
+            if (ov) comp.assign(last.size(), 0);
             std::lock_guard<std::mutex> lk(m_);
             opened_ = true;
         }
@@ -457,24 +493,35 @@ void Recorder::writerMain()
 
         if (idx >= 0) {
             Slot& s = slots_[size_t(idx)];
-            bool write = true;
+            bool write = true, fresh = false;   // fresh: `last` was just made from a new picture
             if (s.repeat) {
                 write = haveLast;   // cannot happen: the core only repeats after queueing a frame; but never invent pixels
                 if (!write)
                     dropped_.fetch_add(1, std::memory_order_relaxed);
+            } else if (ov && sp_.source == Source::Game) {
+                if (uint64_t(s.w) * ovK == fmt.width && uint64_t(s.h) * ovK == fmt.height) {
+                    upscaleReplicate(s.px.data(), s.w, s.h, last.data(), ovK);
+                } else {   // another size than the first: the same two steps as without overlays (to the first size, then by the step)
+                    tmp.resize(size_t(baseW) * baseH);
+                    scaleNearest(s.px.data(), s.w, s.h, tmp.data(), baseW, baseH);
+                    upscaleReplicate(tmp.data(), baseW, baseH, last.data(), ovK);
+                    sizeChanged_.store(true, std::memory_order_relaxed);
+                }
+                haveLast = fresh = true;
             } else if (s.w == fmt.width && s.h == fmt.height) {
                 std::memcpy(last.data(), s.px.data(), last.size() * sizeof(uint32_t));
-                haveLast = true;
+                haveLast = fresh = true;
             } else {
                 scaleNearest(s.px.data(), s.w, s.h, last.data(), fmt.width, fmt.height);
                 sizeChanged_.store(true, std::memory_order_relaxed);
-                haveLast = true;
+                haveLast = fresh = true;
             }
             if (write) {
                 VideoPacket v;
                 v.frame = s.frame;
                 v.ptsNs = std::llround(double(s.frame - 1) * 1e9 / fmt.fps);
                 v.pixels = last.data();
+                if (ov && ovOk) v.pixels = composeOver(fresh, v.frame, v.ptsNs);
                 if (!backend_->writeVideo(v)) {
                     backendFailed("the recording backend failed to write a frame");
                     break;
@@ -506,6 +553,7 @@ void Recorder::writerMain()
             v.frame = target;
             v.ptsNs = std::llround(double(target - 1) * 1e9 / fmt.fps);
             v.pixels = last.data();
+            if (ov && ovOk) v.pixels = composeOver(false, v.frame, v.ptsNs);
             if (backend_->writeVideo(v))
                 videoWritten_.fetch_add(1, std::memory_order_relaxed);
             else
