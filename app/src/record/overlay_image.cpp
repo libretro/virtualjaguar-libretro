@@ -118,6 +118,53 @@ bool scanGif(const unsigned char* d, size_t n, int& w, int& h, int& frames, int*
     return false;
 }
 
+namespace {
+
+// The parsed SVG is checked before it is ever rasterized (nanosvgrast casts scaled positions and slopes to int without looking): every
+// number must be finite and in a sane range, and the counts of shapes, paths and points are bounded.  Returns a plain sentence, or "".
+std::string checkSvg(const NSVGimage* img, uint64_t& bytes, float& extent)
+{
+    auto sane = [](float v, float lim) { return std::isfinite(v) && std::fabs(v) <= lim; };
+    int shapes = 0, paths = 0;
+    long long points = 0;
+    for (const NSVGshape* sh = img->shapes; sh; sh = sh->next) {
+        if (++shapes > kSvgMaxShapes) return "The SVG has more than 10000 shapes.";
+        if (!sane(sh->strokeWidth, kSvgMaxCoord) || !sane(sh->miterLimit, 1e4f) || !sane(sh->opacity, 1e4f) || !sane(sh->strokeDashOffset, kSvgMaxCoord))
+            return "The SVG has a number that is out of range.";
+        for (int i = 0; i < 6; ++i)
+            if (!sane(sh->xform[i], 1e6f)) return "The SVG has a number that is out of range.";
+        for (int i = 0; i < sh->strokeDashCount && i < 8; ++i)
+            if (!sane(sh->strokeDashArray[i], kSvgMaxCoord)) return "The SVG has a number that is out of range.";
+        for (int g = 0; g < 2; ++g) {
+            const NSVGpaint& pt = g ? sh->stroke : sh->fill;
+            if (pt.type != NSVG_PAINT_LINEAR_GRADIENT && pt.type != NSVG_PAINT_RADIAL_GRADIENT) continue;
+            const NSVGgradient* gr = pt.gradient;
+            if (!gr || gr->nstops < 0 || gr->nstops > 4096) return "The SVG has a gradient that is out of range.";
+            for (int i = 0; i < 6; ++i)
+                if (!sane(gr->xform[i], 1e9f)) return "The SVG has a gradient that is out of range.";
+            if (!sane(gr->fx, 1e9f) || !sane(gr->fy, 1e9f)) return "The SVG has a gradient that is out of range.";
+            for (int i = 0; i < gr->nstops; ++i)
+                if (!sane(gr->stops[i].offset, 1e6f)) return "The SVG has a gradient that is out of range.";
+            bytes += sizeof(NSVGgradient) + uint64_t(std::max(0, gr->nstops)) * sizeof(NSVGgradientStop);
+        }
+        bytes += sizeof(NSVGshape);
+        extent = std::max(extent, sh->strokeWidth);
+        for (const NSVGpath* pa = sh->paths; pa; pa = pa->next) {
+            if (++paths > kSvgMaxPaths) return "The SVG has more than 20000 paths.";
+            if (pa->npts < 0 || !pa->pts) return "The SVG is damaged.";
+            points += pa->npts;
+            if (points > kSvgMaxPoints) return "The SVG has more than 200000 points: it is too detailed to draw on every picture.";
+            for (int i = 0; i < pa->npts * 2; ++i)
+                if (!sane(pa->pts[i], kSvgMaxCoord)) return "The SVG has coordinates that are too large (more than 100000 units from the origin).";
+            for (int i = 0; i < pa->npts * 2; ++i) extent = std::max(extent, std::fabs(pa->pts[i]));
+            bytes += sizeof(NSVGpath) + uint64_t(pa->npts) * 2 * sizeof(float);
+        }
+    }
+    return std::string();
+}
+
+}  // namespace
+
 bool decodeImage(const unsigned char* data, size_t size, ImageAsset& out, std::string& err)
 {
     out = ImageAsset();
@@ -143,10 +190,20 @@ bool decodeImage(const unsigned char* data, size_t size, ImageAsset& out, std::s
             err = "The SVG file has no size.";
             return false;
         }
+        if (!(img->width <= kSvgMaxCoord) || !(img->height <= kSvgMaxCoord)) {
+            err = "The SVG's size is more than 100000 units.";
+            return false;
+        }
+        uint64_t svgBytes = 0;
+        float extent = 0;
+        err = checkSvg(img, svgBytes, extent);
+        if (!err.empty()) return false;
         const double w = std::min<double>(img->width, 1 << 20), h = std::min<double>(img->height, 1 << 20);
         out.w = std::max(1, int(std::min<double>(w, kImageMaxSide)));
         out.h = std::max(1, int(std::min<double>(h, kImageMaxSide)));
         out.svg = hold;
+        out.svgBytes = svgBytes + 4096;
+        out.svgExtent = extent;
         out.frames.clear();
         out.delayMs.clear();
         out.totalMs = 0;
@@ -244,7 +301,25 @@ size_t frameIndexAt(const ImageAsset& a, int64_t ptsNs)
     return a.frames.size() - 1;
 }
 
-bool rasterizeSvg(const ImageAsset& a, int dw, int dh, Bitmap& out)
+// The rasterizer's work at this scale: with R the sum of the edges' heights in subscanlines (5 per pixel), the active list holds R / (5 h) edges on
+// average and every one of the R crossings walks it.  Strokes have two sides.  Control polygons are never shorter than the curves, so this is an upper bound.
+static double svgWork(const NSVGimage* img, float scale, int dh)
+{
+    double rows = 0;
+    for (const NSVGshape* sh = img->shapes; sh; sh = sh->next) {
+        const double sides = sh->stroke.type != NSVG_PAINT_NONE ? 3.0 : 1.0;
+        const double widthRows = sh->stroke.type != NSVG_PAINT_NONE ? double(sh->strokeWidth) * scale : 0.0;
+        for (const NSVGpath* pa = sh->paths; pa; pa = pa->next) {
+            double r = 0;
+            for (int i = 1; i < pa->npts; ++i) r += std::fabs(double(pa->pts[i * 2 + 1] - pa->pts[(i - 1) * 2 + 1])) + widthRows;
+            rows += r * sides * scale;
+        }
+    }
+    rows *= 5.0;   // subscanlines
+    return rows * rows / (5.0 * std::max(1, dh));
+}
+
+bool rasterizeSvg(const ImageAsset& a, int dw, int dh, Bitmap& out, double maxWork)
 {
     out = Bitmap();
     if (!a.svg || dw <= 0 || dh <= 0 || dw > kImageMaxSide || dh > kImageMaxSide) return false;
@@ -254,10 +329,22 @@ bool rasterizeSvg(const ImageAsset& a, int dw, int dh, Bitmap& out)
     out.reset(dw, dh);
     std::vector<unsigned char> buf(size_t(dw) * size_t(dh) * 4, 0);
     const float sx = float(dw) / img->width, sy = float(dh) / img->height;
+    // The rasterizer keeps positions in 22.10 fixed point: at this scale nothing may reach past 400000 pixels (the strokes included).
+    if (!(a.svgExtent * std::min(sx, sy) <= 400000.0f)) return false;
+    if (svgWork(img, std::min(sx, sy), dh) > maxWork) return false;   // too detailed to draw on every picture at this size
     nsvgRasterize(r, img, 0, 0, std::min(sx, sy), buf.data(), dw, dh, dw * 4);
     nsvgDeleteRasterizer(r);
     for (size_t i = 0; i < out.px.size(); ++i) out.px[i] = pack(buf.data() + i * 4);
     return true;
 }
 
+}  // namespace vj::rec
+
+namespace vj::rec {
+double svgWorkEstimate(const ImageAsset& a, int dw, int dh)
+{
+    if (!a.svg || dw <= 0 || dh <= 0) return 0;
+    const NSVGimage* img = static_cast<const NSVGimage*>(a.svg.get());
+    return svgWork(img, std::min(float(dw) / img->width, float(dh) / img->height), dh);
+}
 }  // namespace vj::rec

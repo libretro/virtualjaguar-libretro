@@ -32,6 +32,7 @@ constexpr size_t kWatchMaxEntries = 256;
 constexpr uint64_t kOverlaySetAssetBudget = 192ull << 20;
 // Resized frames of animated images kept so a loop does not resize again (the writer thread); over this, frames are resized when shown.
 constexpr uint64_t kOverlayScaledCacheBudget = 48ull << 20;
+constexpr uint64_t kOverlayRenderedBudget = 128ull << 20;   // every item's finished picture together (each is at most the output's size)
 constexpr unsigned kOverlayMaxOutputSide = 8192;   // the recorded picture, after the overlay's upscale
 constexpr uint64_t kOverlayMaxOutputPixels = 16ull << 20;
 

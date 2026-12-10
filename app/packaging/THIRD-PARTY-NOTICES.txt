@@ -12,6 +12,7 @@ Linked into the program (all compatible with the GPLv3):
     with LZMA SDK (public domain), miniz (MIT), Zstandard (BSD-3-Clause)
   stb_image            public domain / MIT https://github.com/nothings/stb   (recording overlays: PNG, JPEG, GIF images; not in the Mac App Store edition)
   NanoSVG              zlib license        https://github.com/memononen/nanosvg   (recording overlays: SVG images; not in the Mac App Store edition)
+                                           Altered: nanosvgrast.h nsvg__addActive() clamps an edge's slope (marked "VJ PATCH"), so the int casts cannot overflow.
   Cousine Regular      SIL OFL 1.1         https://fonts.google.com/specimen/Cousine   (Steve Matteson; digitized data copyright (c) 2010 Google Corporation;
                                            the copy in Dear ImGui's misc/fonts, embedded as the recording overlays' default font;
                                            licence text: at the end of this file; not in the Mac App Store edition)

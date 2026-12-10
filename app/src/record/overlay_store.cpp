@@ -175,8 +175,12 @@ void OverlayStore::reload()
         OverlaySet s;
         s.name = name;
         s.watchFile = unescapeOverlayText(c.get(p + "watch"));
-        long count = std::strtol(c.get(p + "items", "0").c_str(), nullptr, 10);
-        if (count < 0) count = 0;
+        long count = 0;
+        {
+            double n = 0;
+            if (parseNum(c.get(p + "items", "0"), n) && n >= 0 && n == std::floor(n) && n < 1e9) count = long(n);
+            else problems_.push_back("Overlay set \"" + name + "\": the number of items was not valid; the set has no items.");
+        }
         if (size_t(count) > kOverlayMaxItems) {
             problems_.push_back("Overlay set \"" + name + "\" lists more than 32 items: the rest are ignored.");
             count = long(kOverlayMaxItems);
@@ -309,6 +313,10 @@ bool OverlayStore::save(const OverlaySet& in, std::string& err)
         c.set(q + "font", escapeOverlayText(it.font));
         c.set(q + "color", colorToHex(it.color));
         c.set(q + "background", colorToHex(it.background));
+    }
+    if (c.serializedBytes() > kOverlayStoreMaxBytes) {   // reload() would refuse a file this big and the sets would all vanish: write nothing
+        err = "These overlay sets would make recording-overlays.ini bigger than 1 MiB, which is more than can be read back. Nothing was saved; make the set smaller or delete another set first.";
+        return false;
     }
     if (!c.save()) {
         err = "Could not write " + file_ + ".";

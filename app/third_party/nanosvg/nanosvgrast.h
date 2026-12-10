@@ -872,6 +872,11 @@ static NSVGactiveEdge* nsvg__addActive(NSVGrasterizer* r, NSVGedge* e, float sta
 	}
 
 	float dxdy = (e->x1 - e->x0) / (e->y1 - e->y0);
+	// VJ PATCH (#1272): a nearly horizontal edge has an enormous (or non-finite) slope, and the int casts below are undefined past the int range.
+	// Clamped, an edge that steep is still drawn as the one-scanline step it is.  See app/packaging/THIRD-PARTY-NOTICES.txt.
+	if (!(dxdy == dxdy)) dxdy = 0;
+	if (dxdy > 1.0e6f) dxdy = 1.0e6f;
+	if (dxdy < -1.0e6f) dxdy = -1.0e6f;
 //	STBTT_assert(e->y0 <= start_point);
 	// round dx down to avoid going too far
 	if (dxdy < 0)

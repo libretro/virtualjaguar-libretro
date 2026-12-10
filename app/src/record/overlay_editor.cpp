@@ -1,6 +1,7 @@
 #include "record/overlay_editor.h"
 
 #include <algorithm>
+#include <set>
 
 #include "record/overlay_engine.h"
 #include "record/overlay_store.h"
@@ -114,6 +115,20 @@ std::vector<std::string> OverlayEditor::problems() const
     if (!n.empty()) p.push_back(n);
     for (const std::string& w : overlayWarnings(set)) p.push_back(w);
     return p;
+}
+
+std::vector<std::string> OverlayEditor::saveBlockers() const
+{
+    std::vector<std::string> b;
+    std::set<std::string> seen, reported;
+    for (const auto& kv : set.values) {
+        if (!validVarName(kv.first) || isBuiltinVar(kv.first)) {
+            if (reported.insert("bad:" + kv.first).second) b.push_back("The value name \"" + kv.first + "\" cannot be used (letters, digits, _ . - only, and not a built-in name).");
+        } else if (!seen.insert(kv.first).second && reported.insert(kv.first).second) {
+            b.push_back("Two values are named \"" + kv.first + "\". Rename or remove one.");
+        }
+    }
+    return b;
 }
 
 Bitmap renderOverlayPreview(const OverlaySet& s, unsigned scale, std::vector<std::string>& notes)

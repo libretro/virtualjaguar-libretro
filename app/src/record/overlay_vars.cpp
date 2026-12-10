@@ -1,4 +1,5 @@
 #include "record/overlay_vars.h"
+#include "record/overlay_file.h"
 
 #include <algorithm>
 #include <chrono>
@@ -280,41 +281,28 @@ void ValueWatcher::pollOnce()
         status_ = s;
     };
     if (path_.empty() || !out_) return;
-    const fs::path p = pathFromUtf8(path_);
-    std::error_code ec;
-    const fs::file_status st = fs::status(p, ec);   // follows a link: a link to the file is the file
-    if (ec || !fs::is_regular_file(st)) {
+    // One open handle for every check and the read (see overlay_file.h): a swap to a pipe cannot block this thread, and at most 64 KiB + 1 is read.
+    std::vector<unsigned char> bytes;
+    bool moved = false;
+    const FileRead r = readRegularFileEx(path_, kWatchMaxBytes, bytes, nullptr, &moved);
+    if (r == FileRead::Missing || r == FileRead::NotRegular) {
         // Nothing there (yet, or any more): the values go after the hold, so a writer that replaces the file the slow way is not seen as a gap.
         haveLast_ = false;
         if (++emptyPolls_ > kHoldPolls) out_->setExternal({});
-        setStatus(ec || !fs::exists(st) ? "The file does not exist" : "That is not a file");
+        setStatus(r == FileRead::Missing ? "The file does not exist" : "That is not a file");
         return;
     }
-    const uintmax_t size = fs::file_size(p, ec);
-    const fs::file_time_type mt = ec ? fs::file_time_type() : fs::last_write_time(p, ec);
-    if (ec) return;
-    if (size > kWatchMaxBytes) {
+    if (r == FileRead::TooBig) {
         setStatus("The file is bigger than 64 KiB, so it is ignored");
         return;   // the values stay as they were
     }
-    std::string text;
-    {
-        std::ifstream f(p, std::ios::binary);
-        if (!f) {
-            setStatus("The file cannot be read");
-            return;
-        }
-        text.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
-        if (text.size() > kWatchMaxBytes) {   // grew while it was read
-            setStatus("The file is bigger than 64 KiB, so it is ignored");
-            return;
-        }
+    if (r == FileRead::Unreadable) {
+        setStatus("The file cannot be read");
+        return;
     }
     // A writer that rewrites the file in place can be caught in the middle: when the size or time moved while it was read, try again next time.
-    std::error_code ec2;
-    const uintmax_t size2 = fs::file_size(p, ec2);
-    const fs::file_time_type mt2 = ec2 ? fs::file_time_type() : fs::last_write_time(p, ec2);
-    if (ec2 || size2 != size || mt2 != mt || text.size() != size) return;
+    if (moved) return;
+    std::string text(bytes.begin(), bytes.end());
     if (text.empty()) {   // being rewritten, or really empty
         if (++emptyPolls_ > kHoldPolls) out_->setExternal({});
         haveLast_ = false;

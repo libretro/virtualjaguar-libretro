@@ -33,6 +33,7 @@ struct EngineConfig {
     std::shared_ptr<OverlayValues> values;                   // the app's values (null: a private, empty store)
     uint64_t assetBudget = kOverlaySetAssetBudget;           // tests make these small
     uint64_t scaledCacheBudget = kOverlayScaledCacheBudget;
+    uint64_t renderedBudget = kOverlayRenderedBudget;
     std::function<std::time_t()> clock;                      // for ${date} and ${clock}; null = the system's
 };
 
@@ -78,6 +79,8 @@ private:
     bool lookup(const std::string& name, const FrameInfo& fi, std::string& out) const;
     void note(const std::string& problem);
     void refresh(Item& m, int w, int h, const FrameInfo& fi);   // makes m.bmp for this picture when what it shows changed
+    // Puts `b` in as m.bmp if every item's finished picture still fits the budget; otherwise leaves the item out (with a note) and returns false.
+    bool setRendered(Item& m, Bitmap&& b);
     bool drawItem(Item& m, uint32_t* px, int w, int h, const FrameInfo& fi);
 
     EngineConfig cfg_;
@@ -86,7 +89,7 @@ private:
     std::vector<Item> items_;
     std::vector<Rect> prev_;
     unsigned lastW_ = 0, lastH_ = 0;
-    uint64_t assetBytes_ = 0, cacheBytes_ = 0;
+    uint64_t assetBytes_ = 0, cacheBytes_ = 0, renderedBytes_ = 0;   // renderedBytes_: the finished picture of every item (Item::bmp)
     mutable std::mutex pm_;
     std::vector<std::string> problems_;
     std::atomic<uint64_t> frames_{0};

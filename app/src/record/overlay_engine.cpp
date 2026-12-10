@@ -66,7 +66,7 @@ std::string budgetText(uint64_t b) { return b >= (1u << 20) ? std::to_string(b >
 
 uint64_t imageBytes(const ImageAsset& a)
 {
-    uint64_t n = a.isSvg() ? 64ull << 10 : 0;
+    uint64_t n = a.isSvg() ? a.svgBytes : 0;
     for (const Bitmap& f : a.frames) n += uint64_t(f.px.size()) * 4;
     return n;
 }
@@ -164,6 +164,7 @@ void OverlayEngine::warm(unsigned w, unsigned h)
         m.cacheSig.clear();
     }
     cacheBytes_ = 0;
+    renderedBytes_ = 0;
     for (Item& m : items_) {
         if (!m.it.enabled || !m.usable) continue;
         try {
@@ -220,7 +221,9 @@ void OverlayEngine::refresh(Item& m, int w, int h, const FrameInfo& fi)
             st.background = it.background;
             st.maxW = w;
             st.maxH = h;
-            renderText(*m.font, resolved, st, m.bmp);
+            Bitmap b;
+            renderText(*m.font, resolved, st, b);
+            if (!setRendered(m, std::move(b))) return;
             m.key = key;
         }
         return;
@@ -240,9 +243,11 @@ void OverlayEngine::refresh(Item& m, int w, int h, const FrameInfo& fi)
     m.key = key;
     auto cached = m.frameCache.find(fr);
     if (cached != m.frameCache.end()) {
-        m.bmp = cached->second;
+        Bitmap b = cached->second;
+        setRendered(m, std::move(b));
         return;
     }
+    renderedBytes_ -= uint64_t(m.bmp.px.size()) * 4;
     m.bmp = Bitmap();
     const long long bw = (long long)dw + 2LL * pad, bh = (long long)dh + 2LL * pad;
     if (uint64_t(bw) * uint64_t(bh) > kOverlayMaxOutputPixels) {
@@ -254,20 +259,44 @@ void OverlayEngine::refresh(Item& m, int w, int h, const FrameInfo& fi)
     if (a.isSvg()) ok = rasterizeSvg(a, dw, dh, pic);
     else resizeBitmap(a.frames[fr], dw, dh, pic);
     if (!ok) {
-        note("Item \"" + it.name + "\": the SVG could not be drawn.");
+        note("Item \"" + it.name + "\": the SVG could not be drawn at this size (too detailed, or its numbers are out of range).");
         return;
     }
-    m.bmp.reset(int(bw), int(bh), it.background);
+    if (renderedBytes_ + uint64_t(bw) * uint64_t(bh) * 4 > cfg_.renderedBudget) {   // refuse before allocating it
+        m.usable = false;
+        m.key.clear();
+        note("Item \"" + it.name + "\" was left out: the pictures of all the items together would need more than " + budgetText(cfg_.renderedBudget) + " of memory at this size.");
+        return;
+    }
+    Bitmap fin;
+    fin.reset(int(bw), int(bh), it.background);
     for (int y = 0; y < dh; ++y)
         for (int x = 0; x < dw; ++x) {
-            uint32_t& d = m.bmp.px[size_t(y + pad) * size_t(bw) + size_t(x + pad)];
+            uint32_t& d = fin.px[size_t(y + pad) * size_t(bw) + size_t(x + pad)];
             d = overStraight(d, pic.px[size_t(y) * size_t(dw) + size_t(x)]);
         }
-    const uint64_t bytes = uint64_t(m.bmp.px.size()) * 4;
+    const uint64_t bytes = uint64_t(fin.px.size()) * 4;
     if (a.animated() && cacheBytes_ + bytes <= cfg_.scaledCacheBudget) {
-        m.frameCache[fr] = m.bmp;
+        m.frameCache[fr] = fin;
         cacheBytes_ += bytes;
     }
+    setRendered(m, std::move(fin));
+}
+
+bool OverlayEngine::setRendered(Item& m, Bitmap&& b)
+{
+    const uint64_t old = uint64_t(m.bmp.px.size()) * 4, now = uint64_t(b.px.size()) * 4;
+    if (renderedBytes_ - old + now > cfg_.renderedBudget) {
+        renderedBytes_ -= old;
+        m.bmp = Bitmap();
+        m.usable = false;
+        m.key.clear();
+        note("Item \"" + m.it.name + "\" was left out: the pictures of all the items together would need more than " + budgetText(cfg_.renderedBudget) + " of memory at this size.");
+        return false;
+    }
+    renderedBytes_ = renderedBytes_ - old + now;
+    m.bmp = std::move(b);
+    return true;
 }
 
 bool OverlayEngine::drawItem(Item& m, uint32_t* px, int w, int h, const FrameInfo& fi)
@@ -296,6 +325,7 @@ void OverlayEngine::compose(uint32_t* px, const uint32_t* base, unsigned w, unsi
             m.cacheSig.clear();
         }
         cacheBytes_ = 0;
+        renderedBytes_ = 0;
         lastW_ = w;
         lastH_ = h;
     }

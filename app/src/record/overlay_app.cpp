@@ -1,6 +1,7 @@
 // Overlays in the app (#1272): which set a recording or a stream uses, the engine made for it, and the values the app feeds it.
 // Compiled only outside the Mac App Store edition (record/ is not in that executable).
 #include <algorithm>
+#include <new>
 #include <cstdio>
 #include <cstdlib>
 
@@ -72,14 +73,25 @@ bool App::makeOverlay(bool forStream, unsigned baseW, unsigned baseH, std::share
     }
     overlayValues_ = cfg.values;
     publishOverlayValues(true);
-    auto eng = std::make_shared<rec::OverlayEngine>(std::move(cfg));
-    for (const std::string& n : eng->prepare()) overlayNotes_.push_back(n);
-    for (const std::string& w : rec::overlayWarnings(eng->set())) overlayNotes_.push_back(w);
-    // Everything the first picture needs is made now, on this thread, not on the writer's.
-    {
-        const unsigned w0 = baseW ? baseW : 352, h0 = baseH ? baseH : 240;
-        k = baseW ? 1 : std::max(1u, eng->scaleFor(w0, h0));   // (a shader recording is composited as it is)
-        eng->warm(w0 * k, h0 * k);
+    std::shared_ptr<rec::OverlayEngine> eng;
+    try {
+        eng = std::make_shared<rec::OverlayEngine>(std::move(cfg));
+        for (const std::string& n : eng->prepare()) overlayNotes_.push_back(n);
+        for (const std::string& w : rec::overlayWarnings(eng->set())) overlayNotes_.push_back(w);
+        // Everything the first picture needs is made now, on this thread, not on the writer's.
+        {
+            const unsigned w0 = baseW ? baseW : 352, h0 = baseH ? baseH : 240;
+            k = std::max(1u, eng->scaleFor(w0, h0));   // (the writer scales a shader picture by the same whole step before compositing)
+            eng->warm(w0 * k, h0 * k);
+        }
+    } catch (const std::bad_alloc&) {
+        // Loading the images and fonts took more memory than there is: the recording or stream starts without the overlay, and says so.
+        eng.reset();
+        overlayValues_.reset();
+        overlayNotes_.push_back("Not enough memory to prepare the overlay. Recording without it.");
+        overlayReported_ = overlayNotes_;
+        if (headless_ && !windowedRecording()) reportOverlayNotes(overlayNotes_);
+        return true;
     }
     for (const std::string& n : eng->problems())
         if (std::find(overlayNotes_.begin(), overlayNotes_.end(), n) == overlayNotes_.end()) overlayNotes_.push_back(n);

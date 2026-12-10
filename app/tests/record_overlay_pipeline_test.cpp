@@ -218,10 +218,10 @@ void itemsDrawOnlyInsideTheirRects()
     CHECK(cornerChanges >= 14);
 }
 
-void shaderSourceIsNotUpscaled()
+void shaderSourceIsUpscaledLikeTheGame()
 {
     auto c = std::make_shared<Capture>();
-    auto eng = engineOf({textItem("${frame}")}, 5);   // the rule is for the game's picture: a shader picture is drawn on as it is
+    auto eng = engineOf({textItem("${frame}")}, 5);   // a shader picture gets the same whole step before compositing, so the encoder never scales the overlay (a smooth preset would blur it)
     Recorder r;
     StartParams sp = params(eng);
     sp.source = Source::Shader;
@@ -236,13 +236,14 @@ void shaderSourceIsNotUpscaled()
     r.pushShaderFrame(1, sh.pixels.data(), 64, 48);
     r.pushShaderFrame(2, sh.pixels.data(), 64, 48);
     CHECK(r.stop().ok);
-    CHECK(c->fmt.width == 64 && c->fmt.height == 48 && !c->fmt.prescaled);
+    CHECK(c->fmt.width == 64 * 5 && c->fmt.height == 48 * 5 && c->fmt.prescaled);
     CHECK(c->video.size() == 2);
     if (c->video.size() == 2) {
-        CHECK(c->video[0].px != sh.pixels && c->video[1].px != sh.pixels && c->video[0].px != c->video[1].px);
+        CHECK(c->video[0].px.size() == size_t(320) * 240 && c->video[0].px != c->video[1].px);   // the overlay's frame number differs
+        // the picture under the overlay is the shader picture replicated 5x
         size_t same = 0;
-        for (size_t i = 0; i < sh.pixels.size(); ++i) same += c->video[0].px[i] == sh.pixels[i];
-        CHECK(same > sh.pixels.size() / 2);
+        for (size_t i = 0; i < c->video[0].px.size(); ++i) same += c->video[0].px[i] == sh.pixels[size_t(i / 320 / 5) * 64 + (i % 320) / 5];
+        CHECK(same > c->video[0].px.size() * 9 / 10);
     }
 }
 
@@ -346,7 +347,7 @@ int main(int argc, char** argv)
     }
     emptyOverlayChangesNothing();
     itemsDrawOnlyInsideTheirRects();
-    shaderSourceIsNotUpscaled();
+    shaderSourceIsUpscaledLikeTheGame();
     anOverlayThatThrowsIsDropped();
     sizeChangeKeepsTheFormat();
     hugeStepIsLowered();

@@ -35,9 +35,18 @@ struct OverlayEditor {
 
     // Everything wrong or doubtful, one sentence each: the name, then overlayWarnings().
     std::vector<std::string> problems() const;
+    // What stops a save (sanitizedSet would otherwise change the set silently): a value name used by two rows, a name that cannot be used.
+    std::vector<std::string> saveBlockers() const;
     // The set made safe, as it would be saved.
     OverlaySet cleaned() const { return sanitizedSet(set); }
 };
+
+// Whether the preview must be drawn again: when there is no picture at all (a reopened editor starts with none, whatever the revisions say),
+// or the set changed and the last draw is at least a tenth of a second old.
+inline bool previewNeedsRender(uint64_t shownRev, uint64_t rev, bool haveTexture, double secondsSinceLast)
+{
+    return !haveTexture || (shownRev != rev && secondsSinceLast > 0.1);
+}
 
 // A sample of what the set looks like: a test picture the size of a Jaguar frame, scaled by `scale`, with the set drawn on it using
 // plausible values (frame 1234, 59.9 fps...).  `notes` gets what could not be drawn (a missing image).

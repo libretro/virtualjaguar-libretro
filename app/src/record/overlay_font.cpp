@@ -392,6 +392,22 @@ const FontFace::Glyph& FontFace::glyph(uint32_t cp, int emPx)
     }
     Glyph g;
     ++impl_->rasterized;
+    auto makeBox = [&]() {
+        // The fallback: a hollow box on the baseline, for a character the font does not have.
+        g.box = true;
+        g.advance = std::max(2, int(std::lround(emPx * 0.62)));
+        const int bh = std::max(3, int(std::lround(emPx * 0.72))), bw = std::max(3, g.advance - 2 * std::max(1, int(std::lround(emPx * 0.06))));
+        const int t = std::max(1, int(std::lround(emPx / 14.0)));
+        g.w = bw;
+        g.h = bh;
+        g.x0 = (g.advance - bw) / 2;
+        g.y0 = -bh;
+        g.cov.assign(size_t(bw) * size_t(bh), 0);
+        for (int y = 0; y < bh; ++y)
+            for (int x = 0; x < bw; ++x)
+                if (y < t || y >= bh - t || x < t || x >= bw - t) g.cov[size_t(y) * size_t(bw) + size_t(x)] = 255;
+    };
+
     const float s = stbtt_ScaleForMappingEmToPixels(&impl_->info, float(emPx));
     if (hasGlyph(cp)) {
         const int gi = stbtt_FindGlyphIndex(&impl_->info, int(cp));
@@ -420,7 +436,9 @@ const FontFace::Glyph& FontFace::glyph(uint32_t cp, int emPx)
             const int x0 = int(std::floor(minx * s)) - 1, x1 = int(std::ceil(maxx * s)) + 1;
             const int y0 = int(std::floor(-maxy * s)) - 1, y1 = int(std::ceil(-miny * s)) + 1;
             const long long w = (long long)x1 - x0, h = (long long)y1 - y0;
-            if (w > 0 && h > 0 && w <= 4 * emPx + 64 && h <= 4 * emPx + 64) {
+            if (w > 0 && h > 0 && w * h > (long long)kGlyphMaxBytes) {   // a crafted outline: its box would be huge, so it is drawn as the fallback box
+                makeBox();
+            } else if (w > 0 && h > 0 && w <= 4 * emPx + 64 && h <= 4 * emPx + 64) {
                 g.x0 = x0;
                 g.y0 = y0;
                 g.w = int(w);
@@ -436,19 +454,7 @@ const FontFace::Glyph& FontFace::glyph(uint32_t cp, int emPx)
         }
         if (verts) stbtt_FreeShape(&impl_->info, verts);
     } else {
-        // The fallback: a hollow box on the baseline, for a character the font does not have.
-        g.box = true;
-        g.advance = std::max(2, int(std::lround(emPx * 0.62)));
-        const int bh = std::max(3, int(std::lround(emPx * 0.72))), bw = std::max(3, g.advance - 2 * std::max(1, int(std::lround(emPx * 0.06))));
-        const int t = std::max(1, int(std::lround(emPx / 14.0)));
-        g.w = bw;
-        g.h = bh;
-        g.x0 = (g.advance - bw) / 2;
-        g.y0 = -bh;
-        g.cov.assign(size_t(bw) * size_t(bh), 0);
-        for (int y = 0; y < bh; ++y)
-            for (int x = 0; x < bw; ++x)
-                if (y < t || y >= bh - t || x < t || x >= bw - t) g.cov[size_t(y) * size_t(bw) + size_t(x)] = 255;
+        makeBox();
     }
     impl_->cacheBytes += g.cov.size() + sizeof(Glyph) + 48;
     return impl_->cache.emplace(key, std::move(g)).first->second;

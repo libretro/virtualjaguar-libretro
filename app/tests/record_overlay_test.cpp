@@ -162,15 +162,15 @@ static void blend()
     // Opacity multiplies the alpha: an opaque source at opacity 128 is A = div255(255 * 128) = 128.
     CHECK(blendOntoFrame(0x00000000u, 0xFFFFFFFFu, 128) == 0x00808080u);
     CHECK(blendOntoFrame(0x00000000u, 0x80FFFFFFu, 128) == (0x00000000u | (div255(255u * div255(128u * 128u)) * 0x010101u)));
-    // Exhaustive against the written formula for every alpha and a spread of channel values.
+    // Every alpha (0..255) x every source channel value x every frame channel value, against the written formula div255(s * A + d * (255 - A)):
+    // 16.7 million cases, with the three colour channels equal; channels that differ (a carry from one into another) are covered by the random-pixel check below.
     bool exact = true;
     for (unsigned A = 0; A < 256; ++A)
-        for (unsigned s : {0u, 1u, 77u, 128u, 254u, 255u})
-            for (unsigned d : {0u, 3u, 100u, 200u, 255u}) {
+        for (unsigned s = 0; s < 256; ++s)
+            for (unsigned d = 0; d < 256; ++d) {
                 const uint32_t src = (A << 24) | (s << 16) | (s << 8) | s, dst = (d << 16) | (d << 8) | d;
                 const uint32_t want = div255(s * A + d * (255 - A));
-                const uint32_t got = blendOntoFrame(dst, src, 255);
-                if (got != ((want << 16) | (want << 8) | want)) exact = false;
+                if (blendOntoFrame(dst, src, 255) != ((want << 16) | (want << 8) | want)) exact = false;
             }
     CHECK(exact);
     // The two-lane blend is the written formula for random pixels, through both entry points.

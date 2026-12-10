@@ -418,7 +418,7 @@ void Recorder::writerMain()
 
         if (idx >= 0 && !opened) {
             const Slot& s = slots_[size_t(idx)];
-            if (sp_.source == Source::Game) {
+            if (sp_.source == Source::Game || ov) {   // (a shader recording with an overlay is scaled here too, for the same reason)
                 fmt.width = s.w;
                 fmt.height = s.h;
                 if (ov) {   // the whole-step upscale moves from the encoder to here, so the overlay is drawn at the size that is recorded
@@ -515,7 +515,7 @@ void Recorder::writerMain()
                 write = haveLast;   // cannot happen: the core only repeats after queueing a frame; but never invent pixels
                 if (!write)
                     dropped_.fetch_add(1, std::memory_order_relaxed);
-            } else if (ov && sp_.source == Source::Game) {
+            } else if (ov) {
                 if (uint64_t(s.w) * ovK == fmt.width && uint64_t(s.h) * ovK == fmt.height) {
                     upscaleReplicate(s.px.data(), s.w, s.h, last.data(), ovK);
                 } else {   // another size than the first: the same two steps as without overlays (to the first size, then by the step)

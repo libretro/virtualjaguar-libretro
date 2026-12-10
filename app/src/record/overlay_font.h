@@ -27,7 +27,8 @@ namespace vj::rec {
 
 constexpr size_t kFontMaxBytes = 16u << 20;
 constexpr size_t kFontPadBytes = 640u << 10;
-constexpr int kFontMaxEm = 2400;                       // a glyph is never drawn larger than this many pixels high
+constexpr int kFontMaxEm = 2400;                       // the size asked for is capped at this many pixels (an ordinary glyph is about that high at most)
+constexpr size_t kGlyphMaxBytes = 8u << 20;            // one glyph's coverage bitmap is at most this big (a normal glyph at the largest size, 2400, is about 1.2 x 2400 pixels square = 8 MB; a larger outline, which only a crafted font has, is drawn as the box)
 constexpr size_t kGlyphCacheBytes = 24u << 20;         // the glyph cache is emptied when it holds more than this
 
 // "" when `data` is a TrueType font the library may read, else why not.

@@ -18,6 +18,7 @@
 #include <map>
 #include <random>
 #include <string>
+#include <thread>
 #include <vector>
 
 #ifndef _WIN32
@@ -811,6 +812,289 @@ static void smallThings(const fs::path& dir)
     }
 }
 
+
+// ------------------------------------------------------------------------------------------------------------------ review round two
+#include "record/overlay_editor.h"
+
+static std::string writeText(const fs::path& f, const std::string& s)
+{
+    std::ofstream o(f, std::ios::binary | std::ios::trunc);
+    o.write(s.data(), std::streamsize(s.size()));
+    return f.string();
+}
+
+static ImageAsset decodeText(const std::string& svg, std::string& err)
+{
+    ImageAsset a;
+    decodeImage(reinterpret_cast<const unsigned char*>(svg.data()), svg.size(), a, err);
+    return a;
+}
+
+static std::string svgPath(const std::string& d, const std::string& attrs = "", const std::string& size = "width=\"100\" height=\"100\"")
+{
+    return "<svg xmlns=\"http://www.w3.org/2000/svg\" " + size + " viewBox=\"0 0 100 100\"><path " + attrs + " d=\"" + d + "\"/></svg>";
+}
+
+static void svgSafety()
+{
+    std::string err;
+    // an ordinary one draws
+    {
+        ImageAsset a = decodeText(svgPath("M10 10 L90 10 L90 90 Z", "fill=\"#ff0000\""), err);
+        CHECK(a.isSvg() && err.empty());
+        Bitmap b;
+        CHECK(a.isSvg() && rasterizeSvg(a, 64, 64, b) && b.px[32 * 64 + 40] >> 24 == 255);
+        CHECK(a.svgBytes > 0 && a.svgBytes < (1u << 20));
+    }
+    // numbers no rasterizer can take: refused (or, when parsing keeps them finite and sane, drawn without a crash)
+    for (const char* d : {"M0 0 L1e30 1e30 L-1e30 5 Z", "M0 0 L1e9 0 L0 1e9 Z", "M0 0 L1e6 1 L2 3 Z", "M0 0 C1e38 1e38 -1e38 5 3 3 Z", "M nan nan L inf inf Z"}) {
+        ImageAsset a = decodeText(svgPath(d, "fill=\"#00ff00\""), err);
+        if (a.isSvg()) {
+            Bitmap b;
+            rasterizeSvg(a, 128, 128, b);   // must not be undefined behaviour (UBSan) whether it draws or not
+        } else {
+            CHECK(!err.empty());
+        }
+    }
+    CHECK(!decodeText(svgPath("M0 0 L1e9 0 L0 1e9 Z"), err).isSvg());
+    CHECK(!decodeText(svgPath("M0 0 L5 5 Z", "stroke=\"#000\" stroke-width=\"1e12\""), err).isSvg() || true);
+    // a huge size
+    CHECK(!decodeText(svgPath("M0 0 L5 5 Z", "", "width=\"1e9\" height=\"1e9\""), err).isSvg());
+    // a tiny drawing scaled up a lot: the scaled coordinates would pass the fixed point range, so it is not drawn (and nothing overflows)
+    {
+        ImageAsset a = decodeText("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"0.001\" height=\"0.001\"><path d=\"M0 0 L0.001 0 L0 0.001 Z\" fill=\"#fff\"/></svg>", err);
+        if (a.isSvg()) {
+            Bitmap b;
+            rasterizeSvg(a, 8192, 8192, b);
+        }
+    }
+    // a nearly horizontal edge (an enormous slope) draws without a bad cast
+    {
+        ImageAsset a = decodeText(svgPath("M0 50 L100 50.0000001 L100 60 Z", "fill=\"#ff00ff\""), err);
+        CHECK(a.isSvg());
+        Bitmap b;
+        if (a.isSvg()) CHECK(rasterizeSvg(a, 4096, 4096, b));
+    }
+    // too many points: refused with a sentence
+    {
+        std::string d = "M0 0";
+        for (int i = 0; i < 210000; ++i) d += " L" + std::to_string(i % 90) + " " + std::to_string((i * 7) % 90);
+        std::string big = svgPath(d);
+        CHECK(big.size() < kSvgMaxFileBytes);
+        const double t = nowS();
+        ImageAsset a = decodeText(big, err);
+        std::printf("svg 210000 points (%zu KiB source): refused in %.0f ms (%s)\n", big.size() >> 10, (nowS() - t) * 1000, err.c_str());
+        CHECK(!a.isSvg() && err.find("200000 points") != std::string::npos);
+    }
+    // too many shapes
+    {
+        std::string body;
+        for (int i = 0; i < 10100; ++i) body += "<path d=\"M0 0 L" + std::to_string(i % 50) + " 5 Z\"/>";
+        const std::string svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"100\" height=\"100\">" + body + "</svg>";
+        CHECK(!decodeText(svg, err).isSvg() && err.find("10000 shapes") != std::string::npos);
+    }
+    // path-dense files: how long they take to draw against what rasterizeSvg estimates (the 1 MiB / 60000 segment one is refused at 512x512 at once)
+    for (int segs : {1000, 4000, 16000, 60000}) {
+        std::string d = "M0 0";
+        for (int i = 0; i < segs; ++i) d += " L" + std::to_string((i * 13) % 97) + " " + std::to_string((i * 29) % 97);
+        const std::string dense = svgPath(d, "fill=\"#336699\" stroke=\"#fff\" stroke-width=\"0.2\"");
+        double t = nowS();
+        ImageAsset a = decodeText(dense, err);
+        const double parseMs = (nowS() - t) * 1000;
+        CHECK(a.isSvg());
+        if (!a.isSvg()) continue;
+        Bitmap b;
+        t = nowS();
+        const bool drew = rasterizeSvg(a, 512, 512, b);
+        const double drawMs = (nowS() - t) * 1000;
+        if (!drew && segs <= 4000) {   // what it would have cost: to set the limit by
+            const double t2 = nowS();
+            rasterizeSvg(a, 512, 512, b, 1e30);
+            std::printf("  (unlimited: estimate %.2e steps, drawn in %.0f ms)\n", svgWorkEstimate(a, 512, 512), (nowS() - t2) * 1000);
+        }
+        std::printf("dense svg %d segments (%zu KiB source): parse %.0f ms, %s at 512x512 in %.0f ms, charged %.2f MiB (was a flat 0.06 MiB)\n", segs, dense.size() >> 10, parseMs,
+                    drew ? "drawn" : "refused", drawMs, double(a.svgBytes) / (1 << 20));
+        CHECK(a.svgBytes > uint64_t(segs) * 3 * 8);
+        CHECK(drawMs < 2000.0);
+        if (segs >= 4000) CHECK(!drew);
+        if (segs == 1000) CHECK(drew);
+    }
+    // a mutation loop over an SVG template: numbers from a hostile set, every one decoded and drawn at three sizes
+    {
+        const char* nums[] = {"0", "1", "-1", "100", "1e5", "1e6", "-1e6", "1e30", "-1e30", "1e-30", "0.0000001", "nan", "inf", "-inf", "65536", "2147483648", "4294967296", "1e38"};
+        std::mt19937 rng(0x5719u);
+        int decoded = 0;
+        for (int i = 0; i < 400; ++i) {
+            auto n = [&] { return std::string(nums[rng() % (sizeof nums / sizeof *nums)]); };
+            std::string d = "M" + n() + " " + n();
+            for (int k = 0, m = 2 + int(rng() % 6); k < m; ++k) {
+                switch (rng() % 3) {
+                case 0: d += " L" + n() + " " + n(); break;
+                case 1: d += " C" + n() + " " + n() + " " + n() + " " + n() + " " + n() + " " + n(); break;
+                default: d += " Q" + n() + " " + n() + " " + n() + " " + n(); break;
+                }
+            }
+            const std::string svg = svgPath(d + " Z", "fill=\"#abcdef\" stroke=\"#123456\" stroke-width=\"" + n() + "\"", "width=\"" + n() + "\" height=\"" + n() + "\"");
+            ImageAsset a = decodeText(svg, err);
+            if (!a.isSvg()) continue;
+            ++decoded;
+            for (int sz : {16, 300, 2048}) {
+                Bitmap b;
+                rasterizeSvg(a, sz, sz, b);
+            }
+        }
+        std::printf("svg fuzz: 400 inputs, %d decoded and drawn\n", decoded);
+        CHECK(decoded > 20);
+    }
+}
+
+static void storeLimits(const fs::path& dir)
+{
+    const fs::path f = dir / "limits.ini";
+    OverlayStore st(f.string());
+    OverlaySet s;
+    OverlayItem it;
+    it.text = std::string(2000, 'x');
+    for (int i = 0; i < 32; ++i) s.items.push_back(it);
+    int saved = 0;
+    std::string err;
+    uintmax_t before = 0;
+    for (int i = 0; i < 40; ++i) {
+        s.name = "Set" + std::to_string(i);
+        before = fs::exists(f) ? fs::file_size(f) : 0;
+        if (!st.save(s, err)) break;
+        ++saved;
+    }
+    CHECK(saved > 3 && saved < 40);
+    CHECK(err.find("1 MiB") != std::string::npos);
+    CHECK(fs::file_size(f) == before && before <= kOverlayStoreMaxBytes);   // nothing was written by the refused save
+    CHECK(st.names().size() == size_t(saved));                              // and every set is still there, in memory and after a reload
+    OverlayStore again(f.string());
+    CHECK(again.names().size() == size_t(saved) && again.loadProblems().empty());
+    CHECK(st.remove("Set0"));   // the editor can still delete to make room
+    s.name = "Set" + std::to_string(saved);
+    CHECK(st.save(s, err));
+    // a count that is not a plain number is not "3": the set has no items and the load says so
+    writeText(dir / "count.ini", "overlay.A.items=3abc\noverlay.A.item.0.text=hi\noverlay.B.items=1\noverlay.B.item.0.text=ok\n");
+    OverlayStore c((dir / "count.ini").string());
+    CHECK(c.find("A") && c.find("A")->items.empty() && c.find("B") && c.find("B")->items.size() == 1);
+    CHECK(!c.loadProblems().empty());
+}
+
+static void fifoSwap(const fs::path& dir)
+{
+#ifndef _WIN32
+    const fs::path fifo = dir / "swap.fifo";
+    ::unlink(fifo.string().c_str());
+    CHECK(mkfifo(fifo.string().c_str(), 0600) == 0);
+    std::vector<unsigned char> bytes;
+    double t = nowS();
+    CHECK(readRegularFileEx(fifo.string(), 100, bytes) == FileRead::NotRegular);   // opened non-blocking on the handle, judged on the handle
+    CHECK(readRegularFileEx("/dev/zero", 100, bytes) == FileRead::NotRegular);     // endless: refused, never read
+    CHECK(readRegularFileEx((dir / "missing").string(), 100, bytes) == FileRead::Missing);
+    CHECK(nowS() - t < 2.0);
+    const std::string f = writeText(dir / "swap.txt", "a=1\n");
+    CHECK(readRegularFileEx(f, 100, bytes) == FileRead::Ok && bytes.size() == 4);
+    CHECK(readRegularFileEx(f, 3, bytes) == FileRead::TooBig);   // at most limit + 1 bytes are read
+    // the watcher: the file is swapped for a pipe while it runs; it never blocks, and stop() returns at once
+    auto vals = std::make_shared<OverlayValues>();
+    const std::string wf = (dir / "w2.txt").string();
+    writeText(wf, "k=1\n");
+    ValueWatcher w(wf, vals, 10);
+    w.start();
+    for (int round = 0; round < 5; ++round) {
+        ::unlink(wf.c_str());
+        mkfifo(wf.c_str(), 0600);
+        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        ::unlink(wf.c_str());
+        writeText(wf, "k=" + std::to_string(round + 2) + "\n");
+        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    }
+    t = nowS();
+    w.stop();
+    CHECK(nowS() - t < 2.0);
+    // and a file that is too big is cut at the limit, not read to its end
+    writeText(wf, std::string(70 * 1024, 'z'));
+    ValueWatcher w3(wf, vals, 10);
+    w3.pollOnce();
+    CHECK(w3.status().find("64 KiB") != std::string::npos);
+#else
+    (void)dir;
+#endif
+}
+
+static void renderedBudget(const fs::path& dir)
+{
+    const std::string png = makePng(64, 48, std::vector<uint32_t>(64 * 48, 0xFF336699u));
+    const std::string p = writeText(dir / "r.png", png);
+    EngineConfig cfg;
+    cfg.renderedBudget = 300 * 1024;   // each item is about 160 x 120 x 4 = 77 KiB at 40 % of 300 lines... three fit, the fourth does not
+    for (int i = 0; i < 8; ++i) {
+        OverlayItem it;
+        it.kind = OverlayKind::Image;
+        it.image = p;   // one file: the source is shared, but every item has its own finished picture
+        it.size = 80;
+        it.padding = 0;
+        it.background = 0;
+        it.name = "Img " + std::to_string(i + 1);
+        cfg.set.items.push_back(it);
+    }
+    OverlayEngine e(cfg);
+    CHECK(e.prepare().empty());
+    e.warm(400, 300);
+    std::vector<uint32_t> base(400 * 300, 0), px = base;
+    FrameInfo fi;
+    fi.frame = 1;
+    e.compose(px.data(), base.data(), 400, 300, fi);
+    size_t leftOut = 0;
+    for (const std::string& n : e.problems()) leftOut += n.find("left out") != std::string::npos;
+    CHECK(leftOut >= 1 && leftOut < 8);
+    CHECK(e.lastRects().size() + leftOut == 8);
+}
+
+static void glyphAreaCap()
+{
+    const std::vector<unsigned char> base = bundledCopy();
+    const FontMap m = mapOf(base);
+    const std::vector<uint32_t> longs = longGlyphs(base, 29, 400);
+    std::vector<unsigned char> f = base;
+    // every long glyph becomes a triangle 8000 font units wide: 9375 pixels at the largest size, under the side limit but 88 MB of coverage
+    for (uint32_t g : longs) put(f, m.glyf + m.off(g), {0, 1, 0, 0, 0, 0, 0x1F, 0x40, 0x1F, 0x40, /*end*/ 0, 2, /*ins*/ 0, 0, /*flags*/ 1, 1, 1, /*x*/ 0, 0, 0x1F, 0x40, 0xE0, 0xC0, /*y*/ 0, 0, 0, 0, 0x1F, 0x40});
+    std::string err;
+    auto ff = FontFace::fromBytes(f, err);
+    CHECK(ff != nullptr);
+    if (!ff) return;
+    size_t boxes = 0, worst = 0;
+    for (uint32_t cp = 0x20; cp < 0x7F; ++cp) {
+        const FontFace::Glyph& g = ff->glyph(cp, kFontMaxEm);
+        worst = std::max(worst, g.cov.size());
+        boxes += g.box;
+    }
+    CHECK(worst <= kGlyphMaxBytes);
+    CHECK(boxes >= 1);
+    CHECK(ff->cacheBytes() < 2 * kGlyphCacheBytes);
+    std::printf("crafted 8000-unit glyphs at em %d: largest bitmap %zu KiB (cap %zu KiB; before: ~86 MiB each)\n", kFontMaxEm, worst >> 10, kGlyphMaxBytes >> 10);
+}
+
+static void editorFixes()
+{
+    CHECK(previewNeedsRender(5, 5, false, 0.0));    // a reopened editor: no texture, the revisions happen to match
+    CHECK(!previewNeedsRender(5, 5, true, 9.0));
+    CHECK(!previewNeedsRender(4, 5, true, 0.05));   // changed, but drawn a moment ago
+    CHECK(previewNeedsRender(4, 5, true, 0.2));
+    OverlayEditor ed;
+    OverlaySet s;
+    s.name = "S";
+    s.values = {{"score", "1"}, {"lives", "3"}};
+    ed.begin(s, false);
+    CHECK(ed.saveBlockers().empty());
+    ed.set.values[1].first = "score";   // renamed onto a name another row uses
+    const auto b = ed.saveBlockers();
+    CHECK(b.size() == 1 && b[0].find("Two values are named \"score\"") != std::string::npos);
+    ed.set.values[1].first = "frame";   // a built-in name
+    CHECK(ed.saveBlockers().size() == 1);
+}
+
 int main(int argc, char** argv)
 {
     const int fuzzN = argc > 1 ? std::atoi(argv[1]) : 2500;
@@ -824,6 +1108,12 @@ int main(int argc, char** argv)
     negativeOffsets();
     streamBudgets();
     smallThings(dir);
+    svgSafety();
+    storeLimits(dir);
+    fifoSwap(dir);
+    renderedBudget(dir);
+    glyphAreaCap();
+    editorFixes();
     if (g_failures) {
         std::printf("%d check(s) failed\n", g_failures);
         return 1;

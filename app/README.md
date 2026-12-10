@@ -1105,6 +1105,7 @@ the Mac App Store build. The guide, with the install commands and the known limi
 | `--record-preset NAME` | a built-in preset by name (default `Share (H.264 MP4)`) |
 | `--record-source game\|shader` | the game's picture, or the shader chain's output (needs a window) |
 | `--record-overlay NAME\|none` | draw the overlay set NAME (text, stats, images; `recording-overlays.ini` in the data folder) on the recording or stream; `none` = no overlay; see [Overlays](../docs/app-recording.md#overlays) |
+| overlay limits | a set has up to 32 items (64 sets); text 2048 bytes; images 16 MiB (SVG 2 MiB and at most 10000 shapes / 200000 points), 8192 px a side, GIF 500 frames; fonts 16 MiB, plain TrueType only; images and fonts must be regular files; all of a set's files together 192 MiB; the sets file 1 MiB. Anything over a limit is left out with a message and the recording goes on; see [Overlays](../docs/app-recording.md#overlays) |
 | `--record-backend ffmpeg\|null` | `null` counts and hashes the frames and audio, writes nothing |
 | `--stream URL` | stream the game live to an ingest address (`rtmp://`, `rtmps://`, `srt://` or `https://` for WHIP), without the key: the key is `VJ_STREAM_KEY` or the one saved in Settings > Recording > Streaming. Headless runs in real time. Refused in the Mac App Store build and together with `--record`; see [Recording](../docs/app-recording.md#streaming) |
 

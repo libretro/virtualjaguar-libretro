@@ -297,10 +297,11 @@ void App::drawOverlaysSection()
     }
     // problems and the preview
     for (const std::string& p : ed.problems()) ui::coloredWrapped(ui::vec4(ui::pal().warning), p.c_str());
+    for (const std::string& p : ed.saveBlockers()) ui::coloredWrapped(ui::vec4(ui::pal().error), p.c_str());
     for (const std::string& p : ed.errors) ui::coloredWrapped(ui::vec4(ui::pal().error), p.c_str());
     {   // redrawn when something changed, and not more than ten times a second while it does
         const double t = now();
-        if (u.ovlPreviewGen != ed.rev && (t - u.ovlPreviewAt > 0.1 || !u.ovlPreviewTex)) {
+        if (rec::previewNeedsRender(u.ovlPreviewGen, ed.rev, u.ovlPreviewTex != 0, t - u.ovlPreviewAt)) {
             std::vector<std::string> notes;
             const rec::Bitmap pic = rec::renderOverlayPreview(rec::sanitizedSet(ed.set), 2, notes);
             std::vector<unsigned char> rgba(pic.px.size() * 4);
@@ -329,7 +330,9 @@ void App::drawOverlaysSection()
     if (ImGui::Button("Save")) {
         std::string err;
         ed.errors.clear();
-        if (!ed.original.empty() && ed.original != ed.set.name && store.find(ed.set.name)) {
+        if (!ed.saveBlockers().empty()) {
+            ed.errors = ed.saveBlockers();
+        } else if (!ed.original.empty() && ed.original != ed.set.name && store.find(ed.set.name)) {
             ed.errors.push_back("There is already an overlay set with that name.");
         } else if (ed.isNew && store.find(ed.set.name)) {
             ed.errors.push_back("There is already an overlay set with that name.");
@@ -344,6 +347,7 @@ void App::drawOverlaysSection()
             if (u.ovlPreviewTex) {
                 VideoOut::destroyTexture(u.ovlPreviewTex);
                 u.ovlPreviewTex = 0;
+                u.ovlPreviewGen = 0;
             }
             return;
         } else {
@@ -356,6 +360,7 @@ void App::drawOverlaysSection()
         if (u.ovlPreviewTex) {
             VideoOut::destroyTexture(u.ovlPreviewTex);
             u.ovlPreviewTex = 0;
+            u.ovlPreviewGen = 0;
         }
     }
 }
