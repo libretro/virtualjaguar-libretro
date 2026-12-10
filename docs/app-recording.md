@@ -422,8 +422,10 @@ on screen does, and a window: it is not part of `--headless` runs.
   and a running game stay smooth; the export runs at the speed the window's
   frames allow. A shader that has not been used yet is compiled when its first
   picture arrives, which can hold the window for a moment (a heavy CRT preset a
-  second or so). Each shader runs at the settings the preset file has, not the
-  tweaks made on the screen. A shader that fails, or a decoder or encoder that
+  second or so). Each shader runs with the parameter values written in
+  its preset file. The parameter tweaks you made for the shader on screen
+  (Settings > Video > Shader) and the other shader settings in your config are
+  not used, so an export can look different from your screen. A shader that fails, or a decoder or encoder that
   stops, fails that job with the reason and removes its partial file; Cancel and
   Quit end both ffmpegs and the graphics work at once.
 - **Speed.** Measured on an Apple M2 Max with no window to draw: a 320x240
