@@ -442,9 +442,7 @@ void drawSettings(App& app) {
         if (tabItem("Audio", tabFlag("Audio"))) { drawAudioTab(app); ImGui::EndTabItem(); }
         if (tabItem("Input", tabFlag("Input"))) { drawInputTab(app); ImGui::EndTabItem(); }
         if (tabItem("BIOS", tabFlag("BIOS"))) { drawBiosPanel(app); ImGui::EndTabItem(); }
-#ifndef VJ_MAC_APP_STORE
         if (tabItem("Recording", tabFlag("Recording"))) { app.drawRecordingTab(); ImGui::EndTabItem(); }
-#endif
         if (tabItem("Storage", tabFlag("Storage"))) { drawStorageTab(app); ImGui::EndTabItem(); }
         if (tabItem("Interface", tabFlag("Interface"))) { drawInterfaceTab(app); ImGui::EndTabItem(); }
         if (tabItem("Discord", tabFlag("Discord"))) { drawDiscordTab(app); ImGui::EndTabItem(); }
@@ -574,18 +572,14 @@ void drawAbout(App& app) {
     ImGui::Text("SDL:     %d.%d.%d", SDL_VERSIONNUM_MAJOR(sdl), SDL_VERSIONNUM_MINOR(sdl), SDL_VERSIONNUM_MICRO(sdl));
     ImGui::Text("Dear ImGui: %s", ImGui::GetVersion());
     ImGui::Separator();
-#ifndef VJ_MAC_APP_STORE
     const std::string recKeys = rec::hotKeyLabel(app.recordToggleKey()) + " / " + rec::hotKeyLabel(app.recordPauseKey());
-#endif
     const char* const keys[][2] = {
         {"F1", app.fullscreen && app.fullscreenAutoHideMenu ? "show or pin the menu bar" :
                    (platform::nativeMenuActive() ? "show the in-window menu bar as well" : "show or pin the menu bar (fullscreen)")},
         {"F5 / F7", "save / load state"},
         {"F6", "next state slot (Shift: previous)"},
         {"F8", "pause"},
-#ifndef VJ_MAC_APP_STORE
         {recKeys.c_str(), "start / stop recording / pause"},
-#endif
         {"F11, Alt+Enter", "fullscreen"},
         {"Tab (hold)", "fast-forward"},
         {"Ctrl/Cmd+O", "open a game"},
@@ -641,7 +635,6 @@ void drawMenuBar(App& app) {
         // Threaded, a halted game closes too: closeContent() detaches the debugger first.  Inline, the call would run inside
         // retro_run, so the item stays off.
         if (ImGui::MenuItem("Close game", nullptr, false, host.isLoaded() && (app.threaded() || !app.haltedNow()))) app.closeContent();
-#ifndef VJ_MAC_APP_STORE
         if (app.recordingAvailable()) {   // twins of File > Start Recording etc. in platform/commands.cpp
             ImGui::Separator();
             const rec::Phase ph = app.recordPhase();
@@ -650,9 +643,10 @@ void drawMenuBar(App& app) {
             const bool paused = app.recordingPauseShown();   // the pause asked for, not the one the core has applied yet
             if (ImGui::MenuItem(paused ? "Resume recording" : "Pause recording", rec::hotKeyLabel(app.recordPauseKey()).c_str(), false, isRec && !busy)) app.toggleRecordingPause();
             if (ImGui::MenuItem("Recording settings...")) app.showRecordingSettings();
+#if VJ_RECORD_FFMPEG
             if (ImGui::MenuItem(app.exportBusy() ? "Export recordings... (running)" : "Export recordings...")) app.showExportRecordings();
-        }
 #endif
+        }
         ImGui::Separator();
         if (ImGui::MenuItem("Quit")) app.quit = true;
         ImGui::EndMenu();
@@ -862,14 +856,12 @@ void drawUi(App& app, bool& wantCaptureKeyboard) {
 #ifdef VJ_HAVE_NEURO
     drawNeuroMarker(app, bg, areaPos.x, areaPos.y, areaSize.x);   // same list, same reason as the FPS chip
 #endif
-#ifndef VJ_MAC_APP_STORE
     if (app.recordTick_) app.drawRecordingIndicator(bg, areaPos.x, areaPos.y, areaSize.x);   // after the picture and the FPS chip: red dot, time
-#endif
 
     if (app.showSettings) drawSettings(app);
     if (app.showStates) drawStates(app);
     if (app.showCheats) drawCheats(app);
-#ifndef VJ_MAC_APP_STORE
+#if VJ_RECORD_FFMPEG
     if (app.exportWindowOpen()) app.drawExportWindow();
 #endif
     if (app.showNetplay) drawNetplay(app);

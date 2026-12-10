@@ -11,14 +11,17 @@
 #include <utility>
 
 #include "app.h"
-#include "record/ffmpeg_args.h"
-#include "record/ffmpeg_probe.h"
 #include "record/record_backend.h"
+#include "record/record_edition.h"
 #include "record/record_flow.h"
 #include "record/record_presets.h"
 #include "record/shader_capture.h"
 #include "record/shader_capture_plan.h"
+#if VJ_RECORD_FFMPEG
+#include "record/ffmpeg_args.h"
+#include "record/ffmpeg_probe.h"
 #include "record/vaapi_device.h"
+#endif
 
 namespace vj {
 
@@ -45,6 +48,7 @@ std::string uniqueOutput(const std::string& path, bool folder, const std::set<st
 }  // namespace
 
 void App::configureRecording(const CliArgs& a) {
+    rec::setFfmpegAlternative(VJ_RECORD_FFMPEG != 0);
     recordPath_ = a.record;
     recordBackend_ = a.recordBackend;
     for (const rec::Preset& p : rec::builtinPresets())
@@ -78,6 +82,7 @@ bool App::startRecordingImpl(rec::Source source, unsigned shaderW, unsigned shad
         // Which backend (#1271): the setting (--record-backend wins), and for auto what a look for ffmpeg finds.  A window has looked
         // already (the UI's background job); a headless run looks here, once, and only when the setting needs the answer.
         const rec::BackendSetting setting = rec::parseBackendSetting(effectiveBackendSetting());
+#if VJ_RECORD_FFMPEG
         if (!windowedRecording() && !ffmpegProbed_ && !ffmpegChecked_ && setting != rec::BackendSetting::Os) {
             const char* base = SDL_GetBasePath();
             const std::string found = rec::findFfmpeg(recFfmpegUser_, base ? base : "", rec::ffmpegSearchDirs());
@@ -89,6 +94,9 @@ bool App::startRecordingImpl(rec::Source source, unsigned shaderW, unsigned shad
             }
             ffmpegChecked_ = true;   // a headless run that found none does not look again for the next content
         }
+#else
+        (void)setting;
+#endif
         const rec::BackendChoice choice = recordChoice();
         if (!choice.decided) {
             err = "ffmpeg not found";   // a window that never checked (the UI never lets this through)
@@ -111,6 +119,10 @@ bool App::startRecordingImpl(rec::Source source, unsigned shaderW, unsigned shad
                 return false;
             }
         } else {
+#if !VJ_RECORD_FFMPEG
+            err = "This build has no operating-system encoder";   // (the Store edition's choice is always the OS one)
+            return false;
+#else
             if (!ffmpegProbed_) {
                 err = "ffmpeg not found";
                 return false;
@@ -141,6 +153,7 @@ bool App::startRecordingImpl(rec::Source source, unsigned shaderW, unsigned shad
                 }
             }
             backend = rec::makeFfmpegBackend(ffmpegInfo_);
+#endif
         }
         recordOutPath_ = uniqueOutput(recordPath_, recordPreset_.container == "images", recordUsedPaths_);
     }

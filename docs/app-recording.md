@@ -302,10 +302,35 @@ earlier one behind. Nothing is deleted; choose another folder.
 ## Mac App Store
 
 The Mac App Store build records with the macOS encoder only. It has no ffmpeg, no
-child processes, no ffmpeg check, no streaming and no export that needs ffmpeg:
-`--export*` and `--stream` say so and exit. `--record*` works, with the presets
-above. Recordings go to the folder you choose in Settings > Recording (the app
-asks the system for access to it) or, by default, to your Movies folder.
+child processes, no ffmpeg check, no streaming and no export that needs ffmpeg
+(none of that code is compiled in): `--export*`, `--stream` and
+`--record-backend ffmpeg` say so and exit with status 2. `--record*` works, with
+the presets above; presets the macOS encoder cannot write (MKV, FFV1, AV1,
+pictures) are refused with a sentence that does not mention ffmpeg.
+
+Where recordings go:
+
+* By default, the app's own data folder inside its sandbox container. It is
+  always writable and needs no permission.
+* A folder you choose in Settings > Recording. The folder picker is the Store
+  edition's own (`files::openFolder`), so the grant is kept as a security-scoped
+  bookmark and survives a relaunch, like the library folders.
+* The default is not your Movies folder: the sandbox cannot write there without
+  the `com.apple.security.assets.movies.read-write` entitlement, which this
+  edition does not ask for.
+
+Measured here (headless, ad-hoc signed with the Store entitlements, in a fresh
+container): a 10 second recording to the container's `Documents` folder writes a
+playable H.264 + AAC MP4 with every video and audio frame; the same run to a
+folder outside the container fails with "you don't have permission", which the
+app reports as a recording error. Not measured: a real Store signature, the
+folder picker's grant across a relaunch for a recording folder, and App Review.
+
+Open store questions (not decided here): whether to ask for the movies
+entitlement so the default can be Movies (it is a review question, and the
+data-folder default works without it); whether the system's VideoToolbox
+encoders need any entitlement in a sandbox (the hardware H.264 and software
+ProRes runs above needed none).
 
 ## Installing ffmpeg
 

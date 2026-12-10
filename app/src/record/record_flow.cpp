@@ -10,8 +10,11 @@
 #include <utility>
 #include <vector>
 
-#include "record/ffmpeg_args.h"
 #include "record/path_utf8.h"
+#include "record/record_edition.h"
+#if VJ_RECORD_FFMPEG
+#include "record/ffmpeg_args.h"
+#endif
 
 namespace vj::rec {
 
@@ -23,6 +26,7 @@ bool endsWith(const std::string& s, const char* suffix)
     return s.size() >= x.size() && s.compare(s.size() - x.size(), x.size(), x) == 0;
 }
 
+#if VJ_RECORD_FFMPEG
 struct Candidate {
     const char* name;
     const char* what;   // shown after the name
@@ -40,6 +44,7 @@ const Candidate kSoftware[] = {
     {"libx264", "H.264"},   {"libopenh264", "H.264"}, {"libx265", "HEVC"},   {"libsvtav1", "AV1"}, {"libvpx-vp9", "VP9"},
     {"ffv1", "lossless"},   {"prores_ks", "ProRes"}, {"png", "images"},
 };
+#endif   // VJ_RECORD_FFMPEG
 
 // WebM (the Matroska subset browsers play) holds only these; ffmpeg's webm muxer refuses anything else.
 bool webmVideo(const std::string& e)
@@ -97,6 +102,7 @@ std::string formatIndicator(const Stats& s, bool paused)
     return std::string(paused ? "PAUSED " : "REC ") + indicatorTail(s);
 }
 
+#if VJ_RECORD_FFMPEG
 std::string chooseEncoder(const std::string& wanted, FfmpegInfo& info, const std::atomic<bool>* cancel)
 {
     for (;;) {
@@ -106,6 +112,7 @@ std::string chooseEncoder(const std::string& wanted, FfmpegInfo& info, const std
         testHardwareEncoder(info, e, cancel);   // records Usable / Unusable: the next resolve either keeps e or moves on
     }
 }
+#endif
 
 const char* const kIndicatorFinishing = "Finishing\xE2\x80\xA6";
 const char* const kIndicatorChecking = "Checking ffmpeg\xE2\x80\xA6";
@@ -178,6 +185,7 @@ FlowAct Flow::failed()
 }
 
 // ---- encoders ------------------------------------------------------------------------------------------------------------------
+#if VJ_RECORD_FFMPEG
 std::vector<EncoderChoice> encoderChoices(const FfmpegInfo& info)
 {
     std::vector<EncoderChoice> out;
@@ -221,6 +229,7 @@ std::vector<std::string> untestedHardware(const FfmpegInfo& info)
     }
     return v;
 }
+#endif   // VJ_RECORD_FFMPEG
 
 // ---- presets -------------------------------------------------------------------------------------------------------------------
 const std::vector<std::string>& containerChoices()
@@ -233,7 +242,7 @@ std::vector<std::string> presetErrors(const Preset& p) { return presetErrors(p, 
 
 std::vector<std::string> presetErrors(const Preset& p, BackendKind backend)
 {
-    const bool ff = backend == BackendKind::Ffmpeg;   // the ffmpeg rules: its containers, its encoder names, its speed words
+    const bool ff = VJ_RECORD_FFMPEG && backend == BackendKind::Ffmpeg;   // the ffmpeg rules (an edition without ffmpeg holds every preset to the OS rules): its containers, its encoder names, its speed words
     std::vector<std::string> e;
     if (p.name.empty()) e.push_back("Give the preset a name.");
     if (!inList(containerChoices(), p.container)) e.push_back("Pick a container.");
@@ -254,8 +263,12 @@ std::vector<std::string> presetErrors(const Preset& p, BackendKind backend)
     // The speed goes to the encoder as its -preset; an auto pick may be any H.264 / HEVC encoder, and every one of them takes the x264 words.
     if (ff && p.container != "images" && !p.videoEncoder.empty()) {
         const bool autoPick = p.videoEncoder == "auto-h264" || p.videoEncoder == "auto-hevc";
+#if VJ_RECORD_FFMPEG
         const std::string bad = speedError(autoPick ? std::string("libx264") : p.videoEncoder, p.speed);
         if (!bad.empty()) e.push_back(bad);
+#else
+        (void)autoPick;
+#endif
     }
     if (p.extraArgs.find('\n') != std::string::npos || p.extraArgs.find('\r') != std::string::npos) {
         e.push_back("Extra arguments go on one line.");

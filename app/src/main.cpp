@@ -10,7 +10,9 @@
 #include "software_gl.h"
 #include "platform/commands.h"
 #include "platform/platform.h"
+#ifndef VJ_MAC_APP_STORE
 #include "record/export_cli.h"
+#endif
 #include "record/record_presets.h"
 
 static void usage(const char* argv0) {
@@ -83,7 +85,7 @@ static void usage(const char* argv0) {
         "  --dump-frame PATH     save each game's final frame as PATH.N.png\n"
         "  --record FILE         record the game's video and audio to FILE (each game of a headless run in turn; windowed: starts once the game shows a picture)\n"
         "  --record-preset NAME  the built-in encoder preset (default: Share (H.264 MP4))\n"
-        "  --record-backend ffmpeg|null   null counts and hashes the frames and audio and writes nothing (default: ffmpeg)\n"
+        "  --record-backend auto|ffmpeg|os|null   who writes the file (default: the record.backend setting, auto: ffmpeg if found, else the macOS encoder); null counts and hashes and writes nothing\n"
         "  --export FILE         re-encode an existing recording with --export-preset, no game and no visible window (repeatable; see docs/app-recording.md).\n"
         "                        Reads your data folder (your presets, the ffmpeg setting) and writes nothing in it; --data-dir names another folder to read\n"
         "  --export-preset NAME  an encoder preset to export with, built-in or your own (repeatable; default: Share (H.264 MP4))\n"
@@ -322,12 +324,13 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(s, "--allow-blank")) a.allowBlank = true;
         else if (!std::strcmp(s, "--dump-frame")) a.dumpFrame = need(s);
 #ifdef VJ_MAC_APP_STORE
-        else if (!std::strncmp(s, "--record", 8)) {
-            std::fprintf(stderr, "recording is not available in the Mac App Store build\n");
-            return 2;
-        }
+        // The Store edition records with the macOS encoder; batch export runs ffmpeg, which its sandbox cannot.
         else if (!std::strncmp(s, "--export", 8)) {
             std::fprintf(stderr, "exporting recordings is not available in the Mac App Store build\n");
+            return 2;
+        }
+        else if (!std::strcmp(s, "--record-ui-test")) {
+            std::fprintf(stderr, "--record-ui-test is not available in the Mac App Store build\n");
             return 2;
         }
 #else
@@ -336,11 +339,18 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(s, "--export-dir")) a.exportDir = need(s);
         else if (!std::strcmp(s, "--export-shader")) a.exportShaders.emplace_back(need(s));
         else if (!std::strcmp(s, "--export-shader-size")) a.exportShaderSize = need(s);
-        else if (!std::strcmp(s, "--record")) a.record = need(s);
         else if (!std::strcmp(s, "--record-ui-test")) a.recordUiTest = need(s);
+#endif
+        else if (!std::strcmp(s, "--record")) a.record = need(s);
         else if (!std::strcmp(s, "--record-preset")) { a.recordPreset = need(s); a.recordPresetGiven = true; }
         else if (!std::strcmp(s, "--record-backend")) {
             a.recordBackend = need(s);
+#ifdef VJ_MAC_APP_STORE
+            if (a.recordBackend == "ffmpeg") {
+                std::fprintf(stderr, "--record-backend ffmpeg is not available in the Mac App Store build (it records with the macOS encoder)\n");
+                return 2;
+            }
+#endif
             if (a.recordBackend != "auto" && a.recordBackend != "ffmpeg" && a.recordBackend != "os" && a.recordBackend != "null") {
                 std::fprintf(stderr, "--record-backend wants auto, ffmpeg, os or null, got '%s'\n", a.recordBackend.c_str());
                 return 2;
@@ -354,7 +364,6 @@ int main(int argc, char** argv) {
                 return 2;
             }
         }
-#endif
         else if (!std::strcmp(s, "--data-dir")) a.dataDir = need(s);
         else if (!std::strcmp(s, "--cheats-dir")) a.cheatsDir = need(s);
         else if (!std::strcmp(s, "--cheat-set")) a.cheatSet = need(s);
@@ -392,7 +401,6 @@ int main(int argc, char** argv) {
             a.content.emplace_back(s);
         }
     }
-#ifndef VJ_MAC_APP_STORE
     if (!a.record.empty() || a.recordPresetGiven) {
         // The name of the file is checked against the preset the run will use.  A window uses --record-preset or else the preset
         // saved in Settings, which is not known here: it checks when the recording starts (record_ui.cpp).
@@ -412,6 +420,7 @@ int main(int argc, char** argv) {
             return 2;
         }
     }
+#ifndef VJ_MAC_APP_STORE
     if (a.exportFiles.empty() && (!a.exportPresets.empty() || !a.exportDir.empty())) {
         std::fprintf(stderr, "--export-preset and --export-dir need --export FILE\n");
         return 2;
@@ -452,6 +461,7 @@ int main(int argc, char** argv) {
         }
         if (a.exportShaders.empty()) a.headless = true;   // no window: exporting needs none (a shader needs a graphics context: runExport makes a hidden one)
     }
+#endif
     if (!a.recordUiTest.empty() && (!a.headless || !a.record.empty())) {
         std::fprintf(stderr, "--record-ui-test is a headless check and does not go with --record\n");
         return 2;
@@ -460,7 +470,6 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "--record-source shader needs a window\n");
         return 2;
     }
-#endif
     if (a.showHelp) {
         usage(argv[0]);
         return 0;

@@ -98,6 +98,21 @@ static void builtinsDescribed()
     CHECK(describePreset(p).hasExtraArgs);
 }
 
+// The Mac App Store edition has no ffmpeg to send the user to: no sentence says so there.
+static void noFfmpegAlternative()
+{
+    setFfmpegAlternative(false);
+    const std::vector<std::string> e = osPresetErrors(builtin("Lossless (FFV1 + FLAC, MKV)"), avfCaps());
+    CHECK(!e.empty());
+    for (const std::string& m : e) CHECK(m.find("ffmpeg") == std::string::npos);
+    CHECK(mentions(e, "MKV"));
+    Preset p = builtin("Share (H.264 MP4)");
+    p.extraArgs = "-x";
+    for (const std::string& m : osPresetErrors(p, avfCaps())) CHECK(m.find("ffmpeg") == std::string::npos);
+    setFfmpegAlternative(true);
+    CHECK(mentions(osPresetErrors(builtin("Lossless (FFV1 + FLAC, MKV)"), avfCaps()), "ffmpeg"));
+}
+
 // Which built-in presets the OS backend writes, and what it says about the rest.
 static void osCapabilityChecks()
 {
@@ -316,6 +331,7 @@ int main()
 {
     builtinsDescribed();
     osCapabilityChecks();
+    noFfmpegAlternative();
     ffmpegRulesUnchanged();
     osLabels();
     agreesWithFfmpegArguments();

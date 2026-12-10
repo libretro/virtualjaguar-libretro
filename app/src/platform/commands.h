@@ -75,8 +75,9 @@ struct MenuState {
     bool keypadOverlay = false, controlsOverlay = false, vsync = false, homeLibrary = false;
     bool tvMode = false, tvAvailable = false;   // TV mode is on; the setting is not Off
     bool libraryOpen = false;      // the library window (or the home screen) is what is showing
-    // Video recording (#1261).  recordingAvailable is false in the Mac App Store build, which has no recording at all.
+    // Video recording (#1261).  recordingAvailable is false in a headless run.
     bool recordingAvailable = false, recording = false, recordingPaused = false;
+    bool exportAvailable = true;   // File > Export Recordings: batch export runs ffmpeg, which the Mac App Store edition has none of
     bool recordingBusy = false;    // a recording is being finished (ffmpeg is closing the file): Start, Stop and Pause wait
     DiscState disc;
     std::vector<std::string> recents;   // full paths, newest first

@@ -51,6 +51,9 @@ vj_emu_thread_warnings(vj_record_probe_test)
 add_test(NAME record_probe_unit COMMAND vj_record_probe_test)
 set_tests_properties(record_probe_unit PROPERTIES TIMEOUT 120 LABELS record FAIL_REGULAR_EXPRESSION "FAIL " SKIP_RETURN_CODE 77)
 
+# The tests that build record_flow.cpp need the ffmpeg half of it, which the Mac App Store edition leaves out (VJ_RECORD_FFMPEG 0): they run in the
+# other editions.
+if(NOT VJ_MAC_APP_STORE)
 # record_neutral_unit  the neutral preset layer, the OS capability checks and the backend choice (#1271): pure, every platform
 add_executable(vj_record_neutral_test tests/record_neutral_test.cpp src/record/record_flow.cpp src/record/record_presets.cpp
     src/record/ffmpeg_probe.cpp src/record/ffmpeg_args.cpp src/record/proc.cpp src/config.cpp src/paths.cpp)
@@ -60,6 +63,7 @@ target_compile_definitions(vj_record_neutral_test PRIVATE VJ_TEST_FIXTURES="${_r
 vj_emu_thread_warnings(vj_record_neutral_test)
 add_test(NAME record_neutral_unit COMMAND vj_record_neutral_test)
 set_tests_properties(record_neutral_unit PROPERTIES TIMEOUT 60 LABELS record FAIL_REGULAR_EXPRESSION "FAIL " SKIP_RETURN_CODE 77)
+endif()
 
 if(APPLE)
 # The macOS backend (#1271), through the real Recorder, verified with AVFoundation itself (no ffmpeg needed; ffprobe cross-checks where it is installed).
@@ -199,6 +203,7 @@ vj_emu_thread_warnings(vj_record_shader_plan_test)
 add_test(NAME record_shader_plan COMMAND vj_record_shader_plan_test)
 set_tests_properties(record_shader_plan PROPERTIES TIMEOUT 60 LABELS record FAIL_REGULAR_EXPRESSION "FAIL " SKIP_RETURN_CODE 77)
 
+if(NOT VJ_MAC_APP_STORE)
 # record_ui_smoke  the parts of the recording UI that need no window (record/record_flow.cpp); the menu items are in platform_unit
 add_executable(vj_record_ui_smoke tests/record_ui_smoke.cpp src/record/record_flow.cpp src/record/record_presets.cpp
     src/record/ffmpeg_probe.cpp src/record/ffmpeg_args.cpp src/record/proc.cpp src/record/record_hotkeys.cpp src/platform/commands.cpp src/platform/file_url.cpp src/config.cpp src/paths.cpp)
@@ -207,6 +212,7 @@ target_link_libraries(vj_record_ui_smoke PRIVATE vj_record_neutral ${VJ_SDL3_TAR
 vj_emu_thread_warnings(vj_record_ui_smoke)
 add_test(NAME record_ui_smoke COMMAND vj_record_ui_smoke)
 set_tests_properties(record_ui_smoke PROPERTIES TIMEOUT 60 LABELS record FAIL_REGULAR_EXPRESSION "FAIL ")
+endif()
 
 if(NOT VJ_MAC_APP_STORE)
 # The windowed start / pause / stop code, driven headless by hand (--record-ui-test): the ffmpeg job thread, the helper-thread
@@ -238,6 +244,7 @@ endif()
 #   record_export_unit  input and progress parsers, job naming, preset choices, the queue (order, cancel, a quit mid-job), the
 #                       child's stdout pipe, the ffmpeg job and the --export runner against fake ffmpeg scripts (POSIX shell)
 #   record_export_e2e   a real ffmpeg: a lossless master made headless, exported through --export to two presets (skips without ffmpeg)
+if(NOT VJ_MAC_APP_STORE)
 add_executable(vj_record_export_test tests/record_export_test.cpp src/record/export_queue.cpp src/record/export_plan.cpp
     src/record/export_job_ffmpeg.cpp src/record/export_session.cpp src/record/export_cli.cpp src/record/ffmpeg_inspect.cpp
     src/record/record_flow.cpp src/record/record_presets.cpp src/record/ffmpeg_probe.cpp src/record/ffmpeg_args.cpp src/record/proc.cpp
@@ -263,6 +270,7 @@ target_compile_definitions(vj_record_export_shader_test PRIVATE VJ_TEST_FIXTURES
 vj_emu_thread_warnings(vj_record_export_shader_test)
 add_test(NAME record_export_shader_unit COMMAND vj_record_export_shader_test)
 set_tests_properties(record_export_shader_unit PROPERTIES TIMEOUT 180 LABELS record FAIL_REGULAR_EXPRESSION "FAIL ")
+endif()
 
 # The GL half of shaders on existing recordings: the real ExportShaderHost on a hidden GL 3.3 context (skips, 77, without one or without the
 # librashader runtime).  Mode "gl": pass-through pixel-equal and in order, a frame counter that starts at 1, frames in == out, a missing

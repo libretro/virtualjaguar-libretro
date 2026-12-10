@@ -194,12 +194,18 @@ const OsCaps& avfCaps()
     return caps;
 }
 
+namespace {
+bool g_ffmpegAlternative = true;
+}  // namespace
+
+void setFfmpegAlternative(bool available) { g_ffmpegAlternative = available; }
+
 std::vector<std::string> osPresetErrors(const Preset& p, const OsCaps& caps)
 {
     std::vector<std::string> e;
     const NeutralPreset n = describePreset(p);
     const std::string who = caps.name;
-    const std::string orFfmpeg = ", or set the recording backend to ffmpeg";
+    const std::string orFfmpeg = g_ffmpegAlternative ? ", or set the recording backend to ffmpeg" : "";
 
     std::string writes;   // "MP4 or MOV"
     std::vector<CodecFamily> anyVideo;
@@ -253,7 +259,8 @@ std::vector<std::string> osPresetErrors(const Preset& p, const OsCaps& caps)
     if (n.scaleSmooth && !caps.smoothScale)
         e.push_back(who + " scales up in whole steps without smoothing: turn off Smooth scaling" + orFfmpeg + ".");
     if (n.hasExtraArgs)
-        e.push_back("Extra ffmpeg arguments only work with the ffmpeg backend: clear them" + orFfmpeg + ".");
+        e.push_back(g_ffmpegAlternative ? "Extra ffmpeg arguments only work with the ffmpeg backend: clear them" + orFfmpeg + "."
+                                        : std::string("Extra encoder arguments are not used here: clear them."));
     return e;
 }
 

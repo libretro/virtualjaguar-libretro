@@ -9,6 +9,11 @@
 
 namespace vj::rec {
 
+// How long a backend's close() may take to finish the file before it gives up, and how long the App's Recorder lets the writer drain and
+// close before it aborts the backend (the second stays above the first, or a healthy backend still flushing gets aborted).
+constexpr int kBackendFinishTimeoutMs = 30000;
+constexpr int kRecorderStopTimeoutMs = kBackendFinishTimeoutMs + 10000;
+
 struct Preset;       // the encoder preset (record_presets.h)
 struct FfmpegInfo;   // the user's ffmpeg (ffmpeg_probe.h)
 

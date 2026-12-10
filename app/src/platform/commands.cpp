@@ -25,7 +25,7 @@ bool MenuState::operator==(const MenuState& o) const {
            netplayConfigured == o.netplayConfigured && fileManager == o.fileManager && tools == o.tools &&
            toolsOn == o.toolsOn && halted == o.halted && attached == o.attached && toolsWhy == o.toolsWhy &&
            breakAtBoot == o.breakAtBoot && reloadOnChange == o.reloadOnChange && toolsHardcore == o.toolsHardcore &&
-           recordingAvailable == o.recordingAvailable && recording == o.recording &&
+           recordingAvailable == o.recordingAvailable && exportAvailable == o.exportAvailable && recording == o.recording &&
            recordingPaused == o.recordingPaused && recordingBusy == o.recordingBusy;
 }
 
@@ -119,7 +119,7 @@ MenuBar buildMenuBar(const MenuState& s) {
             f.push_back(item(Cmd::RecordPause, s.recordingPaused ? "Resume Recording" : "Pause Recording", "",
                              s.recording && !s.recordingBusy));
             f.push_back(item(Cmd::RecordSettings, "Recording Settings" ELL));
-            f.push_back(item(Cmd::RecordExport, "Export Recordings" ELL));
+            if (s.exportAvailable) f.push_back(item(Cmd::RecordExport, "Export Recordings" ELL));
         }
         bar.menus.push_back(submenu("File", std::move(f)));
     }

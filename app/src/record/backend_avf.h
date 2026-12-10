@@ -11,7 +11,6 @@
 #include <memory>
 #include <string>
 
-#include "record/backend_ffmpeg.h"
 #include "record/record_backend.h"
 
 namespace vj::rec {
@@ -20,7 +19,7 @@ struct AvfOptions {
     // How long one write waits for the encoder to take a sample before the encoder counts as stopped responding.
     int stallTimeoutMs = 10000;
     // close(): how long finishWriting may take.  Like the ffmpeg backend's, below the Recorder's stop timeout.
-    int finishTimeoutMs = kFfmpegFinishTimeoutMs;
+    int finishTimeoutMs = kBackendFinishTimeoutMs;
     // Tests: after this many video frames the video input never reports itself ready again (0: from the start, -1: never), which
     // is what a stalled encoder looks like from outside.
     int testStallAfterFrames = -1;

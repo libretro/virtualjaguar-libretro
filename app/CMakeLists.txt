@@ -565,23 +565,27 @@ if(APPLE)
         "-framework CoreVideo" "-framework VideoToolbox" "-framework AudioToolbox")
 endif()
 
-# Video recording (#1261): none of src/record/ is compiled into the Mac App Store edition (no ffmpeg child process in the sandbox).
+# Video recording (#1261, #1271).  Every edition has the Recorder, the presets, the windowed UI and a RecordBackend; the Mac App Store edition
+# (a sandbox: no child process) has the macOS encoder only, so it gets none of ffmpeg's code: no backend, probe, process helper,
+# install help, batch export or shader export (record/record_edition.h: VJ_RECORD_FFMPEG).
+list(APPEND VJ_APP_SOURCES
+    src/record/record_app.cpp src/record/record_flow.cpp src/record/record_ui.cpp src/record/recorder.cpp
+    src/record/shader_capture.cpp src/record/backend_null.cpp src/record/record_presets.cpp src/record/record_hotkeys.cpp)
 if(NOT VJ_MAC_APP_STORE)
     list(APPEND VJ_APP_SOURCES
-        src/record/record_app.cpp src/record/record_flow.cpp src/record/record_ui.cpp src/record/record_ui_selftest.cpp src/record/recorder.cpp
-        src/record/shader_capture.cpp src/record/backend_null.cpp src/record/backend_ffmpeg.cpp
-        src/record/record_presets.cpp src/record/ffmpeg_args.cpp src/record/ffmpeg_probe.cpp
-        src/record/install_hint.cpp src/record/mkv_stream.cpp src/record/proc.cpp src/record/vaapi_device.cpp src/record/record_hotkeys.cpp
+        src/record/record_ui_selftest.cpp src/record/backend_ffmpeg.cpp src/record/ffmpeg_args.cpp src/record/ffmpeg_probe.cpp
+        src/record/install_hint.cpp src/record/mkv_stream.cpp src/record/proc.cpp src/record/vaapi_device.cpp
         src/record/ffmpeg_inspect.cpp src/record/export_queue.cpp src/record/export_plan.cpp src/record/export_job_ffmpeg.cpp
         src/record/export_session.cpp src/record/export_cli.cpp src/record/export_app.cpp src/record/export_ui.cpp
         src/record/export_shader_plan.cpp src/record/shader_lane.cpp src/record/export_shader_gl.cpp src/record/export_job_shader.cpp)
-    if(NOT APPLE)
-        list(APPEND VJ_APP_SOURCES src/record/backend_os_none.cpp)
-    endif()
+endif()
+if(NOT APPLE)
+    list(APPEND VJ_APP_SOURCES src/record/backend_os_none.cpp)
 endif()
 if(APPLE)
     set(VJ_RECORD_AVF_LIB vj_record_avf)
 endif()
+
 add_executable(virtualjaguar ${VJ_APP_SOURCES})
 if(VJ_MAC_DIRECT_SPARKLE_SDK)
     if(NOT CMAKE_OSX_DEPLOYMENT_TARGET OR CMAKE_OSX_DEPLOYMENT_TARGET VERSION_LESS "12.0")

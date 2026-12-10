@@ -291,9 +291,7 @@ void App::applySettingsFromConfig() {
     if (cfg.has("ui.tv_mode")) tv::settingFromKey(cfg.get("ui.tv_mode"), tvSetting);
     configureTvMode();
     if (tvSetting == tv::TvSetting::Manual && cfg.getBool("ui.tv_manual_on", false)) tvMode.setOn(true);
-#ifndef VJ_MAC_APP_STORE
     loadRecordingSettings();
-#endif
 }
 
 void App::configureTvMode() {
@@ -625,9 +623,9 @@ void App::shutdown() {
         const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(1500);
         autoSave([this, end] { return debug.core().halt().halted || std::chrono::steady_clock::now() >= end; });
     }
-#ifndef VJ_MAC_APP_STORE
     stopRecording();                   // while the core and its thread still exist, and never inside the 3 s unload call below
     recordingShutdown();               // the ffmpeg check, should one still run
+#if VJ_RECORD_FFMPEG
     exportShutdown();                  // batch exports: cancelled (their partial files removed) and joined
 #endif
     discordShutdown(*this);            // take the Discord status down (bounded: never waits long on Discord)
@@ -683,15 +681,12 @@ void App::shutdown() {
 void App::wireHost() {
     host.onAudio = [this](const int16_t* d, size_t n) {
         audioFramesSeen_ += n;
-#ifndef VJ_MAC_APP_STORE
         if (recorder.active()) recorder.onAudio(d, n);   // before the fast-forward / mute test: the file gets what the core made
-#endif
         // Threaded: the copies syncEmuFlags() hands over.  Inline: the real flags (the inline TV-script path never syncs).
         const bool ff = host.threaded() ? emuFastForward_.load(std::memory_order_relaxed) : fastForward;
         const bool mu = host.threaded() ? emuMute_.load(std::memory_order_relaxed) : mute;
         if (!ff && !mu) audio.push(d, n);
     };
-#ifndef VJ_MAC_APP_STORE
     // Recording (#1261): on the thread that runs the core, after each frame it ran.  Idle cost: recorder.active().
     host.onVideo = [this](const Frame& f, bool repeat) {
         if (recorder.active()) {
@@ -701,7 +696,6 @@ void App::wireHost() {
             emuRecFrame_ = 0;
         }
     };
-#endif
     host.inputPoll = [this]() {
         if (host.threaded()) {   // the emulation thread: the newest input the UI thread published (input_snapshot.h)
             uint64_t seq = 0;
@@ -1639,9 +1633,7 @@ bool App::openContentImpl(const std::string& pathIn, const std::shared_ptr<const
 #ifdef VJ_WINDOWS_DIRECT_UPDATES
     if (!windows_updates::setCanInstall(false)) return false;
 #endif
-#ifndef VJ_MAC_APP_STORE
     stopRecording();   // a recording ends with its game
-#endif
     syncHardcoreLock();   // the load below settles which options are locked
     const std::string path = absolutePath(pathIn);
     ips::Bytes replaced;
@@ -1756,9 +1748,7 @@ bool App::openNoContent() {
 #ifdef VJ_WINDOWS_DIRECT_UPDATES
     if (!windows_updates::setCanInstall(false)) return false;
 #endif
-#ifndef VJ_MAC_APP_STORE
     stopRecording();   // a BIOS boot replaces the running game: its recording ends with it
-#endif
     syncHardcoreLock();   // the load below settles which options are locked
     if (tvShell().menuOpen()) tvShell().closeMenu();   // the menu belongs to the game it was opened on
     input.clearHolds();                   // a hold or tap pulse in flight belongs to the previous game
@@ -1890,9 +1880,7 @@ void App::closeContent() {
         return;
     }
     if (tvShell().menuOpen()) tvShell().closeMenu();   // gives the pause back before the game goes
-#ifndef VJ_MAC_APP_STORE
     stopRecording();   // the recording belongs to this game (it may block up to the Recorder's stop timeout)
-#endif
     input.clearHolds();
     pendingStateSlot_ = kNoPendingSlot;
     resumeOffer.active = false;
@@ -2483,11 +2471,9 @@ void App::handleEvent(const SDL_Event& e, bool headless) {
     input.feedHoldEdges(e);   // before anything can consume the event, so a release is never lost
     tvHost_->noteInput(e);    // which device the hints should name (the shell consumes events InputManager never sees)
     if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && tvAutoPadPress(e)) return;   // Auto: this press turned TV mode on, and is only that
-#ifndef VJ_MAC_APP_STORE
     // Settings > Recording waiting for a new key: the press is the capture's, ahead of the "More settings" window (which would take
     // Escape and close instead of cancelling), unless another binding editor is capturing.
     if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && rec::captureRoutesFirst(recordingKeyWaiting(), input.capturing()) && recordingKeyCaptured(e.key)) return;
-#endif
     if (tvMoreSettingsHandleEvent(*this, e, SDL_GetTicks())) return;   // "More settings" is up: its window has the pads and keys, even over the in-game menu (tv_more_settings.h)
     if (tvShell().ownsInput() && !input.capturing() && tvShell().handleEvent(e, SDL_GetTicks())) return;   // the TV UI has the pads and keys (not while a binding is being captured)
     // The Auto triggers (#991): the mouse and the keyboard hand a controller-started TV mode back (the pad's half, tvAutoPadPress, runs
@@ -2539,7 +2525,7 @@ void App::handleEvent(const SDL_Event& e, bool headless) {
                     break;
                 }
             }
-#ifndef VJ_MAC_APP_STORE
+#if VJ_RECORD_FFMPEG
             {
                 const float dx = (e.drop.x != 0.0f || e.drop.y != 0.0f) ? e.drop.x : dropX_;
                 const float dy = (e.drop.x != 0.0f || e.drop.y != 0.0f) ? e.drop.y : dropY_;
@@ -2606,7 +2592,6 @@ void App::handleEvent(const SDL_Event& e, bool headless) {
         // the press, its repeats, its release, nor the key in the keyboard snapshot.  (Settings > Recording's key capture is served earlier,
         // before the "More settings" window can take the key: see the top of handleEvent.)
         bool recordingKey = false, consumedNow = false;
-#ifndef VJ_MAC_APP_STORE
         if (e.type == SDL_EVENT_KEY_DOWN) {
             consumedNow = !e.key.repeat && !captured && recordingKeyHandled(e.key);
             recordingKey = recConsumed_.onDown((uint32_t)e.key.scancode, e.key.repeat, consumedNow);
@@ -2614,7 +2599,6 @@ void App::handleEvent(const SDL_Event& e, bool headless) {
             recordingKey = recConsumed_.onUp((uint32_t)e.key.scancode);
         }
         input.setSuppressedKeys(recConsumed_.held());
-#endif
         if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && !captured && !consumedNow) handleHotkey(e.key);
         // (a key-down under the TV menu is the menu's, not the game's; a key-up always goes through, or a key pressed
         // before the menu opened would stay down in the core)
@@ -2631,10 +2615,8 @@ void App::handleEvent(const SDL_Event& e, bool headless) {
         break;
     case SDL_EVENT_WINDOW_FOCUS_LOST:
         fastForward = false;
-#ifndef VJ_MAC_APP_STORE
         recConsumed_.clear();   // the releases of held recording keys never come
         input.setSuppressedKeys(recConsumed_.held());
-#endif
         break;
     case SDL_EVENT_PINCH_UPDATE:
         // Trackpad pinch (macOS; SDL sends the change since the last update): zooms the library's tiles, and only
@@ -2674,11 +2656,9 @@ void App::stepEmulation() {
     PerfTrace::Emu teLast{};   // the last frame's row waits for the view copy below (its fill_ns)
     for (int i = 0; i < frames; i++) {
         host.wantVideo = (i == frames - 1);
-#ifndef VJ_MAC_APP_STORE
         // A game recording takes a picture from every frame: the core hands back the previous one for a frame it was told
         // not to render.  (Shader recordings, and runs with no recording, keep the presentation skip.)
         if (recorder.wantsEveryPicture()) host.wantVideo = true;
-#endif
         if (!fastForward) audio.update();
         uint64_t r0 = perf.on ? perf.tick() : 0;
         PerfTrace::Emu te{};
@@ -2856,9 +2836,7 @@ int App::run(const CliArgs& a) {
         host.setSaveFallbackDir(paths.savesShared);
         std::fprintf(stderr, "[app] instance %d (saves in %s)\n", paths.instance, paths.saves.c_str());
     }
-#ifndef VJ_MAC_APP_STORE
     configureRecording(a);
-#endif
     wireHost();
     if (!exporting) ach.init(*this, a);   // (an export has no game to unlock anything in, and its hidden window must not start the picture cache in the data folder)
     // with the emulation thread on, rc_client_do_frame runs there (Achievements::emuFrame)
@@ -2878,7 +2856,7 @@ int App::run(const CliArgs& a) {
     // wireHost (the lock) and the --option overrides, so the display rules read what the first game will.
     host.probeOptions();
 
-#ifndef VJ_MAC_APP_STORE
+#if VJ_RECORD_FFMPEG
     if (!a.exportFiles.empty()) {   // --export: no game, no visible window (headless, or with --export-shader a hidden GL context); the queue runs to completion
         const int xrc = runExport(a);
         // No saveConfig(): an export changes no setting, and with --data-dir the folder is the caller's, not ours to rewrite.
@@ -2965,9 +2943,7 @@ int App::runInteractive(const CliArgs& a) {
         else if (a.showWindow.rfind("settings-storage", 0) == 0) devSelectTab = "Storage";
         else if (a.showWindow.rfind("settings-interface", 0) == 0) devSelectTab = "Interface";
         else if (a.showWindow.rfind("settings-discord", 0) == 0) devSelectTab = "Discord";
-#ifndef VJ_MAC_APP_STORE
         else if (a.showWindow.rfind("settings-recording", 0) == 0) devSelectTab = "Recording";
-#endif
 #ifdef VJ_HAVE_NEURO
         else if (a.showWindow.rfind("settings-neuro", 0) == 0) devSelectTab = "Neuro";
 #endif
@@ -2999,12 +2975,10 @@ int App::runInteractive(const CliArgs& a) {
     else if (!a.content.empty() && pathExt(a.content[0]) == "ips") openIpsPatch(a.content[0]);
     else if (!a.content.empty()) openContent(a.content[0]);
     if (startupFailed_) return 1;
-#ifndef VJ_MAC_APP_STORE
     if (!a.record.empty() && host.isLoaded()) {   // --record in a window: starts when the game shows its first picture (recordingFrame)
         recAutoStart_ = true;
         recordTick_ = true;
     }
-#endif
     if (quit) return 0;
     library.createTexture = &VideoOut::createTextureRGBA;
     library.destroyTexture = &VideoOut::destroyTexture;
@@ -3156,10 +3130,8 @@ int App::runInteractive(const CliArgs& a) {
         ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
         if (perf.on && perf.gpu) Perf::finish();
         perf.lap(Perf::Ui);
-#ifndef VJ_MAC_APP_STORE
         if (shaderRec_) shaderRecordFrame();   // recording the shader's output: the only cost when not recording is this test
         if (recordTick_) recordingFrame();     // ffmpeg check, failures, the finish, a pending start: one branch while there is nothing to do
-#endif
         tvScriptFrameEnd();   // the script's `shot`: this frame's TV drawing is in the buffer, not yet swapped
         // --screenshot: after N UI frames and (--screenshot-emu-frames M) once the core has shown M frames, so the
         // capture is the game's picture whatever the host's speed.  A core that never gets there (no content, a
@@ -3633,8 +3605,9 @@ int App::runHeadless(const CliArgs& a) {
         }
         cheatsPump(*this);   // the store learns of the load (and says a pack's messages for cheats the command line turned on)
         audioFramesSeen_ = 0;
-#ifndef VJ_MAC_APP_STORE
+#if VJ_RECORD_FFMPEG
         if (!a.recordUiTest.empty() && !recordUiSelfTest(a)) return 1;
+#endif
         if (!a.record.empty()) {
             // The core's thread starts the session: inline that is this thread, threaded the emulation thread, which headless
             // only runs frames on through advance(): no hook is executing, and advance()'s hand-over orders this start before
@@ -3645,7 +3618,6 @@ int App::runHeadless(const CliArgs& a) {
                 return 1;
             }
         }
-#endif
         uint64_t hlT0 = SDL_GetPerformanceCounter(), hlRun = 0;
         double hlCpu0 = Perf::cpuSeconds();
         if (threaded()) {
@@ -3699,11 +3671,9 @@ int App::runHeadless(const CliArgs& a) {
                     std::fprintf(stderr, "[osd] %s\n", m.text.c_str());
             }
         }
-#ifndef VJ_MAC_APP_STORE
         stopRecording();   // the frames are done (threaded: advance() has returned, the thread is idle): drain, close, print record:
         recordFailed = !recordLast_.ok;
         if (recordFailed) rc = 1;
-#endif
         if (quitRequested()) {   // a quit ended the loops above (a halt may still hold the core): leave before the checks
 #ifdef VJ_HAVE_NEURO
             if (!neuroCliUrl.empty()) neuroHeadlessReport(*this);   // UI-thread state only: a signalled --neuro run still reports
