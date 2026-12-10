@@ -12,6 +12,7 @@ void SendQueue::shedKindLocked(bool video)
     if (it == q_.end()) return;
     if (video) {
         --videos_;
+        videoBytes_ -= bytesOf(*it);
         droppedVideo_.fetch_add(1, std::memory_order_relaxed);
     } else {
         audioFrames_ -= it->pcm.size() / 2;
@@ -24,6 +25,7 @@ void SendQueue::shedKindLocked(bool video)
 void SendQueue::shedLocked()
 {
     while (maxVideo_ > 0 && videos_ > maxVideo_) shedKindLocked(true);
+    while (maxVideoBytes_ > 0 && videoBytes_ > maxVideoBytes_ && videos_ > 1) shedKindLocked(true);
     // (the newest chunk always stays: one chunk longer than the limit is sent, not shed into nothing)
     while (maxAudioFrames_ > 0 && audioFrames_ > maxAudioFrames_) {
         size_t chunks = 0;
@@ -43,6 +45,7 @@ void SendQueue::pushVideo(int64_t streamNs, const Picture& pic)
         it.isVideo = true;
         it.streamNs = streamNs;
         it.pic = pic;
+        videoBytes_ += bytesOf(it);
         q_.push_back(std::move(it));
         ++videos_;
         shedLocked();
@@ -73,7 +76,10 @@ bool SendQueue::pop(StreamItem& out, int timeoutMs)
     if (q_.empty()) return false;
     out = std::move(q_.front());
     q_.pop_front();
-    if (out.isVideo) --videos_;
+    if (out.isVideo) {
+        --videos_;
+        videoBytes_ -= bytesOf(out);
+    }
     else audioFrames_ -= out.pcm.size() / 2;
     return true;
 }
@@ -91,6 +97,7 @@ void SendQueue::clear()
     }
     q_.clear();
     videos_ = 0;
+    videoBytes_ = 0;
     audioFrames_ = 0;
 }
 
@@ -101,6 +108,12 @@ void SendQueue::close()
         closed_ = true;
     }
     cv_.notify_all();
+}
+
+size_t SendQueue::videoBytes() const
+{
+    std::lock_guard<std::mutex> lk(m_);
+    return videoBytes_;
 }
 
 size_t SendQueue::size() const
