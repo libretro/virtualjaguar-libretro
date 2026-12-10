@@ -125,6 +125,25 @@ OverlaySet sanitizedSet(OverlaySet s)
     return s;
 }
 
+std::string overlaySmoothNote(const std::string& presetName)
+{
+    return "The preset \"" + presetName + "\" scales smoothly, but while an overlay is on the picture is enlarged in whole steps without smoothing, so the overlay is drawn at the final size.";
+}
+
+std::string overlayToastText(const std::vector<std::string>& notes)
+{
+    if (notes.empty()) return std::string();
+    std::string first = notes.front();
+    if (first.size() > 160) {   // (cut on a character boundary)
+        size_t n = 157;
+        while (n > 0 && (static_cast<unsigned char>(first[n]) & 0xC0) == 0x80) --n;
+        first = first.substr(0, n) + "...";
+    }
+    std::string t = "Overlay: " + first;
+    if (notes.size() > 1) t += " (and " + std::to_string(notes.size() - 1) + " more; see Settings > Recording > Overlays)";
+    return t;
+}
+
 std::vector<std::string> overlayWarnings(const OverlaySet& s)
 {
     std::vector<std::string> w;

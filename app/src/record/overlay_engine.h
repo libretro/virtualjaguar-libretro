@@ -11,6 +11,7 @@
 #include <atomic>
 #include <ctime>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -30,6 +31,8 @@ struct EngineConfig {
     OverlaySet set;                                          // made safe by sanitizedSet()
     std::function<unsigned(unsigned, unsigned)> scaleRule;   // the encoder's whole-step upscale for a w x h game picture; null = 1
     std::shared_ptr<OverlayValues> values;                   // the app's values (null: a private, empty store)
+    uint64_t assetBudget = kOverlaySetAssetBudget;           // tests make these small
+    uint64_t scaledCacheBudget = kOverlayScaledCacheBudget;
     std::function<std::time_t()> clock;                      // for ${date} and ${clock}; null = the system's
 };
 
@@ -39,11 +42,17 @@ public:
     ~OverlayEngine() override;
 
     std::vector<std::string> prepare();
+    // Makes every item's picture for an output of w x h (the first picture's text, an image's first frame resized, an animated image's frames while
+    // the cache has room) so the writer thread's first compose() at that size has nothing left to build.  Optional; a different size is built when it arrives.
+    void warm(unsigned w, unsigned h);
+    // Bytes held by the loaded images and fonts (what the set's budget counts).
+    uint64_t assetBytes() const { return assetBytes_; }
     unsigned scaleFor(unsigned w, unsigned h) override;
     void compose(uint32_t* px, const uint32_t* base, unsigned w, unsigned h, const FrameInfo& info) override;
 
     std::shared_ptr<OverlayValues> values() const { return values_; }
     std::vector<std::string> problems() const;   // what prepare() said, plus what failed while drawing
+    std::string watcherStatus() const { return watcher_ ? watcher_->status() : std::string(); }   // "" or why the watched file is not used
     const OverlaySet& set() const { return cfg_.set; }
 
     struct Cost {
@@ -57,16 +66,18 @@ public:
 private:
     struct Item {
         OverlayItem it;
-        std::unique_ptr<FontFace> font;
+        std::shared_ptr<FontFace> font;      // shared between items that name the same file
         std::shared_ptr<ImageAsset> image;
         bool usable = true;
         std::string key;     // what `bmp` shows
         Bitmap bmp;
-        Bitmap scaled;       // an image's current frame at its size (before the background and padding)
+        std::string cacheSig;               // the size the cached frames are for
+        std::map<size_t, Bitmap> frameCache; // an animated image's finished frames at that size (within the engine's cache budget)
     };
 
     bool lookup(const std::string& name, const FrameInfo& fi, std::string& out) const;
     void note(const std::string& problem);
+    void refresh(Item& m, int w, int h, const FrameInfo& fi);   // makes m.bmp for this picture when what it shows changed
     bool drawItem(Item& m, uint32_t* px, int w, int h, const FrameInfo& fi);
 
     EngineConfig cfg_;
@@ -75,6 +86,7 @@ private:
     std::vector<Item> items_;
     std::vector<Rect> prev_;
     unsigned lastW_ = 0, lastH_ = 0;
+    uint64_t assetBytes_ = 0, cacheBytes_ = 0;
     mutable std::mutex pm_;
     std::vector<std::string> problems_;
     std::atomic<uint64_t> frames_{0};

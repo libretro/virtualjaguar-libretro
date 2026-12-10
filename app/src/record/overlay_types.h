@@ -27,6 +27,11 @@ constexpr size_t kOverlayMaxPathBytes = 1024;
 constexpr size_t kOverlayStoreMaxBytes = 1u << 20; // recording-overlays.ini larger than this is not read
 constexpr size_t kWatchMaxBytes = 64u << 10;       // the watched file: larger is ignored
 constexpr size_t kWatchMaxEntries = 256;
+// What the images and fonts of ONE set may hold in memory together (decoded pixels, font bytes with their padding).  Items that would go over
+// are left out with a plain message; identical files are shared between items, and count once.
+constexpr uint64_t kOverlaySetAssetBudget = 192ull << 20;
+// Resized frames of animated images kept so a loop does not resize again (the writer thread); over this, frames are resized when shown.
+constexpr uint64_t kOverlayScaledCacheBudget = 48ull << 20;
 constexpr unsigned kOverlayMaxOutputSide = 8192;   // the recorded picture, after the overlay's upscale
 constexpr uint64_t kOverlayMaxOutputPixels = 16ull << 20;
 
@@ -83,6 +88,12 @@ OverlaySet sanitizedSet(OverlaySet s);
 
 // Plain sentences for the editor, one per problem; "" entries never.  Warnings (a name that will stay literal) and errors (a file the
 // engine cannot use) are mixed: the editor lists them all.  Reads nothing from disk: `fileProblems` is the engine's answer.
+// The sentence shown when a preset that scales smoothly meets an overlay (the overlay's picture is enlarged without smoothing instead).
+std::string overlaySmoothNote(const std::string& presetName);
+
+// One line for a toast: the first of `notes` ("Overlay: ...") and how many more there are; "" for none.
+std::string overlayToastText(const std::vector<std::string>& notes);
+
 std::vector<std::string> overlayWarnings(const OverlaySet& s);
 
 }  // namespace vj::rec

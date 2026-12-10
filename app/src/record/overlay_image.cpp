@@ -7,7 +7,7 @@
 #include <fstream>
 #include <iterator>
 
-#include "record/path_utf8.h"
+#include "record/overlay_file.h"
 
 #if defined(_MSC_VER)
 #pragma warning(push, 0)
@@ -73,9 +73,10 @@ bool looksSvg(const unsigned char* d, size_t n)
 
 }  // namespace
 
-bool scanGif(const unsigned char* d, size_t n, int& w, int& h, int& frames)
+bool scanGif(const unsigned char* d, size_t n, int& w, int& h, int& frames, int* loops)
 {
     w = h = frames = 0;
+    if (loops) *loops = -1;
     if (!isGif(d, n) || n < 13) return false;
     w = d[6] | (d[7] << 8);
     h = d[8] | (d[9] << 8);
@@ -95,7 +96,11 @@ bool scanGif(const unsigned char* d, size_t n, int& w, int& h, int& frames)
         if (b == 0x3B) return frames > 0;   // trailer
         if (b == 0x21) {                     // extension: label, sub-blocks
             if (p >= n) return false;
+            const unsigned char label = d[p];
             ++p;
+            if (label == 0xFF && loops && p + 1 + 11 + 5 <= n && d[p] == 11 &&
+                (std::memcmp(d + p + 1, "NETSCAPE2.0", 11) == 0 || std::memcmp(d + p + 1, "ANIMEXTS1.0", 11) == 0) && d[p + 12] == 3 && d[p + 13] == 1)
+                *loops = d[p + 14] | (d[p + 15] << 8);
             if (!skipSub(p)) return false;
         } else if (b == 0x2C) {              // image: 9 bytes, a local table, the code size, sub-blocks
             if (p + 9 > n) return false;
@@ -152,8 +157,8 @@ bool decodeImage(const unsigned char* data, size_t size, ImageAsset& out, std::s
         return false;
     }
     if (isGif(data, size)) {
-        int w = 0, h = 0, frames = 0;
-        if (!scanGif(data, size, w, h, frames)) {
+        int w = 0, h = 0, frames = 0, loops = -1;
+        if (!scanGif(data, size, w, h, frames, &loops)) {
             err = frames > kGifMaxFrames ? "The GIF has more than 500 frames." : "The GIF file is damaged.";
             return false;
         }
@@ -176,6 +181,7 @@ bool decodeImage(const unsigned char* data, size_t size, ImageAsset& out, std::s
         }
         out.w = x;
         out.h = y;
+        out.plays = loops < 0 ? 1 : (loops == 0 ? 0 : loops + 1);
         for (int f = 0; f < z; ++f) {
             Bitmap b;
             b.reset(x, y);
@@ -219,29 +225,18 @@ bool decodeImage(const unsigned char* data, size_t size, ImageAsset& out, std::s
 
 bool loadImageFile(const std::string& path, ImageAsset& out, std::string& err)
 {
-    std::ifstream f(pathFromUtf8(path), std::ios::binary);
-    if (!f) {
-        out = ImageAsset();
-        err = "The image file cannot be opened.";
-        return false;
-    }
+    out = ImageAsset();
     std::vector<unsigned char> bytes;
-    char buf[1 << 14];
-    while (f.read(buf, sizeof buf) || f.gcount() > 0) {
-        bytes.insert(bytes.end(), buf, buf + f.gcount());
-        if (bytes.size() > kImageMaxFileBytes) {
-            out = ImageAsset();
-            err = "The image file is bigger than 16 MiB.";
-            return false;
-        }
-    }
+    if (!readRegularFile(path, kImageMaxFileBytes, "image", bytes, err)) return false;
     return decodeImage(bytes.data(), bytes.size(), out, err);
 }
 
 size_t frameIndexAt(const ImageAsset& a, int64_t ptsNs)
 {
     if (a.frames.size() <= 1 || a.totalMs <= 0) return 0;
-    int64_t t = (std::max<int64_t>(ptsNs, 0) / 1000000) % a.totalMs;
+    int64_t t = std::max<int64_t>(ptsNs, 0) / 1000000;
+    if (a.plays > 0 && t >= a.totalMs * a.plays) return a.frames.size() - 1;   // played as often as it asks: it rests on its last frame
+    t %= a.totalMs;
     for (size_t i = 0; i < a.frames.size(); ++i) {
         if (t < a.delayMs[i]) return i;
         t -= a.delayMs[i];

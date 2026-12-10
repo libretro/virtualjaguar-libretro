@@ -38,6 +38,7 @@ private:
     std::string file_;
     std::vector<OverlaySet> sets_;
     std::vector<std::string> problems_;
+    bool refused_ = false;   // reload() refused the file (too big): save() and remove() leave it alone
 };
 
 }  // namespace vj::rec

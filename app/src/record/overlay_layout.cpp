@@ -12,10 +12,18 @@ int percentPx(double pct, int of, int minPx)
     return int(std::max<double>(minPx, std::min<double>(v, double(1 << 20))));
 }
 
+// Like percentPx but keeps the sign: a negative offset moves the item the other way (out of the picture at an edge).
+static int signedPercentPx(double pct, int of)
+{
+    if (!std::isfinite(pct)) return 0;
+    const double v = std::floor(pct * double(of) / 100.0 + 0.5);
+    return int(std::max<double>(-double(1 << 20), std::min<double>(v, double(1 << 20))));
+}
+
 Rect placeItem(Anchor a, double offsetXPct, double offsetYPct, int itemW, int itemH, int outW, int outH)
 {
     const int col = int(a) % 3, row = int(a) / 3;
-    const int mx = percentPx(offsetXPct, outW), my = percentPx(offsetYPct, outH);
+    const int mx = signedPercentPx(offsetXPct, outW), my = signedPercentPx(offsetYPct, outH);
     Rect r;
     r.w = itemW;
     r.h = itemH;

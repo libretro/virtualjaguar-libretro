@@ -28,6 +28,7 @@ struct ImageAsset {
     std::vector<Bitmap> frames;        // raster images; an SVG has none
     std::vector<int> delayMs;          // per frame, at least 10; one entry per frame
     int64_t totalMs = 0;
+    int plays = 0;                     // an animated GIF: how many times it plays (0 = for ever); a GIF without a loop extension plays once, as browsers do
     std::shared_ptr<void> svg;         // the parsed SVG (NanoSVG), drawn at whatever size is asked
     bool isSvg() const { return svg != nullptr; }
     bool animated() const { return frames.size() > 1; }
@@ -39,10 +40,11 @@ bool loadImageFile(const std::string& path, ImageAsset& out, std::string& err);
 
 // A GIF's logical screen size and frame count, read from its block structure without decoding any pixels.  false when the bytes are not a
 // well-formed GIF stream (a truncated one included).
-bool scanGif(const unsigned char* data, size_t size, int& w, int& h, int& frames);
+// `loops` (optional): the NETSCAPE2.0 loop count (0 = for ever), or -1 when the file has none.
+bool scanGif(const unsigned char* data, size_t size, int& w, int& h, int& frames, int* loops = nullptr);
 
 // The frame shown `ptsNs` into the recording: the animation loops over the sum of the frame delays (a delay of 0 to 10 ms counts as 100 ms,
-// as browsers do).  The recording's own timeline, never the wall clock, so two recordings of the same input match.
+// as browsers do) for as many plays as the GIF asks (ImageAsset::plays), then stays on its last frame.  The recording's own timeline, never the wall clock, so two recordings of the same input match.
 size_t frameIndexAt(const ImageAsset& a, int64_t ptsNs);
 
 // An SVG drawn into a dw x dh bitmap (straight alpha), scaled to fit; false if it cannot.

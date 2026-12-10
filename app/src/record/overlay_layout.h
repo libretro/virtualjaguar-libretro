@@ -17,7 +17,7 @@ int percentPx(double pct, int of, int minPx = 0);
 
 // The rectangle of an item that is itemW x itemH, on an outW x outH picture.  The offsets are percentages of the output's width / height
 // (see OverlayItem): at an edge anchor a positive offset is a margin from that edge, on a centre line it moves right / down.  The result is
-// NOT clipped: it may stick out of the picture (clipTo does that).
+// NOT clipped: it may stick out of the picture (a negative offset moves the item the other way, partly or wholly off it) (clipTo does that).
 Rect placeItem(Anchor a, double offsetXPct, double offsetYPct, int itemW, int itemH, int outW, int outH);
 
 // The part of `r` inside 0, 0, w, h (empty when none).

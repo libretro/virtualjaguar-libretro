@@ -321,6 +321,13 @@ void ValueWatcher::pollOnce()
         setStatus("");
         return;
     }
+    const unsigned char c0 = static_cast<unsigned char>(text[0]), c1 = text.size() > 1 ? static_cast<unsigned char>(text[1]) : 1;
+    if ((c0 == 0xFF && c1 == 0xFE) || (c0 == 0xFE && c1 == 0xFF) || c0 == 0 || c1 == 0) {   // UTF-16 text: every other byte is a NUL
+        setStatus("The file looks like UTF-16 text; save it as UTF-8");
+        return;   // the values stay as they were
+    }
+    if (text.size() >= 3 && static_cast<unsigned char>(text[0]) == 0xEF && static_cast<unsigned char>(text[1]) == 0xBB && static_cast<unsigned char>(text[2]) == 0xBF)
+        text.erase(0, 3);   // a UTF-8 byte order mark (Notepad writes one) is not part of the first name
     emptyPolls_ = 0;
     const bool stable = haveLast_ && text == lastText_;
     lastText_ = text;

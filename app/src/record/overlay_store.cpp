@@ -145,10 +145,12 @@ void OverlayStore::reload()
 {
     sets_.clear();
     problems_.clear();
+    refused_ = false;
     std::error_code ec;
     const auto size = std::filesystem::file_size(pathFromUtf8(file_), ec);
     if (!ec && size > kOverlayStoreMaxBytes) {
-        problems_.push_back("recording-overlays.ini is bigger than 1 MiB, so it is not read.");
+        problems_.push_back("recording-overlays.ini is bigger than 1 MiB, so it is not read and not changed.");
+        refused_ = true;
         return;
     }
     vj::Config c;
@@ -268,6 +270,10 @@ bool OverlayStore::save(const OverlaySet& in, std::string& err)
     err.clear();
     err = overlaySetNameProblem(in.name);
     if (!err.empty()) return false;
+    if (refused_) {   // reload() did not read the file (too big): writing the sets we know (none) over it would destroy it
+        err = file_ + " is bigger than 1 MiB and was not read; it is left as it is. Make it smaller or move it away first.";
+        return false;
+    }
     const OverlaySet s = sanitizedSet(in);
     if (!find(s.name) && sets_.size() >= kOverlayMaxSets) {
         err = "There are already 64 overlay sets.";
@@ -314,7 +320,7 @@ bool OverlayStore::save(const OverlaySet& in, std::string& err)
 
 bool OverlayStore::remove(const std::string& name)
 {
-    if (!find(name)) return false;
+    if (!find(name) || refused_) return false;
     vj::Config c;
     c.load(file_);
     eraseSet(c, name);
