@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <new>
 #include <set>
 #include <sstream>
 #include <string>
@@ -18,6 +19,7 @@
 #include <vector>
 
 #include "record/export_cli.h"
+#include "record/export_job_ffmpeg.h"
 #include "record/export_job_shader.h"
 #include "record/export_plan.h"
 #include "record/export_queue.h"
@@ -209,6 +211,32 @@ static void framecrcParser()
     CHECK(t.tbNum == 1 && t.tbDen == 90000 && t.firstPts == 0 && t.lastPts == 10800);
     CHECK(t.packets == 3 || t.packets == 4);   // the stream-1 line may or may not be counted by the parser: it must not move the span
     CHECK(frameRateFromTiming(t, 25.0) == (FrameRate{25, 1}));
+    CHECK(!t.evenlySpaced);   // (the packet with no time leaves a hole at 3600)
+
+    // Even spacing: a constant rate (a container rounds each time to a tick: 17, 16, 17...) is even; so is one whose pictures come in
+    // decode order with B-frame style reordering.
+    CHECK(parseFrameTiming(fx("framecrc_ffv1_ntsc.txt"), t) && t.evenlySpaced && t.firstPts == 0);
+    {
+        std::string reordered = "#tb 0: 1/1000\n";
+        for (int pts : {0, 40, 20, 80, 60, 120, 100, 160, 140}) reordered += "0, 0, " + std::to_string(pts) + ", 40, 100, 0x0\n";
+        CHECK(parseFrameTiming(reordered, t) && t.evenlySpaced && t.firstPts == 0 && t.lastPts == 160);
+    }
+    // A gap (a paused or dropped picture) is a variable rate: a 25 fps list with picture 5 missing, and with a late one.
+    {
+        std::string gap = "#tb 0: 1/1000\n";
+        for (int i = 0; i < 12; ++i)
+            if (i != 5) gap += "0, 0, " + std::to_string(i * 40) + ", 40, 100, 0x0\n";
+        CHECK(parseFrameTiming(gap, t) && !t.evenlySpaced);
+        std::string jitter = "#tb 0: 1/1000\n";
+        for (int i = 0; i < 12; ++i) jitter += "0, 0, " + std::to_string(i * 40 + (i == 7 ? 15 : 0)) + ", 40, 100, 0x0\n";
+        CHECK(parseFrameTiming(jitter, t) && !t.evenlySpaced);
+    }
+    // The first picture's own time is kept (a video that starts after the sound does).
+    {
+        std::string late = "#tb 0: 1/1000\n";
+        for (int i = 0; i < 6; ++i) late += "0, 0, " + std::to_string(500 + i * 40) + ", 40, 100, 0x0\n";
+        CHECK(parseFrameTiming(late, t) && t.firstPts == 500 && t.evenlySpaced);
+    }
 }
 
 // ---- arguments -----------------------------------------------------------------------------------------------------------------------
@@ -272,6 +300,15 @@ static void args()
         if (a.find("frame_") != std::string::npos) sawPattern = true;
     }
     CHECK(sawFlacFile && sawPattern);
+    // The video's own start (it begins after the sound): -itsoffset on the pipe input, before it, and only then.
+    e = buildShaderEncodeArgs(share, info(320, 240, 60.0, true, "aac"), 640, 480, ntsc, "libx264", "/in/a.mp4", "/out/a.mp4", "", 0.5);
+    CHECK(has(e, "-itsoffset") && e[(size_t)indexOf(e, "-itsoffset") + 1] == "0.500000" && indexOf(e, "-itsoffset") + 2 == indexOf(e, "-i"));
+    CHECK(e[(size_t)indexOf(e, "-i") + 1] == "pipe:0");
+    CHECK(e[(size_t)indexOf(e, "-fps_mode") + 1] == "passthrough");   // (cfr would pad the gap before the first picture with copies of it)
+    e = buildShaderEncodeArgs(share, info(320, 240, 60.0, true, "aac"), 640, 480, ntsc, "libx264", "/in/a.mp4", "/out/a.mp4", "", 0.0);
+    CHECK(!has(e, "-itsoffset") && e[(size_t)indexOf(e, "-fps_mode") + 1] == "cfr");
+    e = buildShaderEncodeArgs(images, info(320, 240, 60.0, true, "flac"), 640, 480, ntsc, "png", "/in/a.mkv", "/out/seq", "", 0.5);
+    CHECK(!has(e, "-itsoffset"));   // an image sequence has no timeline to start late on
     // Stable: the same call gives the same arguments.
     CHECK(buildShaderEncodeArgs(share, info(320, 240, 60.0, true, "aac"), 640, 480, ntsc, "libx264", "/in/a.mp4", "/out/a.mp4") == buildShaderEncodeArgs(share, info(320, 240, 60.0, true, "aac"), 640, 480, ntsc, "libx264", "/in/a.mp4", "/out/a.mp4"));
 }
@@ -598,7 +635,7 @@ static void writeFake()
          "for a in \"$@\"; do case \"$a\" in\n"
          "  -version) echo 'ffmpeg version 7.0 Copyright (c) the FFmpeg developers'; exit 0;;\n"
          "  -encoders) printf 'Encoders:\\n ------\\n V....D libx264 x\\n V.S..D ffv1 x\\n A....D flac x\\n A....D aac x\\n'; exit 0;;\n"
-         "  framecrc) PACKETS=$(cat \"$D/packets\"); echo '#tb 0: 1/25'; i=0; while [ $i -lt $PACKETS ]; do echo \"0, $i, $i, 1, 1024, 0x0\"; i=$((i+1)); done; exit 0;;\n"
+         "  framecrc) if [ -f \"$D/pts\" ]; then while read -r P; do case \"$P\" in '#'*) echo \"$P\";; *) echo \"0, $P, $P, 1, 1024, 0x0\";; esac; done < \"$D/pts\"; exit 0; fi; echo '#tb 0: 1/25'; PACKETS=$(cat \"$D/packets\"); i=0; while [ $i -lt $PACKETS ]; do echo \"0, $i, $i, 1, 1024, 0x0\"; i=$((i+1)); done; exit 0;;\n"
          "  pipe:1) DEC=1;;\n"
          "  pipe:0) ENC=1;;\n"
          "esac; done\n"
@@ -634,6 +671,7 @@ static void setFake(const std::string& mode, unsigned frames, unsigned packets)
     touch(fs::path(fakeDir) / "frames", std::to_string(frames));
     touch(fs::path(fakeDir) / "packets", std::to_string(packets));
     touch(fs::path(fakeDir) / "inspect.txt", kInspect);
+    std::remove((fakeDir + "/pts").c_str());   // (a test that wants other times writes the file after this call)
     std::remove((fakeDir + "/decpid").c_str());
     std::remove((fakeDir + "/encpid").c_str());
 }
@@ -764,6 +802,78 @@ static void shaderJob()
     // A missing input.
     v = runJob(&pump, spec(pathToUtf8(d / "nothere.mkv"), pathToUtf8(d / "out" / "missing.mkv")));
     CHECK(v.state == JobState::Failed && v.error == "The file nothere.mkv does not exist");
+}
+
+// A host that throws once the output has been claimed, as an allocation that fails would.
+struct ThrowingHost : ShaderLaneHost {
+    std::shared_ptr<ShaderLane> openLane(const LaneParams&) override { throw std::bad_alloc(); }
+};
+
+static void shaderJobTimingAndThrow()
+{
+    const fs::path d = vj::rectest::makeTestDir("vj_record_export_shader", "timing");
+    fakeDir = pathToUtf8(d / "fake");
+    fs::create_directories(fakeDir);
+    writeFake();
+    const std::string in = pathToUtf8(d / "in.mkv");
+    touch(d / "in.mkv");
+    FakeClock clock;
+    ShaderPump pump([&](const LaneParams&) { auto p = std::unique_ptr<FakeProc>(new FakeProc(&clock, 0, 0)); return std::unique_ptr<LaneProcessor>(std::move(p)); });
+    PumpThread gl(pump);
+
+    // A video that starts 0.4 s into the file (pts 400 in milliseconds): the encoder is told, on the pipe input.
+    setFake("ok", 6, 6);
+    touch(fs::path(fakeDir) / "pts", "#tb 0: 1/1000\n400\n440\n480\n520\n560\n600\n");
+    const std::string out1 = pathToUtf8(d / "out" / "late.mkv");
+    JobView v = runJob(&pump, spec(in, out1));
+    CHECK(v.state == JobState::Done);
+    const std::string eargs = slurp(fakeDir + "/encargs");
+    CHECK(eargs.find("-itsoffset\n0.400000\n-f") == std::string::npos);   // (its place is after -framerate and before the pipe input)
+    CHECK(eargs.find("-itsoffset\n0.400000\n-i\npipe:0\n") != std::string::npos);
+
+    // A video that starts with the file: no offset.
+    setFake("ok", 4, 4);
+    const std::string out2 = pathToUtf8(d / "out" / "early.mkv");
+    v = runJob(&pump, spec(in, out2));
+    CHECK(v.state == JobState::Done && slurp(fakeDir + "/encargs").find("-itsoffset") == std::string::npos);
+
+    // A variable frame rate (one picture missing from an even run) is refused, in plain words, before anything is made.
+    setFake("ok", 5, 5);
+    touch(fs::path(fakeDir) / "pts", "#tb 0: 1/1000\n0\n40\n80\n120\n200\n240\n280\n320\n360\n400\n440\n480\n");
+    const std::string out3 = pathToUtf8(d / "out" / "vfr.mkv");
+    v = runJob(&pump, spec(in, out3));
+    CHECK(v.state == JobState::Failed && v.error.find("not evenly spaced") != std::string::npos && !fs::exists(pathFromUtf8(out3)));
+    CHECK(slurp(fakeDir + "/decpid").empty());   // no decoder was started
+
+    // A throw after the output was claimed: a failed job, and the claimed (empty) file is gone.
+    setFake("ok", 3, 3);
+    ThrowingHost bad;
+    const std::string out4 = pathToUtf8(d / "out" / "thrown.mkv");
+    v = runJob(&bad, spec(in, out4));
+    CHECK(v.state == JobState::Failed && v.error.find("stopped unexpectedly") != std::string::npos);
+    CHECK(!fs::exists(pathFromUtf8(out4)));
+}
+
+static void plainJobThrow()
+{
+    const fs::path d = vj::rectest::makeTestDir("vj_record_export_shader", "plainthrow");
+    fakeDir = pathToUtf8(d / "fake");
+    fs::create_directories(fakeDir);
+    writeFake();
+    const std::string in = pathToUtf8(d / "in.mkv");
+    touch(d / "in.mkv");
+    setFake("ok", 3, 3);
+    const Preset& lossless = builtin("Lossless (FFV1 + FLAC, MKV)");
+    const std::string out = pathToUtf8(d / "out" / "plain.mkv");
+    ExportQueue q;
+    q.add(makeFfmpegExportJob(fakeHandle(), lossless, in, out, [&] {
+        CHECK(fs::exists(pathFromUtf8(out)));   // the claim is there when the throw comes
+        throw std::bad_alloc();
+    }), JobInfo{in, lossless.name, out});
+    q.waitIdle(30000);
+    const std::vector<JobView> jobs = q.snapshot();
+    CHECK(jobs.size() == 1 && jobs[0].state == JobState::Failed && jobs[0].error.find("stopped unexpectedly") != std::string::npos);
+    CHECK(!fs::exists(pathFromUtf8(out)));
 }
 
 static void shaderJobShaderFails()
@@ -927,6 +1037,8 @@ int main()
     std::printf("NOTE: the child-process tests need a POSIX shell and were left out\n");
 #else
     shaderJob();
+    shaderJobTimingAndThrow();
+    plainJobThrow();
     shaderJobShaderFails();
     shaderJobCancel();
     cliShaders();

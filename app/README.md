@@ -1106,10 +1106,10 @@ the Mac App Store build. The guide, with the install commands and the known limi
 | `--record-preset NAME` | a built-in preset by name (default `Share (H.264 MP4)`) |
 | `--record-source game\|shader` | the game's picture, or the shader chain's output (needs a window) |
 | `--record-backend ffmpeg\|null` | `null` counts and hashes the frames and audio, writes nothing |
-| `--export FILE` | batch export, headless, no game: re-encode FILE (repeatable) with each `--export-preset`; one `export: OK` / `export: FAIL` line per job, exit 1 if any failed |
+| `--export FILE` | batch export, no game and no visible window (headless; a hidden GL context with `--export-shader`): re-encode FILE (repeatable) with each `--export-preset`; a private data folder unless `--data-dir`, `config.ini` never written; one `export: OK` / `export: FAIL` line per job, exit 1 if any failed |
 | `--export-preset NAME` | a preset to export with, built-in or yours (repeatable; default `Share (H.264 MP4)`) |
 | `--export-dir DIR` | where the exports go (default: beside each input) |
-| `--export-shader NAME` | also run each `--export FILE` through this shader preset (repeatable; a bundled name such as `vj-scanlines`, or a `.slangp` path); encoded with the one `--export-preset`, into `<input> <shader>.<ext>`. Needs a window: `--headless` exits 2 |
+| `--export-shader NAME` | instead of the plain re-encode, run each `--export FILE` through this shader preset (repeatable; a bundled name such as `vj-scanlines`, or a `.slangp` path); encoded with the one `--export-preset`, into `<input> <shader>.<ext>`. Needs a window: `--headless` exits 2 |
 | `--export-shader-size SIZE` | the shaded picture's size: `4x` (default, a multiple of the input) or a height such as `1080` |
 
 ## Discord

@@ -409,11 +409,18 @@ on screen does, and a window: it is not part of `--headless` runs.
   copied as it is when the container can hold it (FLAC into MKV, AAC into MP4),
   otherwise encoded with the preset's audio codec (FLAC into MP4 becomes AAC). A
   recording without sound gives a file without sound. Pictures keep their order
-  and count, one for one, and picture n is shown at n divided by the frame rate,
-  so the sound stays in step to the last picture. The frame rate is worked out
-  from the file's own picture times (the container's times, exact to about a
-  millisecond over the whole file), not from the two decimals ffmpeg prints, so a
-  60.05445 fps recording stays at 60.05445.
+  and count, one for one, and picture n is shown at n divided by the frame rate
+  after the first picture's own time. That keeps the sound in step to the last
+  picture **when the recording has a fixed frame rate**, which every recording
+  this app makes has. The frame rate is worked out from the file's own picture
+  times (the container's times, exact to about a millisecond over the whole file),
+  not from the two decimals ffmpeg prints, so a 60.05445 fps recording stays at
+  60.05445. A recording whose video starts after its sound (or the sound after the
+  video) keeps that gap: the first picture is placed at its own time, and the
+  sound is copied with its own times. A recording with a **variable frame rate**
+  (pictures at uneven times: paused, dropped or merged from other files) is
+  refused with a plain reason instead of being made at one even rate, which would
+  drift from the sound; make it without a shader, or export it at a fixed rate first.
 - **How it runs.** The recording is decoded by ffmpeg, each picture goes through a
   chain of its own on the graphics card (the shader on your screen, and the
   game, are not disturbed), is read back, and is encoded by a second ffmpeg that
@@ -443,10 +450,10 @@ on screen does, and a window: it is not part of `--headless` runs.
 | `--record-preset NAME` | A built-in preset by its exact name, for example `"Lossless (FFV1 + FLAC, MKV)"`. Default: `Share (H.264 MP4)`. An unknown name is an error. |
 | `--record-source game\|shader` | The picture to record. `shader` needs a window and is an error with `--headless`. |
 | `--record-backend ffmpeg\|null` | `null` counts and hashes frames and sound and writes nothing. Used for testing. Default: `ffmpeg`. |
-| `--export FILE` | Batch export (see above), headless, with no game: re-encode FILE with each `--export-preset`. Repeat it for more files. The app exits 0 when every job is done, 1 when any failed, and 2 for a bad command line. It prints one line per job: `export: OK <file> [<preset>] -> <output>` (stdout) or `export: FAIL <file> [<preset>]: <reason>` (stderr), then `export: N job(s), M failed`. Cannot be combined with a game or `--record*` flags. |
-| `--export-preset NAME` | A preset to export with, built-in or one of yours (found in the data folder; use `--data-dir` to name it). Repeat it for more. Default: `Share (H.264 MP4)`. An unknown name exits 2. |
+| `--export FILE` | Batch export (see above), with no game and no visible window (headless; with `--export-shader` a hidden graphics context is made): re-encode FILE with each `--export-preset`. An export run uses a private, empty data folder (removed afterwards) unless you give `--data-dir`, takes no instance of your own folder, and never writes `config.ini`: ctrl-C or SIGTERM cancels it, removes the files it was making and exits 1. Repeat it for more files. The app exits 0 when every job is done, 1 when any failed, and 2 for a bad command line. It prints one line per job: `export: OK <file> [<preset>] -> <output>` (stdout) or `export: FAIL <file> [<preset>]: <reason>` (stderr), then `export: N job(s), M failed`. Cannot be combined with a game or `--record*` flags. |
+| `--export-preset NAME` | A preset to export with, built-in or one of yours (found in the data folder of the run, a private empty one unless you name yours with `--data-dir`, for plain and shader exports alike). Repeat it for more. Default: `Share (H.264 MP4)`. An unknown name exits 2. |
 | `--export-dir DIR` | Where the exports go; made if missing. Default: beside each input file. |
-| `--export-shader NAME` | Also run each `--export FILE` through this shader preset (repeatable): a name in the bundled shaders such as `vj-scanlines` or `crt/crt-easymode`, or the path of a `.slangp` file. With shaders, only the shaded files `<input> <shader>.<ext>` are made, encoded with the one `--export-preset` (default `Share (H.264 MP4)`; more than one is an error). Needs a window: with `--headless` the app exits 2 and says `--export-shader needs a window`. The app makes a hidden graphics context for the run, shows nothing, and exits as `--export` does. An unknown shader exits 2. |
+| `--export-shader NAME` | Instead of the plain re-encode, run each `--export FILE` through this shader preset (repeatable): a name in the bundled shaders such as `vj-scanlines` or `crt/crt-easymode`, or the path of a `.slangp` file. With shaders, only the shaded files `<input> <shader>.<ext>` are made, encoded with the one `--export-preset` (default `Share (H.264 MP4)`; more than one is an error). Needs a window: with `--headless` the app exits 2 and says `--export-shader needs a window`. The app makes a hidden graphics context for the run (a machine with no OpenGL 3.3 exits 2 and says so; on Windows the bundled software OpenGL is tried first, as at a normal start), shows nothing, and exits as `--export` does. An unknown shader exits 2. |
 | `--export-shader-size SIZE` | The shaded picture's size: a multiple of the input such as `4x` (default), or a height in lines such as `1080` (up to 1440). Needs `--export-shader`. |
 
 Headless: each game on the command line is recorded in turn, from its first
@@ -522,5 +529,7 @@ read-back through `ShaderCapture`, the same code the live shader recording uses)
 and `export_shader_plan` (size, frame rate and audio-copy rules, all pure).
 Tests: `record_export_shader_unit` (no GL, fake ffmpeg), `record_export_shader_gl`
 (a hidden GL context: pass-through pixels, order, the frame counter starting at 1,
-throughput), `record_export_shader_e2e` (real ffmpeg: codec, size, picture count
-and times, audio length and sync).
+throughput), `record_export_shader_e2e` (real ffmpeg and the real app binary: codec,
+size, picture count and times, audio length and sync, a video that starts late or
+early, a variable rate refused, SIGINT / SIGTERM, a scratch data folder whose
+`config.ini` is left byte for byte).
