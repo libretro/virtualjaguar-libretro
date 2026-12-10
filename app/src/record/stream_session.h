@@ -100,7 +100,6 @@ private:
     std::thread th_;
     std::atomic<bool> stopping_{false}, graceful_{false}, stalled_{false};
     std::atomic<int64_t> writeStart_{0};   // clock value when the write in progress began; 0 = none
-    bool everConnected_ = false;
 };
 
 }  // namespace vj::rec

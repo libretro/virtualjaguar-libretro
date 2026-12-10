@@ -222,3 +222,22 @@ target_include_directories(vj_record_stream_pacer_test PRIVATE src)
 vj_emu_thread_warnings(vj_record_stream_pacer_test)
 add_test(NAME record_stream_pacer COMMAND vj_record_stream_pacer_test)
 set_tests_properties(record_stream_pacer PROPERTIES TIMEOUT 60 LABELS record FAIL_REGULAR_EXPRESSION "FAIL " SKIP_RETURN_CODE 77)
+
+add_executable(vj_record_stream_unit_test tests/record_stream_unit_test.cpp src/record/stream_args.cpp src/record/stream_config.cpp
+    src/record/stream_redact.cpp src/record/record_flow.cpp src/record/record_presets.cpp src/record/ffmpeg_probe.cpp src/record/ffmpeg_args.cpp
+    src/record/proc.cpp src/record/vaapi_device.cpp src/config.cpp src/paths.cpp)
+target_include_directories(vj_record_stream_unit_test PRIVATE src)
+target_link_libraries(vj_record_stream_unit_test PRIVATE ${VJ_SDL3_TARGET} Threads::Threads)
+target_compile_definitions(vj_record_stream_unit_test PRIVATE VJ_TEST_FIXTURES="${_rec_fx2}")
+vj_emu_thread_warnings(vj_record_stream_unit_test)
+add_test(NAME record_stream_unit COMMAND vj_record_stream_unit_test)
+set_tests_properties(record_stream_unit PROPERTIES TIMEOUT 60 LABELS record FAIL_REGULAR_EXPRESSION "FAIL " SKIP_RETURN_CODE 77)
+
+add_executable(vj_record_stream_session_test tests/record_stream_session_test.cpp src/record/backend_stream.cpp src/record/stream_session.cpp
+    src/record/stream_queue.cpp src/record/stream_pacer.cpp src/record/stream_redact.cpp src/record/stream_args.cpp src/record/stream_config.cpp
+    src/record/mkv_stream.cpp src/record/proc.cpp src/record/ffmpeg_probe.cpp src/record/ffmpeg_args.cpp src/record/vaapi_device.cpp src/record/record_presets.cpp src/config.cpp src/paths.cpp)
+target_include_directories(vj_record_stream_session_test PRIVATE src)
+target_link_libraries(vj_record_stream_session_test PRIVATE ${VJ_SDL3_TARGET} Threads::Threads)
+vj_emu_thread_warnings(vj_record_stream_session_test)
+add_test(NAME record_stream_session COMMAND vj_record_stream_session_test)
+set_tests_properties(record_stream_session PROPERTIES TIMEOUT 120 LABELS record FAIL_REGULAR_EXPRESSION "FAIL " SKIP_RETURN_CODE 77)

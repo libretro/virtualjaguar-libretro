@@ -111,6 +111,7 @@ bool StreamSender::retryAfter(const std::string& reason)
         return false;
     }
     st_.reconnectAttempt.store(d.attempt);
+    st_.reconnects.fetch_add(1);
     st_.set(StreamState::Reconnecting);
     const int64_t until = clock_() + d.delayNs;
     while (!stopping_.load() && clock_() < until) std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -137,8 +138,6 @@ void StreamSender::run()
         }
         connected = true;
         policy_.onConnected(clock_());
-        if (everConnected_) st_.reconnects.fetch_add(1);
-        everConnected_ = true;
         st_.set(StreamState::Live);
 
         bool haveBase = false;

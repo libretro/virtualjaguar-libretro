@@ -15,7 +15,7 @@ class StreamStatus {
 public:
     std::atomic<int> state{int(StreamState::Starting)};
     std::atomic<int> reconnectAttempt{0};         // the attempt in progress (Reconnecting) or the last one made
-    std::atomic<uint64_t> reconnects{0};          // connections made after the first
+    std::atomic<uint64_t> reconnects{0};          // reconnect attempts made
     std::atomic<uint64_t> droppedPictures{0}, droppedAudioChunks{0}, droppedAudioFrames{0};   // shed by the send queue
     std::atomic<uint64_t> heldSlots{0}, silentSlots{0}, decimatedPictures{0};                 // the pacer's: held / silent / fast-forward drops
     std::atomic<int64_t> streamNs{0};             // how long the stream has been running (its clock)

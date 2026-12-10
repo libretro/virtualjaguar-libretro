@@ -11,6 +11,7 @@
 #include "record/ffmpeg_probe.h"
 #include "record/record_presets.h"
 #include "record/record_types.h"
+#include "record/stream_status.h"
 
 namespace vj::rec {
 
@@ -30,6 +31,9 @@ std::string formatDuration(int64_t ns);
 std::string indicatorTail(const Stats& s);
 // The screen draws a filled circle or two bars in place of the first word (those glyphs are not in the app's font) and the tail as text.
 std::string formatIndicator(const Stats& s, bool paused);
+// The stream's indicator (#1275): "LIVE 01:42" (with "  N dropped" when the send queue shed something), "RECONNECTING… 2/5" while ffmpeg is
+// started again, "CONNECTING…" before the first connection.  "" for a stream that failed or ended.  `ns`: the stream's running time.
+std::string streamIndicatorText(StreamState state, int64_t ns, int attempt, int maxAttempts, uint64_t dropped);
 extern const char* const kIndicatorFinishing;   // "Finishing…" while ffmpeg closes the file: plain text, no timer
 extern const char* const kIndicatorChecking;    // "Checking ffmpeg…" while ffmpeg is found and probed
 

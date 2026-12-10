@@ -97,6 +97,22 @@ std::string formatIndicator(const Stats& s, bool paused)
     return std::string(paused ? "PAUSED " : "REC ") + indicatorTail(s);
 }
 
+std::string streamIndicatorText(StreamState state, int64_t ns, int attempt, int maxAttempts, uint64_t dropped)
+{
+    std::string t;
+    switch (state) {
+    case StreamState::Starting: t = "CONNECTING\xE2\x80\xA6"; break;
+    case StreamState::Live: t = "LIVE " + formatDuration(ns); break;
+    case StreamState::Reconnecting:
+        t = "RECONNECTING\xE2\x80\xA6";
+        if (attempt > 0) t += " " + std::to_string(attempt) + "/" + std::to_string(maxAttempts);
+        break;
+    default: return {};
+    }
+    if (dropped > 0) t += "  " + std::to_string((unsigned long long)dropped) + " dropped";
+    return t;
+}
+
 std::string chooseEncoder(const std::string& wanted, FfmpegInfo& info, const std::atomic<bool>* cancel)
 {
     for (;;) {
