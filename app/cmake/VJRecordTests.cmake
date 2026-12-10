@@ -291,3 +291,25 @@ target_link_libraries(vj_record_overlay_pipeline_test PRIVATE vj_record_overlay 
 vj_emu_thread_warnings(vj_record_overlay_pipeline_test)
 add_test(NAME record_overlay_pipeline COMMAND vj_record_overlay_pipeline_test)
 set_tests_properties(record_overlay_pipeline PROPERTIES TIMEOUT 120 LABELS record FAIL_REGULAR_EXPRESSION "FAIL ")
+
+#   record_overlay_ffmpeg    with a real ffmpeg (skips, 77, without one): the writer's upscale decodes to the same bytes as ffmpeg's own
+#                            nearest-neighbour scale, and a text + image overlay lands on the exact pixels (lossless)
+add_executable(vj_record_overlay_ffmpeg_test tests/record_overlay_ffmpeg_test.cpp src/record/recorder.cpp src/record/backend_ffmpeg.cpp
+    src/record/ffmpeg_args.cpp src/record/ffmpeg_probe.cpp src/record/mkv_stream.cpp src/record/proc.cpp src/record/record_presets.cpp
+    src/config.cpp src/paths.cpp)
+target_include_directories(vj_record_overlay_ffmpeg_test PRIVATE src)
+target_link_libraries(vj_record_overlay_ffmpeg_test PRIVATE vj_record_overlay ${VJ_SDL3_TARGET} Threads::Threads)
+vj_emu_thread_warnings(vj_record_overlay_ffmpeg_test)
+add_test(NAME record_overlay_ffmpeg COMMAND vj_record_overlay_ffmpeg_test)
+set_tests_properties(record_overlay_ffmpeg PROPERTIES TIMEOUT 300 LABELS record FAIL_REGULAR_EXPRESSION "FAIL " SKIP_RETURN_CODE 77)
+
+#   record_overlay_stream    the stream backend gets the composited pictures: a run of the overlay's magenta reaches the (fake) ffmpeg
+add_executable(vj_record_overlay_stream_test tests/record_overlay_stream_test.cpp src/record/recorder.cpp src/record/backend_stream.cpp
+    src/record/stream_session.cpp src/record/stream_queue.cpp src/record/stream_pacer.cpp src/record/stream_redact.cpp src/record/stream_args.cpp
+    src/record/stream_config.cpp src/record/mkv_stream.cpp src/record/proc.cpp src/record/ffmpeg_probe.cpp src/record/ffmpeg_args.cpp
+    src/record/vaapi_device.cpp src/record/record_presets.cpp src/config.cpp src/paths.cpp)
+target_include_directories(vj_record_overlay_stream_test PRIVATE src)
+target_link_libraries(vj_record_overlay_stream_test PRIVATE vj_record_overlay ${VJ_SDL3_TARGET} Threads::Threads)
+vj_emu_thread_warnings(vj_record_overlay_stream_test)
+add_test(NAME record_overlay_stream COMMAND vj_record_overlay_stream_test)
+set_tests_properties(record_overlay_stream PROPERTIES TIMEOUT 120 LABELS record FAIL_REGULAR_EXPRESSION "FAIL ")
