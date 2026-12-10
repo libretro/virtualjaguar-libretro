@@ -10,6 +10,7 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -70,10 +71,16 @@ public:
 struct SenderConfig {
     Format fmt;                           // width, height, fps (the stream's), sampleRate
     ReconnectConfig reconnect;
-    int64_t stallNs = 5000000000;         // a write blocked this long is a lost connection
+    int64_t stallNs = 5000000000;         // a write blocked this long on an established connection is a lost one
+    int64_t connectStallNs = 15000000000; // ... while the connection is still being made (until it has been LIVE): the handshake of RTMPS / WHIP is slow, not lost
+    int64_t stopWriteNs = 1000000000;     // a normal stop aborts a write that is still blocked after this long (the network is not coming back for it)
     int finishTimeoutMs = 5000;           // how long a normal stop waits for ffmpeg to flush
     std::vector<std::string> secrets;     // everything shown goes through redactSecrets with these
 };
+
+// ffmpeg's stderr made safe to show in one line: the secrets are taken out of the WHOLE text first, then the lines that say what went wrong
+// are picked and the result is capped (never cutting into a "***").  Exposed for the tests.
+std::string tidyStreamTail(const std::string& rawStderr, const std::vector<std::string>& secrets);
 
 class StreamSender {
 public:
@@ -83,14 +90,19 @@ public:
     void start();
     // Ends the thread.  graceful: close ffmpeg's input and let it finish; otherwise it is killed.  Idempotent.
     void stop(bool graceful);
-    void checkStall(int64_t nowNs);   // any thread: a write blocked past stallNs aborts the child
+    void checkStall(int64_t nowNs);   // any thread: a write blocked past the stall limit aborts the child (the write it measured, not a later one)
     void abort();                     // any thread: the session is over now
+    // any thread: the connection is to be dropped and made again (the machine slept: what is queued is old, and the server has long given up).
+    void requestReconnect(const std::string& why);
 
 private:
     void run();
     bool retryAfter(const std::string& reason);   // false = out of attempts (status failed)
     std::string exitReason(bool stalled);
     bool writeGuarded(const void* d, size_t n);
+    bool done() const { return stopping_.load() || st_.failed(); }
+    void abortStalledWrite(int64_t nowNs, int64_t limitNs, bool forStop);
+    std::string stopNote();
 
     SenderConfig cfg_;
     StreamLink& link_;
@@ -99,9 +111,15 @@ private:
     Clock clock_;
     ReconnectPolicy policy_;
     std::thread th_;
-    std::atomic<bool> stopping_{false}, graceful_{false}, stalled_{false};
+    std::atomic<bool> stopping_{false}, graceful_{false}, stalled_{false}, finished_{false}, forced_{false}, connLive_{false}, stopAborted_{false};
     std::string lastReason_;   // the sender thread's: why the last connection ended ("" = none has)
-    std::atomic<int64_t> writeStart_{0};   // clock value when the write in progress began; 0 = none
+    bool everLive_ = false;    // some connection of this stream was LIVE (sender thread)
+    int64_t downSinceNs_ = 0;  // when the connection last went away (sender thread)
+    std::mutex wmu_;           // the write in progress: when it began and which it is, so an abort is tied to the write it measured
+    int64_t writeStart_ = 0;   // clock value when the write in progress began; 0 = none
+    uint64_t writeSeq_ = 0;
+    std::mutex forceMu_;
+    std::string forceReason_;
 };
 
 }  // namespace vj::rec

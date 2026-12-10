@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <mutex>
 #include <string>
+#include <vector>
 
 namespace vj::rec {
 
@@ -23,7 +24,14 @@ public:
     std::atomic<bool> pauseTimeout{false};        // "while paused: end the stream" fired
 
     StreamState get() const { return StreamState(state.load(std::memory_order_acquire)); }
-    void set(StreamState s) { state.store(int(s), std::memory_order_release); }
+    // Failed is terminal: whoever else reports a state afterwards (the sender about to say Live or Reconnecting after the clock thread
+    // latched a failure) changes nothing.  Only fail() writes Failed.
+    void set(StreamState s)
+    {
+        int cur = state.load(std::memory_order_acquire);
+        while (cur != int(StreamState::Failed) && !state.compare_exchange_weak(cur, int(s), std::memory_order_acq_rel, std::memory_order_acquire)) {
+        }
+    }
     bool failed() const { return get() == StreamState::Failed; }
     // Latches the first failure (already redacted by the caller).
     void fail(const std::string& why)
@@ -32,7 +40,7 @@ public:
             std::lock_guard<std::mutex> lk(mu_);
             if (failure_.empty()) failure_ = why;
         }
-        set(StreamState::Failed);
+        state.store(int(StreamState::Failed), std::memory_order_release);
     }
     std::string failure() const
     {
@@ -44,6 +52,19 @@ public:
         std::lock_guard<std::mutex> lk(mu_);
         return detail_;
     }
+    // Things worth telling the user about a stream that ended without a failure ("the end of the stream may not have arrived").
+    void addNote(const std::string& n)
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        if (!n.empty()) notes_.push_back(n);
+    }
+    std::string notes() const
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        std::string r;
+        for (const std::string& n : notes_) r += (r.empty() ? "" : "; ") + n;
+        return r;
+    }
     void setDetail(const std::string& d)
     {
         std::lock_guard<std::mutex> lk(mu_);
@@ -54,6 +75,7 @@ public:
 private:
     mutable std::mutex mu_;
     std::string failure_, detail_;
+    std::vector<std::string> notes_;
 };
 
 }  // namespace vj::rec

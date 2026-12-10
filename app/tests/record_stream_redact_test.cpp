@@ -57,6 +57,10 @@ int main()
     EQ(redactSecrets("authorization: bearer abc", {}), "authorization: bearer ***");
     EQ(redactSecrets("HTTP error 401 for Bearer tok123, retrying", {}), "HTTP error 401 for Bearer ***, retrying");
 
+    EQ(redactSecrets("Authorization: Bearer\tabc.def", {}), "Authorization: Bearer\t***");
+    EQ(redactSecrets("Authorization: Bearer   \t abc.def end", {}), "Authorization: Bearer   \t *** end");
+    EQ(redactSecrets("BEARER\ttok", {}), "BEARER\t***");
+
     // a registered secret goes wherever it is, in the forms a URL gives it
     EQ(redactSecrets("key is " + key + "!", k), "key is ***!");
     EQ(redactSecrets(key + key, k), "******");
@@ -72,6 +76,17 @@ int main()
     EQ(redactSecrets("x a%20b%2fc%3fd%26e%3df%2bg%25h%23i y", ko), "x *** y");
     EQ(redactSecrets("x a+b%2Fc%3Fd%26e%3Df%2Bg%25h%23i y", ko), "x *** y");
     EQ(redactSecrets("x %61%20%62%2F%63%3F%64%26%65%3D%66%2B%67%25%68%23%69 y", ko), "x *** y");
+    // only SOME of the reserved characters escaped, in either case, in any mix: found by decoding, not by listing the encodings
+    EQ(redactSecrets("x a b%2Fc?d&e=f+g%h#i y", ko), "x *** y");   // (a space left alone)
+    EQ(redactSecrets("x a%20b/c?d&e=f%2Bg%h#i y", ko), "x *** y");
+    EQ(redactSecrets("x a+b/c%3fd%26e=f%2Bg%25h#i y", ko), "x *** y");
+    EQ(redactSecrets("x a%20b%2fc%3Fd&e%3Df%2bg%25h%23i y", ko), "x *** y");
+    EQ(redactSecrets("x %61%20b/c?d&e=f+g%25h#i y", ko), "x *** y");
+    {
+        const std::vector<std::string> kk = {"Zx81Qp/Lm0+aTr=Vb92"};
+        for (const char* v : {"Zx81Qp/Lm0+aTr=Vb92", "Zx81Qp%2FLm0%2BaTr%3DVb92", "Zx81Qp%2fLm0+aTr%3dVb92", "Zx81Qp/Lm0%2baTr=Vb92", "Zx81Qp%2FLm0+aTr=Vb92", "%5a%78%38%31Qp/Lm0+aTr=Vb92"})
+            EQ(redactSecrets(std::string("open ") + v + " now", kk), "open *** now");
+    }
     // an alphanumeric key written with every byte encoded
     EQ(redactSecrets("%61%62%63", {"abc"}), "***");
     EQ(redactSecrets("%61%62%63", {}), "%61%62%63");   // (nothing registered, nothing to know)

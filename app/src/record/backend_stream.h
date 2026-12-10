@@ -21,7 +21,7 @@ struct StreamBackendConfig {
     FfmpegInfo info;                     // the probed ffmpeg (probeStreamCaps done)
     StreamSettings settings;
     std::string key;                     // the secret: never logged, never in a message
-    std::string vaapiDevice;
+    int64_t connectStallNs = 0;          // the stall limit until the connection has been LIVE (0 = the sender's 15 s; tests shorten it)
     std::shared_ptr<StreamStatus> status;   // required
     bool printArgs = false;              // headless: print the redacted ffmpeg command line to stderr once
 };

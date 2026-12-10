@@ -56,11 +56,25 @@ void StreamPacer::tick(int64_t nowNs, PacerSink& sink)
     for (;;) {
         const int64_t due = t0_ + slotNs(nextSlot_);
         if (due > nowNs) break;
+        if (nowNs - due > cfg_.discontinuityNs) {   // the machine slept: no minutes of slots, and no minutes of silence to fill them
+            ++st_.discontinuities;
+            discontinuity_ = true;
+            t0_ = nowNs - slotNs(nextSlot_);
+            fifo_.clear();
+            head_ = 0;
+            readPos_ = writePos_;
+            pending_.clear();
+            playing_ = false;
+            phase_ = 0;
+            audioOut_ = audioTarget(nextSlot_);
+            break;
+        }
         if (nowNs - due > cfg_.maxCatchupNs) {   // the caller fell far behind: do not burst, move the clock on to the present
             const int64_t k = (int64_t)std::floor(double(nowNs - t0_) * cfg_.fps / 1e9);
             if (k > nextSlot_) {
                 st_.skippedSlots += uint64_t(k - nextSlot_);
                 nextSlot_ = k;
+                audioOut_ = audioTarget(k);   // the audio clock jumps with the picture clock: no one chunk of silence for the whole gap
                 continue;
             }
         }
@@ -71,9 +85,13 @@ void StreamPacer::tick(int64_t nowNs, PacerSink& sink)
 
 void StreamPacer::emitSlot(int64_t k, PacerSink& sink)
 {
-    const int64_t need = std::max<int64_t>(audioTarget(k + 1) - audioOut_, 0);
+    const int64_t need = std::clamp<int64_t>(audioTarget(k + 1) - audioOut_, 0, int64_t(cfg_.sampleRate));   // (never more than a second in one chunk)
     int64_t avail = writePos_ - readPos_;
-    if (!playing_ && avail >= cfg_.prebufferSamples) playing_ = true;
+    if (!playing_ && avail >= cfg_.prebufferSamples) {
+        playing_ = true;
+        levelAvg_ = double(avail);
+        phase_ = 0;
+    }
 
     std::vector<int16_t> chunk((size_t)need * 2, 0);
     bool silent = true;
@@ -84,19 +102,46 @@ void StreamPacer::emitSlot(int64_t k, PacerSink& sink)
             readPos_ += drop;
             st_.audioDropped += (uint64_t)drop;
             avail = cfg_.prebufferSamples;
+            levelAvg_ = double(avail);
         }
-        const int64_t take = std::min(avail, need);
-        if (take > 0) {
-            std::memcpy(chunk.data(), fifo_.data() + head_, (size_t)take * 2 * sizeof(int16_t));
-            head_ += (size_t)take * 2;
-            readPos_ += take;
-            silent = false;
+        // The ratio: the filtered level against the target, outside a dead band, clamped.
+        levelAvg_ += (double(avail) - levelAvg_) / (cfg_.fps * 1.0);   // about one second of slots
+        const double e = levelAvg_ - double(cfg_.prebufferSamples);
+        const double dead = double(cfg_.sampleRate) * cfg_.deadBandMs / 1000.0;
+        double adj = 0;
+        if (e > dead) adj = (e - dead) / (cfg_.rateTauSeconds * cfg_.sampleRate);
+        else if (e < -dead) adj = (e + dead) / (cfg_.rateTauSeconds * cfg_.sampleRate);
+        adj = std::clamp(adj, -cfg_.maxRateAdjust, cfg_.maxRateAdjust);
+        const double ratio = 1.0 + adj;
+        st_.ratio = ratio;
+
+        int64_t made = 0;
+        while (made < need) {
+            const int64_t have = writePos_ - readPos_;
+            if (have < (phase_ > 0 ? 2 : 1)) break;
+            const int16_t* s0 = fifo_.data() + head_;
+            int16_t* o = chunk.data() + (size_t)made * 2;
+            if (phase_ == 0) {
+                o[0] = s0[0];
+                o[1] = s0[1];
+            } else {
+                o[0] = (int16_t)std::lround(double(s0[0]) * (1.0 - phase_) + double(s0[2]) * phase_);
+                o[1] = (int16_t)std::lround(double(s0[1]) * (1.0 - phase_) + double(s0[3]) * phase_);
+            }
+            ++made;
+            phase_ += ratio;
+            const int64_t step = (int64_t)phase_;
+            phase_ -= double(step);
+            if (phase_ < 1e-12) phase_ = 0;
+            head_ += (size_t)step * 2;
+            readPos_ += step;
         }
-        if (take < need) {   // ran dry: the rest of the slot is silence, and playing waits for the buffer to fill again
+        if (made > 0) silent = false;
+        if (made < need) {   // ran dry: the rest of the slot is silence, and playing waits for the buffer to fill again
             playing_ = false;
             ++st_.underruns;
+            silent = true;
         }
-        silent = silent || take < need;
     }
     if (silent) ++st_.silentSlots;
 

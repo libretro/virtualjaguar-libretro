@@ -195,11 +195,21 @@ std::string streamSettingsProblem(const StreamSettings& s)
     return {};
 }
 
+std::string streamKeyProblem(const std::string& keyIn)
+{
+    const std::string key = trim(keyIn);
+    for (unsigned char c : key)
+        if (c < 0x20 || c == 0x7f) return "The stream key holds a control character (a line break or a tab, for example). Paste it again: it should be one line.";
+    return {};
+}
+
 bool composeStreamTarget(const std::string& serverIn, const std::string& keyIn, StreamTarget& out, std::string& err)
 {
     std::string server = trim(serverIn);
     const std::string key = trim(keyIn);
     err = serverProblem(server);
+    if (!err.empty()) return false;
+    err = streamKeyProblem(key);
     if (!err.empty()) return false;
     out = StreamTarget();
     out.proto = streamProtoOf(server);
@@ -253,10 +263,8 @@ bool KeyStore::save(const std::string& keyIn, std::string& err)
         std::filesystem::remove(pathFromUtf8(path_), ec);
         return true;
     }
-    if (key.find_first_of("\r\n") != std::string::npos) {
-        err = "The stream key cannot hold a line break.";
-        return false;
-    }
+    err = streamKeyProblem(key);
+    if (!err.empty()) return false;
     const std::string tmp = path_ + ".tmp";
     const std::string data = key + "\n";
 #ifndef _WIN32

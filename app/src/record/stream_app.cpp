@@ -221,7 +221,6 @@ bool App::startStreamImpl(std::string& err)
     bc.info = ffmpegInfo_;
     bc.settings = s;
     bc.key = rec::effectiveStreamKey(streamKeys());
-    bc.vaapiDevice = ffmpegInfo_.vaapiDevice;
     bc.status = std::make_shared<rec::StreamStatus>();
     bc.printArgs = headless_;   // the redacted command line, to stderr: how a headless run shows what ffmpeg was told
     streamStatus_ = bc.status;

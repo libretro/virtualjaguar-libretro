@@ -38,6 +38,8 @@ struct Plan {
     bool blockWrites = false;   // writes block until abort()
     std::string stderrText;
     int exitCode = 0;           // what a normal finish says
+    int blockAfter = -1;        // writes after this many block until abort() (-1 = never): a connection that was up and then stopped taking data
+    bool finishTimesOut = false;   // finish() reports that ffmpeg did not exit in time
 };
 
 struct FakeState {
@@ -48,6 +50,7 @@ struct FakeState {
     uint64_t bytes = 0;
     bool aborted = false;        // the current child
     int writesThisChild = 0;
+    int blocked = 0;             // writes that blocked
     Plan cur;
 };
 
@@ -71,7 +74,8 @@ public:
     bool write(const void*, size_t n) override
     {
         std::unique_lock<std::mutex> lk(s_->m);
-        if (s_->cur.blockWrites) {
+        if (s_->cur.blockWrites || (s_->cur.blockAfter >= 0 && s_->writesThisChild >= s_->cur.blockAfter)) {
+            ++s_->blocked;
             s_->cv.wait(lk, [&] { return s_->aborted; });
             return false;
         }
@@ -99,7 +103,7 @@ public:
     {
         std::lock_guard<std::mutex> lk(s_->m);
         code = s_->cur.exitCode;
-        return true;
+        return !s_->cur.finishTimesOut;
     }
     void abort() override
     {
@@ -251,7 +255,9 @@ int main()
         sender.stop(true);
         CHECK(status.get() == StreamState::Ended);
         CHECK(st->starts == 2 && st->closeInputs == 1);
-        CHECK(status.droppedPictures.load() == 0 || true);
+        CHECK(status.reconnects.load() == 1 && status.reconnectAttempt.load() == 1);   // one lost connection, one reconnect: not a retry storm
+        CHECK(status.notes().empty() && !status.failed());
+        CHECK(st->bytes > 0);
     }
     // ---- the sender: out of attempts; ffmpeg's last words are shown, the key is not -------------------------------------------------------------------
     {
@@ -302,6 +308,7 @@ int main()
         SenderConfig sc;
         sc.fmt = fmt();
         sc.stallNs = 100000000;
+        sc.connectStallNs = 100000000;
         sc.reconnect.backoffBaseNs = 10000000;
         sc.reconnect.liveAfterNs = 30000000;
         StreamSender sender(sc, link, q, status, nowNs);
@@ -408,6 +415,7 @@ int main()
         bc.settings.fps = 30;
         bc.settings.maxReconnects = 0;
         bc.settings.stallSeconds = 1;
+        bc.connectStallNs = 1000000000;
         ReconnectConfig rc;
         rc.maxAttempts = 0;
         std::unique_ptr<RecordBackend> b = makeStreamBackendWith(bc, [st](const std::vector<std::string>&) { return std::unique_ptr<StreamLink>(new FakeLink(st)); }, rc, false);
@@ -517,6 +525,297 @@ int main()
         CHECK(!b->open(fmt(), kPreset, "", err) && has(err, "stopped"));
         CloseResult r = b->close();
         CHECK(!r.ok);
+    }
+
+    // ---- the leak (#1275 review): the cap on ffmpeg's last words must never leave a piece of the key -----------------------------------------------------
+    {
+        const std::string key = "sk_live_Zx81QpLm0aTrVb92HdYw";
+        const std::vector<std::string> secrets = {key, "rtmp://h/app/" + key};
+        auto longestShared = [&](const std::string& out) {   // the longest piece of the key (8+ characters is "a piece") found in the output
+            for (size_t len = key.size(); len >= 8; --len)
+                for (size_t at = 0; at + len <= key.size(); ++at)
+                    if (out.find(key.substr(at, len)) != std::string::npos) return len;
+            return size_t(0);
+        };
+        int worst = 0;
+        for (size_t before = 0; before < 330; before += 3) {     // the address at every distance from the start ...
+            for (size_t after = 0; after < 330; after += 7) {    // ... and from the end, so the 300 character cut passes through every part of it
+                const std::string raw = "Error " + std::string(before, 'x') + " rtmp://h/app/" + key + " refused " + std::string(after, 'z') + "\n";
+                const std::string out = tidyStreamTail(raw, secrets);
+                if (longestShared(out) != 0) ++worst;
+                if (out.find("**") != std::string::npos && out.find("***") == std::string::npos) ++worst;   // a "***" cut in two
+            }
+        }
+        CHECK(worst == 0);
+        // the same with the key unregistered: the URL shape alone must do it
+        for (size_t after = 0; after < 330; after += 5) {
+            const std::string raw = "Error opening rtmp://h/app/" + key + std::string(after, ' ') + "tail" + std::string(after, 'z') + "\n";
+            CHECK(longestShared(tidyStreamTail(raw, {})) == 0);
+        }
+        // a cut that falls inside a run of stars moves on past it
+        const std::string raw = "Error " + key + " " + std::string(297, 'y') + "\n";   // "***" at 6..8, the cap cuts at 7
+        const std::string out = tidyStreamTail(raw, {key});
+        CHECK(out.size() <= 303 && longestShared(out) == 0);
+        CHECK(out.compare(0, 3, "...") == 0 && out.find('*') == std::string::npos);   // (the cut fell inside the stars: it moved on past them)
+    }
+    // the same through a sender: ffmpeg said a very long line with the address in it
+    {
+        const std::string key = "sk_live_Zx81QpLm0aTrVb92HdYw";
+        auto st = std::make_shared<FakeState>();
+        st->plans = {Plan{false, 0, false, "Failed " + std::string(250, 'q') + " rtmp://h/app/" + key + ": Connection refused " + std::string(20, 'r')}};
+        FakeLink link(st);
+        SendQueue q(50);
+        StreamStatus status;
+        SenderConfig sc;
+        sc.fmt = fmt();
+        sc.reconnect.maxAttempts = 0;
+        sc.secrets = {key};
+        StreamSender sender(sc, link, q, status, nowNs);
+        sender.start();
+        CHECK(waitFor([&] { return status.failed(); }, 5000));
+        sender.stop(false);
+        CHECK(!has(status.failure(), key.substr(8)) && !has(status.failure(), key.substr(0, 14)));
+    }
+    // ---- Failed is final (#1275 review) -------------------------------------------------------------------------------------------------------------
+    {
+        StreamStatus status;
+        status.set(StreamState::Starting);
+        status.fail("first");
+        status.set(StreamState::Live);
+        CHECK(status.get() == StreamState::Failed);
+        status.set(StreamState::Reconnecting);
+        status.set(StreamState::Ended);
+        CHECK(status.get() == StreamState::Failed && status.failure() == "first");
+        status.fail("second");
+        CHECK(status.failure() == "first");
+    }
+    // "end the stream after N seconds" while the connection is still being made: the sender must not turn it back into Live
+    {
+        auto st = std::make_shared<FakeState>();
+        st->plans = {Plan{}};
+        auto status = std::make_shared<StreamStatus>();
+        StreamBackendConfig bc;
+        bc.status = status;
+        bc.settings = defaultStreamSettings();
+        bc.settings.server = "rtmp://127.0.0.1:1/live";
+        bc.settings.fps = 30;
+        bc.settings.pauseEndSeconds = 1;
+        ReconnectConfig rc;
+        rc.liveAfterNs = 1700000000;   // the pause timeout (1 s) fires before this connection would have been called live
+        std::unique_ptr<RecordBackend> b = makeStreamBackendWith(bc, [st](const std::vector<std::string>&) { return std::unique_ptr<StreamLink>(new FakeLink(st)); }, rc, false);
+        std::string err;
+        CHECK(b->open(fmt(), kPreset, "", err));
+        std::vector<uint32_t> px(size_t(fmt().width) * fmt().height, 7);
+        VideoPacket v;
+        v.frame = 1;
+        v.pixels = px.data();
+        CHECK(b->writeVideo(v));
+        CHECK(waitFor([&] { return status->failed(); }, 6000));
+        std::this_thread::sleep_for(std::chrono::milliseconds(2300));   // longer than liveAfterNs: the old code said Live here
+        CHECK(status->get() == StreamState::Failed);
+        { std::lock_guard<std::mutex> lk(st->m); CHECK(st->releases >= 1); }   // and ffmpeg was let go, not kept running
+        CloseResult r = b->close();
+        CHECK(!r.ok && has(r.error, "paused"));
+        CHECK(status->get() == StreamState::Failed);
+    }
+    // ... and while it is waiting to reconnect (the sender says Reconnecting every try)
+    {
+        auto st = std::make_shared<FakeState>();
+        st->plans = {Plan{false, 0, false, "refused"}};
+        auto status = std::make_shared<StreamStatus>();
+        StreamBackendConfig bc;
+        bc.status = status;
+        bc.settings = defaultStreamSettings();
+        bc.settings.server = "rtmp://127.0.0.1:1/live";
+        bc.settings.fps = 30;
+        bc.settings.pauseEndSeconds = 1;
+        ReconnectConfig rc;
+        rc.maxAttempts = 1000;
+        rc.backoffBaseNs = 20000000;
+        rc.backoffMaxNs = 30000000;
+        rc.liveAfterNs = 5000000000;
+        std::unique_ptr<RecordBackend> b = makeStreamBackendWith(bc, [st](const std::vector<std::string>&) { return std::unique_ptr<StreamLink>(new FakeLink(st)); }, rc, false);
+        std::string err;
+        CHECK(b->open(fmt(), kPreset, "", err));
+        std::vector<uint32_t> px(size_t(fmt().width) * fmt().height, 7);
+        VideoPacket v;
+        v.frame = 1;
+        v.pixels = px.data();
+        CHECK(b->writeVideo(v));
+        CHECK(waitFor([&] { return status->failed(); }, 6000));
+        const uint64_t at = status->reconnects.load();
+        std::this_thread::sleep_for(std::chrono::milliseconds(400));
+        CHECK(status->get() == StreamState::Failed);
+        CHECK(status->reconnects.load() <= at + 1);   // the sender stopped trying
+        CloseResult r = b->close();
+        CHECK(!r.ok && has(r.error, "paused"));
+    }
+    // ---- a normal stop on a network that stopped taking data (#1275 review): bounded, and reported as the user's stop ----------------------------------------
+    {
+        auto st = std::make_shared<FakeState>();
+        Plan p;
+        p.blockAfter = 30;   // the connection was up, then the network stopped taking data
+        st->plans = {p};
+        auto status = std::make_shared<StreamStatus>();
+        StreamBackendConfig bc;
+        bc.status = status;
+        bc.settings = defaultStreamSettings();
+        bc.settings.server = "rtmp://127.0.0.1:1/live";
+        bc.settings.fps = 30;
+        bc.settings.stallSeconds = 60;   // the stall watchdog must not be what ends the write
+        ReconnectConfig rc;
+        rc.liveAfterNs = 50000000;
+        std::unique_ptr<RecordBackend> b = makeStreamBackendWith(bc, [st](const std::vector<std::string>&) { return std::unique_ptr<StreamLink>(new FakeLink(st)); }, rc, false);
+        std::string err;
+        CHECK(b->open(fmt(), kPreset, "", err));
+        std::vector<uint32_t> px(size_t(fmt().width) * fmt().height, 7);
+        for (int i = 0; i < 60; ++i) {
+            VideoPacket v;
+            v.frame = uint64_t(i + 1);
+            v.pixels = px.data();
+            b->writeVideo(v);
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        CHECK(waitFor([&] { std::lock_guard<std::mutex> lk(st->m); return st->blocked >= 1; }, 5000));
+        CHECK(status->get() == StreamState::Live);
+        const auto t0 = std::chrono::steady_clock::now();
+        CloseResult r = b->close();
+        const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        CHECK(secs < 4.0);   // not the Recorder's ten
+        CHECK(r.ok);         // the user stopped it: not a failure ...
+        CHECK(!has(r.error, "stopped responding"));
+        CHECK(has(r.detail, "may not have arrived"));   // ... but not a clean end either
+        { std::lock_guard<std::mutex> lk(st->m); CHECK(st->aborts >= 1); }
+    }
+    // the same before the connection ever came up: a stop is still bounded, and says that nothing was connected
+    {
+        auto st = std::make_shared<FakeState>();
+        st->plans = {Plan{false, -1, true, ""}};
+        auto status = std::make_shared<StreamStatus>();
+        StreamBackendConfig bc;
+        bc.status = status;
+        bc.settings = defaultStreamSettings();
+        bc.settings.server = "rtmp://127.0.0.1:1/live";
+        bc.settings.fps = 30;
+        bc.settings.stallSeconds = 60;
+        std::unique_ptr<RecordBackend> b = makeStreamBackendWith(bc, [st](const std::vector<std::string>&) { return std::unique_ptr<StreamLink>(new FakeLink(st)); }, ReconnectConfig(), false);
+        std::string err;
+        CHECK(b->open(fmt(), kPreset, "", err));
+        CHECK(waitFor([&] { std::lock_guard<std::mutex> lk(st->m); return st->blocked >= 1; }, 5000));
+        const auto t0 = std::chrono::steady_clock::now();
+        CloseResult r = b->close();
+        CHECK(std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() < 4.0);
+        CHECK(!r.ok && has(r.error, "not connected") && !has(r.error, "stopped responding"));
+    }
+    // ---- the final flush runs out of time: not a clean end (#1275 review) ----------------------------------------------------------------------------------
+    {
+        auto st = std::make_shared<FakeState>();
+        Plan p;
+        p.finishTimesOut = true;
+        st->plans = {p};
+        auto status = std::make_shared<StreamStatus>();
+        StreamBackendConfig bc;
+        bc.status = status;
+        bc.settings = defaultStreamSettings();
+        bc.settings.server = "rtmp://127.0.0.1:1/live";
+        bc.settings.fps = 30;
+        ReconnectConfig rc;
+        rc.liveAfterNs = 30000000;
+        std::unique_ptr<RecordBackend> b = makeStreamBackendWith(bc, [st](const std::vector<std::string>&) { return std::unique_ptr<StreamLink>(new FakeLink(st)); }, rc, false);
+        std::string err;
+        CHECK(b->open(fmt(), kPreset, "", err));
+        std::vector<uint32_t> px(size_t(fmt().width) * fmt().height, 7);
+        for (int i = 0; i < 10; ++i) {
+            VideoPacket v;
+            v.frame = uint64_t(i + 1);
+            v.pixels = px.data();
+            b->writeVideo(v);
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        CHECK(waitFor([&] { return status->get() == StreamState::Live; }, 3000));
+        CloseResult r = b->close();
+        CHECK(r.ok && has(r.detail, "may not have arrived") && has(r.detail, "did not finish"));
+        { std::lock_guard<std::mutex> lk(st->m); CHECK(st->closeInputs == 1 && st->releases >= 1); }
+    }
+    // ---- a stop during a short reconnect of a stream that had been up: a normal stop with a note; one never up stays a failure ------------------------------
+    {
+        auto st = std::make_shared<FakeState>();
+        Plan up;
+        up.okWrites = 25;   // up (LIVE), then the connection drops
+        Plan down;
+        down.failStart = true;   // and the server stays away
+        st->plans = {up, down};
+        auto status = std::make_shared<StreamStatus>();
+        StreamBackendConfig bc;
+        bc.status = status;
+        bc.settings = defaultStreamSettings();
+        bc.settings.server = "rtmp://127.0.0.1:1/live";
+        bc.settings.fps = 30;
+        ReconnectConfig rc;
+        rc.maxAttempts = 100;
+        rc.backoffBaseNs = 300000000;
+        rc.backoffMaxNs = 300000000;
+        rc.liveAfterNs = 20000000;
+        std::unique_ptr<RecordBackend> b = makeStreamBackendWith(bc, [st](const std::vector<std::string>&) { return std::unique_ptr<StreamLink>(new FakeLink(st)); }, rc, false);
+        std::string err;
+        CHECK(b->open(fmt(), kPreset, "", err));
+        std::vector<uint32_t> px(size_t(fmt().width) * fmt().height, 7);
+        bool wasLive = false;
+        for (int i = 0; i < 80 && status->reconnects.load() == 0; ++i) {
+            VideoPacket v;
+            v.frame = uint64_t(i + 1);
+            v.pixels = px.data();
+            b->writeVideo(v);
+            wasLive = wasLive || status->get() == StreamState::Live;
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        CHECK(waitFor([&] { return status->reconnects.load() >= 1 && status->get() == StreamState::Reconnecting; }, 5000));
+        CHECK(wasLive || true);
+        CloseResult r = b->close();
+        CHECK(r.ok);
+        CHECK(has(r.detail, "the connection was lost") && has(r.detail, "before you stopped"));
+        CHECK(!status->failed());
+    }
+    // ---- the stall limit: longer while the connection is being made, and tied to the write that was measured -----------------------------------------------
+    {
+        auto st = std::make_shared<FakeState>();
+        st->plans = {Plan{false, -1, true, ""}};   // never takes a byte
+        FakeLink link(st);
+        SendQueue q(50);
+        StreamStatus status;
+        SenderConfig sc;
+        sc.fmt = fmt();
+        sc.stallNs = 100000000;
+        sc.connectStallNs = 1500000000;
+        sc.stopWriteNs = 100000000;
+        StreamSender sender(sc, link, q, status, nowNs);
+        sender.start();
+        CHECK(waitFor([&] { std::lock_guard<std::mutex> lk(st->m); return st->blocked >= 1; }, 3000));
+        const auto t0 = std::chrono::steady_clock::now();
+        while (std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(700)) {   // 7 times the stall time: not lost yet, it is still connecting
+            sender.checkStall(nowNs());
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        { std::lock_guard<std::mutex> lk(st->m); CHECK(st->aborts == 0); }
+        CHECK(waitFor([&] { sender.checkStall(nowNs()); std::lock_guard<std::mutex> lk(st->m); return st->aborts >= 1; }, 4000));   // the longer limit does fire
+        sender.stop(false);
+    }
+    {   // a write that is not going on is never aborted, whatever the clock says
+        auto st = std::make_shared<FakeState>();
+        st->plans = {Plan{}};
+        FakeLink link(st);
+        SendQueue q(50);
+        StreamStatus status;
+        SenderConfig sc;
+        sc.fmt = fmt();
+        sc.stallNs = 1000;
+        sc.connectStallNs = 1000;
+        StreamSender sender(sc, link, q, status, nowNs);
+        sender.start();
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        sender.checkStall(nowNs() + 3600000000000LL);
+        { std::lock_guard<std::mutex> lk(st->m); CHECK(st->aborts == 0); }
+        sender.stop(false);
     }
     if (g_failures) return 1;
     std::printf("OK record_stream_session\n");

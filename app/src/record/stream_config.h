@@ -72,6 +72,10 @@ struct StreamTarget {
 };
 // server + key: rtmp(s) "<server>/<key>"; srt "<server>?<key>" (the key is "streamid=...&passphrase=..."; "&" when the address has a query);
 // WHIP: the address as it is and the key is the bearer token.  False + err for an address that is not usable.
+// "" when `key` (after trimming surrounding blanks and a trailing newline) can be a stream key; else one plain sentence.  A key with a
+// control character in it (a second line, a tab, an escape) is never a key a service issued: it comes from a bad paste or a wrong file,
+// and ffmpeg's own output could not be matched against it, so it is refused rather than used.
+std::string streamKeyProblem(const std::string& key);
 bool composeStreamTarget(const std::string& server, const std::string& key, StreamTarget& out, std::string& err);
 // Every string that must never be shown: the key, the composed address, the token.
 std::vector<std::string> streamSecrets(const std::string& key, const StreamTarget& t);

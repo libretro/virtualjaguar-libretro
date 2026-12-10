@@ -122,7 +122,7 @@ public:
         sf.fps = s.fps;
         std::vector<std::string> argv;
         argv.push_back(cfg_.info.path);
-        for (std::string& a : buildStreamArgs(s, sf, encoder, audio, target, cfg_.vaapiDevice)) argv.push_back(std::move(a));
+        for (std::string& a : buildStreamArgs(s, sf, encoder, audio, target, cfg_.info.vaapiNodeFor(encoder))) argv.push_back(std::move(a));
         if (cfg_.printArgs) {
             std::fprintf(stderr, "stream: %s\n", redactArgv(argv, secrets_).c_str());
             std::fflush(stderr);
@@ -138,6 +138,7 @@ public:
         sc.reconnect = rc_;
         sc.stallNs = int64_t(s.stallSeconds) * 1000000000LL;
         sc.secrets = secrets_;
+        if (cfg_.connectStallNs > 0) sc.connectStallNs = cfg_.connectStallNs;
 
         std::lock_guard<std::mutex> lk(partsMu_);
         if (aborted_.load()) return fail(err, "The stream was stopped before it started");
@@ -183,6 +184,8 @@ public:
         std::snprintf(buf, sizeof buf, "streamed %lld s  reconnects=%llu dropped=%llu held=%llu", secs,
                       (unsigned long long)st_->reconnects.load(), (unsigned long long)st_->dropped(), (unsigned long long)st_->heldSlots.load());
         r.detail = buf;
+        const std::string notes = st_->notes();
+        if (!notes.empty() && !st_->failed()) r.detail += "  (" + notes + ")";
         if (st_->failed()) {
             r.ok = false;
             r.error = st_->failure();
@@ -239,13 +242,15 @@ private:
         int64_t lastPublish = 0;
         while (!stopClock_.load()) {
             const int64_t now = steadyNs();
-            bool idleLong = false;
+            bool idleLong = false, restart = false;
             {
                 std::lock_guard<std::mutex> lk(pacerMu_);
                 pacer_->tick(now, sink);
+                restart = pacer_->takeDiscontinuity();
                 idleLong = pauseNs > 0 && pacer_->started() && pacer_->idleNs(now) > pauseNs;
             }
             sender_->checkStall(now);
+            if (restart) sender_->requestReconnect("The computer was paused for a while (asleep, or the program was stopped), so the stream was restarted.");
             if (now - lastPublish > 200000000) {
                 lastPublish = now;
                 publish();

@@ -1,5 +1,7 @@
 // StreamPacer (#1275) against a fake clock: 1x delivery with jitter, a pause, a stalled emulator, fast-forward, a stalled caller.
+#include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <vector>
 
 #include "record/stream_pacer.h"
@@ -183,17 +185,114 @@ int main()
         checkMonotonic(r);
         CHECK(p.stats().silentSlots > 0);
     }
-    // The caller stalls for 5 s (the machine slept): the clock moves on, no burst of 300 slots.
+    // The caller stalls for 2.5 s (a loaded machine): the clock moves on, no burst of 150 slots, and the audio clock moves with it: not one
+    // chunk of silence for the whole gap.
     {
         StreamPacer p(cfg());
         Rec r;
         unit(p, 0, 1);
         p.tick(0, r);
         const size_t n0 = r.v.size();
-        p.tick(5000000000LL, r);
-        CHECK(p.stats().skippedSlots > 200);
+        p.tick(2500000000LL, r);
+        CHECK(p.stats().skippedSlots > 100);
+        CHECK(!p.takeDiscontinuity());
         CHECK(r.v.size() - n0 < 100);
-        checkMonotonic(r);
+        size_t biggest = 0;
+        int64_t last = -1;
+        for (const Rec::A& x : r.a) {
+            biggest = std::max(biggest, x.frames);
+            CHECK(x.pts > last);
+            last = x.pts;
+        }
+        CHECK(biggest <= 1600);   // a slot or two, never the gap
+    }
+    // The machine slept for ten minutes: nothing is emitted for the gap, no silence at all, the buffered audio is dropped, and the caller
+    // is told (it reconnects).  The stream goes on from the present.
+    {
+        StreamPacer p(cfg());
+        Rec r;
+        int64_t t = 0;
+        uint32_t id = 1;
+        for (int f = 0; f < 60; ++f, t += kSlot) {
+            p.tick(t, r);
+            unit(p, t, id++);
+        }
+        const size_t v0 = r.v.size();
+        const int64_t a0 = r.audioFrames();
+        const int64_t wake = t + 600000000000LL;
+        p.tick(wake, r);
+        CHECK(p.takeDiscontinuity());
+        CHECK(!p.takeDiscontinuity());   // once
+        CHECK(p.stats().discontinuities == 1);
+        CHECK(r.v.size() - v0 <= 2);
+        CHECK(r.audioFrames() - a0 <= 1600);
+        t = wake;
+        for (int f = 0; f < 120; ++f, t += kSlot) {
+            unit(p, t, id++);
+            p.tick(t, r);
+        }
+        CHECK(p.stats().underruns <= 1);
+        CHECK(r.v.size() - v0 > 100);
+        CHECK(!p.takeDiscontinuity());
+    }
+    // The core does not run at the nominal rate: a display-matched run delivers audio a little slow or fast per wall second (#1275 review).
+    // One hour of fake clock at each rate: the output is exactly the nominal rate, nothing underruns, nothing is dropped, and picture and
+    // sound stay together (the picture shown is the one whose sound is playing, to within two frames, at every slot of the hour).
+    for (const double rate : {47900.0, 47956.0, 48000.0, 48044.0, 48090.0, 48100.0}) {
+        PacerConfig c = cfg();
+        StreamPacer p(c);
+        Rec r;
+        const int64_t kEnd = 3600LL * 1000000000LL;
+        const int64_t frameNs = 1000000000LL / 60;
+        double owed = 0;            // fractional samples not yet delivered
+        uint32_t id = 1;
+        int64_t nextFrame = 0;      // when the emulator finishes its next frame (wall time)
+        uint32_t seed = 12345;
+        int64_t maxMisalign = 0, outFrames = 0;
+        int64_t maxLevel = 0, minLevel = 1 << 30;
+        std::vector<int16_t> pcm;
+        for (int64_t now = 0; now < kEnd; now += 2000000) {   // the clock thread ticks every 2 ms
+            if (now >= nextFrame) {
+                seed = seed * 1664525u + 1013904223u;
+                const int64_t jitter = int64_t(seed >> 16) % 4000000 - 2000000;   // +-2 ms
+                owed += rate / 60.0;
+                const size_t n = size_t(owed);
+                owed -= double(n);
+                pcm.assign(n * 2, int16_t(id & 0x3fff));
+                p.pushAudio(now + jitter, pcm.data(), n);
+                std::vector<uint32_t> px(16, id);
+                p.pushVideo(now + jitter, px.data(), px.size());
+                ++id;
+                nextFrame += frameNs;
+            }
+            const size_t before = r.v.size();
+            p.tick(now, r);
+            if (r.v.size() > before && now > 2000000000LL) {
+                const int64_t played = p.playedFrames();                // input audio consumed
+                const int64_t shown = int64_t(double(r.v.back().id) * rate / 60.0);   // where the shown picture's sound ends
+                maxMisalign = std::max<int64_t>(maxMisalign, std::llabs(played - shown));
+                maxLevel = std::max<int64_t>(maxLevel, p.queuedFrames());
+                minLevel = std::min<int64_t>(minLevel, p.queuedFrames());
+            }
+            for (const Rec::A& x : r.a) outFrames += (int64_t)x.frames;   // (an hour's worth is not kept: counted, then dropped)
+            r.a.clear();
+            if (r.v.size() > 64) r.v.erase(r.v.begin(), r.v.end() - 1);
+        }
+        const PacerStats& s = p.stats();
+        CHECK(s.underruns == 0);
+        CHECK(s.audioDropped == 0);
+        CHECK(s.pictureDrops == 0);
+        CHECK(s.skippedSlots == 0 && s.discontinuities == 0);
+        CHECK(s.heldSlots <= 6);   // the start (the prebuffer filling)
+        CHECK(s.slots >= 215990 && s.slots <= 216002);
+        // exactly the nominal rate: every slot gives its 800 samples, silence included
+        CHECK(outFrames == (int64_t)s.slots * 800);                // every slot gave exactly its share, silence included
+        CHECK(std::llabs(outFrames - 3600LL * kRate) <= 800 * 6);  // an hour of wall clock is an hour of the nominal rate
+        CHECK(maxMisalign <= 2 * 800);
+        CHECK(maxLevel < 12000 && minLevel > 0);
+        if (g_failures) std::printf("  (rate %.0f: underruns=%llu drops=%llu pic=%llu held=%llu slots=%llu misalign=%lld level %lld..%lld ratio=%.5f)\n", rate,
+                                    (unsigned long long)s.underruns, (unsigned long long)s.audioDropped, (unsigned long long)s.pictureDrops,
+                                    (unsigned long long)s.heldSlots, (unsigned long long)s.slots, (long long)maxMisalign, (long long)minLevel, (long long)maxLevel, s.ratio);
     }
     // Audio-less game: pictures alone still flow.
     {
