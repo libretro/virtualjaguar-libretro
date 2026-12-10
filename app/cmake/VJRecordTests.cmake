@@ -313,3 +313,12 @@ target_link_libraries(vj_record_overlay_stream_test PRIVATE vj_record_overlay ${
 vj_emu_thread_warnings(vj_record_overlay_stream_test)
 add_test(NAME record_overlay_stream COMMAND vj_record_overlay_stream_test)
 set_tests_properties(record_overlay_stream PROPERTIES TIMEOUT 120 LABELS record FAIL_REGULAR_EXPRESSION "FAIL ")
+
+#   record_overlay_safety    hostile input and memory bounds: crafted fonts (the review's two crashes), a deterministic mutation loop over the bundled font,
+#                            FIFOs and folders as image or font paths, the glyph cache and resize bounds, the asset budget, negative offsets, the stream's byte budgets
+add_executable(vj_record_overlay_safety_test tests/record_overlay_safety_test.cpp src/record/stream_pacer.cpp src/record/stream_queue.cpp src/config.cpp src/paths.cpp)
+target_include_directories(vj_record_overlay_safety_test PRIVATE src tests)
+target_link_libraries(vj_record_overlay_safety_test PRIVATE vj_record_overlay ${VJ_SDL3_TARGET} Threads::Threads)
+vj_emu_thread_warnings(vj_record_overlay_safety_test)
+add_test(NAME record_overlay_safety COMMAND vj_record_overlay_safety_test)
+set_tests_properties(record_overlay_safety PROPERTIES TIMEOUT 600 LABELS record FAIL_REGULAR_EXPRESSION "FAIL ")

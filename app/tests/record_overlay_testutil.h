@@ -70,7 +70,8 @@ inline std::string makePng(int w, int h, const std::vector<uint32_t>& argb)
 }
 // An animated GIF: a w x h picture of one palette index per frame, delays in 1/100 s, with the LZW codes the simplest way (a clear code
 // before every pixel, so the code size never grows).
-inline std::string makeGif(int w, int h, const std::vector<int>& frameColor, const std::vector<int>& delayCs)
+// loops: -1 = no loop extension (a browser plays it once); 0 = for ever; n = the NETSCAPE2.0 count.
+inline std::string makeGif(int w, int h, const std::vector<int>& frameColor, const std::vector<int>& delayCs, int loops = -1)
 {
     std::string g = "GIF89a";
     auto le16 = [&](int v) {
@@ -84,6 +85,11 @@ inline std::string makeGif(int w, int h, const std::vector<int>& frameColor, con
     g += '\0';
     const unsigned char pal[4][3] = {{255, 0, 0}, {0, 0, 255}, {0, 255, 0}, {255, 255, 255}};
     for (auto& c : pal) g += std::string(reinterpret_cast<const char*>(c), 3);
+    if (loops >= 0) {
+        g += std::string("\x21\xFF\x0B", 3) + "NETSCAPE2.0" + std::string("\x03\x01", 2);
+        le16(loops);
+        g += '\0';
+    }
     for (size_t f = 0; f < frameColor.size(); ++f) {
         g += std::string("\x21\xF9\x04\x00", 4);
         le16(delayCs[f]);

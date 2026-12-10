@@ -328,7 +328,7 @@ With no overlay chosen (the default), recording works exactly as before: the sam
 
 ### Sets and items
 
-A set is a named list of up to 32 items, stored with the other overlay sets in `recording-overlays.ini` in the data folder (up to 64 sets). Choose one in Settings, or with `--record-overlay NAME` (`--record-overlay none` turns the saved choice off for that run). The same choice is used for streaming. A name given on the command line that does not exist is an error; a saved choice whose set is gone records without an overlay and says so.
+A set is a named list of up to 32 items, stored with the other overlay sets in `recording-overlays.ini` in the data folder (up to 64 sets). Choose one in Settings, or with `--record-overlay NAME` (`--record-overlay none` turns the saved choice off for that run; an empty name is an error). The same choice is used for streaming. A name given on the command line that does not exist is an error; a saved choice whose set is gone records without an overlay and says so.
 
 | Kind | Draws |
 | --- | --- |
@@ -336,7 +336,7 @@ A set is a named list of up to 32 items, stored with the other overlay sets in `
 | Stats | One line per value you tick: `fps`, `speed`, `dropped`, `time`, ... |
 | Image | A PNG, JPEG, GIF (animated GIFs play) or SVG file. |
 
-Each item has an anchor (nine positions: corners, edge middles, centre), an offset from it and a size, both in percent of the picture, a font (the bundled Cousine, or a TrueType `.ttf` file), a text colour, a background colour, padding, an opacity and an on/off switch. Colours are `#RRGGBB` or `#AARRGGBB`; a background with alpha 0 is none.
+Each item has an anchor (nine positions: corners, edge middles, centre), an offset from it and a size, both in percent of the picture (a negative offset moves the item the other way, partly or wholly off the picture; what is outside is cut off), a font (the bundled Cousine, or a TrueType `.ttf` file), a text colour, a background colour, padding, an opacity and an on/off switch. Colours are `#RRGGBB` or `#AARRGGBB`; a background with alpha 0 is none.
 
 ### Variables
 
@@ -366,17 +366,19 @@ lives=3
 level=Stage 2
 ```
 
-Names are 1 to 48 of letters, digits, `_`, `.` and `-`. Replacing the file (write a new one and rename it over the old) is always safe. If a program truncates and rewrites it in place, the last values stay for about a second, and a last line that has no line end yet is used only once it stays the same for two reads. A file bigger than 64 KiB is ignored, a file that does not exist means no values (the text shows `${score}` as written), and at most 256 entries are read.
+Names are 1 to 48 of letters, digits, `_`, `.` and `-`. Replacing the file (write a new one and rename it over the old) is always safe. If a program truncates and rewrites it in place, the last values stay for about a second, and a last line that has no line end yet is used only once it stays the same for two reads. A UTF-8 byte order mark at the start is ignored; a file saved as UTF-16 is reported ("save it as UTF-8") and the last values stay. A file bigger than 64 KiB is ignored, a file that does not exist means no values (the text shows `${score}` as written), and at most 256 entries are read.
 
 ### Size, fonts and images
 
-The overlay is drawn at the size of the recorded picture, so text stays sharp. When an overlay is on, the game's picture (a small one, such as 352 x 240) is first enlarged by whole steps with no smoothing, by the same rule the preset or the stream uses for its own scaling, and the encoder is told not to scale again; the video is the same as without the overlay, with the overlay on top. The shader source is drawn on as it is. The recorded picture is limited to 8192 pixels on a side and 16 million pixels; the step is lowered until it fits.
+The overlay is drawn at the size of the recorded picture, so text stays sharp. When an overlay is on, the game's picture (a small one, such as 352 x 240) is first enlarged by whole steps with no smoothing, by the same rule the preset or the stream uses for its own scaling, and the encoder is told not to scale again; for a preset that scales without smoothing the video is the same as without the overlay, with the overlay on top. A preset with **Smooth scaling** on is the exception: while an overlay is on, the picture is enlarged without smoothing (smooth scaling would blur the overlay's text), and you are told so when the recording starts (a message in the window, an `overlay:` line on stderr when headless). The shader source is drawn on as it is. The recorded picture is limited to 8192 pixels on a side and 16 million pixels; the step is lowered until it fits.
 
 An item is drawn again only when what it shows changes (its text, a frame of a GIF), and only the item's rectangle is blended into the picture.
 
-Everything an overlay reads from outside is bounded: a text item holds 2048 bytes and shows 4096 after substitution, at most 64 lines; a variable value is 512 bytes; the sets file over 1 MiB is not read; an image file up to 16 MiB (SVG 2 MiB), at most 8192 pixels on a side, a GIF at most 500 frames and 128 MiB decoded; a font file at most 16 MiB and it must be a plain TrueType file (OpenType with CFF outlines and font collections are refused). A file that cannot be used is reported when the recording starts, in the editor, and (headless) on stderr as `overlay: ...`; the item is left out and the recording goes on. If drawing an overlay fails while recording, the overlay is dropped for the rest of the recording and the video continues without it.
+Everything an overlay reads from outside is bounded: a text item holds 2048 bytes and shows 4096 after substitution, at most 64 lines; a variable value is 512 bytes; the sets file over 1 MiB is not read (and is then never rewritten: Save and Delete refuse, so the file is not lost); an image file up to 16 MiB (SVG 2 MiB), at most 8192 pixels on a side, a GIF at most 500 frames and 128 MiB decoded (a GIF with no loop count plays once and rests on its last frame, as in a browser; with one it loops that many times or for ever); a font file at most 16 MiB and it must be a plain TrueType file (OpenType with CFF outlines and font collections are refused); a font is checked glyph by glyph, and a glyph whose data is damaged is drawn as an empty box instead of being read; the font size is limited to 2400 pixels. An image or font path must be a regular file: a folder, a pipe or a device is refused at once, not opened. All the images and fonts of one set together may need at most 192 MiB of memory (a file used by several items counts once); an item that would go over is left out and said so. What is drawn at the final size is kept for reuse, up to 48 MiB. A file that cannot be used is reported when the recording starts, in the editor, and (headless) on stderr as `overlay: ...`; the item is left out and the recording goes on. If drawing an overlay fails while recording, the overlay is dropped for the rest of the recording and the video continues without it.
 
 ### Cost
+
+A stream holds pictures only up to a byte budget (64 MiB waiting for the pacer and 96 MiB in the send queue, so about 160 MiB plus a few pictures even at 2160 lines); when a slow network fills it, the oldest pictures are dropped and counted, not kept.
 
 Measured on the development machine (Apple silicon, release build, 4x scale of a 352 x 240 picture, 60 fps): composing one text item takes about 0.9 ms per picture and eight items about 4.2 ms, on the writer thread, not the emulator's. No picture was dropped in either run. An overlay never changes what the emulator computes: the `record_overlay_does_not_change_emulation` test checks the emulator's frame hash with an overlay on.
 

@@ -92,4 +92,36 @@ execute_process(COMMAND ${APP} --headless --record-overlay HUD --data-dir "${WOR
 if(NOT rcx EQUAL 2 OR NOT errx MATCHES "--record-overlay goes with --record or --stream")
     message(FATAL_ERROR "FAIL --record-overlay alone: exit ${rcx}\n${errx}")
 endif()
+# Problems reach the user: a headless run prints one "overlay:" line per problem on stderr and goes on without the item.
+file(APPEND "${WORK_DIR}/data/recording-overlays.ini"
+"overlay.Bad.items=4
+overlay.Bad.item.0.kind=image
+overlay.Bad.item.0.image=${WORK_DIR}/no-such-image.png
+overlay.Bad.item.1.kind=text
+overlay.Bad.item.1.text=Hello
+overlay.Bad.item.1.font=${WORK_DIR}/no-such-font.ttf
+overlay.Bad.item.2.kind=text
+overlay.Bad.item.2.text=\${nosuchvar}
+overlay.Bad.item.3.kind=image
+overlay.Bad.item.3.image=${WORK_DIR}/data
+")
+run_record(bad --record-overlay Bad)
+if(NOT bad_rc EQUAL 0 OR "${bad_video}" STREQUAL "")
+    message(FATAL_ERROR "FAIL a set with bad files should still record: exit ${bad_rc}\n${bad_out}\n${bad_err}")
+endif()
+foreach(want "overlay: Item 1: The image file cannot be opened" "overlay: Item 2: The font file cannot be opened" "overlay: Item 3: \"$\{nosuchvar}\"" "overlay: Item 4: The image path is not a regular file")
+    string(FIND "${bad_err}" "${want}" at)
+    if(at LESS 0)
+        message(FATAL_ERROR "FAIL stderr lacks '${want}'\n${bad_err}")
+    endif()
+endforeach()
+# A saved setting that names a set that is gone: recorded without it, and said so.
+file(MAKE_DIRECTORY "${WORK_DIR}/data2")
+file(WRITE "${WORK_DIR}/data2/config.ini" "record.overlay=Gone\n")
+execute_process(COMMAND ${APP} --headless --frames 60 --record-backend null --record x.null --record-preset "${PRESET}" --data-dir "${WORK_DIR}/data2" "${ROM}"
+    RESULT_VARIABLE gone_rc OUTPUT_VARIABLE gone_out ERROR_VARIABLE gone_err)
+if(NOT gone_rc EQUAL 0 OR NOT gone_out MATCHES "record: video=60 " OR NOT gone_err MATCHES "overlay: There is no overlay set named \"Gone\"")
+    message(FATAL_ERROR "FAIL a saved set that is gone: exit ${gone_rc}\n${gone_out}\n${gone_err}")
+endif()
+# (A smooth preset with an overlay is noted by overlaySmoothNote, covered in record_overlay_safety: headless runs take the built-in presets only.)
 message(STATUS "record_overlay_null: baseline ${base_vhash}, overlay ${hud_vhash}")

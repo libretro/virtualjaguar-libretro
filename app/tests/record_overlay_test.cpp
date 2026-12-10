@@ -537,7 +537,7 @@ static void images()
     huge.replace(16, 4, std::string("\x00\x01\x00\x00", 4));   // width 65536
     CHECK(!decodeImage(reinterpret_cast<const unsigned char*>(huge.data()), huge.size(), a, err));
     // Animated GIF: frames, delays, order.
-    const std::string gif = makeGif(4, 4, {0, 1, 2}, {30, 20, 1});
+    const std::string gif = makeGif(4, 4, {0, 1, 2}, {30, 20, 1}, 0);
     CHECK(decodeImage(reinterpret_cast<const unsigned char*>(gif.data()), gif.size(), a, err));
     CHECK(a.w == 4 && a.h == 4 && a.frames.size() == 3 && a.animated());
     if (a.frames.size() == 3) {
@@ -877,7 +877,7 @@ static void engineBasics()
 static void engineImages()
 {
     const fs::path dir = vj::rectest::makeTestDir("ovl_eng_img");
-    const std::string gif = makeGif(4, 4, {0, 1}, {30, 20});   // red 300 ms, blue 200 ms
+    const std::string gif = makeGif(4, 4, {0, 1}, {30, 20}, 0);   // red 300 ms, blue 200 ms, for ever
     writeFile(dir / "a.gif", gif);
     const unsigned W = 100, H = 100;
     const std::vector<uint32_t> base(size_t(W) * H, 0x00202020u);
