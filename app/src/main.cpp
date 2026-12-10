@@ -341,8 +341,8 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(s, "--record-preset")) { a.recordPreset = need(s); a.recordPresetGiven = true; }
         else if (!std::strcmp(s, "--record-backend")) {
             a.recordBackend = need(s);
-            if (a.recordBackend != "ffmpeg" && a.recordBackend != "null") {
-                std::fprintf(stderr, "--record-backend wants ffmpeg or null, got '%s'\n", a.recordBackend.c_str());
+            if (a.recordBackend != "auto" && a.recordBackend != "ffmpeg" && a.recordBackend != "os" && a.recordBackend != "null") {
+                std::fprintf(stderr, "--record-backend wants auto, ffmpeg, os or null, got '%s'\n", a.recordBackend.c_str());
                 return 2;
             }
         }

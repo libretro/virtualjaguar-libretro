@@ -1092,12 +1092,11 @@ reattachment and decoration-less backends without opening a window.
 ## Recording
 
 **F12** starts and stops a video recording of the running game, **Shift+F12** pauses it (both can be
-rebound in Settings > Recording), and the File menu does the same. The app pipes the picture and sound into `ffmpeg` (5.1 or newer), which you install
+rebound in Settings > Recording), and the File menu does the same. On macOS it uses the system's own encoder, with nothing to install (`record.backend`, `auto` by default, uses `ffmpeg` when one is found); elsewhere the app pipes the picture and sound into `ffmpeg` (5.1 or newer), which you install
 yourself; it is not bundled. Files go to `<Videos>/Virtual Jaguar/` by default. There are six built-in
 presets (H.264 MP4, HEVC MP4, lossless MKV, ProRes MOV, AV1 MKV, PNG image sequence), hardware encoders
 where ffmpeg has them, and a choice of the game's picture or the picture with shaders. File > Export recordings
-re-encodes recordings you already have to several presets at once. Not available in
-the Mac App Store build. The guide, with the install commands and the known limits, is
+re-encodes recordings you already have to several presets at once (ffmpeg only). The Mac App Store build records with the macOS encoder only. The guide, with the install commands and the known limits, is
 [`docs/app-recording.md`](../docs/app-recording.md).
 
 | Flag | |
@@ -1105,7 +1104,7 @@ the Mac App Store build. The guide, with the install commands and the known limi
 | `--record FILE` | record to FILE, replacing a file of that name; its extension must match the preset's container (none: added; a name ending in `/` is refused; image sequences: a folder name) (headless: each game in turn; windowed: starts at the first picture) |
 | `--record-preset NAME` | a built-in preset by name (default `Share (H.264 MP4)`) |
 | `--record-source game\|shader` | the game's picture, or the shader chain's output (needs a window) |
-| `--record-backend ffmpeg\|null` | `null` counts and hashes the frames and audio, writes nothing |
+| `--record-backend auto\|ffmpeg\|os\|null` | who writes the file (default: the `record.backend` setting, `auto`: ffmpeg when found, else the macOS encoder); `null` counts and hashes the frames and audio, writes nothing |
 | `--export FILE` | batch export, no game and no visible window (headless; a hidden GL context with `--export-shader`): re-encode FILE (repeatable) with each `--export-preset`; reads your data folder (presets, ffmpeg setting; or `--data-dir`) and writes nothing in it; one `export: OK` / `export: FAIL` line per job, exit 1 if any failed |
 | `--export-preset NAME` | a preset to export with, built-in or yours (repeatable; default `Share (H.264 MP4)`) |
 | `--export-dir DIR` | where the exports go (default: beside each input) |

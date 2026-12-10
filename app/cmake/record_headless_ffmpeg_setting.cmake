@@ -10,9 +10,9 @@ file(MAKE_DIRECTORY "${WORK_DIR}/data" "${WORK_DIR}/bin")
 set(FAKE "${WORK_DIR}/bin/my-ffmpeg")
 file(WRITE "${FAKE}" "#!/bin/sh
 case \"$*\" in
+  *pipe:0*) echo \"$*\" > '${WORK_DIR}/ran'; cat >/dev/null; exit 0 ;;   # first: the output path is in the arguments, and a checkout folder may be called anything (\"...-encoders\")
   *-version*) cat '${FIXTURES}/version_n6.txt'; exit 0 ;;
   *-encoders*) cat '${FIXTURES}/encoders_linux.txt'; exit 0 ;;
-  *pipe:0*) echo \"$*\" > '${WORK_DIR}/ran'; cat >/dev/null; exit 0 ;;
 esac
 exit 1
 ")

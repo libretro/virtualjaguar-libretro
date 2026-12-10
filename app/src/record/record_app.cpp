@@ -75,50 +75,74 @@ bool App::startRecordingImpl(rec::Source source, unsigned shaderW, unsigned shad
     if (recordBackend_ == "null") {
         backend = rec::makeNullBackend();
     } else {
-        if (!windowedRecording()) {
-            if (!ffmpegProbed_) {   // the first content probes (two short child processes); later ones reuse it
-                const char* base = SDL_GetBasePath();
-                const std::string found = rec::findFfmpeg(recFfmpegUser_, base ? base : "", rec::ffmpegSearchDirs());
-                rec::FfmpegInfo info;
-                if (found.empty() || !rec::probeFfmpeg(found, info)) {
-                    err = "ffmpeg not found";
-                    return false;
-                }
+        // Which backend (#1271): the setting (--record-backend wins), and for auto what a look for ffmpeg finds.  A window has looked
+        // already (the UI's background job); a headless run looks here, once, and only when the setting needs the answer.
+        const rec::BackendSetting setting = rec::parseBackendSetting(effectiveBackendSetting());
+        if (!windowedRecording() && !ffmpegProbed_ && !ffmpegChecked_ && setting != rec::BackendSetting::Os) {
+            const char* base = SDL_GetBasePath();
+            const std::string found = rec::findFfmpeg(recFfmpegUser_, base ? base : "", rec::ffmpegSearchDirs());
+            rec::FfmpegInfo info;
+            if (!found.empty() && rec::probeFfmpeg(found, info)) {
                 ffmpegInfo_ = std::move(info);
                 rec::chooseVaapiDevice(ffmpegInfo_, recVaapiDevice_);
                 ffmpegProbed_ = true;
             }
-            // The preset as it will really be used, held to the rules the window holds it to: a speed the encoder refuses or an argument
-            // list on two lines is said now, not after ffmpeg has failed to start.
-            const std::vector<std::string> bad = rec::presetErrors(recordPreset_);
+            ffmpegChecked_ = true;   // a headless run that found none does not look again for the next content
+        }
+        const rec::BackendChoice choice = recordChoice();
+        if (!choice.decided) {
+            err = "ffmpeg not found";   // a window that never checked (the UI never lets this through)
+            return false;
+        }
+        if (!choice.error.empty()) {
+            err = choice.error;
+            return false;
+        }
+        if (choice.kind == rec::BackendKind::Os) {
+            // No ffmpeg anywhere on this path: the preset as the OS encoder will really use it.
+            const std::vector<std::string> bad = rec::presetErrors(recordPreset_, rec::BackendKind::Os);
             if (!bad.empty()) {
                 err = "Cannot record with the preset \"" + recordPreset_.name + "\": " + bad.front();
                 return false;
             }
-        } else if (!ffmpegProbed_) {
-            // A window never probes here: this runs on the core's thread while the UI thread waits for it.  The UI found and
-            // probed ffmpeg and tested the encoder on a background thread first (record_ui.cpp, startRecordingFromUi).
-            err = "ffmpeg not found";
-            return false;
-        }
-        if (ffmpegInfo_.tooOld) {
-            err = "ffmpeg " + ffmpegInfo_.version.text + " is too old (5.1 or newer is needed)";
-            return false;
-        }
-        if (!windowedRecording()) {
-            if (rec::chooseEncoder(rec::videoEncoderFor(recordPreset_), ffmpegInfo_).empty()) {
-                err = "No usable encoder for " + rec::videoEncoderFor(recordPreset_);
+            backend = rec::makeOsBackend();
+            if (!backend) {
+                err = "This build has no operating-system encoder";
                 return false;
             }
         } else {
-            const std::string e = rec::resolveEncoder(rec::videoEncoderFor(recordPreset_), ffmpegInfo_);
-            if (e.empty() || (rec::isHardwareEncoder(e) && !ffmpegInfo_.hw.count(e))) {   // (the second: not tested yet, which the UI never lets through)
-                err = "No usable encoder for " + rec::videoEncoderFor(recordPreset_);
+            if (!ffmpegProbed_) {
+                err = "ffmpeg not found";
                 return false;
             }
+            if (!windowedRecording()) {
+                // The preset as it will really be used, held to the rules the window holds it to: a speed the encoder refuses or an argument
+                // list on two lines is said now, not after ffmpeg has failed to start.
+                const std::vector<std::string> bad = rec::presetErrors(recordPreset_);
+                if (!bad.empty()) {
+                    err = "Cannot record with the preset \"" + recordPreset_.name + "\": " + bad.front();
+                    return false;
+                }
+            }
+            if (ffmpegInfo_.tooOld) {
+                err = "ffmpeg " + ffmpegInfo_.version.text + " is too old (5.1 or newer is needed)";
+                return false;
+            }
+            if (!windowedRecording()) {
+                if (rec::chooseEncoder(rec::videoEncoderFor(recordPreset_), ffmpegInfo_).empty()) {
+                    err = "No usable encoder for " + rec::videoEncoderFor(recordPreset_);
+                    return false;
+                }
+            } else {
+                const std::string e = rec::resolveEncoder(rec::videoEncoderFor(recordPreset_), ffmpegInfo_);
+                if (e.empty() || (rec::isHardwareEncoder(e) && !ffmpegInfo_.hw.count(e))) {   // (the second: not tested yet, which the UI never lets through)
+                    err = "No usable encoder for " + rec::videoEncoderFor(recordPreset_);
+                    return false;
+                }
+            }
+            backend = rec::makeFfmpegBackend(ffmpegInfo_);
         }
         recordOutPath_ = uniqueOutput(recordPath_, recordPreset_.container == "images", recordUsedPaths_);
-        backend = rec::makeFfmpegBackend(ffmpegInfo_);
     }
     rec::StartParams sp;
     sp.source = source;

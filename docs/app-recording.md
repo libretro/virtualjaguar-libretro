@@ -1,15 +1,23 @@
 # Recording video
 
-The desktop app can record the game's picture and sound to a video file. It hands
-both to `ffmpeg`, a free program you install yourself. Virtual Jaguar does not
-bundle it.
+The desktop app can record the game's picture and sound to a video file. There
+are two ways it does that, and you do not have to choose:
 
-Recording is not in the Mac App Store build. There, every `--record*` flag
-prints "recording is not available in the Mac App Store build" and exits.
+- **ffmpeg**, a free program you install yourself. Virtual Jaguar does not
+  bundle it. It writes every preset and format below.
+- **The macOS encoder**, built into macOS (AVFoundation and VideoToolbox). It
+  needs nothing installed. See [Recording without ffmpeg](#recording-without-ffmpeg-macos).
+
+On macOS, with nothing installed, recording just works. On Windows and Linux
+recording needs ffmpeg for now (a Windows encoder is planned).
+
+The Mac App Store build records with the macOS encoder only. See
+[Mac App Store](#mac-app-store).
 
 ## Quick start
 
-1. Install ffmpeg 5.1 or newer (see [Installing ffmpeg](#installing-ffmpeg)).
+1. On Windows and Linux, install ffmpeg 5.1 or newer (see
+   [Installing ffmpeg](#installing-ffmpeg)). macOS needs nothing.
 2. Load a game.
 3. Press **F12**, or choose **File > Start Recording**.
 4. Press **F12** again, or choose **File > Stop Recording**.
@@ -176,9 +184,54 @@ They go after the preset's own arguments, before the file. Colour is converted
 and tagged as BT.709, limited range, for every YUV format; HEVC in MP4 or MOV is
 tagged `hvc1` so QuickTime and browsers open it.
 
+## Recording without ffmpeg (macOS)
+
+Settings > Recording > **Encoder program** (`record.backend` in `config.ini`) picks
+who writes the file:
+
+| Setting | Meaning |
+| --- | --- |
+| `auto` (default) | ffmpeg when a usable one is found, otherwise the macOS encoder. |
+| `ffmpeg` | Always ffmpeg. Without it, recording says so and nothing is written. |
+| `os` | Always the macOS encoder. ffmpeg is never looked for. |
+
+The tab says which one will be used and why ("Using the macOS encoder: ffmpeg was
+not found."). Windows and Linux have no setting: ffmpeg is the only encoder.
+
+What the macOS encoder writes, per built-in preset:
+
+| Preset | macOS encoder |
+| --- | --- |
+| Share (H.264 MP4) | yes, H.264 + AAC; hardware when the Mac has it |
+| High quality (HEVC MP4) | yes, HEVC + AAC (`hvc1`) |
+| Editing (ProRes 422 HQ, MOV) | yes, ProRes + PCM (a preset with a 4:4:4 pixel format writes ProRes 4444) |
+| Lossless (FFV1 + FLAC, MKV) | no: macOS has no lossless H.264/HEVC and no MKV. Use ffmpeg, or ProRes |
+| Small (AV1 + Opus, MKV) | no: AV1, Opus and MKV are ffmpeg's |
+| Image sequence (PNG + FLAC) | no: use ffmpeg |
+
+A preset the macOS encoder cannot write is refused with a plain sentence and the
+fix, for example "The macOS encoder cannot write MKV files. Pick MP4 or MOV, or
+set the recording backend to ffmpeg." Your own presets are held to the same
+rules. Settings the macOS encoder does not use are ignored: the speed word, the
+pixel format (the file is 4:2:0, BT.709, limited range, as ffmpeg's is, apart from
+ProRes) and extra ffmpeg arguments (a preset that has them is refused).
+
+The presets say what they want (a codec, hardware or software, a container, a
+quality, a size), not how ffmpeg spells it; an old preset file keeps working and
+means the same thing on both. The macOS encoder makes the picture the same size
+as ffmpeg's does (whole-number scaling, no smoothing, odd sizes padded with
+black), writes the same pixel aspect, and converts colour as BT.709 limited range.
+It resamples the core's 48044 Hz sound to 48000 Hz (as ffmpeg's AAC does), keeping
+each sample at the same moment.
+
+Checks on a real recording (yarc, 1800 frames, 1600x1200): the file holds all
+1800 pictures, the picture is tagged BT.709 limited, 4:2:0 H.264 High, AAC 48000 Hz;
+video and sound end within 1 ms of each other (6 ms after a ten-minute recording).
+
 ## Choosing an encoder
 
-Settings > Recording > **Encoder** overrides the preset's own encoder. The
+(ffmpeg only; the macOS encoder picks hardware or software from the preset's
+encoder name.) Settings > Recording > **Encoder** overrides the preset's own encoder. The
 list shows:
 
 - **Automatic (H.264)** and **Automatic (HEVC)**. These are the default
@@ -246,9 +299,18 @@ a recording will not start in a folder that already has `frame_*` pictures of
 its format or an `audio.flac`, because a shorter take would leave the end of the
 earlier one behind. Nothing is deleted; choose another folder.
 
+## Mac App Store
+
+The Mac App Store build records with the macOS encoder only. It has no ffmpeg, no
+child processes, no ffmpeg check, no streaming and no export that needs ffmpeg:
+`--export*` and `--stream` say so and exit. `--record*` works, with the presets
+above. Recordings go to the folder you choose in Settings > Recording (the app
+asks the system for access to it) or, by default, to your Movies folder.
+
 ## Installing ffmpeg
 
-The app looks for ffmpeg in this order:
+On macOS you only need this for the presets the macOS encoder cannot write, or if
+you prefer ffmpeg. The app looks for ffmpeg in this order:
 
 1. the file you chose with **Choose ffmpeg…** in Settings > Recording
    (windowed runs only);
@@ -463,7 +525,7 @@ on screen does, and a window: it is not part of `--headless` runs.
 | `--record FILE` | Record to FILE, replacing a file of that name that already exists. The container comes from the preset. If FILE ends in another extension, the app exits with code 2 and says `--record: FILE ends in .x but the preset writes .y`. With no extension, the preset's is added (`clip` becomes `clip.mp4`). A FILE that ends in `/` or `\` names a folder: the app exits with code 2 and says `--record: FILE names a folder; give a file name`. On Windows a FILE whose name is a device name (`NUL`, `con.mp4`, `COM1` ..., also with a drive prefix such as `C:NUL.mp4`; not `COM0` or `LPT0`) is refused too: `--record: NUL is a reserved file name on Windows; pick another name`. For an image-sequence preset FILE is the folder name and is not checked. (The `null` backend takes any name.) |
 | `--record-preset NAME` | A built-in preset by its exact name, for example `"Lossless (FFV1 + FLAC, MKV)"`. Default: `Share (H.264 MP4)`. An unknown name is an error. |
 | `--record-source game\|shader` | The picture to record. `shader` needs a window and is an error with `--headless`. |
-| `--record-backend ffmpeg\|null` | `null` counts and hashes frames and sound and writes nothing. Used for testing. Default: `ffmpeg`. |
+| `--record-backend auto\|ffmpeg\|os\|null` | Who writes the file: `auto` (ffmpeg when found, else the macOS encoder), `ffmpeg`, `os` (the macOS encoder; on a build without one this fails with a plain message), or `null`, which counts and hashes frames and sound and writes nothing (testing). Default: the `record.backend` setting, `auto`. |
 | `--export FILE` | Batch export (see above), with no game and no visible window (headless; with `--export-shader` a hidden graphics context is made): re-encode FILE with each `--export-preset`. An export run **reads** your data folder (your own presets, the ffmpeg path and VAAPI device from Settings > Recording, shader presets; `--data-dir` names another folder to read) and **writes nothing in it**: no `config.ini`, no instance slot (a running window keeps its own), no temporary folder, no subfolders made (if the folder does not exist at all, the OS's empty per-user folder is all that is created): ctrl-C or SIGTERM cancels it, removes the files it was making and exits 1. Repeat it for more files. The app exits 0 when every job is done, 1 when any failed, and 2 for a bad command line. It prints one line per job: `export: OK <file> [<preset>] -> <output>` (stdout) or `export: FAIL <file> [<preset>]: <reason>` (stderr), then `export: N job(s), M failed`. Cannot be combined with a game or `--record*` flags. |
 | `--export-preset NAME` | A preset to export with, built-in or one of yours (found in the data folder the run reads: yours, or the one `--data-dir` names, for plain and shader exports alike). Repeat it for more. Default: `Share (H.264 MP4)`. An unknown name exits 2. |
 | `--export-dir DIR` | Where the exports go; made if missing. Default: beside each input file. |
@@ -503,7 +565,7 @@ virtualjaguar --export a.mkv --export-shader vj-scanlines --export-shader crt/cr
 These are planned follow-ups, not part of this release:
 
 - stats overlays drawn into the recording;
-- OS-native encoders without ffmpeg (AVFoundation, Media Foundation);
+- the Windows Media Foundation encoder (the macOS one is in; Windows and Linux still need ffmpeg);
 - live streaming (RTMP).
 
 ## Known limits

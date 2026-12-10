@@ -54,6 +54,7 @@
 #include <set>
 #ifndef VJ_MAC_APP_STORE   // none of src/record/ is built into the Store edition
 #include "record/backend_ffmpeg.h"
+#include "record/backend_select.h"
 #include "record/ffmpeg_probe.h"
 #include "record/record_flow.h"
 #include "record/record_hotkeys.h"
@@ -120,7 +121,7 @@ struct CliArgs {
     // video recording (#1261)
     std::string record;                                // --record FILE: record each game to FILE ("" = off)
     std::string recordPreset = "Share (H.264 MP4)";    // --record-preset NAME: a built-in preset
-    std::string recordBackend = "ffmpeg";              // --record-backend ffmpeg|null
+    std::string recordBackend;                         // --record-backend auto|ffmpeg|os|null ("" = the record.backend setting)
     std::string recordSource = "game";                 // --record-source game|shader
     std::string recordUiTest;                          // dev, headless: --record-ui-test DIR drives the windowed recording path (menu / F12 code) into DIR
     bool recordPresetGiven = false, recordSourceGiven = false;   // the flag was on the command line: it overrides the setting for this run
@@ -727,7 +728,7 @@ private:
 #ifndef VJ_MAC_APP_STORE
     // ---- video recording (#1261; src/record/record_app.cpp) ----
     rec::Preset recordPreset_;                 // the Recorder keeps a pointer to it: it outlives every session
-    std::string recordPath_, recordBackend_;   // --record FILE, --record-backend
+    std::string recordPath_, recordBackend_;   // --record FILE, --record-backend ("" = the record.backend setting; "null" = the test backend)
     bool recordSession_ = false;               // UI thread: a session was started and its result not yet reported
     rec::CloseResult recordLast_;              // the last stopped session's result (ok = false: it failed)
     rec::FfmpegInfo ffmpegInfo_;               // the probed ffmpeg, kept for the next content on the command line (and its hardware-encoder tests)
@@ -741,6 +742,7 @@ private:
     std::shared_ptr<RecordUiState> recUi_;   // threads, preset store, editor: made on first use (record_ui.cpp)
     RecordUiState& recUi();
     std::string recSource_ = "game", recPresetName_, recEncoder_, recFolder_, recFfmpegUser_;   // record.source / .preset / .encoder / .folder / .ffmpeg
+    std::string recBackendSetting_ = "auto";   // record.backend: auto | ffmpeg | os (#1271)
     std::string recVaapiDevice_;               // record.vaapi_device: the VAAPI render node ("" = the first one this user can open)
     rec::HotKey recKeyToggle_ = rec::defaultRecordToggleKey(), recKeyPause_ = rec::defaultRecordPauseKey();   // record.key.toggle / .pause
     rec::ConsumedKeys recConsumed_;            // the recording keys held down: hidden from the game (record_hotkeys.h)
@@ -760,6 +762,8 @@ private:
     rec::Preset effectiveRecordPreset();       // the chosen preset with record.encoder applied; a copy
     enum class RecReady { NeedCheck, NoFfmpeg, TooOld, NoEncoder, Ready };
     RecReady recordReadiness();
+    rec::BackendChoice recordChoice();         // which backend a start would use now, and why (#1271)
+    std::string effectiveBackendSetting() const;   // --record-backend, else record.backend
     void startRecordingFromUi();               // phase Idle: check the cache, then start (or open the install panel)
     bool beginRecordingNow();                  // phase Idle, ffmpeg ready: folder, file name, preset, then the session
     void startRecordingJob(bool sweep);        // background find + probe + encoder test

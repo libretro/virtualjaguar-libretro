@@ -172,6 +172,7 @@ void App::loadRecordingSettings()
     recEncoder_ = cfg.get("record.encoder", "");
     recFolder_ = cfg.get("record.folder", "");
     recFfmpegUser_ = cfg.get("record.ffmpeg", "");
+    recBackendSetting_ = rec::backendSettingName(rec::parseBackendSetting(cfg.get("record.backend", "auto")));
     recVaapiDevice_ = cfg.get("record.vaapi_device", "");
     rec::recordKeysFromSettings(cfg.get(rec::kRecordToggleKeySetting, ""), cfg.get(rec::kRecordPauseKeySetting, ""), recKeyToggle_, recKeyPause_);
 }
@@ -184,8 +185,9 @@ void App::setRecordingSetting(const char* key, const std::string& value)
     else if (k == "record.encoder") recEncoder_ = value;
     else if (k == "record.folder") recFolder_ = value;
     else if (k == "record.ffmpeg") recFfmpegUser_ = value;
+    else if (k == "record.backend") recBackendSetting_ = rec::backendSettingName(rec::parseBackendSetting(value));
     else if (k == "record.vaapi_device") recVaapiDevice_ = value;
-    if (value.empty() && (k == "record.encoder" || k == "record.folder" || k == "record.ffmpeg" || k == "record.vaapi_device" ||
+    if (value.empty() && (k == "record.encoder" || k == "record.folder" || k == "record.ffmpeg" || k == "record.vaapi_device" || k == "record.backend" ||
                           k == rec::kRecordToggleKeySetting || k == rec::kRecordPauseKeySetting))
         cfg.erase(key);   // unset = the default
     else cfg.set(key, value);
@@ -268,9 +270,34 @@ void App::showRecordingSettings(bool installPanel)
     }
 }
 
+std::string App::effectiveBackendSetting() const
+{
+    return !recordBackend_.empty() && recordBackend_ != "null" ? recordBackend_ : recBackendSetting_;
+}
+
+rec::BackendChoice App::recordChoice()
+{
+    rec::BackendFacts f;
+    f.setting = rec::parseBackendSetting(effectiveBackendSetting());
+    f.ffmpeg = !ffmpegChecked_ ? rec::FfmpegState::Unchecked
+               : !ffmpegProbed_ ? rec::FfmpegState::Missing
+               : ffmpegInfo_.tooOld ? rec::FfmpegState::TooOld
+                                    : rec::FfmpegState::Usable;
+    f.osAvailable = rec::osBackendCompiled();
+    f.osName = rec::osCaps().name;
+    if (f.osAvailable) {
+        const std::vector<std::string> bad = rec::osPresetErrors(effectiveRecordPreset(), rec::osCaps());
+        if (!bad.empty()) f.osPresetProblem = bad.front();
+    }
+    return rec::chooseBackend(f);
+}
+
 App::RecReady App::recordReadiness()
 {
     if (recordBackend_ == "null") return RecReady::Ready;
+    const rec::BackendChoice c = recordChoice();
+    if (!c.decided) return RecReady::NeedCheck;
+    if (c.kind == rec::BackendKind::Os) return c.error.empty() ? RecReady::Ready : RecReady::NoEncoder;   // says why and opens the tab
     if (!ffmpegChecked_) return RecReady::NeedCheck;
     if (!ffmpegProbed_) return RecReady::NoFfmpeg;
     if (ffmpegInfo_.tooOld) return RecReady::TooOld;
@@ -337,7 +364,9 @@ void App::startRecordingFromUi()
     case RecReady::NoFfmpeg:
     case RecReady::TooOld: showRecordingSettings(true); break;   // the install panel says what to do
     case RecReady::NoEncoder:
-        toast("No usable encoder for " + rec::videoEncoderFor(effectiveRecordPreset()) + ". Pick another in Settings > Recording.", 6.0, 2);
+        if (const rec::BackendChoice c = recordChoice(); c.decided && c.kind == rec::BackendKind::Os)
+            toast(c.error.empty() ? "The macOS encoder cannot record this preset. Pick another in Settings > Recording." : c.error, 8.0, 2);
+        else toast("No usable encoder for " + rec::videoEncoderFor(effectiveRecordPreset()) + ". Pick another in Settings > Recording.", 6.0, 2);
         showRecordingSettings();
         break;
     case RecReady::Ready:
@@ -361,7 +390,8 @@ bool App::beginRecordingNow()
     // The preset as it will really be used (the encoder setting has replaced its own encoder): a container that cannot hold the
     // codec, say, is said now, not after ffmpeg has failed to start.
     {
-        const std::vector<std::string> bad = rec::presetErrors(recordPreset_);
+        const rec::BackendChoice c = recordChoice();
+        const std::vector<std::string> bad = rec::presetErrors(recordPreset_, c.kind);
         if (!bad.empty()) {
             toast("Cannot record with the preset \"" + recordPreset_.name + "\": " + bad.front(), 8.0, 2);
             showRecordingSettings();
@@ -767,7 +797,12 @@ void App::drawRecordingTab()
     rec::PresetStore& store = *u.store;
     ImGui::TextWrapped("Record the game to a video file. %s starts and stops, %s pauses. The File menu does the same.",
                        rec::hotKeyLabel(recKeyToggle_).c_str(), rec::hotKeyLabel(recKeyPause_).c_str());
-    ImGui::TextWrapped("Recording needs ffmpeg, a free program. Virtual Jaguar does not include it.");
+    const rec::BackendChoice choice = recordChoice();
+    const bool osChosen = choice.decided && choice.kind == rec::BackendKind::Os;
+    if (rec::osBackendCompiled())
+        ImGui::TextWrapped("Recording uses %s. ffmpeg, a free program Virtual Jaguar does not include, adds more formats and encoders.", rec::osCaps().name);
+    else
+        ImGui::TextWrapped("Recording needs ffmpeg, a free program. Virtual Jaguar does not include it.");
     ImGui::Spacing();
 
     // ---- ffmpeg: looked for the first time this tab is shown ------------------------------------------------------------------------------
@@ -783,6 +818,23 @@ void App::drawRecordingTab()
     const bool checking = u.job.running;
 
     ImGui::SeparatorText("Recording");
+    // Backend (#1271)
+    if (rec::osBackendCompiled()) {
+        const char* labels[] = {"Automatic", "ffmpeg", "The macOS encoder"};
+        const rec::BackendSetting cur = rec::parseBackendSetting(effectiveBackendSetting());
+        int idx = cur == rec::BackendSetting::Ffmpeg ? 1 : cur == rec::BackendSetting::Os ? 2 : 0;
+        ImGui::SetNextItemWidth(ui::fitWidth(0.6f, 14.0f, 28.0f));
+        if (ImGui::Combo("Encoder program", &idx, labels, 3)) {
+            recordBackend_ = recordBackend_ == "null" ? recordBackend_ : std::string();   // choosing here ends the command line's override
+            setRecordingSetting("record.backend", idx == 1 ? "ffmpeg" : idx == 2 ? "os" : "auto");
+        }
+        ui::hint("Automatic uses ffmpeg when it is installed, and the macOS encoder when it is not.");
+    }
+    if (rec::osBackendCompiled()) {   // (elsewhere ffmpeg is the only choice: nothing to say)
+        if (!choice.decided) ImGui::TextUnformatted(rec::kIndicatorChecking);
+        else if (!choice.why.empty()) ImGui::TextWrapped("%s", choice.why.c_str());
+    }
+    if (!choice.error.empty()) ui::coloredWrapped(ui::vec4(ui::pal().warning), choice.error.c_str());
     // Source
     {
         const std::string eff = effectiveRecordSource();
@@ -1052,6 +1104,8 @@ void App::drawRecordingTab()
         ui::hint("%s", pathLabel(ffmpegInfo_.path).c_str());
         if (!recFfmpegUser_.empty() && recFfmpegUser_ != ffmpegInfo_.path)
             ui::coloredWrapped(ui::vec4(ui::pal().warning), ("The ffmpeg you chose (" + baseName(recFfmpegUser_) + ") could not be used.").c_str());
+    } else if (ffmpegChecked_ && osChosen && effectiveBackendSetting() != "ffmpeg") {
+        ImGui::TextWrapped("ffmpeg is not needed: recording uses %s. Install it only for the formats and encoders it adds.", rec::osCaps().name);
     } else if (ffmpegChecked_) {
         const bool tooOld = ffmpegProbed_ && ffmpegInfo_.tooOld;
         if (!u.haveHint) {
