@@ -273,6 +273,9 @@ bool Child::write(const void* data, size_t size, const std::atomic<bool>* cancel
     Impl& m = *impl_;
     if (!m.in || m.aborted.load()) return false;
     const char* p = static_cast<const char*>(data);
+    // A full pipe holds 16..64 KB and a picture is megabytes: waiting a whole millisecond per refill would cap a 1280x960 stream at about
+    // 15 pictures a second however fast the child is.  Wait the shortest time first and back off to the millisecond while nothing moves.
+    int waitUs = 50, spins = 0;
     while (size > 0) {
         const size_t n = SDL_WriteIO(m.in, p, size);
         p += n;
@@ -280,14 +283,24 @@ bool Child::write(const void* data, size_t size, const std::atomic<bool>* cancel
         if (size == 0) break;
         const SDL_IOStatus st = SDL_GetIOStatus(m.in);
         if (st != SDL_IO_STATUS_NOT_READY && st != SDL_IO_STATUS_READY) return false;   // EPIPE etc.: the child closed its end
-        if (n > 0) continue;
+        if (n > 0) {
+            waitUs = 50;
+            spins = 0;
+            continue;
+        }
         // The pipe is full.  Give up if the child is gone or abort() killed it, otherwise wait for room.
         if (m.aborted.load() || (cancel && cancel->load(std::memory_order_relaxed))) return false;
         {
             std::lock_guard<std::mutex> lk(m.mu);
             if (m.pollExitLocked()) return false;
         }
-        sleepMs(1);
+        if (spins < 64) {   // the child usually has room again within microseconds: give the CPU away, do not sleep
+            ++spins;
+            std::this_thread::yield();
+            continue;
+        }
+        std::this_thread::sleep_for(std::chrono::microseconds(waitUs));
+        waitUs = waitUs < 500 ? waitUs * 2 : 1000;
     }
     return !m.aborted.load();
 }

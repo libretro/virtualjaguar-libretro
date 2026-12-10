@@ -7,6 +7,7 @@
 #include <memory>
 #include <string>
 #include <system_error>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -110,6 +111,7 @@ public:
         bool pending = false;                                    // `cur` is whole and waits for room in the lane
         bool decEof = false, inputFinished = false, encClosed = false;
         unsigned long long read = 0, written = 0;
+        int spins = 0;
         std::vector<uint32_t> outPic;
         std::chrono::steady_clock::time_point eofAt;
         ctl.setProgress(expected > 0 ? 0.0 : -1.0);
@@ -203,7 +205,21 @@ public:
                     return bail("ffmpeg closed its output but did not exit");
                 }
             }
-            if (!did) lane->waitWorker(2);
+            if (did) {
+                spins = 0;
+            } else if (!decEof && !pending && lane->inputRoom()) {
+                // Waiting for the decoder: a pipe holds 16..64 KB and a picture is far more, so the decoder is blocked on us after every refill.
+                // Take the next chunk at once (a yield), then within a fraction of a millisecond, not after a lane wait.
+                if (spins < 32) {
+                    ++spins;
+                    std::this_thread::yield();
+                } else {
+                    std::this_thread::sleep_for(std::chrono::microseconds(100));
+                }
+            } else {
+                spins = 0;
+                lane->waitWorker(2);   // the shader or the encoder is the slow side: an event (a picture out, room in) wakes this
+            }
         }
 
         const std::string tail = sanitizedStderrTail(enc, kStderrLines, kStderrBytes);
