@@ -207,8 +207,8 @@ bool App::startStreamImpl(std::string& err)
             err = "ffmpeg " + ffmpegInfo_.version.text + " is too old (5.1 or newer is needed)";
             return false;
         }
-        if (!ffmpegInfo_.streamCapsKnown) {
-            err = "ffmpeg has not been asked which streaming protocols it has yet";
+        if (!ffmpegInfo_.streamCapsKnown && !rec::probeStreamCaps(ffmpegInfo_)) {   // the background check could not ask (or was cancelled): ask again now (two short runs of ffmpeg)
+            err = "Could not ask ffmpeg which streaming protocols it has";
             return false;
         }
         const std::string e = rec::resolveEncoder(s.encoder, ffmpegInfo_);

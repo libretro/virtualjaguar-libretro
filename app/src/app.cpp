@@ -2941,9 +2941,10 @@ int App::runInteractive(const CliArgs& a) {
         recAutoStart_ = true;
         recordTick_ = true;
     }
-    if (!a.stream.empty() && host.isLoaded()) {   // --stream in a window: the same (#1275)
+    if (!a.stream.empty()) {   // --stream in a window: the same (#1275); with no game yet it waits for the first one that shows a picture
         recAutoStream_ = true;
         recordTick_ = true;
+        if (!host.isLoaded()) toast("Streaming starts when a game shows a picture.", 6.0);
     }
 #endif
     if (quit) return 0;

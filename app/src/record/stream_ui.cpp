@@ -63,16 +63,27 @@ void App::drawStreamingSection()
     const std::string serverWhy = serverNow.empty() ? std::string() : rec::serverProblem(serverNow);
     if (ImGui::IsItemDeactivatedAfterEdit()) {
         u.streamServerEdited = false;
-        if (serverWhy.empty() && s.server != serverNow) {   // an address that holds a key or password is never stored
+        std::string base, name;
+        if (serverWhy.empty() && rec::splitStreamNameFromAddress(serverNow, base, name)) {
+            // rtmp://host/app/KEY: the last part is a key pasted into the address, where config.ini would keep it.  It goes to the key file
+            // and the address keeps the application.
+            std::string err;
+            if (streamKeys().save(name, err)) {
+                s.server = base;
+                changed = true;
+                u.streamNote = "The last part of the address (after the application name) was moved to the stream key.";
+                std::snprintf(u.streamServerBuf, sizeof u.streamServerBuf, "%s", base.c_str());
+            } else {
+                u.streamNote = "The address was not kept, because it holds a stream key and the key file could not be written: " + err;   // (stays in the box, unsaved)
+                u.streamServerEdited = true;
+            }
+            wipe(name.data(), name.size());
+        } else if (serverWhy.empty() && s.server != serverNow) {   // an address that holds a key or password is never stored
             s.server = serverNow;
             changed = true;
         }
     }
     if (!serverWhy.empty()) ui::coloredWrapped(ui::vec4(ui::pal().error), serverWhy.c_str());
-    {   // rtmp://host/app/KEY: a second path part is most likely a key pasted into the address, where config.ini would keep it
-        const std::string warn = rec::serverWarning(serverNow);
-        if (!warn.empty()) ui::coloredWrapped(ui::vec4(ui::pal().warning), warn.c_str());
-    }
 
     ImGui::SetNextItemWidth(w);
     ImGuiInputTextFlags kf = ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_NoUndoRedo;
@@ -84,9 +95,12 @@ void App::drawStreamingSection()
     ImGui::Checkbox("Show", &u.streamKeyShown);
     if (keyLeft && u.streamKeyBuf[0]) {
         std::string err;
-        if (streamKeys().save(u.streamKeyBuf, err)) u.streamNote = "The key was saved.";
-        else u.streamNote = err;
-        wipe(u.streamKeyBuf, sizeof u.streamKeyBuf);
+        if (streamKeys().save(u.streamKeyBuf, err)) {
+            u.streamNote = "The key was saved.";
+            wipe(u.streamKeyBuf, sizeof u.streamKeyBuf);
+        } else {
+            u.streamNote = err + " The key you typed is still in the box.";   // (kept, so it is not lost to a full disk or a folder that cannot be written)
+        }
     }
     if (streamKeys().exists() && ImGui::Button("Remove the saved key")) {
         std::string err;

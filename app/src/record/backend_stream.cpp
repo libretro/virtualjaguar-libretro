@@ -122,7 +122,7 @@ public:
         sf.fps = s.fps;
         std::vector<std::string> argv;
         argv.push_back(cfg_.info.path);
-        for (std::string& a : buildStreamArgs(s, sf, encoder, audio, target, cfg_.info.vaapiNodeFor(encoder))) argv.push_back(std::move(a));
+        for (std::string& a : buildStreamArgs(s, sf, encoder, audio, target, cfg_.info.vaapiNodeFor(encoder), cfg_.info.constantBitRate.count(encoder) != 0)) argv.push_back(std::move(a));
         if (cfg_.printArgs) {
             std::fprintf(stderr, "stream: %s\n", redactArgv(argv, secrets_).c_str());
             std::fflush(stderr);

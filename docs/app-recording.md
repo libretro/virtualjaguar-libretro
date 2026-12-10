@@ -375,8 +375,15 @@ address (see "Where the key is kept").
 
 Only Twitch's address form is written down by the service itself; for the others
 the app shows where to copy the address from and does not guess it.
-A server address that already contains a key, a token, a passphrase or a user name
-is refused, so those are never stored in `config.ini`.
+A server address with a user name or password (`user:pass@`), or a query
+parameter named like a secret (`key`, `token`, `streamid`, `passphrase`,
+`api_key`, `access_token`, `authorization` and the like) is refused. An RTMP
+address that ends in a stream name after the application
+(`rtmp://host/app/NAME`) cannot be told from a longer path that is meant, so it is
+not refused: in Settings the last part is moved into the key file and the address
+keeps `rtmp://host/app` (a line under the box says so). On the command line the
+address is used as given, with a warning, because a local ingest takes
+`rtmp://127.0.0.1:PORT/live/name` legitimately.
 
 Not every ffmpeg can send everything. The app asks ffmpeg which protocols and
 containers it has; ones it lacks are listed greyed with the reason, and starting
@@ -387,7 +394,10 @@ ffmpeg with the `whip` muxer (7.1 or newer) and uses Opus audio.
 ### What is sent
 
 - H.264 video and AAC audio (Opus for WHIP), 4:2:0, BT.709, constant bit rate
-  (`-b:v`, `-maxrate` and a two-second `-bufsize`), a key frame every 2 seconds
+  where the encoder supports it (`-b:v`, `-maxrate` and a two-second `-bufsize`;
+  VideoToolbox gets `-constant_bit_rate 1` instead, on macOS 13 or newer where a
+  test run at start-up showed it works, because its `-maxrate` made it undershoot
+  by about a fifth; with no constant mode it keeps the average rate), a key frame every 2 seconds
   (`-g`, `-keyint_min`, scene-cut detection off), no B-frames, and each encoder
   family's low-latency options. HEVC is offered for SRT only: RTMP services take
   H.264, and ffmpeg's WHIP muxer refused HEVC when this was tried.
@@ -396,8 +406,17 @@ ffmpeg with the `whip` muxer (7.1 or newer) and uses Opus audio.
   default), 1080p60 at 6000, 720p30 at 3000, 480p30 at 1500; audio 160 kbit/s.
   The bit rates are editable. The audio is always 48 kHz.
 - The picture is the game's (not the shader's output), and the stream's frame
-  rate is the preset's, whatever the game's own rate (59.92 Hz becomes 60 fps by
-  repeating a frame now and then).
+  rate is the preset's, whatever the game's own rate. This core runs at 60.05445 Hz
+  (NTSC) or 50.08013 Hz (PAL): a 60 fps stream of an NTSC game drops about one
+  picture every 18 seconds (the game is a hair faster than the stream), and a 60 fps
+  stream of a PAL game repeats a picture about 10 times a second (the stream is
+  faster than the game); pick the preset's rate to match the game for the cleanest
+  motion.
+- The sound is resampled slightly (at most 0.5 %) to follow the stream's clock:
+  the game's audio rate and the wall clock never agree exactly (the core's is
+  about 48044 Hz, a display-matched run follows the display's), and without this the
+  sound would run dry or pile up every half minute, with a gap in the sound and a
+  frozen picture each time.
 - Mute does not silence the stream, as it does not silence a recording.
 
 ### Pause, fast-forward and a bad network
@@ -417,32 +436,56 @@ The stream keeps its own steady clock; the game does not drive it.
   and the indicator counts what was dropped ("LIVE 01:42  12 dropped"). The game
   is never made to wait for the network.
 - **Lost connection.** When ffmpeg stops reading for the "Lost after" time (5
-  seconds), or ffmpeg exits, the stream shows "RECONNECTING... 2/5" and starts
+  seconds; this applies to a connection that has been up: while the first
+  connection is still being made, the limit is at least 15 seconds, because a
+  slow TLS or WHIP handshake is not a lost connection), or ffmpeg exits, the stream shows "RECONNECTING... 2/5" and starts
   ffmpeg again, with a growing pause between tries, up to "Reconnect tries" (5)
   in a row. A connection that held for a while counts as fresh. After the last try
   the stream ends with a plain message, for example "The stream ended: the
   connection was lost and 5 reconnect attempts failed. ...", and ffmpeg's last
   error lines. The viewers' player may show a break at each reconnect: a new
-  connection is a new publish to the service.
+  connection is a new publish to the service. If the computer sleeps or the program
+  is stopped for more than a few seconds, the stream is restarted the same way
+  rather than sending minutes of silence.
+- **Stopping.** A normal stop lets ffmpeg finish and say goodbye. If the network
+  has stopped taking data, the stop does not wait for it (about a second): it ends
+  as your stop, with a note that the end of the stream may not have arrived. The
+  same note appears when ffmpeg does not finish in time, or when you stop during a
+  short reconnect of a stream that had been up ("the connection was lost N s before
+  you stopped"). A stream that never connected is a failure, not an end.
 
 ### Where the key is kept
 
-- The key is never put in `config.ini`. It lives in its own file, `stream.key`,
-  in the data folder. On macOS and Linux that file is created readable by you
-  alone (mode 0600, from the first byte). On Windows the app does not change the
+- Settings never writes the key to `config.ini`. It lives in its own file,
+  `stream.key`, in the data folder (a key typed after the application name in the
+  address is moved there too). On macOS and Linux that file is created readable by
+  you alone (mode 0600, from the first byte). On Windows the app does not change the
   file's permissions: it relies on the data folder being inside your own profile.
+  **In Windows portable mode** the data folder is next to the program, not in your
+  profile, so the file has only the folder's own permissions: keep a portable copy
+  on a drive only you can read, or use `VJ_STREAM_KEY`. A key that is hand-written
+  into `stream.server` in `config.ini` is used as it stands, and is not protected.
+  A key with a control character in it (a second line, a tab) is refused, from the
+  file or the variable: paste it again as one line.
 - The key box is masked (with a Show tick). It always starts empty: the saved key
-  is never read back onto the screen. "Remove the saved key" deletes the file.
+  is never read back onto the screen. "Remove the saved key" deletes the file and
+  any leftover temporary file. If the key cannot be saved (a folder that cannot be
+  written), the box keeps what you typed and says why.
 - Nothing in the app prints the key: ffmpeg's messages, toasts, the Details box in
   Settings and the headless output pass through one redaction step that also
-  removes rtmp stream names, `user:password@` parts, `streamid`, `passphrase`,
-  `key` and `token` query values, bearer tokens, and the key when it is quoted
-  percent-encoded or inside other text.
+  removes rtmp stream names, `user:password@` parts, the values of query
+  parameters named like a secret, bearer tokens, and the key itself wherever it
+  occurs, in any mix of plain and percent-encoded characters or inside other
+  text. It runs before ffmpeg's messages are shortened, so a cut never leaves a
+  piece of the key.
 - **The key is on ffmpeg's command line while a stream runs.** ffmpeg has no other
   way to take an RTMP key or a WHIP token, so other programs running as you can see
   it in the process list (`ps`). Do not stream on a shared machine you do not trust.
-  The key is never accepted on Virtual Jaguar's own command line: for a headless
-  run set `VJ_STREAM_KEY` in the environment (it wins over the stored key).
+  Virtual Jaguar has no command-line option for the key: for a headless run set
+  `VJ_STREAM_KEY` in the environment (it wins over the stored key). Whatever you put
+  in `--stream URL` is used as given (a stream name after the application gets a
+  warning, not a refusal), and a command line stays in the process list and the
+  shell history.
 
 ### Keys and menu
 

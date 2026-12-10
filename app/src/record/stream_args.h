@@ -31,7 +31,11 @@ int streamGop(const StreamSettings& s);
 
 // `encoder` is the concrete ffmpeg encoder (not an "auto-*" name), `audioEncoder` as streamAudioEncoder gave it.  The input is the same
 // Matroska pipe a recording uses.  `vaapiDevice`: the render node a VAAPI encoder opens ("" = the default).
+// `constantBitRate`: VideoToolbox only, FfmpegInfo::constantBitRate said this encoder takes -constant_bit_rate 1.  VideoToolbox gets no
+// -maxrate / -bufsize: they make it set a data rate limit it then undershoots (about 20 % below the request when measured); its own constant
+// mode (macOS 13+) or its average bit rate holds the rate better.  Every other family has -b:v = -maxrate and a 2 s buffer.
 std::vector<std::string> buildStreamArgs(const StreamSettings& s, const Format& f, const std::string& encoder, const std::string& audioEncoder,
-                                         const StreamTarget& target, const std::string& vaapiDevice = std::string());
+                                         const StreamTarget& target, const std::string& vaapiDevice = std::string(),
+                                         bool constantBitRate = false);
 
 }  // namespace vj::rec

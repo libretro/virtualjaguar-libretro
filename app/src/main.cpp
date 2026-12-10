@@ -84,7 +84,7 @@ static void usage(const char* argv0) {
         "  --record-preset NAME  the built-in encoder preset (default: Share (H.264 MP4))\n"
         "  --record-backend ffmpeg|null   null counts and hashes the frames and audio and writes nothing (default: ffmpeg)\n"
         "  --record-ui-test DIR  dev, headless: drive the window's start / pause / stop code into DIR, then check it (use with --record-backend)\n"
-        "  --stream URL          stream the game (video + audio, H.264 + AAC) to an ingest address: rtmp://, rtmps://, srt:// or https:// (WHIP).\n"
+        "  --stream URL          stream the game (video + audio, H.264 + AAC) to an ingest address: rtmp://, rtmps://, srt:// or https:// (WHIP; windowed: starts once the game shows a picture).\n"
         "                        No key in the address: put it in Settings > Recording > Streaming, or in the VJ_STREAM_KEY environment variable\n"
         "  --record-source game|shader   record the core's picture or the shader chain's output (shader needs a window)\n"
         "  --tv-test-script FILE replay FILE's key / pad / focus events against the TV menu (format: tests/tv_menu_headless.txt.in).\n"

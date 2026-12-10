@@ -306,6 +306,17 @@ bool probeStreamCaps(FfmpegInfo& info, const std::atomic<bool>* cancel)
     if (!mx.started || mx.timedOut || mx.cancelled || mx.exitCode != 0) return false;
     info.outputProtocols = parseOutputProtocols(pr.out);
     info.muxers = parseMuxers(mx.out);
+    // VideoToolbox's constant bit rate mode is a macOS 13 option that older systems refuse at start, so a stream only asks for it where one
+    // second of the same flags worked: the encode of a single small frame is the test.
+    info.constantBitRate.clear();
+    for (const std::string& e : info.encoders) {
+        if (e.size() < 13 || e.compare(e.size() - 13, 13, "_videotoolbox") != 0) continue;
+        if (e != "h264_videotoolbox") continue;   // (streams use H.264 over RTMP / WHIP; HEVC only goes to SRT and keeps the average)
+        const ProcResult t = runCapture({info.path, "-hide_banner", "-v", "error", "-f", "lavfi", "-i", "color=c=black:s=320x240:r=30,format=bgr0", "-frames:v", "1",
+                                         "-c:v", e, "-b:v", "1500k", "-constant_bit_rate", "1", "-f", "null", "-"},
+                                        15000, cancel);
+        if (t.started && !t.timedOut && !t.cancelled && t.exitCode == 0) info.constantBitRate.insert(e);
+    }
     info.streamCapsKnown = !info.outputProtocols.empty() && !info.muxers.empty();
     return info.streamCapsKnown;
 }

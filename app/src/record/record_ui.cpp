@@ -644,8 +644,10 @@ void App::recordingFrame()
             toggleRecording();
         }
     }
-    if (recAutoStream_) {   // --stream in a window: when the game shows a picture
-        if (!host.isLoaded() || recFlow_.phase() != rec::Phase::Idle || ++recAutoWait_ > 1800) {
+    if (recAutoStream_ && !host.isLoaded()) {
+        // --stream in a window with no game yet: it starts when one shows a picture (the usage text says so); the wait counts from then
+    } else if (recAutoStream_) {   // --stream in a window: when the game shows a picture
+        if (recFlow_.phase() != rec::Phase::Idle || ++recAutoWait_ > 1800) {
             if (recAutoWait_ > 1800 && host.isLoaded()) toast("Could not start the stream: there was nothing to stream", 5.0, 2);
             recAutoStream_ = false;
         } else if (!u.job.running && video.hasFrame()) {

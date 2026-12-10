@@ -35,6 +35,7 @@ struct FfmpegInfo {
     std::set<std::string> encoders;
     std::map<std::string, std::pair<HwState, std::string>> hw;   // encoder -> state and, when unusable, the reason
     std::set<std::string> outputProtocols, muxers;   // probeStreamCaps (streaming only): what ffmpeg can send to, and the containers it writes
+    std::set<std::string> constantBitRate;           // probeStreamCaps: VideoToolbox encoders that took -constant_bit_rate 1 (macOS 13 or newer; older systems refuse it)
     bool streamCapsKnown = false;                    // probeStreamCaps ran and found both lists
     std::vector<std::string> vaapiAlternatives;   // the render nodes found when no device was configured: a failed VAAPI test tries them in turn
     std::map<std::string, std::string> vaapiNodes;   // VAAPI encoder -> the render node its test passed on (each encoder has its own)

@@ -15,10 +15,6 @@ scale=iw*3:ih*3:flags=neighbor,scale=out_color_matrix=bt709:out_range=tv,setpara
 h264_videotoolbox
 -b:v
 4500k
--maxrate
-4500k
--bufsize
-9000k
 -g
 120
 -keyint_min

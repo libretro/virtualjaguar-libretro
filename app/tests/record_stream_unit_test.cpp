@@ -99,6 +99,7 @@ int main()
     golden("args_stream_rtmp_x264.txt", buildStreamArgs(s720, jag(), "libx264", "aac", target("rtmp://live.example.com/app", "KEY123"), ""));
     golden("args_stream_rtmps_x264_1080.txt", buildStreamArgs(s1080, jag(), "libx264", "aac", target("rtmps://live.example.com:443/app/", "KEY123"), ""));
     golden("args_stream_rtmp_videotoolbox.txt", buildStreamArgs(s720, jag(), "h264_videotoolbox", "aac", target("rtmp://live.example.com/app", "KEY123"), ""));
+    golden("args_stream_rtmp_videotoolbox_cbr.txt", buildStreamArgs(s720, jag(), "h264_videotoolbox", "aac", target("rtmp://live.example.com/app", "KEY123"), "", true));
     golden("args_stream_rtmp_nvenc.txt", buildStreamArgs(s1080, jag(), "h264_nvenc", "aac", target("rtmp://live.example.com/app", "KEY123"), ""));
     golden("args_stream_rtmp_qsv.txt", buildStreamArgs(s720, jag(), "h264_qsv", "aac", target("rtmp://live.example.com/app", "KEY123"), ""));
     golden("args_stream_rtmp_amf.txt", buildStreamArgs(s720, jag(), "h264_amf", "aac", target("rtmp://live.example.com/app", "KEY123"), ""));
@@ -142,7 +143,15 @@ int main()
         CHECK(j.find("-g 120 ") != std::string::npos);
         CHECK(j.find("-keyint_min 120 ") != std::string::npos);
         CHECK(j.find("-bf 0 ") != std::string::npos);
-        CHECK(j.find("-b:v 4500k -maxrate 4500k -bufsize 9000k") != std::string::npos);
+        if (std::string(e) == "h264_videotoolbox") {   // no data rate limit (it undershoots); the constant mode only when the probe saw it work
+            CHECK(j.find("-b:v 4500k -g") != std::string::npos && j.find("-maxrate") == std::string::npos && j.find("-constant_bit_rate") == std::string::npos);
+            const std::vector<std::string> c = buildStreamArgs(s720, jag(), e, "aac", target("rtmp://h/app", "k"), "", true);
+            CHECK(std::find(c.begin(), c.end(), "-constant_bit_rate") != c.end() && std::find(c.begin(), c.end(), "-maxrate") == c.end());
+        } else {
+            CHECK(j.find("-b:v 4500k -maxrate 4500k -bufsize 9000k") != std::string::npos);
+            const std::vector<std::string> c = buildStreamArgs(s720, jag(), e, "aac", target("rtmp://h/app", "k"), "", true);
+            CHECK(std::find(c.begin(), c.end(), "-constant_bit_rate") == c.end());   // (the flag is VideoToolbox's alone)
+        }
     }
     {
         const std::vector<std::string> x = lowLatencyEncoderArgs("libx264");
@@ -181,6 +190,27 @@ int main()
     CHECK(!serverProblem("https://h/whip?token=abc").empty());
     CHECK(!serverProblem("rtmp://h/app with space").empty());
     CHECK(!serverProblem("rtmp:///app").empty());
+    // every query name the redactor knows is refused (one list), in any case, anywhere in the query, and the others are kept
+    for (const char* n : {"streamid", "passphrase", "key", "token", "secret", "password", "pass", "pwd", "auth", "authorization", "apikey", "api_key",
+                          "access_token", "stream_key", "streamkey", "sig", "signature", "bearer", "API_KEY", "Token"}) {
+        CHECK(!serverProblem(std::string("srt://h:9000?mode=caller&") + n + "=abc").empty());
+        CHECK(!serverProblem(std::string("https://h/whip?") + n + "=abc&x=1").empty());
+        CHECK(sensitiveQueryName(n));
+    }
+    CHECK(serverProblem("srt://h:9000?mode=caller&latency=100&pkt_size=1316").empty() && !sensitiveQueryName("latency") && !sensitiveQueryName("mode"));
+    {   // a stream name after the application: Settings moves it into the key file, the address keeps the application
+        std::string base, name;
+        CHECK(splitStreamNameFromAddress("rtmp://live.example.com/app/live_123", base, name));
+        EQ(base, "rtmp://live.example.com/app");
+        EQ(name, "live_123");
+        CHECK(splitStreamNameFromAddress("  rtmps://h:443/app/inst/KEY/ ", base, name));
+        EQ(base, "rtmps://h:443/app/inst");
+        EQ(name, "KEY");
+        CHECK(splitStreamNameFromAddress("rtmp://127.0.0.1:1935/live/name", base, name) && name == "name");
+        CHECK(!splitStreamNameFromAddress("rtmp://h/app", base, name) && !splitStreamNameFromAddress("rtmp://h/app/", base, name));
+        CHECK(!splitStreamNameFromAddress("rtmp://h", base, name) && !splitStreamNameFromAddress("srt://h:1/a/b", base, name));
+        CHECK(!splitStreamNameFromAddress("rtmp://h/app/KEY?x=1", base, name) && !splitStreamNameFromAddress("rtmp://u:p@h/a/b", base, name));
+    }
     CHECK(serverWarning("rtmp://live.example.com/app").empty() && serverWarning("rtmp://live.example.com/app/").empty());
     CHECK(!serverWarning("rtmp://live.example.com/app/live_123").empty() && !serverWarning("rtmps://h:443/app/key/").empty());
     CHECK(serverWarning("rtmp://live.example.com").empty() && serverWarning("srt://h:9000/a/b").empty() && serverWarning("rtmp://u:p@h/a/b").empty());
@@ -201,6 +231,15 @@ int main()
         EQ(t.url, "https://h/whip");
         EQ(t.authorization, "TOK");
         CHECK(!composeStreamTarget("ftp://h", "K", t, err));
+        // a key (file or variable) is trimmed of one trailing newline and surrounding blanks; a control character inside is refused, plainly
+        CHECK(composeStreamTarget("rtmp://h/app", " \t K1 \r\n", t, err));
+        EQ(t.url, "rtmp://h/app/K1");
+        for (const char* bad : {"a\nb", "a\tb", "a\x1b[0m", "a\x01", "ab\x7f"}) {
+            CHECK(!composeStreamTarget("rtmp://h/app", bad, t, err));
+            CHECK(err.find("control character") != std::string::npos && err.find(bad) == std::string::npos);   // (the message never repeats the key)
+        }
+        CHECK(!streamKeyProblem("x\ty").empty() && streamKeyProblem("  x y\n").empty());   // an inner blank (a space) is not a control character, a tab is
+        CHECK(streamKeyProblem("  xy\n").empty() && streamKeyProblem("").empty());
         const std::vector<std::string> sec = streamSecrets("K", t);
         CHECK(sec.size() >= 1);
     }
@@ -270,8 +309,21 @@ int main()
         ::unsetenv(kStreamKeyEnv);
 #endif
         CHECK(!ks.save("a\nb", err) && !err.empty());
+        CHECK(!ks.save("a\tb", err) && err.find("control character") != std::string::npos);
+        // "Remove the saved key" removes a leftover temporary file (a write that was cut short) with it
+        {
+            std::ofstream(path + ".tmp") << "stale-key\n";
+            CHECK(ks.save("", err));
+            std::ifstream t(path + ".tmp");
+            CHECK(!t);
+        }
         CHECK(ks.save("", err));
         CHECK(!ks.exists());
+#ifndef _WIN32
+        // an unwritable folder: false, and a reason (the box keeps what was typed)
+        KeyStore nowhere(dir + "vj_no_such_folder_" + std::to_string((long long)std::rand()) + "/stream.key");
+        CHECK(!nowhere.save("abc", err) && err.find("Could not write the key file") != std::string::npos && err.find("(") != std::string::npos);
+#endif
     }
 
     // ---- ffmpeg's protocol and muxer lists --------------------------------------------------------------------------------------------
@@ -279,7 +331,7 @@ int main()
         const std::set<std::string> p = parseOutputProtocols(slurp(fx("protocols_macos.txt")));
         const std::set<std::string> m = parseMuxers(slurp(fx("muxers_macos.txt")));
         CHECK(p.count("rtmp") && p.count("rtmps") && p.count("file") && !p.count("Output:") && !p.count("Input:"));
-        CHECK(!p.count("rtsp") || true);
+        CHECK(!p.count("rtsp") && !p.count("file:"));   // (rtsp is a demuxer here, not an output protocol)
         CHECK(!p.count("srt"));   // this build has no libsrt: srt is in neither list
         CHECK(!p.count("async") && !p.count("cache"));   // input-only protocols are not outputs
         CHECK(m.count("flv") && m.count("mpegts") && m.count("whip") && m.count("mp4") && !m.count("D..") && !m.count("Demuxing"));

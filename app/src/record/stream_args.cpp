@@ -98,7 +98,7 @@ unsigned streamScale(const StreamSettings& s, const Format& f)
 int streamGop(const StreamSettings& s) { return 2 * std::max(s.fps, 1); }
 
 std::vector<std::string> buildStreamArgs(const StreamSettings& s, const Format& f, const std::string& encoder, const std::string& audioEncoder,
-                                         const StreamTarget& target, const std::string& vaapiDevice)
+                                         const StreamTarget& target, const std::string& vaapiDevice, bool constantBitRate)
 {
     const bool vaapi = endsWith(encoder, "_vaapi");
     const int gop = streamGop(s);
@@ -137,10 +137,14 @@ std::vector<std::string> buildStreamArgs(const StreamSettings& s, const Format& 
     const std::string kb = std::to_string(s.videoKbps) + "k";
     put(a, {"-b:v"});
     a.push_back(kb);
-    put(a, {"-maxrate"});
-    a.push_back(kb);
-    put(a, {"-bufsize"});
-    a.push_back(std::to_string(2 * s.videoKbps) + "k");
+    if (!endsWith(encoder, "_videotoolbox")) {
+        put(a, {"-maxrate"});
+        a.push_back(kb);
+        put(a, {"-bufsize"});
+        a.push_back(std::to_string(2 * s.videoKbps) + "k");
+    } else if (constantBitRate) {
+        put(a, {"-constant_bit_rate", "1"});
+    }
     put(a, {"-g"});
     a.push_back(std::to_string(gop));
     put(a, {"-keyint_min"});

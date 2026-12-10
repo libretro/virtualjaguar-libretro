@@ -10,7 +10,8 @@ Case 1: stream ~5 s, then check what the ingest received: H.264 + AAC, yuv420p, 
         same length.
 Case 2: the ingest is killed mid-stream: the app reconnects (it is told to try 2 times), gives up with a plain message and a non-zero
         exit, and the stream key appears nowhere in its output.
-Both: the key (random hex) never appears in the app's stdout or stderr.
+Every case: no piece of the key (random hex, 8 characters or more of it) appears in the app's stdout or stderr.
+The ingest's port is picked at run time; if the ingest cannot listen on it (the port was taken meanwhile) another is tried.
 """
 import json
 import os
@@ -70,6 +71,27 @@ def wait_listening(port, proc, secs=10):
     return False
 
 
+def leaks(key, text):
+    """Any piece of the key (8 or more characters), not only the whole of it, found in `text`."""
+    return any(key[i:i + 8] in text for i in range(len(key) - 7))
+
+
+def new_ingest(key, out, tries=6):
+    """An ingest on a port that was free a moment ago.  Picking a port by binding and closing leaves a gap in which something else can take it:
+    when the ingest fails to listen (it exits at once), another port is tried."""
+    last = ""
+    for _ in range(tries):
+        port = free_port()
+        p = start_ingest(port, key, out)
+        if wait_listening(port, p):
+            return port, p
+        if p.poll() is None:
+            p.kill()
+        last = p.stdout.read().decode(errors="replace")[:200] if p.stdout else ""
+        p.wait()
+    return None, last
+
+
 def start_ingest(port, key, out):
     # `-listen 1`: ffmpeg's rtmp protocol waits for one publisher.  The app's address is rtmp://127.0.0.1:PORT/live + "/" + key.
     p = subprocess.Popen([FFMPEG, "-hide_banner", "-loglevel", "warning", "-y", "-listen", "1", "-f", "flv", "-i",
@@ -111,19 +133,18 @@ procs = []
 try:
     # ---- case 1: a stream that runs to the end -------------------------------------------------------------------------------------------------
     key = secrets.token_hex(12)
-    port = free_port()
     d = os.path.join(work, "d1")
     os.makedirs(d)
-    write_config(d, port)
     out = os.path.join(work, "got.flv")
-    ing = start_ingest(port, key, out)
+    port, ing = new_ingest(key, out)
+    if port is None:
+        skip("the ingest ffmpeg would not listen (%s)" % ing)
     procs.append(ing)
-    if not wait_listening(port, ing):
-        skip("the ingest ffmpeg would not listen (%s)" % ing.stdout.read().decode(errors="replace")[:200])
+    write_config(d, port)
     app = subprocess.run(app_cmd(d, port, 300), env=env_for(key), capture_output=True, text=True, timeout=120)
     both = app.stdout + app.stderr
-    if key in both:
-        fail("the stream key is in the app's output")
+    if leaks(key, both):
+        fail("the stream key (or a piece of it) is in the app's output")
     if app.returncode != 0 or "stream: OK" not in app.stdout:
         fail("the stream did not end well (exit %d):\n%s" % (app.returncode, both[-1500:]))
     try:
@@ -157,15 +178,14 @@ try:
 
     # ---- case 2: the ingest dies mid-stream ----------------------------------------------------------------------------------------------------
     key2 = secrets.token_hex(12)
-    port2 = free_port()
     d2 = os.path.join(work, "d2")
     os.makedirs(d2)
-    write_config(d2, port2, "stream.max_reconnects=2\nstream.stall_seconds=2\n")
     out2 = os.path.join(work, "got2.flv")
-    ing2 = start_ingest(port2, key2, out2)
+    port2, ing2 = new_ingest(key2, out2)
+    if port2 is None:
+        fail("the second ingest would not listen (%s)" % ing2)
     procs.append(ing2)
-    if not wait_listening(port2, ing2):
-        fail("the second ingest would not listen")
+    write_config(d2, port2, "stream.max_reconnects=2\nstream.stall_seconds=2\n")
     app2 = subprocess.Popen(app_cmd(d2, port2, 3600), env=env_for(key2), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     procs.append(app2)
     end = time.time() + 30
@@ -184,7 +204,7 @@ try:
         app2.kill()
         fail("the app kept going after the ingest was gone")
     both2 = so + se
-    if key2 in both2:
+    if leaks(key2, both2):
         fail("the stream key is in the app's output after a lost connection")
     if app2.returncode != 1:
         fail("expected exit 1 after the stream gave up, got %d:\n%s" % (app2.returncode, both2[-1500:]))
@@ -200,7 +220,7 @@ try:
     write_config(d3, port3)   # (the default 5 reconnects: 5 s of game is not enough to use them all)
     app3 = subprocess.run(app_cmd(d3, port3, 300), env=env_for(key3), capture_output=True, text=True, timeout=120)
     both3 = app3.stdout + app3.stderr
-    if key3 in both3:
+    if leaks(key3, both3):
         fail("the stream key is in the output of a stream that never connected")
     if app3.returncode != 1 or "stream: FAIL" not in both3 or "stream: OK" in both3:
         fail("a stream that never connected must fail (exit %d):\n%s" % (app3.returncode, both3[-1500:]))
@@ -208,20 +228,19 @@ try:
 
     # ---- case 4: the window's code path (start through the ffmpeg check, hold while paused, one session at a time, stop), headless -------------------------
     key4 = secrets.token_hex(12)
-    port4 = free_port()
     d4 = os.path.join(work, "d4")
     os.makedirs(os.path.join(d4, "data"))
     os.makedirs(os.path.join(d4, "out"))
     out4 = os.path.join(work, "got4.flv")
-    ing4 = start_ingest(port4, key4, out4)
+    port4, ing4 = new_ingest(key4, out4)
+    if port4 is None:
+        fail("the fourth ingest would not listen (%s)" % ing4)
     procs.append(ing4)
-    if not wait_listening(port4, ing4):
-        fail("the fourth ingest would not listen")
     app4 = subprocess.run([APP, "--headless", "--frames", "10", "--data-dir", os.path.join(d4, "data"), "--record-backend", "ffmpeg",
                            "--record-ui-test", os.path.join(d4, "out"), "--stream", "rtmp://127.0.0.1:%d/live" % port4, ROM],
                           env=env_for(key4), capture_output=True, text=True, timeout=300)
     both4 = app4.stdout + app4.stderr
-    if key4 in both4:
+    if leaks(key4, both4):
         fail("the stream key is in the output of the window-path check")
     if app4.returncode != 0 or "record-ui: OK" not in both4:
         fail("the window-path check failed (exit %d):\n%s" % (app4.returncode, both4[-1800:]))

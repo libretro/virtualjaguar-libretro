@@ -55,13 +55,19 @@ void streamSettingsToConfig(const StreamSettings& s, vj::Config& c);
 // One sentence for what is wrong with the settings, "" when they can start a stream.  Includes the address check (serverProblem).
 std::string streamSettingsProblem(const StreamSettings& s);
 
-// Why `server` cannot be stored or used, "" when it can.  The address holds no secret: user:password@, a query that carries a key or
-// token or passphrase, and an rtmp address that already ends in a key cannot be told apart from a plain one, so the first two are
-// refused and the third is the person's to avoid (the key has its own field).
+// Why `server` cannot be stored or used, "" when it can.  Refused: blanks or quotes, an unknown scheme, no host, user:password@, and a query
+// whose parameter is named like a secret (the one list redactSecrets uses: key, token, passphrase, streamid, api_key, authorization, ...).
+// NOT refused: an rtmp / rtmps address that already ends in a stream name (rtmp://host/app/NAME) cannot be told from a legitimate longer
+// path (a local ingest takes rtmp://127.0.0.1:PORT/live/name).  Settings moves such a name into the key file
+// (splitStreamNameFromAddress); the command line keeps the address and serverWarning says so.
 std::string serverProblem(const std::string& server);
 
-// A warning (not a refusal: some services do use a longer path) for an rtmp(s) address with a second part after the application name,
-// "rtmp://host/app/KEY": most likely a pasted key, which the address would keep in config.ini or on a command line.  "" when it looks fine.
+// For an rtmp / rtmps address with a stream name after the application (rtmp://host/app/NAME): true, with `base` = rtmp://host/app and
+// `name` = NAME.  Settings uses it to move the name into the key file.
+bool splitStreamNameFromAddress(const std::string& server, std::string& base, std::string& name);
+
+// A warning (never a refusal) for an rtmp(s) address with a second part after the application name, "rtmp://host/app/NAME": on the command
+// line it stays in the process list and the shell history, so a real stream key does not belong there (VJ_STREAM_KEY does).  "" otherwise.
 std::string serverWarning(const std::string& server);
 
 // What ffmpeg is given: `url` and `authorization` hold the secret.

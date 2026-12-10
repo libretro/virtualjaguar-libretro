@@ -1,7 +1,11 @@
 #include "record/stream_config.h"
 
+#include "record/stream_redact.h"
+
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
+#include <cstring>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -161,13 +165,39 @@ std::string serverProblem(const std::string& serverIn)
     if (auth.empty()) return "The ingest address has no host.";
     if (auth.find('@') != std::string::npos) return "Take the user name and password out of the address: the key field holds secrets.";
     const size_t q = server.find('?');
-    if (q != std::string::npos) {
-        const std::string query = lowerStr(server.substr(q + 1));
-        for (const char* n : {"streamid=", "passphrase=", "key=", "token=", "secret=", "password=", "pass=", "auth=", "sig=", "signature="})
-            if (query.compare(0, std::string(n).size(), n) == 0 || query.find(std::string("&") + n) != std::string::npos)
-                return "Take the key, token or passphrase out of the address and put it in the key field.";
+    if (q != std::string::npos) {   // the query's parameter NAMES, against the list the redactor uses: one list, so nothing is shown that is not kept out of the config
+        std::string query = server.substr(q + 1);
+        const size_t hash = query.find('#');
+        if (hash != std::string::npos) query.erase(hash);
+        size_t i = 0;
+        while (i <= query.size()) {
+            const size_t amp = query.find('&', i);
+            const std::string part = query.substr(i, amp == std::string::npos ? std::string::npos : amp - i);
+            const std::string name = part.substr(0, part.find('='));
+            if (!name.empty() && sensitiveQueryName(name)) return "Take the key, token or passphrase out of the address and put it in the key field.";
+            if (amp == std::string::npos) break;
+            i = amp + 1;
+        }
     }
     return {};
+}
+
+bool splitStreamNameFromAddress(const std::string& serverIn, std::string& base, std::string& name)
+{
+    const std::string server = trim(serverIn);
+    const StreamProto p = streamProtoOf(server);
+    if ((p != StreamProto::Rtmp && p != StreamProto::Rtmps) || !serverProblem(server).empty()) return false;
+    if (server.find_first_of("?#") != std::string::npos) return false;
+    const size_t hostEnd = server.find('/', server.find("://") + 3);
+    if (hostEnd == std::string::npos) return false;
+    std::string path = server.substr(hostEnd);   // "/app/key"
+    while (path.size() > 1 && path.back() == '/') path.pop_back();
+    const size_t last = path.rfind('/');
+    if (last == 0 || last == std::string::npos) return false;   // "/app": the application only
+    name = path.substr(last + 1);
+    if (name.empty()) return false;
+    base = server.substr(0, hostEnd) + path.substr(0, last);
+    return true;
 }
 
 std::string serverWarning(const std::string& serverIn)
@@ -180,8 +210,8 @@ std::string serverWarning(const std::string& serverIn)
     std::string path = server.substr(slash + 1);
     while (!path.empty() && path.back() == '/') path.pop_back();
     if (path.find('/') == std::string::npos) return {};
-    return "This address has a second part after the application name. If that is your stream key, keep it out of the address (use the Stream key box, "
-           "or VJ_STREAM_KEY on the command line).";
+    return "This address has a second part after the application name. A command line stays in the process list and the shell history: if that part is a "
+           "stream key, give it in the VJ_STREAM_KEY environment variable instead (a stream name on your own local ingest is fine).";
 }
 
 std::string streamSettingsProblem(const StreamSettings& s)
@@ -261,6 +291,7 @@ bool KeyStore::save(const std::string& keyIn, std::string& err)
     if (key.empty()) {
         std::error_code ec;
         std::filesystem::remove(pathFromUtf8(path_), ec);
+        std::filesystem::remove(pathFromUtf8(path_ + ".tmp"), ec);   // (a write that was cut short leaves its temporary file, which holds the key too)
         return true;
     }
     err = streamKeyProblem(key);
@@ -271,7 +302,7 @@ bool KeyStore::save(const std::string& keyIn, std::string& err)
     ::unlink(tmp.c_str());
     const int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0600);   // user-only from the first byte
     if (fd < 0) {
-        err = "Could not write the key file.";
+        err = "Could not write the key file (" + std::string(std::strerror(errno)) + ").";
         return false;
     }
     ::fchmod(fd, 0600);   // (a umask only ever removes bits; this is for a filesystem that ignores the mode above)
@@ -287,8 +318,9 @@ bool KeyStore::save(const std::string& keyIn, std::string& err)
     }
     ok = (::close(fd) == 0) && ok;
     if (!ok || std::rename(tmp.c_str(), path_.c_str()) != 0) {
+        const int why = errno;
         ::unlink(tmp.c_str());
-        err = "Could not write the key file.";
+        err = "Could not write the key file (" + std::string(std::strerror(why)) + ").";
         return false;
     }
     return true;
