@@ -30,7 +30,16 @@ struct FfmpegInfo {
     std::set<std::string> encoders;
     std::map<std::string, std::pair<HwState, std::string>> hw;   // encoder -> state and, when unusable, the reason
     std::vector<std::string> vaapiAlternatives;   // the render nodes found when no device was configured: a failed VAAPI test tries them in turn
+    std::map<std::string, std::string> vaapiNodes;   // VAAPI encoder -> the render node its test passed on (each encoder has its own)
+    std::string vaapiKey;                             // the device setting the VAAPI verdicts above were made under ("" = detected)
+    bool vaapiKeyKnown = false;
     std::string vaapiDevice;   // the render node a VAAPI encoder opens ("" = ffmpeg_args.h's default); set by the caller, used by the tests and the recording
+    // The render node a recording with `encoder` opens: the one its own test passed on, else the device below.
+    std::string vaapiNodeFor(const std::string& encoder) const
+    {
+        const auto it = vaapiNodes.find(encoder);
+        return it != vaapiNodes.end() ? it->second : vaapiDevice;
+    }
 };
 
 // Where WinGet puts ffmpeg under `wingetRoot` (%LOCALAPPDATA%\Microsoft\WinGet, or %ProgramFiles%\WinGet for a machine-wide install):

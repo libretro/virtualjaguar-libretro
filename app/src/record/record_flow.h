@@ -103,6 +103,10 @@ const std::vector<std::string>& containerChoices();   // mp4 mkv mov webm images
 std::string presetBlockReason(const Preset& p);
 // How the preset is listed: its name, then "  (built in)" or, for one that cannot start a recording, "  (needs fixing)".
 std::string presetChoiceLabel(const Preset& p);
+// The preset as a recording will use it: `encoderOverride` (Settings > Recording > Encoder, "" = none) replaces its own video encoder.
+Preset withEncoderOverride(const Preset& p, const std::string& encoderOverride);
+// presetChoiceLabel of the preset as it will be used, so the list agrees with the errors shown and with whether Start is allowed.
+std::string presetChoiceLabel(const Preset& p, const std::string& encoderOverride);
 
 // ---- small decisions the screens make -----------------------------------------------------------------------------------------
 // The Pause / Resume menu item says "Resume" from the moment the pause was asked for, not from the core's next frame end, when the
@@ -115,6 +119,9 @@ double savedToastSeconds(bool tvMode);
 // The folder "Show folder" opens: `folder` (as recordingFolder gives it, with its trailing separator) without that separator, which a
 // shell may read as part of a name; a lone root ("/", "C:\") is left as it is.
 std::string folderToOpen(const std::string& folder);
+// The folder the file manager is asked to open: folderToOpen, made absolute against the working directory the recorder resolves it
+// against (a relative folder such as "clips/session" is not a URL path).
+std::string folderToReveal(const std::string& folder);
 
 // ---- the output folder -----------------------------------------------------------------------------------------------------
 // The folder named in settings, else "<Videos>/Virtual Jaguar/", else (portable mode, or no Videos folder) "<root>recordings/".

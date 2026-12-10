@@ -48,10 +48,15 @@ inline std::vector<std::string> vaapiTryOrder(const std::string& current, const 
 
 // The first node of `order` that `works` accepts, "" when none does (or there is none).  `works` is called once per node, in order,
 // and not after one has been accepted.
-inline std::string firstWorkingNode(const std::vector<std::string>& order, const std::function<bool(const std::string&)>& works)
+// `stop` (optional) is read after each call: once it is true the loop ends at once, with no more nodes asked (a cancelled test).
+inline std::string firstWorkingNode(const std::vector<std::string>& order, const std::function<bool(const std::string&)>& works,
+                                    const bool* stop = nullptr)
 {
-    for (const std::string& n : order)
+    for (const std::string& n : order) {
+        if (stop && *stop) return {};
         if (works(n)) return n;
+        if (stop && *stop) return {};
+    }
     return {};
 }
 

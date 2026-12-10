@@ -236,7 +236,7 @@ void pollReadsStateOnlyToCollect(unsigned tex)
     Recorder r;
     std::string err;
     CHECK(r.start(std::make_unique<TestBackend>(cap), g_preset, shaderParams(32, 24), err));
-    assignFrames(r, 4);
+    assignFrames(r, 3);   // three reads fit the ring however slow the GPU: a fourth could be (correctly) skipped
     ShaderCapture sc;
     CHECK(sc.init(32, 24));
     const uint64_t afterInit = sc.stateReads();
@@ -244,7 +244,7 @@ void pollReadsStateOnlyToCollect(unsigned tex)
     sc.poll(r);   // nothing in flight: no reads at all
     CHECK(sc.stateReads() == afterInit);
     uint64_t captures = 0, collectingPolls = 0;
-    for (uint64_t f = 1; f <= 4; ++f) {
+    for (uint64_t f = 1; f <= 3; ++f) {
         sc.capture(tex, 64, 48, f, &r);
         ++captures;
         for (int i = 0; i < 20; ++i) {
@@ -259,7 +259,7 @@ void pollReadsStateOnlyToCollect(unsigned tex)
     sc.flush(r);
     r.stop();
     sc.shutdown();
-    CHECK(sc.delivered() == 4);
+    CHECK(sc.delivered() == 3 && sc.overflowDrops() == 0);
 }
 
 void exactCapture(Gl& gl, unsigned tex)

@@ -27,7 +27,8 @@ bool isModifierKey(uint32_t k)
            k == SDLK_LGUI || k == SDLK_RGUI;
 }
 
-bool isFunctionKey(uint32_t k) { return k >= SDLK_F1 && k <= SDLK_F24; }
+// F1..F12 and F13..F24 are two blocks of keycodes with other keys (arrows, Home, End, the keypad ...) between them.
+bool isFunctionKey(uint32_t k) { return (k >= SDLK_F1 && k <= SDLK_F12) || (k >= SDLK_F13 && k <= SDLK_F24); }
 
 }  // namespace
 
@@ -197,6 +198,31 @@ std::string hotKeyReservedFor(const HotKey& k)
         }
     }
     return {};
+}
+
+bool ConsumedKeys::holds(uint32_t scancode) const
+{
+    for (uint32_t s : held_)
+        if (s == scancode) return true;
+    return false;
+}
+
+bool ConsumedKeys::onDown(uint32_t scancode, bool repeat, bool consumedNow)
+{
+    if (repeat) return holds(scancode);
+    onUp(scancode);   // a fresh press: whatever was held for this key is stale (its release was missed)
+    if (consumedNow) held_.push_back(scancode);
+    return consumedNow;
+}
+
+bool ConsumedKeys::onUp(uint32_t scancode)
+{
+    for (size_t i = 0; i < held_.size(); ++i)
+        if (held_[i] == scancode) {
+            held_.erase(held_.begin() + (std::ptrdiff_t)i);
+            return true;
+        }
+    return false;
 }
 
 std::string hotKeyProblem(const HotKey& k, const HotKey& other)

@@ -8,6 +8,7 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace vj::rec {
 
@@ -46,6 +47,29 @@ std::string hotKeyProblem(const HotKey& k, const HotKey& other);
 // What the app already uses `k` for ("fullscreen", "save state", ...), "" when nothing: as handleHotkey matches (its F-keys whatever else
 // is held, its Ctrl/Cmd shortcuts with any extra modifier), the library zoom, and the native menu's key equivalents.
 std::string hotKeyReservedFor(const HotKey& k);
+
+// Which physical keys a recording action consumed, from the key-down until the key-up.  A consumed key does not reach the game: not its
+// repeats, not its release, and not the gameplay keyboard snapshot (which reads the physical state).  A key whose press did reach the
+// game keeps its release.  Pure bookkeeping on scancodes; the app feeds it the events.
+class ConsumedKeys {
+public:
+    // A key-down.  `consumedNow`: this press just acted as a recording key.  Returns true when the event must be hidden from the game.
+    // A repeat of a consumed key is hidden; a fresh press (repeat false) starts over from what `consumedNow` says.
+    bool onDown(uint32_t scancode, bool repeat, bool consumedNow);
+    // A key-up.  True when it must be hidden (the press was consumed).
+    bool onUp(uint32_t scancode);
+    void clear() { held_.clear(); }   // focus lost: the key-ups never come
+    bool holds(uint32_t scancode) const;
+    const std::vector<uint32_t>& held() const { return held_; }   // the scancodes to leave out of the gameplay keyboard snapshot
+
+private:
+    std::vector<uint32_t> held_;
+};
+
+// Whether a key press goes to the Settings > Recording key capture before the other handlers (the TV "More settings" window takes Escape
+// otherwise and closes instead of cancelling): when a recording key is waiting, unless another binding editor is capturing (it keeps its
+// priority).
+inline bool captureRoutesFirst(bool recordingKeyWaiting, bool otherBindingCapturing) { return recordingKeyWaiting && !otherBindingCapturing; }
 
 // The config keys and what they hold: the string form of the key, "" meaning the default.
 extern const char* const kRecordToggleKeySetting;   // "record.key.toggle"

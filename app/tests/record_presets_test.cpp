@@ -444,7 +444,8 @@ static void extraArgsSplit()
     CHECK(split("'a b'") == (Args{"'a", "b'"}));                                    // single quotes do not group
     CHECK(split("trailing\\") == (Args{"trailing\\"}));
     CHECK(split("-metadata title=\"oops no end") == (Args{"-metadata", "title=oops no end"}));   // unclosed: runs to the end
-    CHECK(split("\"\" x") == (Args{"x"}));                                          // an empty "" adds nothing
+    CHECK(split("\"\" x") == (Args{"", "x"}));                                      // a standalone "" is an empty argument, as it always was
+    CHECK(split("-passlogfile \"\" -shortest") == (Args{"-passlogfile", "", "-shortest"}));
     CHECK(split("-a\n-b\r") == (Args{"-a", "-b"}));
     // buildFfmpegArgs uses it: a space inside an argument survives, and an unclosed quote adds nothing.
     Preset p = builtin("Lossless (FFV1 + FLAC, MKV)");
@@ -557,14 +558,14 @@ static void safeFileStemCases()
     CHECK(safeFileStem("x" + cjk).size() == 118);
 }
 
-// Windows device names are not file names (#1277): CON, PRN, AUX, NUL, COM0-9, LPT0-9 (and the superscript digits), CONIN$ and CONOUT$,
+// Windows device names are not file names (#1277): CON, PRN, AUX, NUL, COM1-9, LPT1-9 (and the superscript digits), CONIN$ and CONOUT$,
 // in any case, with or without an extension, with trailing spaces or dots Windows trims.
 static void reservedNames()
 {
-    for (const char* n : {"CON", "con", "Nul", "PRN", "aux", "COM1", "com9", "LPT1", "lpt9", "COM0", "LPT0", "CONIN$", "conout$",
+    for (const char* n : {"CON", "con", "Nul", "PRN", "aux", "COM1", "com9", "LPT1", "lpt9", "CONIN$", "conout$",
                           "NUL.txt", "con.mp4", "aux.tar.gz", "COM1.mkv", "NUL ", "CON.", "COM\xC2\xB9", "LPT\xC2\xB3.mp4", "CON .mp4"})
         CHECK(isWindowsReservedName(n));
-    for (const char* n : {"", "CONSOLE", "CONN", "COM10", "COM", "LPT", "LPT10", "NULL", "xCON", "CON1", "PRN2", "AUXX", "a.CON", "COM1x", "Conan.mp4"})
+    for (const char* n : {"", "CONSOLE", "CONN", "COM0", "LPT0", "COM0.mp4", "COM10", "COM", "LPT", "LPT10", "NULL", "xCON", "CON1", "PRN2", "AUXX", "a.CON", "COM1x", "Conan.mp4"})
         CHECK(!isWindowsReservedName(n));
 
     // The game's name is left alone: the output name is "<stem> <date> <time>.<ext>", never a bare device name.
@@ -583,6 +584,16 @@ static void reservedNames()
     f = "con";   // an image sequence's folder is a name too
     err.clear();
     CHECK(!applyContainerExtension(f, builtin("Image sequence (PNG + FLAC)"), err, true));
+    for (const char* n : {"C:NUL.mp4", "c:con", "D:\\clips\\E:aux.mp4", "Z:COM1", "C:Nul"}) {
+        f = n;
+        err.clear();
+        CHECK(!applyContainerExtension(f, share, err, true));          // a drive-relative device name is still a device
+    }
+    for (const char* n : {"C:clip.mp4", "C:COM0.mp4", "C:console"}) {
+        f = n;
+        err.clear();
+        CHECK(applyContainerExtension(f, share, err, true));           // ordinary names (COM0 is not reserved)
+    }
     f = "NUL";   // elsewhere it is an ordinary file
     err.clear();
     CHECK(applyContainerExtension(f, share, err, false) && f == "NUL.mp4");

@@ -97,9 +97,20 @@ std::string vaapiDeviceFor(const std::string& configured)
 
 void chooseVaapiDevice(FfmpegInfo& info, const std::string& configured)
 {
+    const std::string key = trimmed(configured);
+    if (info.vaapiKeyKnown && info.vaapiKey != key) {   // the device setting changed: what was learned under the old one no longer holds
+        for (auto it = info.hw.begin(); it != info.hw.end();) {
+            const std::string& e = it->first;
+            if (e.size() >= 6 && e.compare(e.size() - 6, 6, "_vaapi") == 0) it = info.hw.erase(it);
+            else ++it;
+        }
+        info.vaapiNodes.clear();
+    }
+    info.vaapiKey = key;
+    info.vaapiKeyKnown = true;
     info.vaapiAlternatives.clear();
-    if (!trimmed(configured).empty()) {
-        info.vaapiDevice = trimmed(configured);
+    if (!key.empty()) {
+        info.vaapiDevice = key;
         return;
     }
     info.vaapiAlternatives = usableRenderNodes();

@@ -724,6 +724,8 @@ private:
     std::string recSource_ = "game", recPresetName_, recEncoder_, recFolder_, recFfmpegUser_;   // record.source / .preset / .encoder / .folder / .ffmpeg
     std::string recVaapiDevice_;               // record.vaapi_device: the VAAPI render node ("" = the first one this user can open)
     rec::HotKey recKeyToggle_ = rec::defaultRecordToggleKey(), recKeyPause_ = rec::defaultRecordPauseKey();   // record.key.toggle / .pause
+    rec::ConsumedKeys recConsumed_;            // the recording keys held down: hidden from the game (record_hotkeys.h)
+    bool recordingKeyWaiting() const;          // Settings > Recording waits for a new recording key (and its tab is still drawn)
     bool recordingKeyCaptured(const SDL_KeyboardEvent& k);   // a key pressed while Settings waits for a new recording key: true when taken
     std::string recCliSource_, recCliPreset_, recCliPath_;   // --record-source / --record-preset / --record FILE ("" = not given)
     bool recUiTest_ = false;                   // --record-ui-test: headless, but the windowed rules (cached ffmpeg, async stop, toasts)

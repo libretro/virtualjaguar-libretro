@@ -59,6 +59,9 @@ public:
     // Map an SDL scancode to a RETROK_* code (0 if none).
     static unsigned retroKey(SDL_Scancode sc);
 
+    // Scancodes the gameplay keyboard snapshot leaves out: a held key that a recording action consumed (the app's key, not the game's).
+    void setSuppressedKeys(const std::vector<uint32_t>& scancodes) { suppressedKeys_ = scancodes; }
+
     bool stickAsDpad = true;
     std::vector<std::string> gamepadNames() const;
     size_t gamepadCount() const { return pads_.size(); }
@@ -244,6 +247,7 @@ private:
     bool tvMenu_ = false;
     bool menuOwns_ = false;
     HoldArbiter holds_;
+    std::vector<uint32_t> suppressedKeys_;   // see setSuppressedKeys
     ReleaseGuard guard_;
     bool swallowPointer_ = false;  // the click / tap that hid the controls overlay: not the game's until released
 
