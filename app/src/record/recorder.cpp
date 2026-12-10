@@ -121,6 +121,7 @@ CloseResult Recorder::stop()
     wcv_.notify_all();
     pcv_.notify_all();
     joinWriter();
+    sp_.overlay.reset();   // (its watcher thread, if any, ends with it)
     std::lock_guard<std::mutex> lk(m_);
     return result_;
 }

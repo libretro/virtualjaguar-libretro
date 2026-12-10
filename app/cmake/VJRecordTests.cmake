@@ -89,7 +89,26 @@ if(VJ_SMOKE_YARC_HASH)
                 --record-backend null --record x.null "${VJ_ROMS}/yarc.j64")
     set_tests_properties(record_does_not_change_emulation PROPERTIES
         TIMEOUT 300 LABELS record PASS_REGULAR_EXPRESSION "record: video=[0-9]+ " FAIL_REGULAR_EXPRESSION "FAIL ")
+    # The same with an overlay drawn on every recorded picture (#1272): the emulator still computes the same frame.
+    file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/record_overlay_data")
+    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/record_overlay_data/recording-overlays.ini"
+"overlay.HUD.items=1
+overlay.HUD.item.0.text=F\${frame}
+overlay.HUD.item.0.background=#FF00FFFF
+")
+    add_test(NAME record_overlay_does_not_change_emulation
+        COMMAND virtualjaguar --headless --frames ${VJ_SMOKE_FRAMES} ${_yarc_hash_args}
+                --record-backend null --record x.null --data-dir "${CMAKE_CURRENT_BINARY_DIR}/record_overlay_data" --record-overlay HUD "${VJ_ROMS}/yarc.j64")
+    set_tests_properties(record_overlay_does_not_change_emulation PROPERTIES
+        TIMEOUT 300 LABELS record PASS_REGULAR_EXPRESSION "record: video=[0-9]+ " FAIL_REGULAR_EXPRESSION "FAIL ")
 endif()
+
+# Overlays (#1272), the real app: a set with items changes the hash (the same on every run, with the emulation thread on too), an empty
+# set and --record-overlay none change nothing, a name that is not there is refused.
+add_test(NAME record_overlay_null
+    COMMAND ${CMAKE_COMMAND} -DAPP=$<TARGET_FILE:virtualjaguar> -DROM=${VJ_ROMS}/yarc.j64 -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/record_overlay_null
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/record_overlay_null.cmake)
+set_tests_properties(record_overlay_null PROPERTIES TIMEOUT 600 LABELS record FAIL_REGULAR_EXPRESSION "FAIL ")
 
 add_test(NAME record_shader_headless_rejected
     COMMAND virtualjaguar --record-source shader --headless --record-backend null --record x.null "${VJ_ROMS}/yarc.j64")

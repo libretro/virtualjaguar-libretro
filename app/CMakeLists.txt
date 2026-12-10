@@ -570,7 +570,7 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_vj_ovl_font}"
 add_library(vj_record_overlay STATIC
     src/record/overlay_types.cpp src/record/overlay_vars.cpp src/record/overlay_blend.cpp src/record/overlay_layout.cpp
     src/record/overlay_font.cpp src/record/overlay_text.cpp src/record/overlay_image.cpp src/record/overlay_engine.cpp
-    src/record/overlay_store.cpp "${CMAKE_BINARY_DIR}/generated/overlay_font_data.cpp")
+    src/record/overlay_store.cpp src/record/overlay_editor.cpp "${CMAKE_BINARY_DIR}/generated/overlay_font_data.cpp")
 target_include_directories(vj_record_overlay PUBLIC src)
 target_include_directories(vj_record_overlay PRIVATE third_party)
 target_include_directories(vj_record_overlay SYSTEM PRIVATE "${imgui_SOURCE_DIR}")   # imstb_truetype.h
@@ -592,6 +592,7 @@ endif()
 # Video recording (#1261): none of src/record/ is compiled into the Mac App Store edition (no ffmpeg child process in the sandbox).
 if(NOT VJ_MAC_APP_STORE)
     list(APPEND VJ_APP_SOURCES
+        src/record/overlay_app.cpp src/record/overlay_ui.cpp
         src/record/record_app.cpp src/record/record_flow.cpp src/record/record_ui.cpp src/record/record_ui_selftest.cpp src/record/recorder.cpp
         src/record/shader_capture.cpp src/record/backend_null.cpp src/record/backend_ffmpeg.cpp
         src/record/record_presets.cpp src/record/ffmpeg_args.cpp src/record/ffmpeg_probe.cpp

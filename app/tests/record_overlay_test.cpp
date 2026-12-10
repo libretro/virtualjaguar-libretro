@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "record/overlay_blend.h"
+#include "record/overlay_editor.h"
 #include "record/overlay_engine.h"
 #include "record/overlay_font.h"
 #include "record/overlay_image.h"
@@ -1045,6 +1046,74 @@ static void engineImages()
     CHECK(px[size_t(20) * W + 20] == blendOntoFrame(0x00202020u, 0xFFFF0000u, unsigned(std::lround(50 * 255 / 100.0))));
 }
 
+// ---------------------------------------------------------------------------------------------------------------- editor logic
+static void editor()
+{
+    OverlayEditor ed;
+    OverlaySet s;
+    s.name = "Mine";
+    ed.begin(s, true);
+    CHECK(ed.open && ed.isNew && ed.original.empty() && ed.selected == -1);
+    const uint64_t r0 = ed.rev;
+    CHECK(ed.addItem(OverlayKind::Text) == 0 && ed.addItem(OverlayKind::Stats) == 1 && ed.addItem(OverlayKind::Image) == 2 && ed.addItem(OverlayKind::Text) == 3);
+    CHECK(ed.set.items[0].name == "Text 1" && ed.set.items[3].name == "Text 2" && ed.set.items[1].stats.size() == 3 && ed.set.items[2].background == 0);
+    CHECK(ed.rev > r0 && ed.selected == 3);
+    CHECK(ed.moveItem(3, -1) && ed.set.items[2].name == "Text 2" && ed.selected == 2 && !ed.moveItem(0, -1) && !ed.moveItem(3, 1) && !ed.moveItem(9, -1));
+    CHECK(ed.duplicateItem(0) == 1 && ed.set.items.size() == 5 && ed.set.items[1].name == "Text 1 copy" && ed.selected == 1);
+    CHECK(ed.removeItem(1) && ed.set.items.size() == 4 && ed.selected == 1 && !ed.removeItem(7) && !ed.removeItem(-1));
+    while (ed.set.items.size() < kOverlayMaxItems) CHECK(ed.addItem(OverlayKind::Text) >= 0);
+    CHECK(ed.addItem(OverlayKind::Text) == -1 && ed.duplicateItem(0) == -1 && ed.set.items.size() == kOverlayMaxItems);
+    ed.set.items.resize(2);
+    // values
+    CHECK(ed.setValue("score", "10") && ed.setValue("score", "11") && ed.set.values.size() == 1 && ed.set.values[0].second == "11");
+    CHECK(!ed.setValue("frame", "x") && !ed.setValue("bad name", "x") && !ed.setValue("", "x"));
+    CHECK(ed.removeValue(0) && !ed.removeValue(0));
+    for (size_t i = 0; i < kOverlayMaxValues; ++i) CHECK(ed.setValue("v" + std::to_string(i), "1"));
+    CHECK(!ed.setValue("one_more", "1"));
+    // stats
+    CHECK(ed.toggleStat(1, "crc") && ed.set.items[1].stats.back() == "crc" && ed.toggleStat(1, "crc") && ed.set.items[1].stats.size() == 3);
+    CHECK(!ed.toggleStat(1, "nope") && !ed.toggleStat(5, "fps"));
+    // problems
+    ed.set.name = "a.b";
+    ed.set.items[0].text = "${frame} ${missing}";
+    const std::vector<std::string> pr = ed.problems();
+    CHECK(pr.size() >= 2 && pr[0].find("dot") != std::string::npos);
+    ed.set.name = "ok";
+    ed.set.items.resize(1);
+    CHECK(ed.problems().size() == 1);   // only the unknown ${missing}
+    ed.close();
+    CHECK(!ed.open && ed.set.items.empty());
+}
+
+static void preview()
+{
+    OverlaySet s;
+    OverlayItem t;
+    t.text = "${title} F${frame} ${fps}";
+    t.anchor = Anchor::TopLeft;
+    t.offsetX = 0;
+    t.offsetY = 0;
+    t.background = 0xFFFF00FFu;
+    s.items = {t};
+    std::vector<std::string> notes;
+    const Bitmap a = renderOverlayPreview(s, 2, notes);
+    CHECK(a.w == 652 && a.h == 480 && notes.empty());
+    CHECK(a.px[0] == 0xFFFF00FFu);   // the corner is the item's background
+    CHECK((a.px[size_t(a.h - 1) * size_t(a.w) + size_t(a.w - 1)] >> 24) == 255);
+    OverlaySet none;
+    const Bitmap b = renderOverlayPreview(none, 2, notes);
+    CHECK(b.px[0] != 0xFFFF00FFu && b.w == 652);
+    OverlayItem im;
+    im.kind = OverlayKind::Image;
+    im.image = "/definitely/not/here.png";
+    s.items.push_back(im);
+    renderOverlayPreview(s, 1, notes);
+    CHECK(notes.size() == 1);
+    // the same set, the same sample: the same picture
+    std::vector<std::string> n2;
+    CHECK(renderOverlayPreview(s, 2, n2).px == renderOverlayPreview(s, 2, n2).px);
+}
+
 int main()
 {
     substitution();
@@ -1056,6 +1125,8 @@ int main()
     fontAndText();
     engineBasics();
     engineImages();
+    editor();
+    preview();
     if (g_failures) {
         std::printf("%d check(s) failed\n", g_failures);
         return 1;

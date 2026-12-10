@@ -55,6 +55,8 @@
 #ifndef VJ_MAC_APP_STORE   // none of src/record/ is built into the Store edition
 #include "record/backend_ffmpeg.h"
 #include "record/ffmpeg_probe.h"
+#include "record/overlay_engine.h"
+#include "record/overlay_store.h"
 #include "record/record_flow.h"
 #include "record/record_hotkeys.h"
 #include "record/record_presets.h"
@@ -123,9 +125,10 @@ struct CliArgs {
     std::string recordPreset = "Share (H.264 MP4)";    // --record-preset NAME: a built-in preset
     std::string recordBackend = "ffmpeg";              // --record-backend ffmpeg|null
     std::string recordSource = "game";                 // --record-source game|shader
+    std::string recordOverlay;                         // --record-overlay NAME|none: an overlay set from recording-overlays.ini (#1272; streaming uses it too)
     std::string stream;                                // --stream URL: stream each game to URL (no key in it; VJ_STREAM_KEY or the stored key)
     std::string recordUiTest;                          // dev, headless: --record-ui-test DIR drives the windowed recording path (menu / F12 code) into DIR
-    bool recordPresetGiven = false, recordSourceGiven = false;   // the flag was on the command line: it overrides the setting for this run
+    bool recordPresetGiven = false, recordSourceGiven = false, recordOverlayGiven = false;   // the flag was on the command line: it overrides the setting for this run
     // cheats (#835): the command-line twins of the Cheats window, used by the headless tests
     std::string cheatsDir;                    // extra folder of .cht files
     std::string cheatSet;                     // select this cheat set (file stem) for the game
@@ -759,6 +762,17 @@ private:
     std::string wantedEncoder();               // the encoder the next start needs (the stream's or the preset's)
     void drawStreamingSection();               // Settings > Recording > Streaming (stream_ui.cpp)
     std::string recCliSource_, recCliPreset_, recCliPath_;   // --record-source / --record-preset / --record FILE ("" = not given)
+    // Overlays (#1272; src/record/overlay_app.cpp, overlay_ui.cpp): a set from <data folder>/recording-overlays.ini drawn on the recording or the stream.
+    std::string recOverlayName_, recCliOverlay_;   // record.overlay / --record-overlay ("" = none; the flag may say "none" to override the setting)
+    std::shared_ptr<rec::OverlayValues> overlayValues_;   // the live session's values: the app publishes into them about ten times a second
+    std::vector<std::string> overlayNotes_;        // what the last start had to say about its set (shown or printed once)
+    double overlayPublishedAt_ = 0;
+    std::string effectiveOverlayName() const;
+    rec::OverlayStore& overlayStore();             // the store, re-read from the file (UI or core thread; one at a time)
+    // The overlay for the next session, or null for none.  false + err: --record-overlay named a set that is not there.
+    bool makeOverlay(bool forStream, std::shared_ptr<rec::FrameOverlay>& out, std::string& err);
+    void publishOverlayValues(bool force);         // UI thread (or headless start): fps, speed, title, crc, debugger state
+    void drawOverlaysSection();                    // Settings > Recording > Overlays (overlay_ui.cpp)
     bool recUiTest_ = false;                   // --record-ui-test: headless, but the windowed rules (cached ffmpeg, async stop, toasts)
     bool windowedRecording() const { return !headless_ || recUiTest_; }
     bool recAutoStart_ = false;                // --record in a window: start once the game shows a picture

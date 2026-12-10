@@ -236,7 +236,11 @@ bool App::startStreamImpl(std::string& err)
     sp.blockWhenFull = false;   // a stream never makes the game wait: a late picture is dropped instead
     sp.path = "stream";
     streamPaceFps_ = sp.fps > 1.0 ? sp.fps : 60.0;
-    if (!recorder.start(rec::makeStreamBackend(bc), recordPreset_, sp, err)) return false;
+    if (!makeOverlay(true, sp.overlay, err)) return false;
+    if (!recorder.start(rec::makeStreamBackend(bc), recordPreset_, sp, err)) {
+        overlayValues_.reset();
+        return false;
+    }
     recordSession_ = true;
     return true;
 }

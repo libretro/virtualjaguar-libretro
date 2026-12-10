@@ -134,6 +134,7 @@ std::string overlaySetNameProblem(const std::string& n)
     if (n.size() > kOverlayMaxNameBytes) return "The overlay set's name is too long (48 bytes at most).";
     if (n.front() == ' ' || n.back() == ' ') return "The overlay set's name cannot start or end with a space.";
     if (n.find('.') != std::string::npos) return "The overlay set's name cannot contain a dot.";
+    if (n == "none") return "The overlay set's name cannot be \"none\": --record-overlay uses that word for no overlay.";
     if (n.find('=') != std::string::npos || !storableNamePiece(n)) return "The overlay set's name cannot contain '=' or control characters.";
     return std::string();
 }
