@@ -213,8 +213,8 @@ bool parseFrameTiming(const std::string& text, FrameTiming& out)
             const size_t c = line.find(':');
             const size_t sl = line.find('/', c == std::string::npos ? 0 : c);
             if (c == std::string::npos || sl == std::string::npos || t.tbDen > 0) continue;   // the first stream's only
-            t.tbNum = std::atoll(line.c_str() + c + 1);
-            t.tbDen = std::atoll(line.c_str() + sl + 1);
+            t.tbNum = std::strtoll(line.c_str() + c + 1, nullptr, 10);
+            t.tbDen = std::strtoll(line.c_str() + sl + 1, nullptr, 10);
         } else if (line.compare(0, 9, "#stream#,") == 0) {   // "#stream#, dts, pts, duration, size, hash"
             int col = 0;
             size_t b = 0;

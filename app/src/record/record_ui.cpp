@@ -623,7 +623,7 @@ void App::recordingFrame()
         std::lock_guard<std::mutex> lk(g_mailMu);
         dialogPending = g_dialogsOpen > 0 || g_mailFfmpegSet || g_mailFolderSet;
     }
-    recordTick_ = exportBusy() || exportOpen_ || recAutoStart_ || dialogPending || u.job.running || u.finishThr.joinable() || recFlow_.phase() != rec::Phase::Idle ||
+    recordTick_ = exportBusy() || exportGlPending() || exportOpen_ || recAutoStart_ || dialogPending || u.job.running || u.finishThr.joinable() || recFlow_.phase() != rec::Phase::Idle ||
                   u.revealUntil > now();
 }
 

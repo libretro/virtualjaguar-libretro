@@ -17,6 +17,7 @@
 #include <thread>
 #include <vector>
 
+#include "record/export_cli.h"
 #include "record/export_job_shader.h"
 #include "record/export_plan.h"
 #include "record/export_queue.h"
@@ -826,6 +827,87 @@ static void shaderJobCancel()
     }
     CHECK(msSince(t1) < kPromptMs);
 }
+
+// The CLI: --export-shader NAME through runExportCli with a host, against the fake ffmpeg.
+static void cliShaders()
+{
+    const fs::path d = vj::rectest::makeTestDir("vj_record_export_shader", "cli");
+    fakeDir = pathToUtf8(d / "fake");
+    fs::create_directories(fakeDir);
+    writeFake();
+    setFake("ok", 5, 5);
+    touch(d / "a.mkv");
+    PresetStore store(pathToUtf8(d / "presets.ini"));
+    FfmpegHandle::Config cfg;
+    cfg.userPath = fakeDir + "/ffmpeg";
+    FakeClock clock;
+    ShaderPump pump([&](const LaneParams&) { return std::unique_ptr<LaneProcessor>(new FakeProc(&clock, 0, 0)); });
+    ExportCliShaders sh;
+    sh.host = &pump;
+    sh.resolve = [](const std::string& n) { return n == "fake" ? std::string("/s/fake.slangp") : std::string(); };
+    sh.pump = [&pump] { pump.run(2000000); };
+
+    auto run = [&](const ExportCliArgs& a, const ExportCliShaders* shp, std::string& out, std::string& err) {
+        std::FILE* fo = std::tmpfile();
+        std::FILE* fe = std::tmpfile();
+        const int rc = runExportCli(a, store, cfg, fo, fe, {}, shp);
+        auto drain = [](std::FILE* f) {
+            std::string r;
+            std::rewind(f);
+            char buf[512];
+            size_t n;
+            while ((n = std::fread(buf, 1, sizeof buf, f)) > 0) r.append(buf, n);
+            std::fclose(f);
+            return r;
+        };
+        out = drain(fo);
+        err = drain(fe);
+        return rc;
+    };
+    std::string out, err;
+    ExportCliArgs a;
+    a.files = {pathToUtf8(d / "a.mkv")};
+    a.presets = {"Lossless (FFV1 + FLAC, MKV)"};
+    a.dir = pathToUtf8(d / "o");
+    a.shaders = {"fake"};
+    // No window (a headless run passes no shaders): refused with one line, exit 2, nothing run.
+    CHECK(run(a, nullptr, out, err) == 2 && err == "--export-shader needs a window\n" && out.empty());
+    ExportCliShaders none;
+    CHECK(run(a, &none, out, err) == 2 && err == "--export-shader needs a window\n");
+    // An unknown shader, two encoders, a bad size: usage errors.
+    ExportCliArgs b = a;
+    b.shaders = {"fake", "nope"};
+    CHECK(run(b, &sh, out, err) == 2 && err.find("unknown --export-shader 'nope'") == 0 && out.empty());
+    b = a;
+    b.presets = {"Lossless (FFV1 + FLAC, MKV)", "Share (H.264 MP4)"};
+    CHECK(run(b, &sh, out, err) == 2 && err.find("--export-shader takes one --export-preset") == 0);
+    b = a;
+    b.shaderSize = "huge";
+    CHECK(run(b, &sh, out, err) == 2 && err.find("--export-shader-size: 'huge' is not a size") == 0);
+    b = a;
+    b.shaders.clear();
+    b.shaderSize = "2x";
+    CHECK(run(b, &sh, out, err) == 2 && err == "--export-shader-size needs --export-shader\n");
+    // The run: only the shaded file is made (the plain re-encode is --export alone), named after the shader, at the size asked.
+    a.shaderSize = "1x";
+    CHECK(run(a, &sh, out, err) == 0 && err.empty());
+    CHECK(out.find("export: 1 job(s), 0 failed\n") != std::string::npos);
+    CHECK(out.find("-> " + pathToUtf8(d / "o" / "a fake.mkv") + "\n") != std::string::npos && fs::exists(d / "o" / "a fake.mkv"));
+    CHECK(!fs::exists(d / "o" / "a Lossless (FFV1 + FLAC, MKV).mkv"));
+    CHECK(run(a, &sh, out, err) == 0 && fs::exists(d / "o" / "a fake (2).mkv"));   // again: numbered, never over
+    // A failing job: exit 1 and the reason.
+    setFake("short", 3, 3);
+    a.dir = pathToUtf8(d / "o2");
+    CHECK(run(a, &sh, out, err) == 1 && err.find("export: FAIL ") != std::string::npos && err.find("in the middle of a picture") != std::string::npos);
+
+    ShaderOutputSize sz;
+    std::string e;
+    CHECK(parseShaderSizeText("4x", sz, e) && sz.kind == ShaderOutputSize::Kind::Multiple && sz.value == 4);
+    CHECK(parseShaderSizeText("2X", sz, e) && sz.value == 2);
+    CHECK(parseShaderSizeText("1080", sz, e) && sz.kind == ShaderOutputSize::Kind::Lines && sz.value == 1080);
+    CHECK(parseShaderSizeText("720p", sz, e) && sz.kind == ShaderOutputSize::Kind::Lines && sz.value == 720);
+    for (const char* bad : {"", "x", "0x", "9x", "4 x", "-2x", "1e3", "15", "1441", "99999999999", "p"}) CHECK(!parseShaderSizeText(bad, sz, e) && !e.empty());
+}
 #endif
 
 int main()
@@ -847,6 +929,7 @@ int main()
     shaderJob();
     shaderJobShaderFails();
     shaderJobCancel();
+    cliShaders();
 #endif
     if (g_failures) {
         std::printf("%d check(s) failed\n", g_failures);

@@ -437,6 +437,7 @@ public:
     void drawExportWindow();                     // the ImGui window, while exportWindowOpen() (called from drawUi)
     bool exportWindowOpen() const { return exportOpen_; }
     bool exportBusy() const;                     // a job is queued or running (the window may be closed meanwhile)
+    bool exportGlPending() const;                // a shader job's graphics objects are still to be let go of (exportFrame does it)
     void exportFrame();                          // once per UI frame while exportBusy() or just ended: the "finished" toast
     bool exportAcceptDrop(const std::string& path, float x, float y);   // a file dropped on the window becomes an input; false = not ours
     void exportShutdown();                       // app exit: cancel every job, join (idempotent)

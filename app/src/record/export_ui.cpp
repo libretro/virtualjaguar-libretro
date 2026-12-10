@@ -65,6 +65,9 @@ const char* const kReveal = "Show in file manager";
 }  // namespace
 
 struct ExportUi {
+    // The shader host is declared before the session so it is destroyed after it: the session's worker thread is joined first, and only then
+    // may the host (which the jobs open lanes on) go.
+    std::unique_ptr<rec::ExportShaderHost> shaderHost;   // shaders on the recordings (#1274); made when the window opens with a GL context
     std::unique_ptr<rec::ExportSession> session;
     std::vector<std::string> files;     // the inputs, in the order added
     std::set<std::string> ticked;       // preset names
@@ -78,8 +81,7 @@ struct ExportUi {
     std::vector<rec::PresetChoice> choices;
     ImVec2 winPos{0, 0}, winSize{0, 0};   // last frame's, for a dropped file
     bool haveWin = false;
-    // Shaders on the recordings (#1274).  The host does the GL work on this thread, a few milliseconds per UI frame (exportFrame).
-    std::unique_ptr<rec::ExportShaderHost> shaderHost;
+    // Shaders on the recordings (#1274).  The host (above) does the GL work on the UI thread, a few milliseconds per frame (exportFrame).
     std::vector<rec::ShaderChoice> shaders;   // what the screen's shader list offers, refreshed when the window opens
     std::set<std::string> tickedShaders;      // their paths
     char shaderFilter[64] = "";
@@ -144,6 +146,8 @@ void App::showExportRecordings()
 }
 
 bool App::exportBusy() const { return exportUi_ && exportUi_->session && exportUi_->session->queue().busy(); }
+
+bool App::exportGlPending() const { return exportUi_ && exportUi_->shaderHost && !exportUi_->shaderHost->idle(); }
 
 void App::exportShutdown()
 {

@@ -34,6 +34,10 @@ int App::runExport(const CliArgs& a)
     // this thread, which is also the pump's.  Without one the shaders are refused, as in a headless run.
     args.shaders = a.exportShaders;
     args.shaderSize = a.exportShaderSize;
+    if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) {
+        std::fprintf(stderr, "--export-shader needs a graphics system and this system has none: %s\n", SDL_GetError());
+        return 2;
+    }
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);

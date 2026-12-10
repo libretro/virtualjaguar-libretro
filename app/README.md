@@ -1109,6 +1109,8 @@ the Mac App Store build. The guide, with the install commands and the known limi
 | `--export FILE` | batch export, headless, no game: re-encode FILE (repeatable) with each `--export-preset`; one `export: OK` / `export: FAIL` line per job, exit 1 if any failed |
 | `--export-preset NAME` | a preset to export with, built-in or yours (repeatable; default `Share (H.264 MP4)`) |
 | `--export-dir DIR` | where the exports go (default: beside each input) |
+| `--export-shader NAME` | also run each `--export FILE` through this shader preset (repeatable; a bundled name such as `vj-scanlines`, or a `.slangp` path); encoded with the one `--export-preset`, into `<input> <shader>.<ext>`. Needs a window: `--headless` exits 2 |
+| `--export-shader-size SIZE` | the shaded picture's size: `4x` (default, a multiple of the input) or a height such as `1080` |
 
 ## Discord
 

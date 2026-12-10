@@ -59,7 +59,7 @@ struct UploadGl {
 class GlLaneProcessor : public LaneProcessor, private ShaderFrameSink {
 public:
     explicit GlLaneProcessor(std::string dataRoot) : dataRoot_(std::move(dataRoot)) {}
-    ~GlLaneProcessor() override { release(); }
+    ~GlLaneProcessor() override { releaseAll(); }
 
     bool prepare(ShaderLane& lane, std::string& err) override
     {
@@ -171,7 +171,10 @@ public:
         if (prepared_) cap_.flushTo(*this);
     }
 
-    void release() override
+    void release() override { releaseAll(); }
+
+private:
+    void releaseAll()
     {
         prepared_ = false;
         cap_.shutdown();
@@ -181,7 +184,6 @@ public:
         chain_.reset();
     }
 
-private:
     // The texture binding and unpack state an upload changes, put back.
     struct Guard {
         UploadGl& g;

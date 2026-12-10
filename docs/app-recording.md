@@ -380,6 +380,59 @@ ends. Jobs run one at a time, in order.
 - **Quitting.** Quitting while exports run cancels them (ffmpeg is stopped, the
   partial files are removed) and the app exits at once; there is no prompt.
 
+### Shaders on existing recordings
+
+The export window's **Shaders** section runs each recording through shader
+presets (the bundled CRT and scanline ones, and the ones in your shader folder)
+and encodes the result, so a recording made from the game's own picture can be
+published with any look, or compared across shaders, without playing the game
+again. It needs the shader runtime (Settings > Video > Shader) like the shader
+on screen does, and a window: it is not part of `--headless` runs.
+
+- **Choosing.** Tick one or more shaders in the list (the filter box narrows it).
+  **None** keeps the plain re-encodes of the ticked presets above; untick it to
+  make only the shaded files. Presets that need OpenGL 4.3 are not listed on a
+  system without it (macOS stops at 4.1).
+- **One file per pair.** Every file is made once per ticked shader, with the one
+  preset chosen under **Encode shaded files with**: `<input name> <shader name>.<extension>`,
+  for example `Fighter 2026-12-09 20.15.01 crt-easymode.mp4`. The names follow the
+  rules above: ` (2)` when a name is taken, never an overwrite, never an input.
+  The job table shows `<shader> + <preset>`.
+- **Size.** **A multiple of the picture** (1x to 8x of the file's own size, 4x
+  by default) or **A height in lines** (480, 720, 1080 or 1440, as wide as the
+  picture's shape says). Sizes are even and at least 16, and nothing is made
+  taller than 1440 lines (a larger choice is scaled down to that, keeping its
+  shape). The preset's own scaling (scale multiple, minimum lines) is not applied
+  on top: the shader already made the picture the size you asked for. The
+  picture keeps the shape the input had, so a 4:3 recording stays 4:3.
+- **Sound and timing.** The original's first audio stream goes into the new file:
+  copied as it is when the container can hold it (FLAC into MKV, AAC into MP4),
+  otherwise encoded with the preset's audio codec (FLAC into MP4 becomes AAC). A
+  recording without sound gives a file without sound. Pictures keep their order
+  and count, one for one, and picture n is shown at n divided by the frame rate,
+  so the sound stays in step to the last picture. The frame rate is worked out
+  from the file's own picture times (the container's times, exact to about a
+  millisecond over the whole file), not from the two decimals ffmpeg prints, so a
+  60.05445 fps recording stays at 60.05445.
+- **How it runs.** The recording is decoded by ffmpeg, each picture goes through a
+  chain of its own on the graphics card (the shader on your screen, and the
+  game, are not disturbed), is read back, and is encoded by a second ffmpeg that
+  also reads the original for its sound. The graphics work happens a few
+  milliseconds per window frame, after the window's own drawing, so the app
+  and a running game stay smooth; the export runs at the speed the window's
+  frames allow. A shader that has not been used yet is compiled when its first
+  picture arrives, which can hold the window for a moment (a heavy CRT preset a
+  second or so). Each shader runs at the settings the preset file has, not the
+  tweaks made on the screen. A shader that fails, or a decoder or encoder that
+  stops, fails that job with the reason and removes its partial file; Cancel and
+  Quit end both ffmpegs and the graphics work at once.
+- **Speed.** Measured on an Apple M2 Max with no window to draw: about 200
+  pictures a second end to end for a 320x240 recording through `vj-scanlines`
+  into H.264 at 4x (1280x960), 340 at 1x, and about 1000 a second for the shader
+  and read-back alone through `crt-easymode` at 4x. The encoder and the pipes
+  are the limit at large sizes; in the window the pace is also bounded by its
+  frame rate (each frame lets a few pictures through).
+
 ## Command line
 
 | Flag | Meaning |
@@ -391,6 +444,8 @@ ends. Jobs run one at a time, in order.
 | `--export FILE` | Batch export (see above), headless, with no game: re-encode FILE with each `--export-preset`. Repeat it for more files. The app exits 0 when every job is done, 1 when any failed, and 2 for a bad command line. It prints one line per job: `export: OK <file> [<preset>] -> <output>` (stdout) or `export: FAIL <file> [<preset>]: <reason>` (stderr), then `export: N job(s), M failed`. Cannot be combined with a game or `--record*` flags. |
 | `--export-preset NAME` | A preset to export with, built-in or one of yours (found in the data folder; use `--data-dir` to name it). Repeat it for more. Default: `Share (H.264 MP4)`. An unknown name exits 2. |
 | `--export-dir DIR` | Where the exports go; made if missing. Default: beside each input file. |
+| `--export-shader NAME` | Also run each `--export FILE` through this shader preset (repeatable): a name in the bundled shaders such as `vj-scanlines` or `crt/crt-easymode`, or the path of a `.slangp` file. With shaders, only the shaded files `<input> <shader>.<ext>` are made, encoded with the one `--export-preset` (default `Share (H.264 MP4)`; more than one is an error). Needs a window: with `--headless` the app exits 2 and says `--export-shader needs a window`. The app makes a hidden graphics context for the run, shows nothing, and exits as `--export` does. An unknown shader exits 2. |
+| `--export-shader-size SIZE` | The shaded picture's size: a multiple of the input such as `4x` (default), or a height in lines such as `1080` (up to 1440). Needs `--export-shader`. |
 
 Headless: each game on the command line is recorded in turn, from its first
 frame to the end of the run. After the first game the file gets ` (2)`, ` (3)`
@@ -415,6 +470,9 @@ virtualjaguar --record-source shader --record-preset "Lossless (FFV1 + FLAC, MKV
 
 # batch export: two lossless masters to H.264 and an image sequence, into ~/Videos/exports
 virtualjaguar --export a.mkv --export b.mkv --export-preset "Share (H.264 MP4)" --export-preset "Image sequence (PNG + FLAC)" --export-dir ~/Videos/exports
+
+# the same master through two shaders at 4x into H.264 (a.mkv -> "a vj-scanlines.mp4", "a crt-easymode.mp4")
+virtualjaguar --export a.mkv --export-shader vj-scanlines --export-shader crt/crt-easymode --export-shader-size 4x --export-dir ~/Videos/exports
 ```
 
 ## Not in this version
@@ -423,7 +481,6 @@ These are planned follow-ups, not part of this release:
 
 - stats overlays drawn into the recording;
 - OS-native encoders without ffmpeg (AVFoundation, Media Foundation);
-- applying shaders to an existing recording;
 - live streaming (RTMP).
 
 ## Known limits
@@ -452,4 +509,16 @@ cancel, return a result), `export_job_ffmpeg` (the re-encode job),
 `--export` in `export_cli`), and `ffmpeg_inspect` (the input and progress
 parsers). Progress comes from `-progress pipe:1` on ffmpeg's stdout; `Child`
 has `spawnReading()` for it. A job that does something else with a recording
-(such as applying a shader chain) only has to implement `ExportJob`.
+only has to implement `ExportJob`.
+
+Shaders on a recording are the second such job: `export_job_shader` (the worker's
+half: the decoder and encoder ffmpegs, the pictures in and out), `shader_lane`
+(the bounded hand-over between that thread and the thread that owns the GL
+context, and the budgeted `ShaderPump` that thread calls once per window frame),
+`export_shader_gl` (the GL half: its own `ShaderChain`, the upload, and the
+read-back through `ShaderCapture`, the same code the live shader recording uses),
+and `export_shader_plan` (size, frame rate and audio-copy rules, all pure).
+Tests: `record_export_shader_unit` (no GL, fake ffmpeg), `record_export_shader_gl`
+(a hidden GL context: pass-through pixels, order, the frame counter starting at 1,
+throughput), `record_export_shader_e2e` (real ffmpeg: codec, size, picture count
+and times, audio length and sync).
