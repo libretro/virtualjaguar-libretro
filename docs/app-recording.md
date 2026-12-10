@@ -426,12 +426,12 @@ on screen does, and a window: it is not part of `--headless` runs.
   tweaks made on the screen. A shader that fails, or a decoder or encoder that
   stops, fails that job with the reason and removes its partial file; Cancel and
   Quit end both ffmpegs and the graphics work at once.
-- **Speed.** Measured on an Apple M2 Max with no window to draw: about 200
-  pictures a second end to end for a 320x240 recording through `vj-scanlines`
-  into H.264 at 4x (1280x960), 340 at 1x, and about 1000 a second for the shader
-  and read-back alone through `crt-easymode` at 4x. The encoder and the pipes
-  are the limit at large sizes; in the window the pace is also bounded by its
-  frame rate (each frame lets a few pictures through).
+- **Speed.** Measured on an Apple M2 Max with no window to draw: a 320x240
+  lossless recording through `crt-easymode` into H.264 at 4x (1280x960) runs at
+  about 210 pictures a second end to end (600 pictures in 2.8 s, ffmpeg start-up
+  included), and the shader plus read-back alone at about 1000 a second. The
+  encoder and the pipes are the limit at large sizes. In the window the pace is
+  also bounded by its frame rate: each frame lets about three pictures through.
 
 ## Command line
 
