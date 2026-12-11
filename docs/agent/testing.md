@@ -386,6 +386,9 @@ The CTest label `emu_thread` (`app/cmake/VJEmuThreadTests.cmake`, plus the RA tw
   `[ui] slow frame: ...` with where the time went. The overlay's text and buttons (`busy_overlay.cpp`, a second ImGui
   context) need a window: `VJ_TEST_BUSY_SHOT=<png>` saves the busy frame after 1 s and, with a delay over 11 s,
   again as `<png>.late.png` once it offers Quit (run it on the Studio).
+  `VJ_TEST_BUSY_PRESS=cancel@1500` (or `esc@1500`, `quit@11500`) queues that click or key press as SDL would, aimed
+  at the button as drawn, so the overlay's hit-testing, the two-click Quit (exit code 3) and the input flush run
+  without a pointer; an ssh session cannot post real clicks on the Studio (no Accessibility permission).
 - **Failed start:** `emu_thread_start_fallback` runs with `VJ_TEST_EMU_START_FAIL=1`, which takes the real failure
   branch of `App::startEmuThread`: the run falls back inline.
 

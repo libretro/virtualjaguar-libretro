@@ -149,6 +149,7 @@ BusyOverlay::Action BusyOverlay::frame(SDL_Window* window, const BusyStatus::Vie
     ImGui::NewFrame();
 
     Action action = Action::None;
+    haveCancel_ = haveQuit_ = false;
     const float scale = ImGui::GetStyle().FontScaleDpi;
     const float width = std::min((float)w - 32.0f, 460.0f * scale);
     ImGui::SetNextWindowPos(ImVec2((float)w * 0.5f, (float)h * 0.5f + (float)std::min(w, h) * 0.1f + 16.0f * scale), ImGuiCond_Always, ImVec2(0.5f, 0.0f));
@@ -192,18 +193,53 @@ BusyOverlay::Action BusyOverlay::frame(SDL_Window* window, const BusyStatus::Vie
         if (offerQuit) buttons += ImGui::CalcTextSize(quitLabel).x + pad + (offerCancel ? gap : 0.0f);
         if (buttons > 0 && buttons < wrap) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (wrap - buttons) * 0.5f);
         if (offerCancel) {
-            if (ImGui::Button("Cancel (Esc)") || escPressed) action = Action::Cancel;
+            const bool clicked = ImGui::Button("Cancel (Esc)");
+            haveCancel_ = true;
+            cancelX_ = (ImGui::GetItemRectMin().x + ImGui::GetItemRectMax().x) * 0.5f;
+            cancelY_ = (ImGui::GetItemRectMin().y + ImGui::GetItemRectMax().y) * 0.5f;
+            if (clicked || escPressed) action = Action::Cancel;
             if (offerQuit) ImGui::SameLine();
         }
-        if (offerQuit && ImGui::Button(quitLabel)) {
-            if (quitArmed_) action = Action::Quit;
-            else quitArmed_ = true;
+        if (offerQuit) {
+            const bool clicked = ImGui::Button(quitLabel);
+            haveQuit_ = true;
+            quitX_ = (ImGui::GetItemRectMin().x + ImGui::GetItemRectMax().x) * 0.5f;
+            quitY_ = (ImGui::GetItemRectMin().y + ImGui::GetItemRectMax().y) * 0.5f;
+            if (clicked) {
+                if (quitArmed_) action = Action::Quit;
+                else quitArmed_ = true;
+            }
         }
     }
     ImGui::End();
     ImGui::Render();
     ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
     return action;
+}
+
+bool BusyOverlay::testPress(SDL_Window* window, const char* which) {
+    if (!ctx_ || !window || !which) return false;
+    const std::string w = which;
+    SDL_Event e;
+    SDL_zero(e);
+    if (w == "esc") {
+        e.type = SDL_EVENT_KEY_DOWN;
+        e.key.windowID = SDL_GetWindowID(window);
+        e.key.scancode = SDL_SCANCODE_ESCAPE;
+        e.key.key = SDLK_ESCAPE;
+        e.key.down = true;
+    } else {
+        const bool quit = w == "quit";
+        if (quit ? !haveQuit_ : (w != "cancel" || !haveCancel_)) return false;
+        e.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
+        e.button.windowID = SDL_GetWindowID(window);
+        e.button.button = SDL_BUTTON_LEFT;
+        e.button.down = true;
+        e.button.clicks = 1;
+        e.button.x = quit ? quitX_ : cancelX_;
+        e.button.y = quit ? quitY_ : cancelY_;
+    }
+    return SDL_PushEvent(&e);   // the timestamp is filled in: newer than anything frame() has looked at
 }
 
 }  // namespace vj

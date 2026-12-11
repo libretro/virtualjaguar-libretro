@@ -31,6 +31,10 @@ public:
     // set the viewport).  `waited` is how long the call() has blocked.  Returns what the user chose this frame.
     Action frame(SDL_Window* window, const BusyStatus::View& view, double waited);
 
+    // Test hook (VJ_TEST_BUSY_PRESS): queues the SDL event a left click on "cancel" or "quit", or a press of "esc",
+    // would queue, aimed at the button as last drawn.  False while that button is not on the frame.
+    bool testPress(SDL_Window* window, const char* which);
+
     // After this long in one step the overlay explains itself and offers Quit.
     static constexpr double kExplainAfter = 4.0;
     static constexpr double kQuitAfter = 10.0;
@@ -43,6 +47,8 @@ private:
     bool escArmed_ = false, escDown_ = false;
     bool quitArmed_ = false;      // Quit was clicked once: the next click means it
     double lastAt_ = 0;
+    bool haveCancel_ = false, haveQuit_ = false;   // drawn on the last frame, and where (window points)
+    float cancelX_ = 0, cancelY_ = 0, quitX_ = 0, quitY_ = 0;
     std::uint64_t seenNs_ = 0;           // queued presses up to this time have been looked at
 };
 

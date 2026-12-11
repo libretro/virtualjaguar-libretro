@@ -912,6 +912,15 @@ void App::startEmuThread() {
         testCancelAfterMs_ = ms < 0 ? 0u : ms > 20000 ? 20000u : (unsigned)ms;
     }
     if (const char* shot = SDL_getenv("VJ_TEST_BUSY_SHOT")) testBusyShot_ = shot;
+    if (const char* press = SDL_getenv("VJ_TEST_BUSY_PRESS")) {   // "cancel@1500", "esc@1500", "quit@11500"
+        const std::string p = press;
+        const size_t at = p.find('@');
+        if (at != std::string::npos) {
+            testPress_ = p.substr(0, at);
+            const long ms = std::strtol(p.c_str() + at + 1, nullptr, 10);
+            testPressAtMs_ = ms < 0 ? 0u : ms > 20000 ? 20000u : (unsigned)ms;
+        }
+    }
     // Before the thread exists: a std::function assigned while the thread runs is a data race with the pump reading it.
     debug.core().waitVerdict = [this] { haltWait(); };   // the halt pump's wait (emulation thread)
     // VJ_TEST_EMU_START_FAIL: take the failure branch below as a real emu.start() failure does (emu_thread_start_fallback).
@@ -936,6 +945,7 @@ void App::busyFrame(double waited, unsigned tick) {
         std::fprintf(stderr, "[emu] busy: a call has taken over 250 ms\n");
         if (view.active) std::fprintf(stderr, "[busy] %s: %s\n", view.what.c_str(), view.stage.c_str());
         busyOverlay_.reset();
+        testPresses_ = 0;
         busyLogAt_ = 5.0;
     }
     if (waited >= busyLogAt_) {   // 5 s, 10 s, 20 s...: the log says what a hang was waiting on
@@ -977,6 +987,14 @@ void App::busyFrame(double waited, unsigned tick) {
     if (w > 0 && h > 0) {
         BusyOverlay::Action action = BusyOverlay::Action::None;
         video.drawBusy(w, h, waited, [&] { action = busyOverlay_.frame(window_, view, waited); });
+        // VJ_TEST_BUSY_PRESS: the click or key is queued as SDL would queue it, so the overlay finds and hit-tests it
+        // as it does a real one.  Quit takes two clicks (0.7 s apart).
+        if (!testPress_.empty() && testPresses_ < (testPress_ == "quit" ? 2 : 1) &&
+            waited * 1000.0 >= (double)testPressAtMs_ + 700.0 * testPresses_ &&
+            busyOverlay_.testPress(window_, testPress_.c_str())) {
+            testPresses_++;
+            std::fprintf(stderr, "[busy] test press %d: %s\n", testPresses_, testPress_.c_str());
+        }
         if (!testBusyShot_.empty()) {   // VJ_TEST_BUSY_SHOT: the busy frame after 1 s, and again (.late.png) once it offers Quit
             const int want = waited >= BusyOverlay::kQuitAfter + 1.0 ? 2 : waited >= 1.0 ? 1 : 0;
             if (want > testBusyShots_) {

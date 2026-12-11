@@ -741,6 +741,9 @@ private:
     double busyLogAt_ = 0;                     // the next "still waiting" log line (seconds waited)
     std::string testBusyShot_;                 // VJ_TEST_BUSY_SHOT: where the busy frame saves a picture of itself
     int testBusyShots_ = 0;
+    std::string testPress_;                    // VJ_TEST_BUSY_PRESS=cancel|esc|quit@ms: queues that click or key for the busy frame
+    unsigned testPressAtMs_ = 0;
+    int testPresses_ = 0;
     unsigned testCancelAfterMs_ = 0;           // VJ_TEST_BUSY_CANCEL_MS: the busy frame asks for a cancel after this long
     Uint64 slowUiLoggedNs_ = 0;                // the last "[ui] slow frame" line (at most one a second)
     void stopEmuThread();                      // exits the process if the thread is stuck in the core
