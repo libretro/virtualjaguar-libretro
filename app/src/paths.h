@@ -5,6 +5,7 @@
 //                                    to the executable
 //   override --data-dir <dir>
 #pragma once
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -42,6 +43,10 @@ std::string absolutePath(const std::string& path);
 
 bool fileExists(const std::string& path);
 bool readFile(const std::string& path, std::vector<unsigned char>& out);
+// readFile in 1 MiB chunks, asking `cancel` (when set) before each: true from it stops the read, sets `cancelled` and
+// returns false with `out` empty.  For files that may sit on a slow or unreachable drive.
+bool readFileCancellable(const std::string& path, std::vector<unsigned char>& out, const std::function<bool()>& cancel,
+                         bool& cancelled);
 bool writeFileAtomic(const std::string& path, const void* data, size_t size);
 
 }  // namespace vj

@@ -3,6 +3,8 @@
 # these (ctest -L emu_thread).
 #
 #   frame_exchange_unit   FrameExchange: newest wins, the reader's slot is never written, no tearing, content epochs
+#   busy_status_unit      BusyStatus: steps and their times, nesting, cancel, the report line, two threads
+#   smoke_busy_steps_threaded / smoke_busy_cancel_threaded  a slow load names its steps in the log; a cancel stops it before the core starts
 #   emu_commands_unit     EmuCommands: FIFO per producer, the frame and debug lanes, timed waits, close-and-drain, errors
 #   pacing_clock_unit     PacingClock modes A and B against a fake clock, fake vblank ticks and a fake 512-frame-chunk audio device
 #   display_lock_unit     DisplayLock (#1038): which displays lock, each fallback reason, the hysteresis
@@ -64,6 +66,13 @@ target_link_libraries(vj_emu_commands_test PRIVATE Threads::Threads)
 vj_emu_thread_warnings(vj_emu_commands_test)
 add_test(NAME emu_commands_unit COMMAND vj_emu_commands_test)
 set_tests_properties(emu_commands_unit PROPERTIES TIMEOUT 120 LABELS emu_thread FAIL_REGULAR_EXPRESSION "FAIL ")
+
+add_executable(vj_busy_status_test tests/busy_status_test.cpp)
+target_include_directories(vj_busy_status_test PRIVATE src)
+target_link_libraries(vj_busy_status_test PRIVATE Threads::Threads)
+vj_emu_thread_warnings(vj_busy_status_test)
+add_test(NAME busy_status_unit COMMAND vj_busy_status_test)
+set_tests_properties(busy_status_unit PROPERTIES TIMEOUT 60 LABELS emu_thread FAIL_REGULAR_EXPRESSION "FAIL ")
 
 add_executable(vj_pacing_clock_test tests/pacing_clock_test.cpp)
 target_include_directories(vj_pacing_clock_test PRIVATE src)
@@ -493,6 +502,23 @@ add_test(NAME smoke_busy_threaded
 set_tests_properties(smoke_busy_threaded PROPERTIES TIMEOUT 120 LABELS emu_thread
     PASS_REGULAR_EXPRESSION "\\[emu\\] busy: a call has taken over 250 ms"
     FAIL_REGULAR_EXPRESSION "headless: FAIL|owner violation|ThreadSanitizer")
+
+# The same slow load names what it was doing: the step shown while waiting, and the timed summary when it ends.
+add_test(NAME smoke_busy_steps_threaded
+    COMMAND ${CMAKE_COMMAND} -E env VJ_TEST_SLOW_CALL_MS=400
+            $<TARGET_FILE:virtualjaguar> --headless --emu-thread on --frames 30 "${VJ_ROMS}/yarc.j64")
+set_tests_properties(smoke_busy_steps_threaded PROPERTIES TIMEOUT 120 LABELS emu_thread
+    PASS_REGULAR_EXPRESSION "\\[busy\\] Opening yarc took [0-9.]+ s: "
+    FAIL_REGULAR_EXPRESSION "headless: FAIL|owner violation|ThreadSanitizer")
+
+# A cancel asked for while that load is in flight (VJ_TEST_BUSY_CANCEL_MS: the busy frame asks, as its Cancel button
+# does) stops it at the next safe point -- before the core starts -- and the run ends with no game, not a hang.
+add_test(NAME smoke_busy_cancel_threaded
+    COMMAND ${CMAKE_COMMAND} -E env VJ_TEST_SLOW_CALL_MS=600 VJ_TEST_BUSY_CANCEL_MS=300
+            $<TARGET_FILE:virtualjaguar> --headless --emu-thread on --frames 30 "${VJ_ROMS}/yarc.j64")
+set_tests_properties(smoke_busy_cancel_threaded PROPERTIES TIMEOUT 120 LABELS emu_thread WILL_FAIL FALSE
+    PASS_REGULAR_EXPRESSION "open cancelled: cancelled"
+    FAIL_REGULAR_EXPRESSION "owner violation|ThreadSanitizer")
 
 # A quit (SIGTERM) while that same slow call is in flight: the call completes, the frame loops are skipped, the app exits 0
 # and the thread stops.  A script sends the signal once the busy line shows (so the UI thread is inside the call); not on Windows.

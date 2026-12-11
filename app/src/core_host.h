@@ -307,6 +307,10 @@ public:
         return o == std::thread::id() || o == std::this_thread::get_id();
     }
     std::function<void(std::function<void()>)> post;   // the emulation thread's queue (App: EmuThread::post)
+    // A load or unload names its steps and, while it reads the game file, asks whether to stop (App: BusyStatus).
+    // Both are called on the thread doing the load; set them before the emulation thread starts.
+    std::function<void(const char* step, bool cancellable)> onLoadStep;
+    std::function<bool()> loadCancelled;
     void publishSnapshot();   // emulation thread: after each frame and each command batch
     void pinSnapshot();       // UI thread, once per UI iteration; what the readers return stays valid until the next pin
     unsigned ownerViolations() const { return ownerViolations_.load(); }
@@ -327,6 +331,7 @@ private:
     static int16_t inputStateCb(unsigned port, unsigned device, unsigned index, unsigned id);
 
     bool env(unsigned cmd, void* data);
+    void loadStep(const char* step, bool cancellable = false);
     void traceOption(const std::string& key, const char* value, const char* why);
     void captureOptions(const retro_core_options_v2* o);
     static std::string lockedValue(const OptionDef& d, const std::string& v);

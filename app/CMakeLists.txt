@@ -374,6 +374,7 @@ set(VJ_APP_SOURCES
     src/config.cpp
     src/core_host.cpp
     src/emu_thread.cpp
+    src/busy_overlay.cpp
     src/audio.cpp
     src/video.cpp
     src/aspect_choices.cpp

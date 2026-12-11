@@ -202,6 +202,9 @@ struct App::EmuClient : EmuThread::Client {
 App::App() : host(CoreHost::instance()) {
     tvHost_ = std::make_unique<tv::AppHost>(*this);   // headless runs have them too: opening the menu needs no ImGui
     tvShell_ = std::make_unique<tv::Shell>(*tvHost_);
+    // The core host names the steps of a load / unload and asks whether to stop one (set once, before any thread).
+    host.onLoadStep = [this](const char* step, bool cancellable) { busy.stage(step, cancellable); };
+    host.loadCancelled = [this] { return busy.cancelRequested(); };
 }
 App::~App() { shutdown(); }
 
@@ -551,6 +554,8 @@ bool App::initImGui() {
         return false;
     }
     imguiUp_ = true;
+    if (!busyOverlay_.init(glsl, uiScale_))   // not fatal: the busy frame keeps its ring, without words
+        std::fprintf(stderr, "[busy] no overlay renderer: slow operations show the ring only\n");
     // Compile the plain UI program now: a context alone does not qualify a driver.
     if (!ImGui_ImplOpenGL3_CreateDeviceObjects()) {
         SDL_SetError("Could not create the interface renderer.");
@@ -650,6 +655,7 @@ void App::shutdown() {
     shutdownDebugTools();    // the Textures / Object list windows hold GL textures
     video.shutdown();
     if (imguiUp_) {
+        busyOverlay_.shutdown();
         ImGui_ImplOpenGL3_Shutdown();
         ImGui_ImplSDL3_Shutdown();
         ImGui::DestroyContext();
@@ -898,8 +904,14 @@ void App::startEmuThread() {
     testSlowCallMs_ = 0;
     if (const char* slow = SDL_getenv("VJ_TEST_SLOW_CALL_MS")) {
         const long ms = std::strtol(slow, nullptr, 10);
-        testSlowCallMs_ = ms < 0 ? 0u : ms > 5000 ? 5000u : (unsigned)ms;
+        testSlowCallMs_ = ms < 0 ? 0u : ms > 20000 ? 20000u : (unsigned)ms;
     }
+    testCancelAfterMs_ = 0;
+    if (const char* cancel = SDL_getenv("VJ_TEST_BUSY_CANCEL_MS")) {
+        const long ms = std::strtol(cancel, nullptr, 10);
+        testCancelAfterMs_ = ms < 0 ? 0u : ms > 20000 ? 20000u : (unsigned)ms;
+    }
+    if (const char* shot = SDL_getenv("VJ_TEST_BUSY_SHOT")) testBusyShot_ = shot;
     // Before the thread exists: a std::function assigned while the thread runs is a data race with the pump reading it.
     debug.core().waitVerdict = [this] { haltWait(); };   // the halt pump's wait (emulation thread)
     // VJ_TEST_EMU_START_FAIL: take the failure branch below as a real emu.start() failure does (emu_thread_start_fallback).
@@ -919,7 +931,23 @@ void App::startEmuThread() {
 // dispatch (SDL_PumpEvents only queues them), no read of a field only a call() writes (CoreHost counts those).
 // Startup is the exception: no ImGui frame is open yet and startupFrame only handles window close, never core input.
 void App::busyFrame(double waited, unsigned tick) {
-    if (tick == 0) std::fprintf(stderr, "[emu] busy: a call has taken over 250 ms\n");
+    const BusyStatus::View view = busy.view();   // (its own lock: never a field a call() writes)
+    if (tick == 0) {
+        std::fprintf(stderr, "[emu] busy: a call has taken over 250 ms\n");
+        if (view.active) std::fprintf(stderr, "[busy] %s: %s\n", view.what.c_str(), view.stage.c_str());
+        busyOverlay_.reset();
+        busyLogAt_ = 5.0;
+    }
+    if (waited >= busyLogAt_) {   // 5 s, 10 s, 20 s...: the log says what a hang was waiting on
+        if (view.active)
+            std::fprintf(stderr, "[busy] still waiting after %.0f s: %s: %s (%.0f s in this step)%s\n", waited,
+                         view.what.c_str(), view.stage.c_str(), view.stageSeconds,
+                         view.cancelRequested ? ", cancel requested" : "");
+        else std::fprintf(stderr, "[busy] still waiting after %.0f s for the emulation thread\n", waited);
+        busyLogAt_ *= 2;
+    }
+    if (testCancelAfterMs_ && waited * 1000.0 >= (double)testCancelAfterMs_ && !view.cancelRequested && busy.requestCancel())
+        std::fprintf(stderr, "[busy] cancel requested (VJ_TEST_BUSY_CANCEL_MS)\n");
     if (!window_ || !imguiUp_) return;
     struct UiWaiting {   // cleared again on any exit
         CoreHost& h;
@@ -931,12 +959,46 @@ void App::busyFrame(double waited, unsigned tick) {
         return;
     }
     SDL_PumpEvents();
+    // Closing the window or quitting during the wait asks the operation to stop; the event itself stays queued for the loop.
+    if (SDL_HasEvent(SDL_EVENT_QUIT) || SDL_HasEvent(SDL_EVENT_WINDOW_CLOSE_REQUESTED)) busy.requestCancel();
     int w = 0, h = 0;
     SDL_GetWindowSizeInPixels(window_, &w, &h);
     if (w > 0 && h > 0) {
-        video.drawBusy(w, h, waited);
+        BusyOverlay::Action action = BusyOverlay::Action::None;
+        video.drawBusy(w, h, waited, [&] { action = busyOverlay_.frame(window_, view, waited); });
+        if (!testBusyShot_.empty()) {   // VJ_TEST_BUSY_SHOT: the busy frame after 1 s, and again (.late.png) once it offers Quit
+            const int want = waited >= BusyOverlay::kQuitAfter + 1.0 ? 2 : waited >= 1.0 ? 1 : 0;
+            if (want > testBusyShots_) {
+                testBusyShots_ = want;
+                saveWindowScreenshot(want == 1 ? testBusyShot_ : testBusyShot_ + ".late.png");
+            }
+        }
         swapWindow();
+        if (action == BusyOverlay::Action::Cancel) {
+            busyAteInput_ = true;
+            if (busy.requestCancel()) std::fprintf(stderr, "[busy] cancel requested: %s\n", view.what.c_str());
+        } else if (action == BusyOverlay::Action::Quit) {
+            // The last resort, offered only once a step has stopped answering: that step still holds the core, so
+            // nothing here may unload it or run destructors over it (as stopEmuThread, for a wedged quit).
+            std::fprintf(stderr, "[busy] quit chosen after %.0f s: %s: %s; exiting without unloading\n", waited,
+                         view.what.c_str(), view.stage.c_str());
+            std::fflush(stderr);
+            std::_Exit(3);
+        }
     }
+}
+
+// An operation the busy frame could have shown has ended.  Anything over 250 ms is in the log with its steps; one that
+// took seconds says so on screen, naming the slow step, so a slow drive or server is not a mystery.
+void App::busyDone(const BusyStatus::Report& r) {
+    if (r.seconds < 0.25) return;
+    const std::string line = r.line();
+    std::fprintf(stderr, "[busy] %s\n", line.c_str());
+    if (r.seconds >= 3.0 && !headless_ && !r.cancelled) toast(line, 6.0, 2);
+}
+
+std::function<bool()> App::orCancelled(std::function<bool()> giveUp) {
+    return [this, giveUp = std::move(giveUp)] { return (giveUp && giveUp()) || busy.cancelRequested(); };
 }
 
 void App::stopEmuThread() {
@@ -1633,12 +1695,17 @@ bool App::openContentImpl(const std::string& pathIn, const std::shared_ptr<const
 #ifdef VJ_WINDOWS_DIRECT_UPDATES
     if (!windows_updates::setCanInstall(false)) return false;
 #endif
+    const std::string path = absolutePath(pathIn);
+    // From here to the return the busy frame can say what this is doing, and the log keeps how long each step took.
+    BusyStatus::Scope busyScope(busy, (reloading_ ? "Restarting " : host.isLoaded() ? "Switching to " : "Opening ") + pathStem(path),
+                                true, [this](const BusyStatus::Report& r) { busyDone(r); });
+    busy.stage("stopping the recording");
     stopRecording();   // a recording ends with its game
     syncHardcoreLock();   // the load below settles which options are locked
-    const std::string path = absolutePath(pathIn);
+    // (The patched-copy check reads the game file: it runs inside the call below, where a slow drive shows as a step.)
     ips::Bytes replaced;
-    const std::string identity = transient ? ips::identity(transient->outputHash) : ips::replacedIdentity(path, replaced);
-    const ips::Bytes* cartridge = transient ? &transient->output : replaced.empty() ? nullptr : &replaced;
+    std::string identity = transient ? ips::identity(transient->outputHash) : std::string();
+    const ips::Bytes* cartridge = transient ? &transient->output : nullptr;
     if (tvShell().menuOpen()) tvShell().closeMenu();   // the menu belongs to the game it was opened on
     input.clearHolds();                   // a hold or tap pulse in flight belongs to the previous game
     pendingStateSlot_ = kNoPendingSlot;   // a state load queued for the previous game does not follow to this one
@@ -1648,6 +1715,7 @@ bool App::openContentImpl(const std::string& pathIn, const std::shared_ptr<const
     // out the resume instead of being skipped.
     const std::function<bool()> giveUp = releaseForCall();
     if (!reloading_) autoSave(giveUp);    // leaving a running game for another: keep where it was
+    busy.stage("waiting for the emulation thread", true);
     for (std::string& f : biosOnce_) f.clear();   // a game is not a BIOS boot
     bootTarget_ = 0;
     std::string err;
@@ -1659,21 +1727,29 @@ bool App::openContentImpl(const std::string& pathIn, const std::shared_ptr<const
     DebugBoot boot = planDebugBoot(path);
     const bool ok = emu.call(
         [&] {
+            if (!transient) {
+                busy.stage("checking for a patched copy");
+                identity = ips::replacedIdentity(path, replaced);
+                if (!replaced.empty()) cartridge = &replaced;
+            }
             if (!openContentOnCore(path, err, overrideErrors, cartridge, identity)) return false;
             armDebugBootOnCore(boot);   // after the new core is up, before its first frame
             return true;
         },
-        giveUp);
+        orCancelled(giveUp));
+    busy.stage("finishing");
+    const bool cancelled = !ok && busy.cancelRequested() && (err.empty() || err == "cancelled");   // not a real failure that a cancel happened to follow
     debug.rearmBreakpoints();   // the list is per game (a no-op after the swap); back in the core if the old game stayed
     finishDebugBoot(boot, ok, path);
-    if (!ok && err.empty()) err = "the debugger halted the game again";
+    if (!ok && err.empty()) err = cancelled ? "cancelled" : "the debugger halted the game again";
     if (!ok && !host.isLoaded()) transientCart_.reset();
     host.pinSnapshot();
     seenDiscSwaps_ = host.discSwaps();
     if (threaded()) adoptFrameEpoch();
     if (!ok) {
-        toast("Could not open " + pathStem(path) + ": " + err, 5.0, 3);
-        std::fprintf(stderr, "open failed: %s\n", err.c_str());
+        if (cancelled) toast("Cancelled opening " + pathStem(path), 3.0);
+        else toast("Could not open " + pathStem(path) + ": " + err, 5.0, 3);
+        std::fprintf(stderr, "open %s: %s\n", cancelled ? "cancelled" : "failed", err.c_str());
         return false;
     }
     for (const std::string& p : overrideErrors) toast("--option: " + p, 8.0, 3);
@@ -1701,7 +1777,10 @@ bool App::openContentImpl(const std::string& pathIn, const std::shared_ptr<const
 // The part of openContent that touches the core, and what feeds it (#967: the emulation thread runs it).
 bool App::openContentOnCore(const std::string& path, std::string& err, std::vector<std::string>& overrideErrors,
                             const ips::Bytes* cartridge, const std::string& identity) {
-    if (testSlowCallMs_) SDL_Delay(testSlowCallMs_);   // VJ_TEST_SLOW_CALL_MS (smoke_busy_threaded)
+    if (testSlowCallMs_) {   // VJ_TEST_SLOW_CALL_MS (smoke_busy_threaded)
+        busy.stage("test delay");
+        SDL_Delay(testSlowCallMs_);
+    }
     host.setDirectories(paths.system, paths.saves);
     applyBios();
     frames.clear();   // no frame of the previous game is shown after this
@@ -1724,13 +1803,16 @@ bool App::openContentOnCore(const std::string& path, std::string& err, std::vect
     }
     for (const std::string& p : host.checkOverrides(false))
         std::fprintf(stderr, "option warning (saved setting ignored): %s\n", p.c_str());
+    busy.stage("opening the audio device");
     audio.open(host.sampleRate());   // (re)opens, re-formatted for this game's region
     applyAudioSettings();
     audio.clear();
     audio.setPaused(false);
     input.setContent(identity.empty() ? contentIdentity(path) : identity);   // selects the per-game control overrides
     applyPortDevices(*this);                   // before the first frame: the controller types chosen in Settings
+    busy.stage("identifying the game for achievements");
     ach.onContentLoaded();                     // identify the game, look up its achievements
+    busy.stage("loading cheats");
     cheatsAfterLoad(*this);                    // the core drops its cheat list on every unload
     host.publishSnapshot();
     // optionValueFor ignores locks, so the lock is checked separately.
@@ -1748,6 +1830,8 @@ bool App::openNoContent() {
 #ifdef VJ_WINDOWS_DIRECT_UPDATES
     if (!windows_updates::setCanInstall(false)) return false;
 #endif
+    BusyStatus::Scope busyScope(busy, "Booting the BIOS", true, [this](const BusyStatus::Report& r) { busyDone(r); });
+    busy.stage("stopping the recording");
     stopRecording();   // a BIOS boot replaces the running game: its recording ends with it
     syncHardcoreLock();   // the load below settles which options are locked
     if (tvShell().menuOpen()) tvShell().closeMenu();   // the menu belongs to the game it was opened on
@@ -1758,16 +1842,19 @@ bool App::openNoContent() {
     autoSave(giveUp);
     std::string err;
     DebugBoot boot = planDebugBoot(std::string());   // Break at start applies to a BIOS boot too
+    busy.stage("waiting for the emulation thread", true);
     const bool ok = emu.call(
         [&] {
+            busy.stage("starting the BIOS");
             if (!openNoContentOnCore(err)) return false;
             armDebugBootOnCore(boot);
             return true;
         },
-        giveUp);
+        orCancelled(giveUp));
+    busy.stage("finishing");
     debug.rearmBreakpoints();   // see openContent
     finishDebugBoot(boot, ok, std::string());
-    if (!ok && err.empty()) err = "the debugger halted the game again";
+    if (!ok && err.empty()) err = busy.cancelRequested() ? "cancelled" : "the debugger halted the game again";
     if (ok || !host.isLoaded()) transientCart_.reset();
     host.pinSnapshot();
     seenDiscSwaps_ = host.discSwaps();
@@ -1880,17 +1967,21 @@ void App::closeContent() {
         return;
     }
     if (tvShell().menuOpen()) tvShell().closeMenu();   // gives the pause back before the game goes
+    BusyStatus::Scope busyScope(busy, "Closing " + (host.contentName().empty() ? std::string("the game") : host.contentName()), true, [this](const BusyStatus::Report& r) { busyDone(r); });
+    busy.stage("stopping the recording");
     stopRecording();   // the recording belongs to this game (it may block up to the Recorder's stop timeout)
     input.clearHolds();
     pendingStateSlot_ = kNoPendingSlot;
     resumeOffer.active = false;
     const std::function<bool()> giveUp = releaseForCall();
     autoSave(giveUp);
+    busy.stage("waiting for the emulation thread", true);
     bool ran = false;
     emu.call(
         [this, &ran] {
             ran = true;
             host.unloadContent();
+            busy.stage("finishing");
             gdbStubOn_.store(false);
             ach.onContentClosed();
             cheatsOnClose(*this);
@@ -1899,10 +1990,11 @@ void App::closeContent() {
             frames.clear();
             host.publishSnapshot();
         },
-        giveUp);
-    if (!ran) {   // the debugger halted the game again before the call could run: still loaded
+        orCancelled(giveUp));
+    if (!ran) {   // cancelled, or the debugger halted the game again, before the call could run: still loaded
         debug.rearmBreakpoints();   // the list was disarmed for the release: back in the core
-        toast(kHaltedToast, 2.5, 2);
+        if (busy.cancelRequested()) toast("Close cancelled: the game is still running", 3.0);
+        else toast(kHaltedToast, 2.5, 2);
         return;
     }
     transientCart_.reset();
@@ -2260,12 +2352,15 @@ bool App::saveState(int slot, bool quiet, const std::function<bool()>& giveUpIn)
     }
     if (slot == lib::kAutoSlot) SDL_CreateDirectory(lib::autoStatesDir(paths.states, paths.instance).c_str());
     const std::string path = statePath(slot);
+    BusyStatus::Scope busyScope(busy, "Saving the state", false, [this](const BusyStatus::Report& r) { busyDone(r); });
+    busy.stage(slot == lib::kAutoSlot ? "saving where the game was" : "waiting for the emulation thread");
     std::string err;
     Frame thumb;
     // On the emulation thread: the state and the frame it was taken on.  Right after a load that frame is empty, so
     // there is no thumbnail -- never the previous game's picture.
     const bool ok = emu.call(
         [&] {
+            busy.stage(slot == lib::kAutoSlot ? "saving where the game was" : "writing the state file");
             if (!host.saveStateToFile(path, err)) return false;   // written atomically (temp file + rename)
             thumb = host.frame();
             ach.onStateSaved(path);
@@ -3067,6 +3162,13 @@ int App::runInteractive(const CliArgs& a) {
                 std::fprintf(stderr, "[perf] resumed=%d\n", was ? 1 : 0);
             }
         }
+        if (busyAteInput_) {   // the click or Esc that answered the busy frame is not also for the UI under it
+            busyAteInput_ = false;
+            SDL_PumpEvents();
+            SDL_FlushEvent(SDL_EVENT_MOUSE_BUTTON_DOWN);
+            SDL_FlushEvent(SDL_EVENT_KEY_DOWN);
+        }
+        const Uint64 uiIter0 = SDL_GetTicksNS();
         SDL_Event e;
         while (SDL_PollEvent(&e)) handleEvent(e, false);
         if (quit) break;
@@ -3083,6 +3185,7 @@ int App::runInteractive(const CliArgs& a) {
         neuroTick(*this);
 #endif
         perf.lap(Perf::Events);
+        const Uint64 uiIter1 = SDL_GetTicksNS();
         syncEmuFlags();
         if (threaded()) threadedFrame();
         else stepEmulation();
@@ -3113,6 +3216,7 @@ int App::runInteractive(const CliArgs& a) {
         }
         fonts::applyPending();   // a typeface change made last frame, before anything draws with the old one
         applyViewports();
+        const Uint64 uiIter2 = SDL_GetTicksNS();
         ImGui_ImplOpenGL3_NewFrame();
         ImGui_ImplSDL3_NewFrame();
         deskPadBeforeNewFrame(*this);
@@ -3127,6 +3231,17 @@ int App::runInteractive(const CliArgs& a) {
         ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
         if (perf.on && perf.gpu) Perf::finish();
         perf.lap(Perf::Ui);
+        {
+            // A UI iteration that kept the window from answering for a quarter second, before the swap: say where the
+            // time went (a slow open / close also has its own [busy] line with the steps).
+            const Uint64 uiIter3 = SDL_GetTicksNS();
+            if (uiIter3 - uiIter0 >= 250000000ull && uiIter3 - slowUiLoggedNs_ >= 1000000000ull) {
+                slowUiLoggedNs_ = uiIter3;
+                std::fprintf(stderr, "[ui] slow frame: %.0f ms (events and background work %.0f, emulation step and upload %.0f, windows and menus %.0f)\n",
+                             (double)(uiIter3 - uiIter0) / 1e6, (double)(uiIter1 - uiIter0) / 1e6,
+                             (double)(uiIter2 - uiIter1) / 1e6, (double)(uiIter3 - uiIter2) / 1e6);
+            }
+        }
         if (shaderRec_) shaderRecordFrame();   // recording the shader's output: the only cost when not recording is this test
         if (recordTick_) recordingFrame();     // ffmpeg check, failures, the finish, a pending start: one branch while there is nothing to do
         tvScriptFrameEnd();   // the script's `shot`: this frame's TV drawing is in the buffer, not yet swapped
