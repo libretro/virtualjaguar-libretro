@@ -21,8 +21,8 @@ const char* serverStatusText(const ContentServerTab& tab) {
 namespace {
 
 void drawServer(App& app, ContentServerBrowser& manager, ContentServerTab& tab, size_t index, int& remove) {
-    ImGui::TextDisabled("%s · %s", tab.protocol == ecs::Protocol::RomM ? "RomM" : "Emulation Server", tab.origin.c_str());
-    ImGui::Text("Status: %s · %zu games", serverStatusText(tab), tab.games.size());
+    ImGui::TextDisabled("%s, %s", tab.protocol == ecs::Protocol::RomM ? "RomM" : "Emulation Server", tab.origin.c_str());
+    ImGui::Text("Status: %s, %zu games", serverStatusText(tab), tab.games.size());
     ImGui::BeginDisabled(tab.busy);
     ImGui::SetNextItemWidth(ui::fitWidth(0.7f, 14, 42));
     ImGui::InputText("Access token", tab.token, sizeof tab.token, ImGuiInputTextFlags_Password);

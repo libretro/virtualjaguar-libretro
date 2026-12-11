@@ -415,7 +415,7 @@ void drawSections(App& app, LibraryService& svc, const char* id, int& last) {
             std::replace(label.begin(), label.end(), '#', ' ');
             label += " (" + std::to_string(tab.games.size()) + ")";
             if (tab.status != ContentServerTab::Status::Online && tab.status != ContentServerTab::Status::Unchecked)
-                label += std::string(" · ") + serverStatusText(tab);
+                label += std::string(", ") + serverStatusText(tab);
             label += "###srv" + tab.credentialKey();
         } else {
             char text[96];
@@ -457,7 +457,7 @@ void drawServerStatus(App& app, ContentServerTab& tab) {
     const std::string when = tab.refreshed > 0 ? stamp(tab.refreshed) : std::string();
     switch (tab.status) {
     case ContentServerTab::Status::Online:
-        ui::hint("%s is online · %zu games%s%s", tab.name.c_str(), tab.games.size(), when.empty() ? "" : " · list updated ", when.c_str());
+        ui::hint("%s is online, %zu games%s%s", tab.name.c_str(), tab.games.size(), when.empty() ? "" : ", list updated ", when.c_str());
         break;
     case ContentServerTab::Status::Offline:
     case ContentServerTab::Status::AuthFailed:
@@ -467,7 +467,7 @@ void drawServerStatus(App& app, ContentServerTab& tab) {
             ui::hint("Showing the list saved %s. Games already downloaded still boot from the cache.", when.empty() ? "earlier" : when.c_str());
         break;
     default:
-        ui::hint("%s · %s · %zu games%s%s", tab.name.c_str(), state, tab.games.size(), when.empty() ? "" : " saved ", when.c_str());
+        ui::hint("%s: %s, %zu games%s%s", tab.name.c_str(), state, tab.games.size(), when.empty() ? "" : ", saved ", when.c_str());
         break;
     }
     if (tab.busy) {
