@@ -56,6 +56,9 @@ public:
     std::string failedKey;         // gameKey() of the game whose download failed last, "" = none
     static std::string gameKey(const ecs::Game& game) { return game.entityType + "\n" + game.id; }
     void saveCache() const;        // the catalog as it is now (after a download taught it a CRC)
+    // Where a game was last downloaded to (the server cache or its library copy) when that file is still there,
+    // else "".  Clicking the game boots it from there while the server is offline, or when a download fails.
+    std::string cachedLaunch(const ecs::Game& game) const;
     std::vector<ecs::Game> games;
     std::vector<ecs::Addon> addons;
     bool addonsLoaded = false;
@@ -79,16 +82,19 @@ private:
         ecs::RequestError::Kind failure = ecs::RequestError::Other;
         bool failed = false, copied = false;
         int64_t refreshed = 0;
-        std::string gameKey;   // Download: the game it was for
+        std::string gameKey;   // Download / Addons: the game it was for
         uint32_t crc = 0;      // Download: the cartridge's CRC-32 (without a copier header), 0 = not a cartridge
     };
-    void start(std::function<Result()> task);
-    static Result run(const std::function<Result()>& task);
+    // `kind` and `key` tag the result even when the task throws, so a failure still names its game.
+    void start(std::function<Result()> task, Kind kind = Kind::Error, const std::string& key = std::string());
+    static Result run(const std::function<Result()>& task, Kind kind = Kind::Error, const std::string& key = std::string());
     void pumpCovers(LibraryService& library);
     struct Cover {
         ArtView view;
         uint64_t used = 0;
     };
+    void rememberLaunch(const std::string& key, const std::string& path);
+    std::map<std::string, std::string> launches_;   // gameKey -> launch path, <cacheDir>/launches.json
     std::string root_;
     std::map<std::string, Cover> covers_;
     uint64_t coverSequence_ = 0;

@@ -57,7 +57,30 @@ bool ContentServerTab::loadCache() {
     if (!ecs::parseCatalog(std::string(bytes.begin(), bytes.end()), cached, when)) return false;
     games = std::move(cached);
     refreshed = when;
+    launches_.clear();
+    neuro::Json saved;
+    std::string error;
+    if (readFile(cacheDir() + "launches.json", bytes) && neuro::Json::parse(std::string(bytes.begin(), bytes.end()), saved, error))
+        for (const auto& entry : saved.members())
+            if (entry.second.isString()) launches_[entry.first] = entry.second.asString();
     return true;
+}
+
+std::string ContentServerTab::cachedLaunch(const ecs::Game& game) const {
+    const auto found = launches_.find(gameKey(game));
+    std::error_code error;
+    return found != launches_.end() && fs::is_regular_file(fs::u8path(found->second), error) ? found->second : std::string();
+}
+
+void ContentServerTab::rememberLaunch(const std::string& key, const std::string& path) {
+    if (launches_[key] == path) return;
+    launches_[key] = path;
+    neuro::Json saved = neuro::Json::object();
+    for (const auto& entry : launches_) saved.set(entry.first, neuro::Json::string(entry.second));
+    std::error_code error;
+    fs::create_directories(fs::u8path(cacheDir()), error);
+    const std::string text = saved.dump();
+    writeFileAtomic(cacheDir() + "launches.json", text.data(), text.size());
 }
 
 void ContentServerTab::stop() {
@@ -74,8 +97,10 @@ void ContentServerTab::stop() {
     if (status == Status::Refreshing) status = Status::Unchecked;
 }
 
-ContentServerTab::Result ContentServerTab::run(const std::function<Result()>& task) {
+ContentServerTab::Result ContentServerTab::run(const std::function<Result()>& task, Kind kind, const std::string& key) {
     Result result;
+    result.kind = kind;
+    result.gameKey = key;
     try { result = task(); }
     catch (const ecs::RequestError& error) {
         result.failed = true;
@@ -88,14 +113,14 @@ ContentServerTab::Result ContentServerTab::run(const std::function<Result()>& ta
     return result;
 }
 
-void ContentServerTab::start(std::function<Result()> task) {
+void ContentServerTab::start(std::function<Result()> task, Kind kind, const std::string& key) {
     if (busy) return;
     busy = true;
     message.clear();
     cancel_.store(false);
     worker_.start();
-    worker_.post([this, task = std::move(task)] {
-        Result result = run(task);
+    worker_.post([this, task = std::move(task), kind, key] {
+        Result result = run(task, kind, key);
         std::lock_guard<std::mutex> lock(mutex_);
         result_ = std::move(result);
     });
@@ -150,19 +175,32 @@ void ContentServerTab::pump() {
         return;
     }
     if (result->failed) {
-        message = result->error;
-        messageIsError = true;
-        failedKey = result->gameKey;
         if (result->failure == ecs::RequestError::Auth) status = Status::AuthFailed;
         else if (result->failure == ecs::RequestError::Offline && !refreshing()) status = Status::Offline;
+        // The server could not hand it over again, but an earlier download is still on disk: play that.
+        std::string earlier;
+        if (result->kind == Kind::Download && result->failure != ecs::RequestError::Other)
+            for (const auto& game : games)
+                if (gameKey(game) == result->gameKey) earlier = cachedLaunch(game);
+        if (!earlier.empty()) {
+            message = "The server is unreachable: playing the copy downloaded earlier.";
+            readyPath = earlier;
+            launchReady = true;
+            return;
+        }
+        message = result->error;
+        messageIsError = true;
+        failedKey = result->kind == Kind::Download ? result->gameKey : std::string();
         return;
     }
     switch (result->kind) {
     case Kind::Catalog:
         break;
-    case Kind::Addons:
-        addons = std::move(result->addons);
-        addonsLoaded = true;
+    case Kind::Addons:   // dropped when another game was selected (or the list refreshed) meanwhile
+        if (selectedGame >= 0 && size_t(selectedGame) < games.size() && gameKey(games[size_t(selectedGame)]) == result->gameKey) {
+            addons = std::move(result->addons);
+            addonsLoaded = true;
+        }
         break;
     case Kind::AddonDownload:
         patchReady = std::move(result->patch);
@@ -178,6 +216,7 @@ void ContentServerTab::pump() {
                 }
         }
         readyPath = std::move(result->path);
+        rememberLaunch(result->gameKey, readyPath);
         copiedToLibrary = result->copied;
         launchReady = true;
         if (!refreshing()) status = Status::Online;
@@ -239,9 +278,10 @@ void ContentServerTab::loadAddons() {
     start([this, client, game] {
         Result result;
         result.kind = Kind::Addons;
+        result.gameKey = gameKey(game);
         result.addons = client.addons(game, &cancel_);
         return result;
-    });
+    }, Kind::Addons, gameKey(game));
 }
 
 void ContentServerTab::downloadAddon(const ecs::Addon& addon, bool boot) {
@@ -264,7 +304,7 @@ void ContentServerTab::downloadAddon(const ecs::Addon& addon, bool boot) {
         if (boot)
             result.patch = PatchLaunch{client.download(game, root_, &cancel_, progress), result.path, addon};
         return result;
-    });
+    }, Kind::AddonDownload, gameKey(game));
 }
 
 void ContentServerTab::download(int index, const std::string& copyTo) {
@@ -272,13 +312,25 @@ void ContentServerTab::download(int index, const std::string& copyTo) {
     received_ = total_ = 0;
     readyPath.clear();
     launchReady = copiedToLibrary = false;
+    // Known to be unreachable: boot the earlier download without asking the server.
+    if (status == Status::Offline || status == Status::AuthFailed) {
+        const std::string earlier = cachedLaunch(games[size_t(index)]);
+        if (!earlier.empty()) {
+            failedKey.clear();
+            messageIsError = false;
+            message = "Playing the copy downloaded earlier.";
+            readyPath = earlier;
+            launchReady = true;
+            return;
+        }
+    }
     downloading = true;
     downloadingGame = index;
     const ecs::Client client(origin, token, http::get, protocol);
     const ecs::Game game = games[size_t(index)];
-    const std::string server = name;
+    const std::string server = name, serverKey = credentialKey();
     failedKey.clear();
-    start([this, client, game, copyTo, server] {
+    start([this, client, game, copyTo, server, serverKey] {
         Result result;
         result.kind = Kind::Download;
         result.gameKey = gameKey(game);
@@ -302,25 +354,42 @@ void ContentServerTab::download(int index, const std::string& copyTo) {
         fs::path published = fs::u8path(root_) / *part++;
         if (part == relative.end()) throw std::runtime_error("Could not locate the downloaded game.");
         published /= *part;
-        // One folder per game: a marker names its owner, and a same-titled game gets a folder of its own.
-        const std::string owner = game.entityType + "\n" + game.id + "\n";
+        // One folder per game: a marker names its owner (the server too: two RomM servers number games alike),
+        // and a same-titled game gets a folder of its own.
+        const std::string owner = serverKey + "\n" + game.entityType + "\n" + game.id + "\n";
         const fs::path shelf = fs::u8path(copyTo) / fs::u8path(folderName(server, "Server"));
         fs::path target = shelf / fs::u8path(folderName(game.name, "Game"));
+        // Never write through a link or junction someone left in the library: only real folders and files.
+        const auto plain = [](const fs::path& path, bool folder) {
+            std::error_code error;
+            const fs::file_type type = fs::symlink_status(path, error).type();
+            if (type == fs::file_type::not_found) return;
+            if (type != (folder ? fs::file_type::directory : fs::file_type::regular))
+                throw std::runtime_error("The library folder holds a link where the game would go: " + path.u8string());
+        };
+        plain(shelf, true);
         const auto ownedBy = [](const fs::path& dir) {
             std::vector<unsigned char> marker;
             return readFile((dir / ".vj-server-game").u8string(), marker) ? std::string(marker.begin(), marker.end())
                                                                              : std::string();
         };
+        plain(target, true);
         if (fs::exists(target) && ownedBy(target) != owner)
             target = shelf / fs::u8path(folderName(game.name, "Game") + " [" + fnvHex(owner).substr(0, 8) + "]");
+        plain(target, true);
         fs::create_directories(target);
+        plain(target / ".vj-server-game", false);
+        for (const auto& entry : fs::recursive_directory_iterator(published)) {   // what the copy will write
+            const fs::path into = target / entry.path().lexically_relative(published);
+            plain(into, entry.is_directory());
+        }
         if (ownedBy(target) != owner && !writeFileAtomic((target / ".vj-server-game").u8string(), owner.data(), owner.size()))
             throw std::runtime_error("Could not write to the library folder.");
         fs::copy(published, target, fs::copy_options::recursive | fs::copy_options::overwrite_existing);
         result.path = (target / launch.lexically_relative(published)).u8string();
         result.copied = true;
         return result;
-    });
+    }, Kind::Download, gameKey(game));
 }
 
 void ContentServerTab::clearCovers() {

@@ -488,7 +488,8 @@ void drawServerStatus(App& app, ContentServerTab& tab) {
         ImGui::SameLine();
         if (ImGui::SmallButton("Cancel##download")) tab.cancel();
     } else if (!tab.message.empty() && tab.messageIsError) {
-        ui::coloredWrapped(ui::vec4(ui::pal().warning), ("Could not play it: " + tab.message).c_str());
+        ui::coloredWrapped(ui::vec4(ui::pal().warning),
+                           ((tab.failedKey.empty() ? "" : "Could not play it: ") + tab.message).c_str());
     } else if (!tab.message.empty() && tab.status == ContentServerTab::Status::Online) {
         ui::hint("%s", tab.message.c_str());
     }

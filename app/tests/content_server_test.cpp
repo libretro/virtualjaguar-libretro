@@ -681,8 +681,26 @@ static int network(const std::string& origin, const std::string& rommOrigin, con
     CHECK(bytes(firstCopy) == bytes(fs::u8path(managedLaunch)) && bytes(secondCopy) == bytes(firstCopy));
     browser.download(managed, shelf.u8string());   // the same game again reuses its own folder
     CHECK(wait(browser) && fs::u8path(browser.readyPath).parent_path() == firstCopy.parent_path());
+    // The owner marker names the server: another server's game with the same id gets its own folder.
+    CHECK(bytes(firstCopy.parent_path() / ".vj-server-game").find(browser.credentialKey()) != std::string::npos);
+    {   // A link in the library where the server's folder would go is refused, and nothing is written through it.
+        const fs::path linked = root / "linked-library", outside = root / "outside";
+        fs::create_directories(linked);
+        fs::create_directories(outside);
+        std::error_code error;
+        fs::create_directory_symlink(outside, linked / firstCopy.parent_path().parent_path().filename(), error);
+        if (!error) {
+            browser.download(managed, linked.u8string());
+            CHECK(wait(browser) && !browser.launchReady && browser.messageIsError && fs::is_empty(outside));
+            CHECK(browser.message.find("link") != std::string::npos);
+        }
+    }
     browser.download(1 - managed);   // back to the cached copy the patch checks below compare against
     CHECK(wait(browser) && browser.launchReady && !browser.copiedToLibrary);
+    browser.selectGame(1 - managed);
+    browser.loadAddons();
+    browser.selectGame(managed);   // another game selected while the list loads: its answer is not shown for this one
+    CHECK(wait(browser) && !browser.addonsLoaded && browser.addons.empty());
     browser.selectGame(1 - managed);
     browser.loadAddons();
     CHECK(wait(browser) && browser.addonsLoaded && browser.addons.size() == 1);
@@ -771,12 +789,23 @@ static int network(const std::string& origin, const std::string& rommOrigin, con
     std::snprintf(restoredEcs.token, sizeof restoredEcs.token, "%s", "wrong-token");
     restoredEcs.refresh();
     CHECK(wait(restoredEcs) && restoredEcs.status == Status::AuthFailed && restoredEcs.games.size() == 2);
+    // A game downloaded before boots from disk while the server will not answer, without asking it.
+    restoredEcs.download(0);
+    CHECK(!restoredEcs.busy && restoredEcs.launchReady && fs::exists(fs::u8path(restoredEcs.readyPath)));
+    restoredEcs.launchReady = false;
     // The saved list stays playable while a (slow) refresh runs.
     std::snprintf(restoredEcs.token, sizeof restoredEcs.token, "%s", "slow-fixture-token");
     restoredEcs.refresh();
     restoredEcs.download(0);
     CHECK(waitDownload(restoredEcs) && restoredEcs.launchReady && restoredEcs.refreshing());
     CHECK(wait(restoredEcs) && restoredEcs.status == Status::Online && restoredEcs.games.size() == 2);
+    // Thought online, but the request fails: the earlier download plays instead of a dead click.
+    restoredEcs.launchReady = false;
+    std::snprintf(restoredEcs.token, sizeof restoredEcs.token, "%s", "wrong-token");
+    restoredEcs.download(0);
+    CHECK(wait(restoredEcs) && restoredEcs.launchReady && !restoredEcs.messageIsError &&
+          restoredEcs.status == Status::AuthFailed && fs::exists(fs::u8path(restoredEcs.readyPath)));
+    std::snprintf(restoredEcs.token, sizeof restoredEcs.token, "%s", "fixture-token");
     for (const auto& tab : restored.tabs)
         CHECK(bytes(fs::u8path(tab->cacheDir()) / "catalog.json").find("fixture-token") == std::string::npos);
     restored.stop();
