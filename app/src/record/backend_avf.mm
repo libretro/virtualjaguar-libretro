@@ -460,6 +460,10 @@ public:
         if (!started_ || failed_ || aborted_.load()) return false;
         if (a.frames == 0) return true;
         try {
+            // The Recorder's packets follow one another.  A packet stamped later than that leaves a gap, which is kept as silence, so the
+            // sound after it stays at its own time (the samples kept here are stamped by their count).
+            const int64_t next = int64_t(audioFrames_ + held_.size() / 2);
+            if (a.ptsSamples > next) held_.insert(held_.end(), size_t(a.ptsSamples - next) * 2, int16_t(0));
             held_.insert(held_.end(), a.stereo, a.stereo + a.frames * 2);
         } catch (const std::bad_alloc&) {
             return failWith("The macOS encoder could not get memory for audio");
@@ -474,15 +478,17 @@ public:
     //   - sound is kept here until the picture of its time is in: only samples before the next picture's earliest time (the last
     //     picture's + a frame) go to the writer;
     //   - a frame without a picture gets the last picture again (repeatTo), so pictures are always one frame apart;
-    //   - sound kept longer than kHoldSeconds means the picture stands still: the last picture is repeated up to the kept sound, and a
-    //     picture that then turns up for a time already written is not written (writeVideoImpl counts it as late).
+    //   - sound kept longer than kHoldSeconds means the picture stands still: the last picture is repeated up to half that behind the
+    //     kept sound, and a picture that turns up later still, for a time already written, is not written (writeVideoImpl counts it).
     // Before the first picture there is nothing to repeat and the sound waits (a recording starts with its first picture); close()
     // writes whatever sound is left.  The result's detail says "repeated=N late=N" when either happened.
     bool appendHeld(bool all)
     {
         if (!all && lastPb_ && held_.size() / 2 > uint64_t(double(rate_) * kHoldSeconds)) {
             const int64_t heldEndNs = std::llround(double(audioFrames_ + held_.size() / 2) * 1e9 / double(rate_));
-            if (!repeatTo(heldEndNs)) return false;
+            // Only up to half the limit behind the kept sound: the picture of a frame comes after its sound (right after it from the
+            // Recorder for a game, some frames later from the window for a shader), and a repeat in its place would make it late.
+            if (!repeatTo(heldEndNs - int64_t(kHoldSeconds * 0.5e9))) return false;
         }
         return releaseAudio(all);
     }
@@ -492,6 +498,8 @@ public:
     {
         while (lastPb_ && ns - lastVideoNs_ > frameNs_ + frameNs_ / 2) {
             @autoreleasepool {
+                // A repeat waits for the encoder as a picture does.  Leaving it out when the encoder is busy was tried (so that a
+                // recording which sheds pictures under load is not handed them back as work): the gaps bring -16341 back.
                 if (!waitReady(video_, false)) return false;
                 const int64_t pts = lastVideoNs_ + frameNs_;
                 if (![adaptor_ appendPixelBuffer:lastPb_ withPresentationTime:CMTimeMake(pts, 1000000000)]) return failWith(writerWhy());
