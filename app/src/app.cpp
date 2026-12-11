@@ -955,12 +955,23 @@ void App::busyFrame(double waited, unsigned tick) {
         ~UiWaiting() { h.setUiWaiting(false); }
     } waiting(host);
     if (startupStatus_) {
-        if (!startupFrame(startupStatus_)) quit = true;
+        if (!startupFrame(startupStatus_)) {   // closed at the startup screen: the load stops at its next safe point too
+            quit = true;
+            busy.requestCancel();
+        }
         return;
     }
     SDL_PumpEvents();
     // Closing the window or quitting during the wait asks the operation to stop; the event itself stays queued for the loop.
-    if (SDL_HasEvent(SDL_EVENT_QUIT) || SDL_HasEvent(SDL_EVENT_WINDOW_CLOSE_REQUESTED)) busy.requestCancel();
+    // Only the main window's close: a detached tool window's belongs to ImGui.
+    bool closing = SDL_HasEvent(SDL_EVENT_QUIT);
+    if (!closing) {
+        SDL_Event ce[8];
+        const int n = SDL_PeepEvents(ce, 8, SDL_PEEKEVENT, SDL_EVENT_WINDOW_CLOSE_REQUESTED, SDL_EVENT_WINDOW_CLOSE_REQUESTED);
+        for (int i = 0; i < n; i++) closing = closing || ce[i].window.windowID == SDL_GetWindowID(window_);
+    }
+    if (closing) busy.requestCancel();
+    input.releaseMouseForBusy(window_);   // a captured mouse could not reach Cancel or Quit
     int w = 0, h = 0;
     SDL_GetWindowSizeInPixels(window_, &w, &h);
     if (w > 0 && h > 0) {
@@ -1743,6 +1754,10 @@ bool App::openContentImpl(const std::string& pathIn, const std::shared_ptr<const
                 busy.stage("checking for a patched copy");
                 identity = ips::replacedIdentity(path, replaced);
                 if (!replaced.empty()) cartridge = &replaced;
+                if (busy.cancelRequested()) {   // before anything below touches the game that is still running
+                    err = "cancelled";
+                    return false;
+                }
             }
             if (!openContentOnCore(path, err, overrideErrors, cartridge, identity)) return false;
             armDebugBootOnCore(boot);   // after the new core is up, before its first frame
@@ -1750,6 +1765,7 @@ bool App::openContentImpl(const std::string& pathIn, const std::shared_ptr<const
         },
         orCancelled(giveUp));
     busy.stage("finishing");
+    if (ok) busy.completed();
     const bool cancelled = !ok && busy.cancelRequested() && (err.empty() || err == "cancelled");   // not a real failure that a cancel happened to follow
     debug.rearmBreakpoints();   // the list is per game (a no-op after the swap); back in the core if the old game stayed
     finishDebugBoot(boot, ok, path);
@@ -1866,6 +1882,7 @@ bool App::openNoContent() {
     busy.stage("finishing");
     debug.rearmBreakpoints();   // see openContent
     finishDebugBoot(boot, ok, std::string());
+    if (ok) busy.completed();
     if (!ok && err.empty()) err = busy.cancelRequested() ? "cancelled" : "the debugger halted the game again";
     if (ok || !host.isLoaded()) transientCart_.reset();
     host.pinSnapshot();
@@ -2009,6 +2026,7 @@ void App::closeContent() {
         else toast(kHaltedToast, 2.5, 2);
         return;
     }
+    busy.completed();
     transientCart_.reset();
     host.pinSnapshot();
     if (threaded()) adoptFrameEpoch();

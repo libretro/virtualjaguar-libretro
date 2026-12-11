@@ -134,6 +134,11 @@ public:
     // mode on or off from wantRelativeMouse().  `uiOpen` = a menu, popup or window is open.
     void syncMouseCapture(SDL_Window* w, bool gameRunning, bool uiOpen, bool uiWantsMouse);
     bool mouseCaptured() const { return relative_; }
+    // The busy frame needs the pointer for its buttons: relative mode off now; syncMouseCapture() takes it back on
+    // the next UI frame if the game still wants it.  UI thread.
+    void releaseMouseForBusy(SDL_Window* w) {
+        if (relative_ && w && SDL_SetWindowRelativeMouseMode(w, false)) relative_ = false;
+    }
     bool mouseWanted() const { return devWantsRelativeMouse(mousePortKind()); }
     std::function<void(const std::string&)> notify;   // OSD toast
 

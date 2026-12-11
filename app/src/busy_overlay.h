@@ -9,6 +9,8 @@
 
 #include "busy_status.h"
 
+#include <cstdint>
+
 struct ImGuiContext;
 struct SDL_Window;
 
@@ -41,6 +43,7 @@ private:
     bool escArmed_ = false, escDown_ = false;
     bool quitArmed_ = false;      // Quit was clicked once: the next click means it
     double lastAt_ = 0;
+    std::uint64_t seenNs_ = 0;           // queued presses up to this time have been looked at
 };
 
 }  // namespace vj

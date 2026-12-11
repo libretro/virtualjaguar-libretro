@@ -83,6 +83,7 @@ void BusyOverlay::shutdown() {
 void BusyOverlay::reset() {
     pointerArmed_ = escArmed_ = escDown_ = quitArmed_ = false;
     lastAt_ = 0;
+    seenNs_ = SDL_GetTicksNS();   // presses queued before the wait began are not for the busy frame
 }
 
 BusyOverlay::Action BusyOverlay::frame(SDL_Window* window, const BusyStatus::View& view, double waited) {
@@ -106,13 +107,42 @@ BusyOverlay::Action BusyOverlay::frame(SDL_Window* window, const BusyStatus::Vie
     const bool focused = SDL_GetMouseFocus() == window;
     const bool left = (buttons & SDL_BUTTON_LMASK) != 0;
     if (!left) pointerArmed_ = true;
-    io.AddMousePosEvent(focused ? mx : -FLT_MAX, focused ? my : -FLT_MAX);
-    io.AddMouseButtonEvent(0, pointerArmed_ && focused && left);
+    // A press and its release can both land between two busy frames, which the state above never shows: the queued
+    // presses (peeked, they stay queued for the app to drop) say so.
+    const SDL_WindowID wid = SDL_GetWindowID(window);
+    bool tap = false, escTap = false;
+    float tx = 0, ty = 0;
+    Uint64 newest = seenNs_;
+    SDL_Event ev[32];
+    int n = SDL_PeepEvents(ev, 32, SDL_PEEKEVENT, SDL_EVENT_MOUSE_BUTTON_DOWN, SDL_EVENT_MOUSE_BUTTON_DOWN);
+    for (int i = 0; i < n; i++) {
+        if (ev[i].button.timestamp <= seenNs_) continue;
+        newest = std::max(newest, ev[i].button.timestamp);
+        if (ev[i].button.button != SDL_BUTTON_LEFT || ev[i].button.windowID != wid) continue;
+        tap = true;
+        tx = ev[i].button.x;
+        ty = ev[i].button.y;
+    }
+    n = SDL_PeepEvents(ev, 32, SDL_PEEKEVENT, SDL_EVENT_KEY_DOWN, SDL_EVENT_KEY_DOWN);
+    for (int i = 0; i < n; i++) {
+        if (ev[i].key.timestamp <= seenNs_) continue;
+        newest = std::max(newest, ev[i].key.timestamp);
+        if (ev[i].key.scancode == SDL_SCANCODE_ESCAPE && !ev[i].key.repeat && ev[i].key.windowID == wid) escTap = true;
+    }
+    seenNs_ = newest;
+    if (tap && !left) {   // already released: the whole click, which ImGui spreads over two of its frames
+        io.AddMousePosEvent(tx, ty);
+        io.AddMouseButtonEvent(0, true);
+        io.AddMouseButtonEvent(0, false);
+    } else {
+        io.AddMousePosEvent(focused ? mx : -FLT_MAX, focused ? my : -FLT_MAX);
+        io.AddMouseButtonEvent(0, pointerArmed_ && focused && left);
+    }
     int keys = 0;
     const bool* kb = SDL_GetKeyboardState(&keys);
     const bool esc = kb && SDL_SCANCODE_ESCAPE < keys && kb[SDL_SCANCODE_ESCAPE] && SDL_GetKeyboardFocus() == window;
     if (!esc) escArmed_ = true;
-    const bool escPressed = escArmed_ && esc && !escDown_;
+    const bool escPressed = (escArmed_ && esc && !escDown_) || (escTap && !esc);
     escDown_ = esc;
 
     ImGui_ImplOpenGL3_NewFrame();

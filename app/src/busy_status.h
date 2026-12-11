@@ -28,7 +28,7 @@ public:
     struct Report {
         std::string what;
         double seconds = 0;
-        bool cancelled = false;        // a cancel was requested while it ran
+        bool cancelled = false;        // a cancel was requested and the operation did not complete anyway
         std::vector<Step> steps;       // in order; a step named twice is listed twice
         const Step* slowest() const {
             const Step* s = nullptr;
@@ -75,7 +75,7 @@ public:
         if (depth_++ > 0) return false;
         what_ = what;
         canCancel_ = canCancel;
-        cancel_ = false;
+        cancel_ = completed_ = false;
         steps_.clear();
         began_ = stageAt_ = now();
         stage_ = "waiting for the emulation thread";
@@ -90,11 +90,16 @@ public:
         if (report) {
             report->what = what_;
             report->seconds = now() - began_;
-            report->cancelled = cancel_;
+            report->cancelled = cancel_ && !completed_;
             report->steps = steps_;
         }
         cancel_ = false;
         return true;
+    }
+    // The operation did all of its work (a cancel that came too late to stop it is then not reported as one).
+    void completed() {
+        std::lock_guard<std::mutex> l(mu_);
+        if (depth_ > 0) completed_ = true;
     }
     // Any thread: the step that starts now.  Outside an operation it does nothing.
     void stage(const std::string& name, bool cancellable = false) {
@@ -174,7 +179,7 @@ private:
     mutable std::mutex mu_;
     unsigned depth_ = 0;
     std::string what_, stage_;
-    bool canCancel_ = false, stageCancellable_ = false, cancel_ = false;
+    bool canCancel_ = false, stageCancellable_ = false, cancel_ = false, completed_ = false;
     double began_ = 0, stageAt_ = 0, cancelAt_ = 0;
     std::vector<Step> steps_;
 };

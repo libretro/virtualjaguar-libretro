@@ -508,7 +508,7 @@ add_test(NAME smoke_busy_steps_threaded
     COMMAND ${CMAKE_COMMAND} -E env VJ_TEST_SLOW_CALL_MS=400
             $<TARGET_FILE:virtualjaguar> --headless --emu-thread on --frames 30 "${VJ_ROMS}/yarc.j64")
 set_tests_properties(smoke_busy_steps_threaded PROPERTIES TIMEOUT 120 LABELS emu_thread
-    PASS_REGULAR_EXPRESSION "\\[busy\\] Opening yarc took [0-9.]+ s: "
+    PASS_REGULAR_EXPRESSION "\\[busy\\] Opening yarc took [0-9.]+ s: test delay [0-9.]+ s"
     FAIL_REGULAR_EXPRESSION "headless: FAIL|owner violation|ThreadSanitizer")
 
 # A cancel asked for while that load is in flight (VJ_TEST_BUSY_CANCEL_MS: the busy frame asks, as its Cancel button

@@ -88,6 +88,15 @@ void testNestingAndCancel() {
     s.begin("Saving the state", false);
     CHECK(!s.requestCancel() && !s.cancelRequested(), "an operation that takes no cancel refuses one");
     s.end();
+    // A cancel that came too late: the operation did all of its work, so the report does not call it cancelled.
+    s.begin("Opening Doom", true);
+    s.requestCancel();
+    s.completed();
+    BusyStatus::Report done;
+    CHECK(s.end(&done) && !done.cancelled, "completed despite a cancel: not reported as cancelled");
+    s.begin("Opening Doom", true);
+    s.requestCancel();
+    CHECK(s.end(&done) && done.cancelled, "completed() does not carry over to the next operation");
 }
 
 void testScope() {
