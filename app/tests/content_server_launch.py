@@ -50,6 +50,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if url.path == patch_path and self.headers.get("Authorization") == "Bearer deny-companion":
             self.send_error(403)
             return
+        if self.headers.get("Authorization") == "Bearer wrong-token":
+            self.send_error(401)  # the browser reports a rejected token distinctly from an offline server
+            return
         if url.path == "/public":
             body = b"public"
         else:
@@ -62,8 +65,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
             elif url.path == "/api/v1/browse-libraries":
                 value = {"items": [{"id": "library", "name": "Test shelf"}], "nextCursor": None}
             elif url.path == "/api/v1/browse":
-                if query.get("systemId") != ["com.provenance.jaguar"]:
+                if query.get("systemId") not in (["com.provenance.jaguar"], ["com.provenance.jaguarcd"]):
                     failures.append("missing Jaguar system filter")
+                if query.get("systemId") == ["com.provenance.jaguarcd"]:
+                    value = {"items": [], "nextCursor": None}
+                    body = json.dumps(value).encode()
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
                 second = "cursor" in query
                 value = {"items": [{"id": "game-two" if second else "42", "name": "Fixture game",
                                     "entityType": "source" if second else "item", "systemId": "com.provenance.jaguar",
@@ -132,7 +143,7 @@ class RomMHandler(Handler):
                      {"id": 15, "slug": "jaguar"}, {"id": 21, "slug": "jaguarcd"}]
         elif url.path == "/api/roms":
             if (query.get("platform_ids") not in (["15"], ["21"]) or
-                    query.get("search_term") != ["Jag + CD"] or query.get("limit") != ["100"] or
+                    query.get("search_term") not in (None, [""]) or query.get("limit") != ["100"] or
                     any(query.get(key) != ["false"] for key in
                         ("with_rom_id_index", "with_filter_values", "with_char_index", "with_files"))):
                 failures.append("RomM did not send a bounded Jaguar query")
@@ -219,7 +230,7 @@ try:
             if game.returncode or "headless: OK" not in game.stdout + game.stderr:
                 raise RuntimeError(f"Downloaded game failed to launch\n{game.stdout}\n{game.stderr}")
     assert not failures, failures
-    print("Server picker -> paged library -> verified download -> real headless game launch passed")
+    print("Server tabs -> cached full catalog -> verified download -> real headless game launch passed")
 finally:
     offline.close()
     for server, thread in zip(servers, threads):

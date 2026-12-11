@@ -253,6 +253,70 @@ static void rommArtworkPaths() {
     CHECK(requests == 0);
 }
 
+static void fullCatalog() {
+    // Two ECS libraries, both systems, a second page, a game shelved twice: one merged, sorted list.
+    Fixture fixture;
+    const auto page = [](const std::string& items, const char* cursor) {
+        return std::string("{\"items\":[") + items + "],\"nextCursor\":" + cursor + "}";
+    };
+    const auto game = [](const char* id, const char* name, const char* system) {
+        return std::string("{\"id\":\"") + id + "\",\"name\":\"" + name + "\",\"entityType\":\"source\",\"systemId\":\"" +
+               system + "\",\"source\":{\"name\":\"x.j64\",\"size\":4,\"availability\":\"local\"}}";
+    };
+    const std::string cart = "com.provenance.jaguar", cd = "com.provenance.jaguarcd";
+    const std::string base = "/api/v1/browse?category=games&limit=100&libraryId=";
+    fixture.responses["/api/v1/capabilities"] = "{\"protocol\":{\"major\":1}}";
+    fixture.responses["/api/v1/browse-libraries"] = "{\"items\":[{\"id\":\"a\",\"name\":\"A\"},{\"id\":\"b\",\"name\":\"B\"}]}";
+    fixture.responses[base + "a&systemId=" + cart + "&search="] = page(game("1", "Zoop", cart.c_str()), "\"p2\"");
+    fixture.responses[base + "a&systemId=" + cart + "&search=&cursor=p2"] = page(game("2", "alien vs predator", cart.c_str()), "null");
+    fixture.responses[base + "a&systemId=" + cd + "&search="] = page(game("3", "Myst", cd.c_str()), "null");
+    fixture.responses[base + "b&systemId=" + cart + "&search="] = page(game("1", "Zoop", cart.c_str()), "null");
+    fixture.responses[base + "b&systemId=" + cd + "&search="] = page("", "null");
+    const auto games = ecs::fetchCatalog(fixture.client());
+    CHECK(games.size() == 3);
+    if (games.size() == 3) {
+        CHECK(games[0].name == "alien vs predator" && games[1].name == "Myst" && games[2].name == "Zoop");
+        CHECK(ecs::isDisc(games[1]) && !ecs::isDisc(games[0]));
+    }
+    // The cache keeps everything a download needs and nothing else.
+    std::vector<ecs::Game> restored;
+    int64_t when = 0;
+    const std::string cached = ecs::catalogJson(games, 1765400000);
+    CHECK(cached.find("fixture-token") == std::string::npos);
+    CHECK(ecs::parseCatalog(cached, restored, when) && when == 1765400000 && restored.size() == 3);
+    if (restored.size() == 3)
+        CHECK(restored[1].id == "3" && restored[1].entityType == "source" && restored[1].payload["name"].asString() == "x.j64");
+    CHECK(!ecs::parseCatalog("{\"version\":99,\"games\":[]}", restored, when));
+    CHECK(!ecs::parseCatalog("not json", restored, when) && restored.size() == 3);   // a bad file leaves the list alone
+
+    // A server that repeats its cursor must not loop forever.
+    Fixture loop;
+    loop.responses["/api/v1/capabilities"] = "{\"protocol\":{\"major\":1}}";
+    loop.responses["/api/v1/browse-libraries"] = "{\"items\":[{\"id\":\"a\",\"name\":\"A\"}]}";
+    loop.responses[base + "a&systemId=" + cart + "&search="] = page(game("1", "Zoop", cart.c_str()), "\"again\"");
+    loop.responses[base + "a&systemId=" + cart + "&search=&cursor=again"] = page(game("2", "Zoo", cart.c_str()), "\"again\"");
+    CHECK(rejects([&] { ecs::fetchCatalog(loop.client()); }));
+}
+
+static void requestErrorKinds() {
+    const auto kindOf = [](const ecs::Client& client) {
+        try { client.libraries(); } catch (const ecs::RequestError& error) { return int(error.kind); }
+        catch (const std::exception&) { return -1; }
+        return -2;
+    };
+    Fixture rejected;
+    rejected.status = 401;
+    rejected.responses["/api/v1/capabilities"] = "{}";
+    CHECK(kindOf(rejected.client()) == ecs::RequestError::Auth);
+    rejected.status = 403;
+    CHECK(kindOf(rejected.client()) == ecs::RequestError::Auth);
+    const ecs::Client unreachable("http://localhost:8473", "t", [](const std::string&, http::Response&, uint64_t,
+                                                                  const std::atomic<bool>*, const http::Options&) {
+        return false;
+    });
+    CHECK(kindOf(unreachable) == ecs::RequestError::Offline);
+}
+
 static void persistedServerIdentity(const fs::path& root) {
     Config config;
     config.load((root / "legacy-servers.ini").u8string());
@@ -291,6 +355,8 @@ static void tests(const fs::path& root) {
     rommAddons();
     rommGatewayContract(root);
     rommArtworkPaths();
+    fullCatalog();
+    requestErrorKinds();
     persistedServerIdentity(root);
     CHECK(ecs::normalizeOrigin("HTTP://Example.COM:080/") == "http://example.com");
     CHECK(ecs::normalizeOrigin("https://[::1]:8473/") == "https://[::1]:8473");
@@ -461,10 +527,9 @@ static int network(const std::string& origin, const std::string& rommOrigin, con
     auto& browser = *manager.tabs[0];
     auto& romm = *manager.tabs[1];
     auto& offline = *manager.tabs[2];
-    std::snprintf(romm.search, sizeof romm.search, "%s", "Jag + CD");
-    offline.connect();
-    romm.connect();
-    browser.connect();
+    offline.refresh();
+    romm.refresh();
+    browser.refresh();
     const auto wait = [](ContentServerTab& state) {
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
         while (state.busy && std::chrono::steady_clock::now() < deadline) {
@@ -473,7 +538,12 @@ static int network(const std::string& origin, const std::string& rommOrigin, con
         }
         return !state.busy;
     };
-    if (!wait(browser) || browser.games.empty()) { std::fprintf(stderr, "FAIL browse: %s\n", browser.message.c_str()); return 1; }
+    using Status = ContentServerTab::Status;
+    // The whole catalog arrives in one refresh: no paging in the UI.
+    if (!wait(browser) || browser.status != Status::Online || browser.games.size() != 2) {
+        std::fprintf(stderr, "FAIL catalog: %s (%zu games)\n", browser.message.c_str(), browser.games.size());
+        return 2;
+    }
     LibraryService art;
     art.createTexture = [](const void* rgba, int w, int h) {
         const auto* pixels = static_cast<const unsigned char*>(rgba);
@@ -482,20 +552,24 @@ static int network(const std::string& origin, const std::string& rommOrigin, con
     };
     art.destroyTexture = [](unsigned texture) { CHECK(texture == 1); };
     const auto coverDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    const auto withCover = std::find_if(browser.games.begin(), browser.games.end(), [](const ecs::Game& g) { return !g.artwork.empty(); });
+    CHECK(withCover != browser.games.end());
     unsigned texture = 0;
-    while (!(texture = browser.cover(browser.games.front(), art).tex) && std::chrono::steady_clock::now() < coverDeadline)
+    while (withCover != browser.games.end() && !(texture = browser.cover(*withCover, art).tex) &&
+           std::chrono::steady_clock::now() < coverDeadline)
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
     CHECK(texture == 1);
-    browser.browse(0, true);
-    if (!wait(browser) || !browser.nextCursor.empty() || browser.games.size() != 2) return 2;
-    browser.download(0);
+    CHECK(fs::exists(fs::u8path(browser.cacheDir()) / "catalog.json"));
+    CHECK(!fs::is_empty(fs::u8path(browser.cacheDir()) / "art"));   // covers are kept for offline starts
+    const int managed = browser.games[0].entityType == "item" ? 0 : 1;
+    browser.download(managed);
     if (!wait(browser) || !browser.launchReady) { std::fprintf(stderr, "FAIL download: %s\n", browser.message.c_str()); return 3; }
     const std::string managedLaunch = browser.readyPath;
-    browser.download(1);
+    browser.download(1 - managed);
     if (!wait(browser) || !browser.launchReady) return 4;
     CHECK(bytes(fs::u8path(browser.readyPath)) == bytes(fs::u8path(managedLaunch)));
     CHECK(fs::u8path(browser.readyPath).stem() != fs::u8path(managedLaunch).stem());
-    browser.selectGame(1);
+    browser.selectGame(1 - managed);
     browser.loadAddons();
     CHECK(wait(browser) && browser.addonsLoaded && browser.addons.size() == 1);
     if (browser.addons.size() != 1) return 8;
@@ -515,43 +589,54 @@ static int network(const std::string& origin, const std::string& rommOrigin, con
     }
     CHECK(authorizationReported);
 
-    CHECK(wait(offline) && !offline.message.empty() && offline.games.empty());
-    CHECK(wait(romm) && romm.games.size() == 1 && romm.games.front().id == browser.games.front().id);
-    CHECK(romm.nextCursor == "1" && browser.nextCursor.empty() && browser.games.size() == 2);
-    CHECK(romm.selectedLibrary == 0 && !romm.games.empty() && romm.games.front().artwork.empty());
-    romm.browse(0, true);
-    CHECK(wait(romm) && romm.games.size() == 2 && romm.nextCursor.empty());
-    if (romm.games.size() != 2) return 5;
+    CHECK(wait(offline) && offline.status == Status::Offline && !offline.message.empty() && offline.games.empty());
+    // RomM: both cartridges (two pages) and the CD in one list.  RomM IDs overlap the ECS fixture's.
+    CHECK(wait(romm) && romm.status == Status::Online && romm.games.size() == 3);
+    if (romm.games.size() != 3) return 5;
+    const auto rommCd = std::find_if(romm.games.begin(), romm.games.end(), [](const ecs::Game& g) { return ecs::isDisc(g); });
+    CHECK(rommCd != romm.games.end() && std::count_if(romm.games.begin(), romm.games.end(), ecs::isDisc) == 1);
+    const int cd = int(rommCd - romm.games.begin()), cart0 = cd == 0 ? 1 : 0, cart1 = cd == 2 ? 1 : 2;
+    CHECK(romm.games[size_t(cart0)].id == "42" &&
+          std::any_of(browser.games.begin(), browser.games.end(), [](const ecs::Game& g) { return g.id == "42"; }));
+    CHECK(romm.games[size_t(cart0)].artwork.empty());
     const ecs::Client rommClient(rommOrigin, "romm-fixture-token", http::get, ecs::Protocol::RomM);
-    CHECK(rommClient.artwork(romm.games[1], nullptr).empty()); // missing advertised cover is harmless
-    auto offOriginCover = romm.games[1];
+    CHECK(rommClient.artwork(romm.games[size_t(cart1)], nullptr).empty()); // missing advertised cover is harmless
+    auto offOriginCover = romm.games[size_t(cart1)];
     offOriginCover.artwork = "https://untrusted.invalid/secret";
     CHECK(rommClient.artwork(offOriginCover, nullptr).empty());
-    romm.download(0);
+    romm.download(cart0);
     if (!wait(romm) || !romm.launchReady) {
         std::fprintf(stderr, "FAIL RomM download: %s\n", romm.message.c_str());
         return 6;
     }
     const std::string rommLaunch = romm.readyPath;
-    romm.selectGame(0);
+    romm.selectGame(cart0);
     romm.loadAddons();
     CHECK(wait(romm) && romm.addonsLoaded && romm.addons.size() == 2);
     if (romm.addons.size() != 2) return 10;
-    CHECK(romm.addons[0].canBoot(romm.games[0]) && !romm.addons[1].canBoot(romm.games[0]));
+    CHECK(romm.addons[0].canBoot(romm.games[size_t(cart0)]) && !romm.addons[1].canBoot(romm.games[size_t(cart0)]));
     romm.downloadAddon(romm.addons[1], false);
     CHECK(wait(romm) && !romm.patchReady && romm.message.rfind("Saved add-on to ", 0) == 0);
     CHECK(bytes(fs::u8path(romm.message.substr(16))) == "mod-data");
 
     CHECK(bytes(fs::u8path(rommLaunch)) == bytes(fs::u8path(managedLaunch)));
     CHECK(fs::u8path(rommLaunch).stem() != fs::u8path(managedLaunch).stem());
-    romm.system = 1;
-    romm.browse(0);
-    CHECK(wait(romm) && romm.games.size() == 1 && romm.games.front().systemId == "com.provenance.jaguarcd");
-    CHECK(!romm.games.empty() && !rommClient.artwork(romm.games.front(), nullptr).empty());
-    romm.download(0);
-    CHECK(wait(romm) && romm.launchReady);
+    CHECK(!rommClient.artwork(romm.games[size_t(cd)], nullptr).empty());
+    romm.download(cd);
+    CHECK(wait(romm) && romm.launchReady && !romm.copiedToLibrary);
     CHECK(bytes(fs::u8path(romm.readyPath)) == "FILE \"Track.bin\" BINARY\n  TRACK 01 MODE1/2352\n");
     CHECK(bytes(fs::u8path(romm.readyPath).parent_path() / "Track.bin") == "track");
+    // Load in place off: the CD is copied, tracks and all, into a library folder under the server's name.
+    const fs::path library = root / "library";
+    romm.download(cd, library.u8string());
+    CHECK(wait(romm) && romm.launchReady && romm.copiedToLibrary);
+    const fs::path copied = fs::u8path(romm.readyPath);
+    CHECK(copied.u8string().rfind((library / "RomM fixture" / "Fixture game").u8string(), 0) == 0);
+    CHECK(bytes(copied) == "FILE \"Track.bin\" BINARY\n  TRACK 01 MODE1/2352\n");
+    CHECK(bytes(copied.parent_path() / "Track.bin") == "track");
+    romm.filter = 2;
+    romm.loadInPlace = false;
+    manager.select(1);
     manager.save();
     Config restoredConfig;
     restoredConfig.load((root / "config.ini").u8string());
@@ -559,12 +644,23 @@ static int network(const std::string& origin, const std::string& rommOrigin, con
     restored.init(restoredConfig, root.u8string() + "/", true);
     CHECK(restored.tabs.size() == 3);
     if (restored.tabs.size() != 3) return 7;
+    // A restart shows every saved list before any request, and remembers the selected server.
     auto& restoredEcs = *restored.tabs[0];
-    restoredEcs.connect();
-    CHECK(wait(restoredEcs) && restoredEcs.games.size() == 1);
+    CHECK(restoredEcs.status == Status::Unchecked && restoredEcs.games.size() == 2 && restoredEcs.refreshed > 0);
+    CHECK(restored.tabs[1]->games.size() == 3 && restored.tabs[2]->games.empty());
+    CHECK(restored.active() == restored.tabs[1].get());
     CHECK(std::string(restoredEcs.token) == "fixture-token");
     CHECK(restored.tabs[1]->name == "RomM fixture" && std::string(restored.tabs[1]->token) == "romm-fixture-token");
-    CHECK(std::string(restored.tabs[1]->search) == "Jag + CD" && restored.tabs[1]->system == 1);
+    CHECK(restored.tabs[1]->filter == 2 && !restored.tabs[1]->loadInPlace);
+    // A rejected token is reported as such, not as offline, and the saved list stays.
+    std::snprintf(restoredEcs.token, sizeof restoredEcs.token, "%s", "wrong-token");
+    restoredEcs.refresh();
+    CHECK(wait(restoredEcs) && restoredEcs.status == Status::AuthFailed && restoredEcs.games.size() == 2);
+    std::snprintf(restoredEcs.token, sizeof restoredEcs.token, "%s", "fixture-token");
+    restoredEcs.refresh();
+    CHECK(wait(restoredEcs) && restoredEcs.status == Status::Online && restoredEcs.games.size() == 2);
+    for (const auto& tab : restored.tabs)
+        CHECK(bytes(fs::u8path(tab->cacheDir()) / "catalog.json").find("fixture-token") == std::string::npos);
     restored.stop();
     CHECK(bytes(root / "config.ini").find("fixture-token") == std::string::npos);
     http::Options options;
@@ -580,9 +676,11 @@ static int network(const std::string& origin, const std::string& rommOrigin, con
     std::printf("LAUNCH %s\n", managedLaunch.c_str());
     std::printf("SOURCE_LAUNCH %s\n", browser.readyPath.c_str());
     std::printf("ROMM_LAUNCH %s\n", rommLaunch.c_str());
+    const std::string forgottenCache = manager.tabs[0]->cacheDir();
     CHECK(manager.forget(0));
+    CHECK(!fs::exists(fs::u8path(forgottenCache)));
     CHECK(manager.tabs.size() == 2 && manager.tabs[0]->origin == rommOrigin);
-    CHECK(manager.tabs[0]->games.size() == 1);
+    CHECK(manager.tabs[0]->games.size() == 3);
     std::string saved;
     CHECK(secret::active().get("io.github.libretro.VirtualJaguar.ContentServer", origin, saved) == secret::Status::NotFound);
     return failures ? 1 : 0;

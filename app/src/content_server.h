@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <functional>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -38,6 +39,13 @@ struct Page {
     std::string nextCursor;
 };
 
+// A failed request, typed so the library can tell an unreachable server from a rejected token.
+struct RequestError : std::runtime_error {
+    enum Kind { Offline, Auth, Other };
+    RequestError(Kind k, const std::string& message) : std::runtime_error(message), kind(k) {}
+    Kind kind;
+};
+
 // Server origins and remote paths are validated before credentials or local files are used.
 std::string normalizeOrigin(const std::string& address);
 bool safeRelativePath(const std::string& path);
@@ -69,5 +77,14 @@ private:
     Transport transport_;
     Protocol protocol_;
 };
+
+// Every Jaguar cartridge and CD the token can read, across all ECS libraries, fetched page by page
+// (cancellable between pages) and de-duplicated.  At most 10000 games.
+std::vector<Game> fetchCatalog(const Client& client, const std::atomic<bool>* cancel = nullptr);
+bool isDisc(const Game& game);
+
+// The on-disk catalog cache: a schema version, when it was fetched, and the games.  Never holds credentials.
+std::string catalogJson(const std::vector<Game>& games, int64_t refreshed);
+bool parseCatalog(const std::string& text, std::vector<Game>& games, int64_t& refreshed);
 
 } // namespace vj::ecs

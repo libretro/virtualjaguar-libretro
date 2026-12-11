@@ -111,6 +111,7 @@ struct StateRef {
 struct DeskFrame {
     std::vector<const lib::Entry*> fav, recent, grid;
     std::vector<StateRef> states;
+    std::vector<std::pair<std::string, int>> server;   // a server tab's tiles: key, index into its games
     bool scroll = false;   // the focus moved (or a command needs its tile drawn): bring it into view
 } g_df;
 
@@ -123,6 +124,42 @@ const lib::Entry* findEntry(DeskRegion r, const std::string& key) {
     for (const lib::Entry* e : entriesOf(r))
         if (e->file.path == key) return e;
     return nullptr;
+}
+
+// The library shows one view at a time: a local tab (its lib::Tab id) or a server (kServerView + its index).
+// The local tab stays in svc.section, the server in contentServers; neither knows the other's ids.
+constexpr int kServerView = 1000;
+
+int currentView(App& app, LibraryService& svc) {
+    const int server = app.contentServers.activeIndex();
+    return server >= 0 ? kServerView + server : svc.activeTab();
+}
+
+void setView(App& app, LibraryService& svc, int view) {
+    if (view >= kServerView) {
+        app.contentServers.select(view - kServerView);
+        return;
+    }
+    app.contentServers.select(-1);
+    if (svc.section != view) {
+        svc.section = view;
+        svc.saveSettings();
+    }
+}
+
+std::vector<int> allViews(App& app, LibraryService& svc) {
+    std::vector<int> v = lib::visibleTabs(svc.favoritesShow, svc.recentsShow);
+    for (size_t i = 0; i < app.contentServers.tabs.size(); i++) v.push_back(kServerView + (int)i);
+    return v;
+}
+
+// A click or the pad's Accept on a server tile: download (into the server cache, or a library folder when Load in place
+// is off) and boot.  drawContentServers launches it once the download lands.
+void activateServerGame(App& app, LibraryService& svc, ContentServerTab& tab, int index, bool fromPad) {
+    if (tab.busy) return;
+    if (fromPad) app.input.armReleaseGuard();
+    const bool copy = !tab.loadInPlace && !svc.folders().empty();
+    tab.download(index, copy ? svc.folders().front() : std::string());
 }
 
 // A click and the pad's Accept start a game the same way.  The pad also arms the release guard (the confirm press that
@@ -176,7 +213,10 @@ void runDeskCommands(App& app, LibraryService& svc) {
     for (const DeskCmd& c : cmds) {
         switch (c.kind) {
         case DeskCmd::Activate:
-            if (region == DeskRegion::States) {
+            if (ContentServerTab* tab = app.contentServers.active()) {
+                for (const auto& s : g_df.server)
+                    if (s.first == c.key) activateServerGame(app, svc, *tab, s.second, true);
+            } else if (region == DeskRegion::States) {
                 for (const StateRef& s : g_df.states)
                     if (s.key == c.key && s.owner) {
                         app.input.armReleaseGuard();
@@ -189,7 +229,10 @@ void runDeskCommands(App& app, LibraryService& svc) {
             }
             break;
         case DeskCmd::OpenMenu:
-            if (region != DeskRegion::States && findEntry(region, c.key)) queueTileCmd(c.key);
+            if (app.contentServers.active()) {
+                for (const auto& s : g_df.server)
+                    if (s.first == c.key) queueTileCmd(c.key);
+            } else if (region != DeskRegion::States && findEntry(region, c.key)) queueTileCmd(c.key);
             break;
         case DeskCmd::ToggleFavorite:
             if (const lib::Entry* e = findEntry(region, c.key))
@@ -209,15 +252,13 @@ void finishDeskFrame(App& app, LibraryService& svc) {
     if (!d.active) g_tileCmd.active = false;   // a menu queued before the pad lost the library must not pop up later
     if (g_tileCmd.active && ++g_tileCmd.age >= 4) g_tileCmd.active = false;   // its tile never came: give up
     if (g_defer.tabStep != 0) {
-        const std::vector<int> tabs = lib::visibleTabs(svc.favoritesShow, svc.recentsShow);
+        const std::vector<int> views = allViews(app, svc);
+        const int cur = currentView(app, svc);
         int at = 0;
-        for (size_t i = 0; i < tabs.size(); i++)
-            if (tabs[i] == svc.activeTab()) at = (int)i;
-        const int to = std::min(std::max(at + g_defer.tabStep, 0), (int)tabs.size() - 1);   // no wrap, as the focus has none
-        if (to != at) {
-            svc.section = tabs[(size_t)to];
-            svc.saveSettings();
-        }
+        for (size_t i = 0; i < views.size(); i++)
+            if (views[i] == cur) at = (int)i;
+        const int to = std::min(std::max(at + g_defer.tabStep, 0), (int)views.size() - 1);   // no wrap, as the focus has none
+        if (to != at) setView(app, svc, views[(size_t)to]);
     }
     if (g_defer.back && !app.homeVisible()) {   // the home library is not a window: nothing to close
         svc.show = false;
@@ -273,11 +314,17 @@ void drawToolbar(App& app, LibraryService& svc, char* search, int& filter, bool 
     const bool searchActive = ImGui::IsItemActive();
     if (searchActive && !g_searchActive) g_searchSeq = app.deskPad.seq;   // a pad press after this leaves the box (runDeskCommands)
     g_searchActive = searchActive;
+    ContentServerTab* server = app.contentServers.active();
     static const char* filters[] = {"All", "Not verified"};
+    static const char* serverFilters[] = {"All", "Cartridges", "Jaguar CD"};
     float fw = ui::em(9.5f);
     flow.next(fw);
     ImGui::SetNextItemWidth(fw);
-    ImGui::Combo("##filter", &filter, filters, 2);
+    if (server) {
+        if (ImGui::Combo("##srvfilter", &server->filter, serverFilters, 3)) app.contentServers.save();
+    } else {
+        ImGui::Combo("##filter", &filter, filters, 2);
+    }
     float sw = ui::em(8.0f);
     flow.next(sw);
     ImGui::SetNextItemWidth(sw);
@@ -288,8 +335,31 @@ void drawToolbar(App& app, LibraryService& svc, char* search, int& filter, bool 
     if (ImGui::Button("Add folder...")) svc.addFolderDialog(app.window());
     flow.next(ui::Flow::buttonW("Servers..."));
     if (ImGui::Button("Servers...")) app.contentServers.show = true;
-    flow.next(ui::Flow::buttonW("Rescan"));
-    if (ImGui::Button("Rescan")) svc.rescan();
+    if (server) {
+        flow.next(ui::Flow::buttonW("Refresh"));
+        ImGui::BeginDisabled(server->busy);
+        if (ImGui::Button("Refresh")) server->refresh();
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("Fetches the server's whole Jaguar list again and saves it for offline use.");
+        flow.next(ui::Flow::checkW("Load in place"));
+        const bool noFolder = svc.folders().empty();
+        bool inPlace = server->loadInPlace || noFolder;
+        ImGui::BeginDisabled(noFolder);
+        if (ImGui::Checkbox("Load in place", &inPlace)) {
+            server->loadInPlace = inPlace;
+            app.contentServers.save();
+        }
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip(noFolder ? "Add a library folder to copy server games into it instead."
+                                       : "On: a game downloads into the app's server cache and boots from there.\n"
+                                         "Off: it is copied into your first library folder (under the server's name),\n"
+                                         "so it also shows up in Cartridges / Jaguar CD, then boots.");
+    } else {
+        flow.next(ui::Flow::buttonW("Rescan"));
+        if (ImGui::Button("Rescan")) svc.rescan();
+    }
     flow.next(ui::Flow::buttonW("Update database"));
     if (ImGui::Button("Update database")) svc.updateDatabase();
     if (ImGui::IsItemHovered())
@@ -323,7 +393,7 @@ void drawToolbar(App& app, LibraryService& svc, char* search, int& filter, bool 
 // content of their own: the selected one (remembered across runs) decides what is listed below.  Favorites and
 // Recently played have a tab only when their display option (View) says so.  `last` is this tab bar's own idea
 // of the tab, so the home screen and the window stay in step when the other one changes it.
-void drawSections(LibraryService& svc, const char* id, int& last) {
+void drawSections(App& app, LibraryService& svc, const char* id, int& last) {
     size_t n[lib::kTabCount] = {0, 0, 0, 0, 0, 0};
     for (const lib::Entry& e : svc.entries()) n[(int)e.section]++;
     if (lib::showsTab(svc.favoritesShow)) n[lib::TabFavorites] = svc.favoriteEntries().size();
@@ -335,20 +405,32 @@ void drawSections(LibraryService& svc, const char* id, int& last) {
         svc.saveSettings();
     }
     if (!ImGui::BeginTabBar(id, ImGuiTabBarFlags_FittingPolicyScroll | ImGuiTabBarFlags_NoTooltip)) return;
-    for (int t : lib::visibleTabs(svc.favoritesShow, svc.recentsShow)) {
-        char label[96];
-        std::snprintf(label, sizeof label, "%s (%zu)###sec%d", lib::tabName(t), n[t], t);
-        ImGuiTabItemFlags fl = (last != svc.section && svc.section == t) ? ImGuiTabItemFlags_SetSelected : 0;
-        if (ImGui::BeginTabItem(label, nullptr, fl)) {
-            if (svc.section != t && last == svc.section) {   // the user clicked this tab
-                svc.section = t;
-                svc.saveSettings();
-            }
+    const int view = currentView(app, svc);
+    int clicked = view;
+    for (int t : allViews(app, svc)) {
+        std::string label;
+        if (t >= kServerView) {   // a server: its name, game count, and its state unless it is simply online
+            const ContentServerTab& tab = *app.contentServers.tabs[(size_t)(t - kServerView)];
+            label = tab.name;
+            std::replace(label.begin(), label.end(), '#', ' ');
+            label += " (" + std::to_string(tab.games.size()) + ")";
+            if (tab.status != ContentServerTab::Status::Online && tab.status != ContentServerTab::Status::Unchecked)
+                label += std::string(" · ") + serverStatusText(tab);
+            label += "###srv" + tab.credentialKey();
+        } else {
+            char text[96];
+            std::snprintf(text, sizeof text, "%s (%zu)###sec%d", lib::tabName(t), n[t], t);
+            label = text;
+        }
+        ImGuiTabItemFlags fl = (last != view && view == t) ? ImGuiTabItemFlags_SetSelected : 0;
+        if (ImGui::BeginTabItem(label.c_str(), nullptr, fl)) {
+            if (view != t && last == view) clicked = t;   // the user clicked this tab
             ImGui::EndTabItem();
         }
     }
     ImGui::EndTabBar();
-    last = svc.section;
+    if (clicked != view) setView(app, svc, clicked);
+    last = currentView(app, svc);
 }
 
 void drawFolders(LibraryService& svc) {
@@ -369,7 +451,51 @@ void drawFolders(LibraryService& svc) {
     if (remove >= 0) svc.removeFolder((size_t)remove);
 }
 
+// A server tab's line: online / offline / sign-in, how fresh the saved list is, and a running download.
+void drawServerStatus(App& app, ContentServerTab& tab) {
+    const char* state = serverStatusText(tab);
+    const std::string when = tab.refreshed > 0 ? stamp(tab.refreshed) : std::string();
+    switch (tab.status) {
+    case ContentServerTab::Status::Online:
+        ui::hint("%s is online · %zu games%s%s", tab.name.c_str(), tab.games.size(), when.empty() ? "" : " · list updated ", when.c_str());
+        break;
+    case ContentServerTab::Status::Offline:
+    case ContentServerTab::Status::AuthFailed:
+        ui::coloredWrapped(ui::vec4(ui::pal().warning),
+                           (tab.name + ": " + state + (tab.message.empty() ? "" : " (" + tab.message + ")")).c_str());
+        if (!tab.games.empty())
+            ui::hint("Showing the list saved %s. Games already downloaded still boot from the cache.", when.empty() ? "earlier" : when.c_str());
+        break;
+    default:
+        ui::hint("%s · %s · %zu games%s%s", tab.name.c_str(), state, tab.games.size(), when.empty() ? "" : " saved ", when.c_str());
+        break;
+    }
+    if (tab.busy) {
+        if (tab.downloading) {
+            const uint64_t total = tab.total(), received = tab.received();
+            const float fraction = total ? float(double(received) / double(total)) : 0.0f;
+            char text[64];
+            std::snprintf(text, sizeof text, "Downloading %.1f / %.1f MiB", double(received) / 1048576, double(total) / 1048576);
+            ImGui::ProgressBar(fraction, ImVec2(ui::em(22.0f), 0), text);
+        } else {
+            ImGui::TextUnformatted(tab.status == ContentServerTab::Status::Refreshing ? "Loading the game list..." : "Working...");
+        }
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Cancel")) tab.cancel();
+    } else if (!tab.message.empty() && tab.status == ContentServerTab::Status::Online) {
+        ui::hint("%s", tab.message.c_str());
+    }
+    if (deskPadShown(app)) {
+        ImGui::SameLine(0.0f, ui::em(2.0f));
+        ImGui::TextDisabled("%s", deskHintLine(app, false).c_str());
+    }
+}
+
 void drawStatus(App& app, LibraryService& svc) {
+    if (ContentServerTab* tab = app.contentServers.active()) {
+        drawServerStatus(app, *tab);
+        return;
+    }
     if (svc.scanning()) {
         size_t t = svc.scanTotal();
         if (t > 0) ImGui::TextWrapped("Scanning... hashing %zu of %zu", svc.scanDone(), t);
@@ -391,7 +517,8 @@ void drawStatus(App& app, LibraryService& svc) {
 
 // The Jaguar CD tab: libretro-thumbnails has no repository for the system, so disc art comes from the project
 // mirror alone.  Only said while some disc on the tab came up empty, with how to give it a cover.
-void drawSectionHint(LibraryService& svc) {
+void drawSectionHint(App& app, LibraryService& svc) {
+    if (app.contentServers.active()) return;
     if (svc.section != (int)lib::Section::Disc) return;
     size_t n = svc.missingArt(lib::Section::Disc);
     if (n == 0) return;
@@ -930,12 +1057,209 @@ void drawStatesTab(App& app, LibraryService& svc, const std::string& needle) {
     }
 }
 
+// ---- a server tab ----------------------------------------------------------------------------------------------
+// The same tiles as the local grid: art from the server (cached on disk), a CD / Cart badge, a progress bar while the
+// game downloads.  No favorites star and no "?" badge: a server game has no local file to verify or remember.
+
+void drawServerMenu(App& app, LibraryService& svc, ContentServerTab& tab, int index) {
+    const ecs::Game& game = tab.games[(size_t)index];
+    ImGui::TextDisabled("%s", game.name.c_str());
+    ImGui::Separator();
+    if (ImGui::MenuItem("Play", nullptr, false, !tab.busy)) activateServerGame(app, svc, tab, index, false);
+    if (!svc.folders().empty() && ImGui::MenuItem(tab.loadInPlace ? "Copy to library folder and play" : "Play from server cache",
+                                                  nullptr, false, !tab.busy)) {
+        const bool keep = tab.loadInPlace;
+        tab.loadInPlace = !keep;
+        activateServerGame(app, svc, tab, index, false);
+        tab.loadInPlace = keep;
+    }
+    ImGui::SeparatorText("Add-ons");
+    if (tab.selectedGame != index) tab.selectGame(index);
+    if (!tab.addonsLoaded) {
+        if (!tab.busy) tab.loadAddons();
+        ImGui::TextDisabled("Loading...");
+        return;
+    }
+    if (tab.addons.empty()) {
+        ImGui::TextDisabled("No patches, mods or texture packs.");
+        return;
+    }
+    for (const ecs::Addon& addon : tab.addons) {
+        ImGui::PushID(addon.id.c_str());
+        const char* kind = addon.kind == "patch" ? "Patch" : addon.kind == "mod" ? "Mod" :
+                           addon.kind == "texture_pack" ? "Texture pack" : "Add-on";
+        const std::string label = addon.filename + " (" + kind + ")";
+        if (ImGui::BeginMenu(label.c_str(), !tab.busy)) {
+            if (ImGui::MenuItem("Download")) tab.downloadAddon(addon, false);
+            if (addon.canBoot(game) && ImGui::MenuItem("Download and boot patched")) tab.downloadAddon(addon, true);
+            if (!addon.hash.empty()) ImGui::TextDisabled("SHA-256 %s", addon.hash.c_str());
+            else if (!addon.rommSha1.empty()) ImGui::TextDisabled("RomM SHA-1 %s", addon.rommSha1.c_str());
+            ImGui::EndMenu();
+        }
+        ImGui::PopID();
+    }
+}
+
+void drawServerCell(App& app, LibraryService& svc, ContentServerTab& tab, int index, const std::string& key,
+                    float cellW, float artH, float textH, bool focus) {
+    const ecs::Game& game = tab.games[(size_t)index];
+    const bool disc = ecs::isDisc(game);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 p0 = ImGui::GetCursorScreenPos();
+    const ImVec2 total(cellW, artH + textH);
+    ImGui::PushID(key.c_str());
+    const bool clicked = ImGui::InvisibleButton("##cell", total);
+    const bool hovered = ImGui::IsItemHovered();
+    if (focus && g_tileCmd.active && g_tileCmd.key == key) {   // the pad's menu, as padOpensPopup does for a local tile
+        g_tileCmd.active = false;
+        if (ImGui::GetFrameCount() - g_tileCmd.frame <= 8) {
+            ImGui::SetNextWindowPos(ImVec2(p0.x, p0.y + total.y));
+            ImGui::OpenPopup("##srvmenu");
+            app.deskPad.padPopup = true;
+        }
+    }
+    if (ImGui::BeginPopupContextItem("##srvmenu")) {
+        drawServerMenu(app, svc, tab, index);
+        ImGui::EndPopup();
+    }
+    const bool popupOpen = ImGui::IsPopupOpen("##srvmenu");
+    ImGui::PopID();
+
+    const ImVec2 a0 = p0, a1(p0.x + cellW, p0.y + artH);
+    const bool ring = focus && deskPadShown(app);
+    if (ring) deskDrawFocusShadow(dl, a0, a1, 4.0f);
+    dl->AddRectFilled(a0, a1, ui::u32(hovered ? ui::pal().cardBgHover : ui::pal().cardBg), 4.0f);
+    const ArtView v = tab.cover(game, svc);
+    bool placeholder = false;
+    if (v.state == ArtView::Ready && v.tex && v.w > 0 && v.h > 0) {
+        const float k = std::min((cellW - 4.0f) / (float)v.w, (artH - 4.0f) / (float)v.h);
+        const float w = (float)v.w * k, h = (float)v.h * k;
+        const ImVec2 i0(p0.x + (cellW - w) * 0.5f, p0.y + (artH - h) * 0.5f);
+        dl->AddImage(ImTextureRef((ImTextureID)(intptr_t)v.tex), i0, ImVec2(i0.x + w, i0.y + h));
+    } else {
+        lib::Entry shown;   // the placeholder card only reads the title and the medium
+        shown.title = game.name;
+        shown.file.kind = disc ? lib::Kind::Disc : lib::Kind::Cart;
+        drawPlaceholder(dl, a0, a1, shown, v.state == ArtView::Loading);
+        placeholder = true;
+    }
+    if (hovered) dl->AddRect(a0, a1, ui::u32(ui::pal().hoverEdge), 4.0f, 0, 2.0f);
+    if (ring) deskDrawFocusRing(dl, a0, a1, 4.0f);
+    if (disc) drawBadge(dl, ImVec2(a0.x + 4, a0.y + 4), "CD");
+    else if (placeholder) drawBadge(dl, ImVec2(a0.x + 4, a0.y + 4), "Cart");
+    if (tab.downloading && tab.downloadingGame == index) {   // a bar along the bottom of the art
+        const uint64_t all = tab.total();
+        const float f = all ? std::min(1.0f, float(double(tab.received()) / double(all))) : 0.0f;
+        const float h = std::max(4.0f, ImGui::GetFontSize() * 0.35f);
+        dl->AddRectFilled(ImVec2(a0.x + 4, a1.y - 4 - h), ImVec2(a1.x - 4, a1.y - 4), ui::u32(ui::pal().cardBg), 2.0f);
+        dl->AddRectFilled(ImVec2(a0.x + 4, a1.y - 4 - h), ImVec2(a0.x + 4 + (cellW - 8) * f, a1.y - 4),
+                          ui::u32(ui::pal().hoverEdge), 2.0f);
+    }
+    const ImVec4 clip(p0.x, p0.y + artH, p0.x + cellW, p0.y + artH + textH);
+    dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(p0.x + 2, p0.y + artH + 3), ui::u32(ui::pal().text),
+                game.name.c_str(), nullptr, cellW - 4, &clip);
+    if (hovered && !popupOpen) {
+        ui::beginWrappedTooltip();
+        ImGui::TextWrapped("%s", game.name.c_str());
+        ImGui::Separator();
+        ImGui::TextDisabled("%s on %s", disc ? "Jaguar CD" : "Cartridge", tab.name.c_str());
+        ImGui::TextDisabled(tab.busy ? "Wait for the current download or refresh to finish."
+                            : (tab.loadInPlace || svc.folders().empty()) ? "Click to download into the server cache and play."
+                                                                         : "Click to copy into your library folder and play.");
+        ImGui::TextDisabled("Right-click for add-ons.");
+        ui::endWrappedTooltip();
+    }
+    if (clicked) activateServerGame(app, svc, tab, index, false);
+}
+
+void drawServerGrid(App& app, LibraryService& svc, ContentServerTab& tab, const std::string& needle) {
+    std::vector<int> shown;
+    shown.reserve(tab.games.size());
+    for (size_t i = 0; i < tab.games.size(); i++) {
+        const ecs::Game& g = tab.games[i];
+        if (tab.filter == 1 && ecs::isDisc(g)) continue;
+        if (tab.filter == 2 && !ecs::isDisc(g)) continue;
+        if (!needle.empty() && lower(g.name).find(needle) == std::string::npos) continue;
+        shown.push_back((int)i);
+    }
+    const float fs = ImGui::GetFontSize();
+    const float cellW = fs * 9.0f * svc.cellScale;
+    const float artH = cellW * 1.2f;
+    const float textH = fs * 3.0f + 6.0f;
+    const float gap = ImGui::GetStyle().ItemSpacing.x;
+    const float avail = ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ScrollbarSize;
+    const int cols = std::max(1, (int)((avail + gap) / (cellW + gap)));
+    std::vector<std::string> keys;
+    keys.reserve(shown.size());
+    for (int i : shown) keys.push_back("srv:" + tab.games[(size_t)i].entityType + ":" + tab.games[(size_t)i].id);
+    if (app.deskPad.active) {
+        DeskLists lists;
+        lists.gridCols = cols;
+        for (size_t k = 0; k < shown.size(); k++) {
+            lists.grid.push_back({keys[k], tab.games[(size_t)shown[k]].name});
+            g_df.server.emplace_back(keys[k], shown[k]);
+        }
+        app.deskPad.nav.setLists("srv" + tab.credentialKey(), std::move(lists));
+        g_df.scroll = app.deskPad.nav.takeScroll() && deskPadShown(app);
+        runDeskCommands(app, svc);
+        if (g_tileCmd.active) g_df.scroll = true;
+    }
+    if (tab.games.empty()) {
+        switch (tab.status) {
+        case ContentServerTab::Status::Refreshing: ImGui::TextDisabled("Loading the server's game list..."); break;
+        case ContentServerTab::Status::AuthFailed:
+            ImGui::TextWrapped("The server did not accept the access token. Set it under Servers...");
+            if (ImGui::Button("Servers...##empty")) app.contentServers.show = true;
+            break;
+        case ContentServerTab::Status::Offline:
+            ImGui::TextWrapped("The server can't be reached and no game list has been saved from it yet.");
+            break;
+        case ContentServerTab::Status::Online:
+            ImGui::TextWrapped("This server has no Jaguar cartridges or CDs that this token can read.");
+            break;
+        default: ImGui::TextDisabled("Not loaded yet."); break;
+        }
+        return;
+    }
+    if (shown.empty()) {
+        ImGui::TextDisabled("Nothing matches.");
+        return;
+    }
+    const int rows = ((int)shown.size() + cols - 1) / cols;
+    const float row0 = ImGui::GetCursorScreenPos().y, pitch = artH + textH + gap;
+    if (g_df.scroll && app.deskPad.nav.region() == DeskRegion::Grid) {
+        const float y = row0 + (float)(app.deskPad.nav.index() / cols) * pitch;
+        deskEnsureVisibleY(y, y + artH + textH);
+    } else if (app.deskPad.nav.region() == DeskRegion::Grid) {
+        const int at = deskFollowStick(app, app.deskPad.nav.index(), cols, (int)shown.size(), row0, pitch, artH + textH);
+        if (at != app.deskPad.nav.index()) app.deskPad.nav.focusIndex(DeskRegion::Grid, at);
+    }
+    ImGuiListClipper clip;
+    clip.Begin(rows, pitch);
+    while (clip.Step()) {
+        for (int r = clip.DisplayStart; r < clip.DisplayEnd; r++) {
+            for (int c = 0; c < cols; c++) {
+                const size_t i = (size_t)r * (size_t)cols + (size_t)c;
+                if (i >= shown.size()) break;
+                if (c > 0) ImGui::SameLine();
+                const bool focus = app.deskPad.nav.focused(DeskRegion::Grid, (int)i);
+                drawServerCell(app, svc, tab, shown[i], keys[i], cellW, artH, textH, focus);
+            }
+        }
+    }
+    clip.End();
+}
+
 void drawGridBody(App& app, LibraryService& svc, const std::string& needle, int filter) {
     handleZoomInput(svc);
     deskStickScroll(app);   // the right stick (nothing unless the pad is driving)
     svc.tiles.clear();
     svc.tilesFrame = ImGui::GetFrameCount();
     g_df = DeskFrame();
+    if (ContentServerTab* server = app.contentServers.active()) {
+        drawServerGrid(app, svc, *server, needle);
+        return;
+    }
     const int tab = svc.activeTab();
     if (tab == lib::TabStates) {
         drawStatesTab(app, svc, needle);
@@ -1131,15 +1455,15 @@ void drawLibraryHome(App& app, float x, float y, float w, float h) {
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
     if (ImGui::Begin("##home", nullptr, wf)) {
-        if (svc.folders().empty()) {
+        if (svc.folders().empty() && app.contentServers.tabs.empty()) {
             app.deskPad.pending.clear();   // no grid to run the pad's commands
             drawEmptyHome(app, svc);
         } else {
             drawToolbar(app, svc, g_search, g_filter, true);
-            drawSections(svc, "##homesec", g_homeSec);
+            drawSections(app, svc, "##homesec", g_homeSec);
             drawFolders(svc);
             drawStatus(app, svc);
-            drawSectionHint(svc);
+            drawSectionHint(app, svc);
             ImGui::Separator();
             ImGui::BeginChild("##homegrid", ImVec2(0, 0), ImGuiChildFlags_None, gridWindowFlags());
             drawGrid(app, svc, lower(g_search), g_filter);
@@ -1165,10 +1489,10 @@ void drawLibrary(App& app) {
         return;
     }
     drawToolbar(app, svc, g_search, g_filter, false);
-    drawSections(svc, "##winsec", g_winSec);
+    drawSections(app, svc, "##winsec", g_winSec);
     drawFolders(svc);
     drawStatus(app, svc);
-    drawSectionHint(svc);
+    drawSectionHint(app, svc);
     ImGui::Separator();
     ImGui::BeginChild("##grid", ImVec2(0, 0), ImGuiChildFlags_None, gridWindowFlags());
     drawGrid(app, svc, lower(g_search), g_filter);

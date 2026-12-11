@@ -56,10 +56,10 @@ void checkCancel(const std::atomic<bool>* cancel) {
 }
 
 void checkResponse(bool received, const http::Response& response) {
-    if (response.status == 401) throw std::runtime_error("Access token required or expired. Check the server token.");
-    if (response.status == 403) throw std::runtime_error("This token cannot read this library or game.");
+    if (response.status == 401) throw RequestError(RequestError::Auth, "Access token required or expired. Check the server token.");
+    if (response.status == 403) throw RequestError(RequestError::Auth, "This token cannot read this library or game.");
     if (response.status == 404) throw std::runtime_error("This library or game is no longer available.");
-    if (!received) throw std::runtime_error(response.error.empty() ? "Could not reach the server." : response.error);
+    if (!received) throw RequestError(RequestError::Offline, response.error.empty() ? "Could not reach the server." : response.error);
     if (response.status != 200)
         throw std::runtime_error("The server returned HTTP " + std::to_string(response.status) + ". Refresh and try again.");
 }
@@ -689,6 +689,72 @@ std::string Client::downloadAddon(const Addon& addon, const std::string& cacheRo
     std::vector<File> files{{addon.id, addon.filename, addon.endpoint, addon.hash, addon.size, false}};
     return downloadFiles(origin_, token_, transport_, files, addon.filename, addon.size, cacheRoot,
                          identity, false, cancel, progress);
+}
+
+namespace {
+const char* const kCatalogSystems[] = {"com.provenance.jaguar", "com.provenance.jaguarcd"};
+constexpr size_t kCatalogLimit = 10000;
+constexpr int kCatalogVersion = 1;
+} // namespace
+
+bool isDisc(const Game& game) { return game.systemId == kCatalogSystems[1]; }
+
+std::vector<Game> fetchCatalog(const Client& client, const std::atomic<bool>* cancel) {
+    std::vector<Game> games;
+    std::set<std::string> seen;
+    for (const Library& library : client.libraries(cancel)) {
+        for (const char* system : kCatalogSystems) {
+            std::string cursor;
+            std::set<std::string> cursors;
+            do {
+                checkCancel(cancel);
+                Page page = client.games(library.id, "", system, cursor, cancel);
+                for (Game& game : page.games) {
+                    // The same game shelved in two ECS libraries is still one game.
+                    if (games.size() < kCatalogLimit && seen.insert(game.entityType + "\n" + game.id).second)
+                        games.push_back(std::move(game));
+                }
+                cursor = page.nextCursor;
+                require(cursor.empty() || cursors.insert(cursor).second, "The server repeated a page cursor.");
+            } while (!cursor.empty() && games.size() < kCatalogLimit);
+        }
+    }
+    std::stable_sort(games.begin(), games.end(), [](const Game& a, const Game& b) { return lower(a.name) < lower(b.name); });
+    return games;
+}
+
+std::string catalogJson(const std::vector<Game>& games, int64_t refreshed) {
+    Json list = Json::array();
+    for (const Game& game : games) {
+        Json item = Json::object();
+        item.set("id", Json::string(game.id)).set("name", Json::string(game.name))
+            .set("entityType", Json::string(game.entityType)).set("systemId", Json::string(game.systemId))
+            .set("artwork", Json::string(game.artwork)).set("payload", game.payload);
+        list.push(std::move(item));
+    }
+    Json root = Json::object();
+    root.set("version", Json::number(kCatalogVersion)).set("refreshed", Json::number(double(refreshed)))
+        .set("games", std::move(list));
+    return root.dump();
+}
+
+bool parseCatalog(const std::string& text, std::vector<Game>& games, int64_t& refreshed) {
+    Json root;
+    std::string error;
+    if (!Json::parse(text, root, error) || !root.isObject() || root["version"].asNumber() != kCatalogVersion ||
+        !root["games"].isArray() || root["games"].items().size() > kCatalogLimit)
+        return false;
+    std::vector<Game> parsed;
+    for (const Json& item : root["games"].items()) {
+        const std::string& system = item["systemId"].asString();
+        if (item["id"].asString().empty() || (system != kCatalogSystems[0] && system != kCatalogSystems[1]))
+            return false;
+        parsed.push_back({item["id"].asString(), item["name"].asString(), item["entityType"].asString(), system,
+                          item["payload"], item["artwork"].asString()});
+    }
+    games = std::move(parsed);
+    refreshed = int64_t(root["refreshed"].asNumber());
+    return true;
 }
 
 } // namespace vj::ecs
