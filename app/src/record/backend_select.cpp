@@ -24,7 +24,7 @@ const char* backendSettingName(BackendSetting s)
 
 bool osBackendCompiled()
 {
-#ifdef __APPLE__
+#if defined(__APPLE__) || defined(_WIN32)
     return true;
 #else
     return false;
@@ -35,6 +35,8 @@ const OsCaps& osCaps()
 {
 #ifdef __APPLE__
     return avfCaps();
+#elif defined(_WIN32)
+    return mfCaps();
 #else
     static const OsCaps none = {"The OS encoder", {}, false, false, false};
     return none;

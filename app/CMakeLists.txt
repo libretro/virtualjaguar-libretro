@@ -589,7 +589,7 @@ endif()
 
 # Video recording (#1261).  The neutral preset layer and the backend choice (#1271) are plain C++ with no OS API: one small library
 # that the executable and every test that compiles record_flow.cpp link.
-add_library(vj_record_neutral STATIC src/record/preset_neutral.cpp src/record/backend_select.cpp)
+add_library(vj_record_neutral STATIC src/record/preset_neutral.cpp src/record/backend_select.cpp src/record/nv12.cpp)
 target_include_directories(vj_record_neutral PUBLIC src)
 if(MSVC)
     target_compile_options(vj_record_neutral PRIVATE /W3 /utf-8)
@@ -605,6 +605,20 @@ if(APPLE)
     target_compile_options(vj_record_avf PRIVATE -Wall -Wextra -Wno-unused-parameter)
     target_link_libraries(vj_record_avf PUBLIC vj_record_neutral "-framework Foundation" "-framework AVFoundation" "-framework CoreMedia"
         "-framework CoreVideo" "-framework VideoToolbox" "-framework AudioToolbox")
+endif()
+
+# The Windows recording backend (#1271): Media Foundation's sink writer in this process.  Media Foundation's functions are looked up at
+# run time (a Windows without it must still start) and its GUIDs are defined in the source (initguid.h); mfuuid is linked for any GUID
+# a toolchain's headers only declare.  A library so the backend test links it too.
+if(WIN32)
+    add_library(vj_record_mf STATIC src/record/backend_mf.cpp)
+    target_include_directories(vj_record_mf PUBLIC src)
+    if(MSVC)
+        target_compile_options(vj_record_mf PRIVATE /W3 /utf-8)
+    else()
+        target_compile_options(vj_record_mf PRIVATE -Wall -Wextra -Wno-unused-parameter)
+    endif()
+    target_link_libraries(vj_record_mf PUBLIC vj_record_neutral mfuuid ole32 Threads::Threads)
 endif()
 
 # Video recording (#1261, #1271).  Every edition has the Recorder, the presets, the windowed UI and a RecordBackend; the Mac App Store edition
@@ -625,7 +639,7 @@ if(NOT VJ_MAC_APP_STORE)
         src/record/export_session.cpp src/record/export_cli.cpp src/record/export_app.cpp src/record/export_ui.cpp
         src/record/export_shader_plan.cpp src/record/shader_lane.cpp src/record/export_shader_gl.cpp src/record/export_job_shader.cpp)
 endif()
-if(NOT APPLE)
+if(NOT APPLE AND NOT WIN32)
     list(APPEND VJ_APP_SOURCES src/record/backend_os_none.cpp)
 endif()
 if(VJ_MAC_APP_STORE)
@@ -633,6 +647,8 @@ if(VJ_MAC_APP_STORE)
 endif()
 if(APPLE)
     set(VJ_RECORD_AVF_LIB vj_record_avf)   # links vj_record_neutral itself (PUBLIC): naming it twice makes ld warn about a duplicate library
+elseif(WIN32)
+    set(VJ_RECORD_AVF_LIB vj_record_mf)   # (the variable names the OS backend's library, whichever it is)
 else()
     set(VJ_RECORD_AVF_LIB vj_record_neutral)
 endif()

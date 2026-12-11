@@ -4,7 +4,7 @@
 // the user's preset file in this form: the file keeps its ffmpeg names, and old files and the built-in presets mean what
 // they always did.  Pure: no OS API and no process, so it builds and is tested on every platform.
 //
-// An OS backend (macOS AVFoundation today, Windows Media Foundation later) describes what it can write as an OsCaps and
+// An OS backend (macOS AVFoundation, Windows Media Foundation) describes what it can write as an OsCaps and
 // osPresetErrors() turns every difference between a preset and those capabilities into one plain sentence, which
 // presetErrors(p, BackendKind::Os) (record_flow.h) feeds to the same "(needs fixing)" label and Start check the ffmpeg
 // rules use.  The ffmpeg-only expert fields (the speed word, the pixel format, extra arguments, an encoder named by the user)
@@ -81,6 +81,8 @@ struct OsCaps {
 // What AVFoundation / VideoToolbox writes (macOS): H.264 and HEVC in MP4 and MOV, ProRes in MOV; AAC in both, ALAC and PCM in MOV.
 // Data only, so every platform can test it.
 const OsCaps& avfCaps();
+// What Media Foundation writes (Windows): H.264 and HEVC in MP4, with AAC.  Data only, so every platform can test it.
+const OsCaps& mfCaps();
 
 // Why `p` cannot be recorded by the backend described by `caps`; one plain sentence each, empty when it can.  Every sentence
 // says what to change or that the ffmpeg backend does it.  The speed and the pixel format are ignored (they are ffmpeg's

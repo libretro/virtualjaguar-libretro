@@ -65,6 +65,25 @@ add_test(NAME record_neutral_unit COMMAND vj_record_neutral_test)
 set_tests_properties(record_neutral_unit PROPERTIES TIMEOUT 60 LABELS record FAIL_REGULAR_EXPRESSION "FAIL " SKIP_RETURN_CODE 77)
 endif()
 
+if(WIN32)
+# The Windows backend (#1271), verified with Media Foundation itself (no ffmpeg needed):
+#   record_mf   H.264 / HEVC + AAC files: streams, codecs, sizes, the picture's colours and row order, picture counts, durations, the
+#               resampled audio; then a stalled encoder, an abort during a write, a hung start, a file in the way.  Skips (77) on a
+#               Windows without Media Foundation.
+add_executable(vj_record_mf_test tests/record_mf_test.cpp src/record/record_presets.cpp src/config.cpp src/paths.cpp)
+target_include_directories(vj_record_mf_test PRIVATE src tests)
+target_link_libraries(vj_record_mf_test PRIVATE vj_record_mf ${VJ_SDL3_TARGET} Threads::Threads)
+vj_emu_thread_warnings(vj_record_mf_test)
+add_test(NAME record_mf COMMAND vj_record_mf_test)
+set_tests_properties(record_mf PROPERTIES TIMEOUT 300 LABELS record FAIL_REGULAR_EXPRESSION "FAIL " SKIP_RETURN_CODE 77)
+# The Windows encoder through the real app, headless (no ffmpeg anywhere on the path): a file, the same emulation, a refused preset; the
+# file read back with Media Foundation.
+add_test(NAME record_os_e2e
+    COMMAND ${CMAKE_COMMAND} -DAPP=$<TARGET_FILE:virtualjaguar> -DROM=${VJ_ROMS}/yarc.j64 -DFRAMES=300 -DOS_NAME=Windows -DAVF_TEST=$<TARGET_FILE:vj_record_mf_test>
+            -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/record_os_e2e -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/record_os_e2e.cmake)
+set_tests_properties(record_os_e2e PROPERTIES TIMEOUT 300 LABELS record FAIL_REGULAR_EXPRESSION "FAIL " SKIP_REGULAR_EXPRESSION "SKIP ")
+endif()
+
 if(APPLE)
 # The macOS backend (#1271), through the real Recorder, verified with AVFoundation itself (no ffmpeg needed; ffprobe cross-checks where it is installed).
 #   record_avf       H.264 / HEVC / ProRes files: tracks, codecs, sizes, colour tags, pixel aspect, pictures, durations; the shader source; the

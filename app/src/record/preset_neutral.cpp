@@ -195,6 +195,20 @@ const OsCaps& avfCaps()
     return caps;
 }
 
+const OsCaps& mfCaps()
+{
+    static const OsCaps caps = {
+        "The Windows encoder",
+        {
+            {"mp4", {CodecFamily::H264, CodecFamily::HEVC}, {AudioFamily::AAC}},
+        },
+        false,   // anyFps
+        false,   // smoothScale
+        false,   // prores4444
+    };
+    return caps;
+}
+
 namespace {
 std::atomic<bool> g_ffmpegAlternative{true};   // set once at start, read from the UI and the headless run
 }  // namespace
@@ -219,6 +233,32 @@ std::vector<std::string> osPresetErrors(const Preset& p, const OsCaps& caps)
             if (!listed(anyAudio, a)) anyAudio.push_back(a);
     }
 
+    std::string pickVideo;   // "H.264, HEVC or ProRes"
+    for (size_t i = 0; i < anyVideo.size(); ++i)
+        pickVideo += std::string(i == 0 ? "" : i + 1 == anyVideo.size() ? " or " : ", ") + codecName(anyVideo[i]);
+    // The container that takes a codec the preset's own container does not ("MOV").
+    const auto videoHome = [&](CodecFamily f) {
+        for (const OsContainerCaps& c : caps.containers)
+            if (listed(c.video, f)) return upper(c.container);
+        return std::string();
+    };
+    const auto audioHome = [&](AudioFamily a) {
+        for (const OsContainerCaps& c : caps.containers)
+            if (listed(c.audio, a)) return upper(c.container);
+        return std::string();
+    };
+    std::string useAudio = "Use aac";   // "Use aac (or alac or pcm_s16le in MOV)"
+    {
+        std::string more, home;
+        for (AudioFamily a : anyAudio) {
+            const char* word = a == AudioFamily::ALAC ? "alac" : a == AudioFamily::PCM ? "pcm_s16le" : nullptr;
+            if (!word) continue;
+            more += std::string(more.empty() ? "" : " or ") + word;
+            home = audioHome(a);
+        }
+        if (!more.empty()) useAudio += " (or " + more + " in " + home + ")";
+    }
+
     if (n.container == "images") {
         e.push_back(who + " writes " + writes + " files, not image sequences. Pick a " + writes + " container" + orFfmpeg + ".");
         return e;   // the codec and audio of an image sequence are not the preset's own
@@ -233,12 +273,12 @@ std::vector<std::string> osPresetErrors(const Preset& p, const OsCaps& caps)
     // The codec, against the container when the OS writes it, else against anything it writes (so the sentence is still true).
     const std::vector<CodecFamily>& video = cc ? cc->video : anyVideo;
     if (n.codec == CodecFamily::Unknown) {
-        e.push_back(who + " does not know the video encoder \"" + n.rawEncoder + "\". Pick H.264, HEVC or ProRes" + orFfmpeg + ".");
+        e.push_back(who + " does not know the video encoder \"" + n.rawEncoder + "\". Pick " + pickVideo + orFfmpeg + ".");
     } else if (!listed(video, n.codec)) {
         if (cc && listed(anyVideo, n.codec)) {
-            e.push_back(std::string(codecName(n.codec)) + " goes in a MOV file, not " + upper(n.container) + ": pick the MOV container" + orFfmpeg + ".");
+            e.push_back(std::string(codecName(n.codec)) + " goes in a " + videoHome(n.codec) + " file, not " + upper(n.container) + ": pick the " + videoHome(n.codec) + " container" + orFfmpeg + ".");
         } else {
-            e.push_back(who + " cannot encode " + codecName(n.codec) + " video. Pick H.264, HEVC or ProRes" + orFfmpeg + ".");
+            e.push_back(who + " cannot encode " + codecName(n.codec) + " video. Pick " + pickVideo + orFfmpeg + ".");
         }
     }
     if (n.codec == CodecFamily::ProRes && n.lossless4444 && !caps.prores4444)
@@ -246,12 +286,12 @@ std::vector<std::string> osPresetErrors(const Preset& p, const OsCaps& caps)
 
     const std::vector<AudioFamily>& audio = cc ? cc->audio : anyAudio;
     if (n.audio == AudioFamily::None || n.audio == AudioFamily::Unknown) {
-        e.push_back(who + " does not know the audio codec \"" + n.rawAudio + "\". Use aac" + orFfmpeg + ".");
+        e.push_back(who + " does not know the audio codec \"" + n.rawAudio + "\". " + useAudio + orFfmpeg + ".");
     } else if (!listed(audio, n.audio)) {
         if (cc && listed(anyAudio, n.audio)) {
-            e.push_back(std::string(audioName(n.audio)) + " audio goes in a MOV file, not " + upper(n.container) + ": use aac, or pick the MOV container" + orFfmpeg + ".");
+            e.push_back(std::string(audioName(n.audio)) + " audio goes in a " + audioHome(n.audio) + " file, not " + upper(n.container) + ": use aac, or pick the " + audioHome(n.audio) + " container" + orFfmpeg + ".");
         } else {
-            e.push_back(who + " cannot encode " + audioName(n.audio) + " audio. Use aac (or alac or pcm_s16le in MOV)" + orFfmpeg + ".");
+            e.push_back(who + " cannot encode " + audioName(n.audio) + " audio. " + useAudio + orFfmpeg + ".");
         }
     }
 

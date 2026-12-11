@@ -1,6 +1,7 @@
 // The neutral preset layer, the OS capability checks and the backend choice (#1271).  Pure logic: no process, no OS encoder, so it runs
 // on every platform (the capability table it judges is avfCaps(), data).
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -8,6 +9,7 @@
 
 #include "record/backend_select.h"
 #include "record/ffmpeg_args.h"
+#include "record/nv12.h"
 #include "record/preset_neutral.h"
 #include "record/record_flow.h"
 #include "record/record_presets.h"
@@ -332,17 +334,98 @@ static void backendChoice()
     CHECK(parseBackendSetting("auto") == BackendSetting::Auto && parseBackendSetting("") == BackendSetting::Auto &&
           parseBackendSetting("OS") == BackendSetting::Auto);
     CHECK(std::string(backendSettingName(BackendSetting::Os)) == "os" && std::string(backendSettingName(BackendSetting::Auto)) == "auto");
-#ifdef __APPLE__
+#if defined(__APPLE__) || defined(_WIN32)
     CHECK(osBackendCompiled() && !osCaps().containers.empty());
 #else
     CHECK(!osBackendCompiled() && osCaps().containers.empty());
 #endif
 }
 
+// What the Windows encoder writes (mfCaps(), data, so it is judged on every platform), and that its sentences name its own formats.
+static void windowsCapabilityChecks()
+{
+    const OsCaps& caps = mfCaps();
+    CHECK(osPresetErrors(builtin("Share (H.264 MP4)"), caps).empty());
+    CHECK(osPresetErrors(builtin("High quality (HEVC MP4)"), caps).empty());
+    const std::vector<std::string> prores = osPresetErrors(builtin("Editing (ProRes 422 HQ, MOV)"), caps);
+    CHECK(mentions(prores, "The Windows encoder cannot write MOV files. Pick MP4"));
+    CHECK(mentions(prores, "cannot encode ProRes video. Pick H.264 or HEVC"));
+    CHECK(mentions(prores, "cannot encode PCM audio. Use aac,"));   // no "(or alac ...)": Windows writes AAC only
+    for (const std::string& m : prores) CHECK(m.find("MOV container") == std::string::npos);   // Windows has no MOV to send the user to
+    CHECK(!osPresetErrors(builtin("Lossless (FFV1 + FLAC, MKV)"), caps).empty());
+    CHECK(!osPresetErrors(builtin("Image sequence (PNG + FLAC)"), caps).empty());
+    Preset p = builtin("Share (H.264 MP4)");
+    p.audioCodec = "alac";
+    CHECK(mentions(osPresetErrors(p, caps), "cannot encode ALAC audio. Use aac,"));
+    // The macOS sentences are what they were.
+    Preset m = builtin("Editing (ProRes 422 HQ, MOV)");
+    m.container = "mp4";
+    CHECK(mentions(osPresetErrors(m, avfCaps()), "ProRes goes in a MOV file, not MP4: pick the MOV container"));
+    CHECK(mentions(osPresetErrors(m, avfCaps()), "PCM audio goes in a MOV file, not MP4: use aac, or pick the MOV container"));
+    CHECK(mentions(osPresetErrors(builtin("Lossless (FFV1 + FLAC, MKV)"), avfCaps()), "Pick H.264, HEVC or ProRes"));
+    CHECK(mentions(osPresetErrors(builtin("Lossless (FFV1 + FLAC, MKV)"), avfCaps()), "Use aac (or alac or pcm_s16le in MOV)"));
+}
+
+// XRGB to NV12 (nv12.h): BT.709 limited range, the whole-step upscale, the padding, the chroma mean.
+static void nv12Conversion()
+{
+    uint8_t y = 0, cb = 0, cr = 0;
+    bt709Limited(0x00000000u, y, cb, cr);
+    CHECK(y == 16 && cb == 128 && cr == 128);
+    bt709Limited(0xFFFFFFFFu, y, cb, cr);   // the X byte is not a colour
+    CHECK(y == 235 && cb == 128 && cr == 128);
+    bt709Limited(0x00808080u, y, cb, cr);
+    CHECK(y == 126 && cb == 128 && cr == 128);
+    bt709Limited(0x00FF0000u, y, cb, cr);
+    CHECK(y == 63 && cb == 102 && cr == 240);
+    bt709Limited(0x0000FF00u, y, cb, cr);
+    CHECK(y == 173 && cb == 42 && cr == 26);
+    bt709Limited(0x000000FFu, y, cb, cr);
+    CHECK(y == 32 && cb == 240 && cr == 118);
+
+    // 3 x 1 (red, green, blue) at scale 2 into 6 x 2: every chroma sample sits on one game pixel.
+    const uint32_t rgb[3] = {0x00FF0000u, 0x0000FF00u, 0x000000FFu};
+    Nv12Scratch s;
+    std::vector<uint8_t> out(8 * 3, 0xEE);   // pitch 8: two bytes a row that must stay untouched
+    xrgbToNv12(rgb, 3, 1, 2, 6, 2, out.data(), 8, s);
+    const uint8_t wantY[6] = {63, 63, 173, 173, 32, 32};
+    for (int r = 0; r < 2; ++r)
+        for (int x = 0; x < 6; ++x) CHECK(out[size_t(r) * 8 + x] == wantY[x]);
+    const uint8_t wantUV[6] = {102, 240, 42, 26, 240, 118};
+    for (int x = 0; x < 6; ++x) CHECK(out[16 + x] == wantUV[x]);
+    for (int r = 0; r < 3; ++r) CHECK(out[size_t(r) * 8 + 6] == 0xEE && out[size_t(r) * 8 + 7] == 0xEE);
+
+    // 3 x 3 white at scale 1 into 4 x 4: the padding is black, and a chroma sample that straddles the edge is the mean (grey either way).
+    const std::vector<uint32_t> white(9, 0x00FFFFFFu);
+    std::vector<uint8_t> o2(4 * 6, 0);
+    xrgbToNv12(white.data(), 3, 3, 1, 4, 4, o2.data(), 4, s);
+    for (int r = 0; r < 4; ++r)
+        for (int x = 0; x < 4; ++x) CHECK(o2[size_t(r) * 4 + x] == ((r < 3 && x < 3) ? 235 : 16));
+    for (int i = 16; i < 24; ++i) CHECK(o2[size_t(i)] == 128);
+
+    // 2 x 2 (red, blue / blue, red) at scale 1: one chroma sample, the mean of the four.
+    const uint32_t quad[4] = {0x00FF0000u, 0x000000FFu, 0x000000FFu, 0x00FF0000u};
+    std::vector<uint8_t> o3(2 * 3, 0);
+    xrgbToNv12(quad, 2, 2, 1, 2, 2, o3.data(), 2, s);
+    CHECK(o3[0] == 63 && o3[1] == 32 && o3[2] == 32 && o3[3] == 63);
+    CHECK(o3[4] == 171 && o3[5] == 179);   // (102 + 240 + 240 + 102 + 2) / 4, (240 + 118 + 118 + 240 + 2) / 4
+
+    // 1 x 1 red at scale 3 into 4 x 4: the last column and row are padding, and the chroma there mixes red with black's grey.
+    const uint32_t red = 0x00FF0000u;
+    std::vector<uint8_t> o4(4 * 6, 0);
+    xrgbToNv12(&red, 1, 1, 3, 4, 4, o4.data(), 4, s);
+    CHECK(o4[0] == 63 && o4[2] == 63 && o4[3] == 16 && o4[12] == 16 && o4[10] == 63);
+    CHECK(o4[16] == 102 && o4[17] == 240);            // all four pixels red
+    CHECK(o4[18] == 115 && o4[19] == 184);            // two red, two padding: (102 * 2 + 128 * 2 + 2) / 4, (240 * 2 + 128 * 2 + 2) / 4
+    CHECK(o4[22] == 122 && o4[23] == 156);            // one red, three padding
+}
+
 int main()
 {
     builtinsDescribed();
     osCapabilityChecks();
+    windowsCapabilityChecks();
+    nv12Conversion();
     noFfmpegAlternative();
     ffmpegRulesUnchanged();
     osLabels();

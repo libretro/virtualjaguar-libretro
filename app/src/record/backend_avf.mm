@@ -652,4 +652,6 @@ std::unique_ptr<RecordBackend> makeAvfBackend(const AvfOptions& options) { retur
 
 std::unique_ptr<RecordBackend> makeOsBackend() { return makeAvfBackend(AvfOptions()); }
 
+bool osBackendAvailable() { return true; }
+
 }  // namespace vj::rec
