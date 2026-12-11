@@ -348,11 +348,14 @@ static void zipArchives(const fs::path& root) {
     };
     uint32_t crc = 0;
     const std::string stored = extract(zipOf({{"Game (World).j64", cart}}, false), "stored.zip", &crc);
-    CHECK(bytes(fs::u8path(stored)) == cart && fs::u8path(stored).filename() == "Game (World).j64");
+    CHECK(bytes(fs::u8path(stored)) == cart && fs::u8path(stored).filename() == "stored.j64");
     CHECK(crc == lib::crc32Update(0, cart.data(), cart.size()));
     // Deflated, in a folder, next to a readme: the one cartridge image is what comes out.
     const std::string deflated = extract(zipOf({{"readme.txt", "hello"}, {"sub/Game.jag", cart + header}}, true), "deflated.zip");
-    CHECK(bytes(fs::u8path(deflated)) == cart + header && fs::u8path(deflated).filename() == "Game.jag");
+    CHECK(bytes(fs::u8path(deflated)) == cart + header && fs::u8path(deflated).filename() == "deflated.jag");
+    // Two zips holding the same file name launch under different names: the core keys saves on the name.
+    const std::string other = extract(zipOf({{"sub/Game.jag", cart}}, true), "other.zip");
+    CHECK(fs::u8path(other).filename() == "other.jag" && fs::u8path(other).stem() != fs::u8path(deflated).stem());
     CHECK(extract(zipOf({{"sub/Game.jag", cart + header}}, true), "deflated.zip") == deflated);   // reused
     CHECK(rejects([&] { extract(zipOf({{"a.j64", cart}, {"b.j64", cart}}, true), "two.zip"); }));
     CHECK(rejects([&] { extract(zipOf({{"readme.txt", "hello"}}, false), "none.zip"); }));
@@ -372,6 +375,7 @@ static void zipArchives(const fs::path& root) {
     CHECK(ecs::fileName(game) == "Zip Game (USA).zip" && !ecs::unsupportedArchive(game));
     const std::string launch = fixture.client().download(game, (root / "zip-server").u8string(), nullptr);
     CHECK(bytes(fs::u8path(launch)) == cart && pathExt(launch) == "j64");
+    CHECK(fs::u8path(launch).stem().u8string().find("-ecs-") != std::string::npos);   // the game's stable suffix
     // A 7z says what to do instead of failing generically, before anything downloads.
     Json sevenZip = Json::object();
     sevenZip.set("name", Json::string("Seven (USA).7z")).set("size", Json::number(10)).set("availability", Json::string("local"));

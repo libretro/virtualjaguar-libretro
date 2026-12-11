@@ -781,7 +781,10 @@ std::string extractZipCart(const std::string& zipPath, const std::string& cacheR
     const size_t data = cart.local + 30 + le16(zip, cart.local + 26) + le16(zip, cart.local + 28);
     require(uint64_t(data) + cart.packed <= dirAt, "The zip archive is damaged.");
 
-    std::string name = cart.name.substr(cart.name.find_last_of("/\\") == std::string::npos ? 0 : cart.name.find_last_of("/\\") + 1);
+    // Named after the zip (which carries the server game's stable suffix), not the entry inside it: the core
+    // names SRAM and save states after the cartridge, and two zips often hold the same "game.j64".
+    const std::string entryName = cart.name.substr(cart.name.find_last_of("/\\") == std::string::npos ? 0 : cart.name.find_last_of("/\\") + 1);
+    const std::string name = pathStem(fs::u8path(zipPath).filename().u8string()) + "." + pathExt(entryName);
     require(safeRelativePath(name), "The zip holds an unsafe file name.");
     const fs::path folder = fs::u8path(cacheRoot) / "extracted" / sha256Hex(zipPath.data(), zipPath.size());
     const fs::path target = folder / fs::u8path(name);

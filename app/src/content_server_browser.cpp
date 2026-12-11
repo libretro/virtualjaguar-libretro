@@ -1,6 +1,7 @@
 #include "content_server_browser.h"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -339,7 +340,10 @@ void ContentServerTab::download(int index, const std::string& copyTo) {
             total_.store(total);
         });
         std::vector<unsigned char> image;
-        if (lib::isCartExt(pathExt(result.path)) && readFile(result.path, image) && image.size() <= (64u << 20)) {
+        std::error_code sizeError;
+        const uint64_t imageSize = fs::file_size(fs::u8path(result.path), sizeError);
+        if (lib::isCartExt(pathExt(result.path)) && !sizeError && imageSize <= (64u << 20) &&   // size first: no huge read
+            readFile(result.path, image)) {
             const uint32_t header = lib::cartHeaderSize(image.data(), image.size());
             result.crc = lib::crc32Update(0, image.data() + header, image.size() - header);
         }
@@ -381,6 +385,10 @@ void ContentServerTab::download(int index, const std::string& copyTo) {
         plain(target / ".vj-server-game", false);
         for (const auto& entry : fs::recursive_directory_iterator(published)) {   // what the copy will write
             const fs::path into = target / entry.path().lexically_relative(published);
+            std::string leaf = entry.path().filename().u8string();
+            std::transform(leaf.begin(), leaf.end(), leaf.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+            if (leaf == ".vj-server-game")   // the marker is ours: a server file must not replace it
+                throw std::runtime_error("The game holds a file named .vj-server-game, which the app reserves.");
             plain(into, entry.is_directory());
         }
         if (ownedBy(target) != owner && !writeFileAtomic((target / ".vj-server-game").u8string(), owner.data(), owner.size()))
