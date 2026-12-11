@@ -57,6 +57,7 @@ namespace {
 constexpr int kStalledPollMs = 1;
 constexpr int kAbortFinishGraceMs = 3000;   // close() after an abort: how long a finishWriting is given when the encoder still answers
 constexpr double kFragmentSeconds = 1.0;
+constexpr double kHoldSeconds = 1.0;       // sound kept back this long with no picture: the picture stands still (appendHeld)
 constexpr int kOutputAudioRate = 48000;
 
 struct FinishState {   // shared with finishWritingWithCompletionHandler's block: it may outlive the backend
@@ -147,6 +148,7 @@ public:
     ~AvfBackend() override
     {
         if (afd_) CFRelease(afd_);
+        if (lastPb_) CVPixelBufferRelease(lastPb_);
     }
 
     const char* id() const override { return "os"; }
@@ -416,6 +418,13 @@ public:
         @autoreleasepool {
             if (opt_.testCancelWriterAfterFrames >= 0 && video_n_ == uint64_t(opt_.testCancelWriterAfterFrames) && writer_.status == AVAssetWriterStatusWriting)
                 [writer_ cancelWriting];
+            // A picture no later than one already in the file (a repeat put in by holdAudio(), or the same frame twice) is not written:
+            // the writer fails the whole recording on a time that does not rise.
+            if (lastPb_ && v.ptsNs < lastVideoNs_ + frameNs_ / 2) {
+                ++late_;
+                return true;
+            }
+            if (!repeatTo(v.ptsNs)) return false;
             if (!waitReady(video_, opt_.testStallAfterFrames >= 0 && video_n_ >= uint64_t(opt_.testStallAfterFrames))) return false;
             CVPixelBufferRef pb = nullptr;
             CVPixelBufferPoolRef pool = adaptor_.pixelBufferPool;
@@ -430,19 +439,91 @@ public:
             CVBufferSetAttachment(pb, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_709_2, kCVAttachmentMode_ShouldPropagate);
             CVBufferSetAttachment(pb, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_ITU_R_709_2, kCVAttachmentMode_ShouldPropagate);
             CVBufferSetAttachment(pb, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_709_2, kCVAttachmentMode_ShouldPropagate);
-            const BOOL ok = [adaptor_ appendPixelBuffer:pb withPresentationTime:CMTimeMake(v.ptsNs, 1000000000)];
-            CVPixelBufferRelease(pb);
+            // The first picture goes in at time 0, where the sound starts, and is repeated up to its own time: a shader recording's first
+            // picture is for its second or third frame, and the file's video would otherwise start after its sound.
+            const bool first = !lastPb_;
+            const int64_t pts = first ? 0 : v.ptsNs;
+            const BOOL ok = [adaptor_ appendPixelBuffer:pb withPresentationTime:CMTimeMake(pts, 1000000000)];
+            if (lastPb_) CVPixelBufferRelease(lastPb_);
+            lastPb_ = pb;   // kept (and so out of the pool) for repeatTo()
             if (!ok) return failWith(writerWhy());
             ++video_n_;
-            lastVideoNs_ = v.ptsNs;
+            lastVideoNs_ = pts;
+            if (first && !releaseAudio(false)) return false;
+            if (first && !repeatTo(v.ptsNs + frameNs_)) return false;
+            return appendHeld(false);
         }
-        return true;
     }
 
     bool writeAudioImpl(const AudioPacket& a)
     {
         if (!started_ || failed_ || aborted_.load()) return false;
         if (a.frames == 0) return true;
+        try {
+            held_.insert(held_.end(), a.stereo, a.stereo + a.frames * 2);
+        } catch (const std::bad_alloc&) {
+            return failWith("The macOS encoder could not get memory for audio");
+        }
+        return appendHeld(false);
+    }
+
+    // A steady stream for the writer (#1278).  The file is written in fragments, and AVAssetWriter fails the recording (-16341, at a
+    // fragment or at the end) when a shader recording's pictures reach it as they are made: from the window, a few frames after their
+    // sound, with no picture at all for some frames.  A game recording never fails so: every frame has a picture, written right after
+    // its sound.  So this backend gives the writer that shape whatever it gets:
+    //   - sound is kept here until the picture of its time is in: only samples before the next picture's earliest time (the last
+    //     picture's + a frame) go to the writer;
+    //   - a frame without a picture gets the last picture again (repeatTo), so pictures are always one frame apart;
+    //   - sound kept longer than kHoldSeconds means the picture stands still: the last picture is repeated up to the kept sound, and a
+    //     picture that then turns up for a time already written is not written (writeVideoImpl counts it as late).
+    // Before the first picture there is nothing to repeat and the sound waits (a recording starts with its first picture); close()
+    // writes whatever sound is left.  The result's detail says "repeated=N late=N" when either happened.
+    bool appendHeld(bool all)
+    {
+        if (!all && lastPb_ && held_.size() / 2 > uint64_t(double(rate_) * kHoldSeconds)) {
+            const int64_t heldEndNs = std::llround(double(audioFrames_ + held_.size() / 2) * 1e9 / double(rate_));
+            if (!repeatTo(heldEndNs)) return false;
+        }
+        return releaseAudio(all);
+    }
+
+    // The last picture again, a frame apart, until the next one would be at `ns` (within half a frame).
+    bool repeatTo(int64_t ns)
+    {
+        while (lastPb_ && ns - lastVideoNs_ > frameNs_ + frameNs_ / 2) {
+            @autoreleasepool {
+                if (!waitReady(video_, false)) return false;
+                const int64_t pts = lastVideoNs_ + frameNs_;
+                if (![adaptor_ appendPixelBuffer:lastPb_ withPresentationTime:CMTimeMake(pts, 1000000000)]) return failWith(writerWhy());
+                lastVideoNs_ = pts;
+                ++repeated_;
+            }
+            if (!releaseAudio(false)) return false;
+        }
+        return true;
+    }
+
+    bool releaseAudio(bool all)
+    {
+        const uint64_t heldFrames = held_.size() / 2;
+        if (heldFrames == 0) return true;
+        uint64_t n = heldFrames;
+        if (!all) {
+            if (!lastPb_) return true;
+            const int64_t limit = std::llround(double(lastVideoNs_ + frameNs_) * double(rate_) / 1e9);   // in samples
+            const int64_t sliver = int64_t(rate_) / 200;   // a frame is not a whole number of samples: no packets of one or two
+            if (limit <= int64_t(audioFrames_) + sliver) return true;
+            n = std::min<uint64_t>(heldFrames, uint64_t(limit) - audioFrames_);
+            if (heldFrames - n < uint64_t(sliver)) n = heldFrames;
+        }
+        if (!appendAudio(held_.data(), size_t(n))) return false;
+        held_.erase(held_.begin(), held_.begin() + std::ptrdiff_t(n * 2));
+        return true;
+    }
+
+    bool appendAudio(const int16_t* stereo, size_t frames)
+    {
+        struct { const int16_t* stereo; size_t frames; int64_t ptsSamples; } a{stereo, frames, int64_t(audioFrames_)};
         @autoreleasepool {
             if (!waitReady(audio_, false)) return false;
             const size_t bytes = a.frames * 4;
@@ -473,6 +554,15 @@ public:
         }
         @autoreleasepool {
             bool finished = false;   // finishWriting ran and answered
+            if (writer_.status == AVAssetWriterStatusWriting && !failed_ && !aborted_.load()) {
+                // The sound still kept: its pictures first (the last one again), so the two streams end together.
+                const int64_t heldEndNs = std::llround(double(audioFrames_ + held_.size() / 2) * 1e9 / double(rate_));
+                if (repeatTo(heldEndNs + frameNs_ / 2)) appendHeld(true);
+            }
+            if (lastPb_) {
+                CVPixelBufferRelease(lastPb_);
+                lastPb_ = nullptr;
+            }
             if (writer_.status == AVAssetWriterStatusWriting) {
                 const int64_t videoEnd = video_n_ ? lastVideoNs_ + frameNs_ : 0;
                 const int64_t audioEnd = audioFrames_ ? int64_t(std::llround(double(audioFrames_) * 1e9 / double(rate_))) : 0;
@@ -533,6 +623,7 @@ public:
             }
         }
         r.detail = "video=" + std::to_string(video_n_) + " audio=" + std::to_string(audioFrames_) + " encoder=" + encoder_;
+        if (repeated_ || late_) r.detail += " repeated=" + std::to_string(repeated_) + " late=" + std::to_string(late_);
         return r;
     }
 
@@ -644,6 +735,9 @@ private:
     std::condition_variable waitCv_;
     bool started_ = false, failed_ = false, stalled_ = false;   // writer thread only
     uint64_t video_n_ = 0, audioFrames_ = 0;
+    std::vector<int16_t> held_;         // sound not yet given to the writer (appendHeld); audioFrames_ counts what was given
+    CVPixelBufferRef lastPb_ = nullptr; // the last picture written, for a repeat
+    uint64_t late_ = 0, repeated_ = 0;
 };
 
 }  // namespace
