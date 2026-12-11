@@ -146,7 +146,10 @@ You can set the container (mp4, mkv, mov, webm, images), encoder, quality
 rate, audio codec and bitrate, image format (png, jpg, webp), and extra
 ffmpeg arguments (see below). Your presets are saved in `recording-presets.ini` in the app's
 data folder (next to `config.ini`) as `preset.<name>.<field>` lines. MP4 and MOV
-files are written in fragments, so a file that was cut off by a crash still plays.
+files are written in fragments, so a file that was cut off by a crash still plays. The
+macOS encoder is always given one picture per frame: a frame the window drew no
+picture for (the shader source skips some) gets the one before it again, so a
+60-second recording has 60 seconds of pictures, each a frame long.
 
 Share and High quality ask the software encoders for the `veryfast` speed, so
 the encode does not compete with the emulation for the CPU.

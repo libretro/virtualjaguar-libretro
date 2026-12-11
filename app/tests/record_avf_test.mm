@@ -19,6 +19,8 @@
 #include <functional>
 #include <string>
 #include <thread>
+#include <deque>
+#include <thread>
 #include <vector>
 
 #include "frame.h"
@@ -76,6 +78,11 @@ struct Run {
     AvfOptions opt;
     std::chrono::milliseconds stopTimeout = std::chrono::seconds(60);
     bool shader = false;
+    unsigned shaderLate = 0;        // shader: the picture of a frame is handed over this many frames later (the last ones never)
+    unsigned shaderSkipEvery = 0;   // shader: every Nth frame gets no picture
+    unsigned shaderFirst = 0;       // shader: no picture for the frames before this one
+    unsigned stillFrom = 0, stillTo = 0;   // shader: no picture for frames in [stillFrom, stillTo): the picture stands still
+    unsigned paceMs = 0;            // a wait after each frame, so the Recorder is not flooded (flooded, it writes sound well ahead of pictures)
     std::string path;
     std::function<void(unsigned, Recorder&)> each;   // called after frame n has been given to the Recorder
     std::shared_ptr<FrameOverlay> overlay;           // an overlay on the session (#1272)
@@ -106,6 +113,7 @@ struct Outcome {
 // Drives a Recorder with the real AVF backend like the app's headless run does: 800 audio frames, then the frame that ends them.
 static Outcome runSession(Run& r)
 {
+    std::deque<std::pair<uint64_t, std::vector<uint32_t>>> lateQ;
     Outcome out;
     Recorder rec(r.stopTimeout);
     StartParams sp;
@@ -139,11 +147,19 @@ static Outcome runSession(Run& r)
         paint(px, r.w, r.h, n);
         if (r.shader) {
             const uint64_t num = rec.onFrameEnd(frame, false);   // numbers the frame; the pixels come from the UI side
-            rec.pushShaderFrame(num, px.data(), r.w, r.h);
+            if (r.shaderLate) {   // the picture of frame num - late is pushed now
+                lateQ.push_back({num, px});
+                if (lateQ.size() > r.shaderLate) {
+                    if (!(r.shaderSkipEvery && lateQ.front().first % r.shaderSkipEvery == 0)) rec.pushShaderFrame(lateQ.front().first, lateQ.front().second.data(), r.w, r.h);
+                    lateQ.pop_front();
+                }
+            } else if (num >= r.shaderFirst && !(num >= r.stillFrom && num < r.stillTo) && !(r.shaderSkipEvery && num % r.shaderSkipEvery == 0))
+                rec.pushShaderFrame(num, px.data(), r.w, r.h);
         } else {
             frame.pixels = px;
             rec.onFrameEnd(frame, false);
         }
+        if (r.paceMs) std::this_thread::sleep_for(std::chrono::milliseconds(r.paceMs));
         if (r.each) r.each(n, rec);
         if (!rec.active()) break;   // the session failed
     }
@@ -807,6 +823,42 @@ static void shaderSource()
     checkQuadrants(r.path, 640, 360, 12);
 }
 
+// #1278: a windowed shader recording hands its pictures over a few frames after their sound and has none for some frames.  AVAssetWriter
+// failed such a session (-16341) once it was longer than a fragment; the backend now feeds it a steady stream.
+static void shaderPicturesLateAndMissing()
+{
+    struct Case { unsigned frames, late, skipEvery; const char* leaf; unsigned first = 0, stillFrom = 0, stillTo = 0; };
+    const Case cases[] = {{200, 3, 0, "shader-behind3.mp4"}, {199, 3, 0, "shader-behind3b.mp4"}, {150, 4, 0, "shader-behind4.mp4"},
+                          {240, 0, 6, "shader-skip6.mp4"}, {300, 5, 7, "shader-behind5-skip7.mp4"}, {200, 3, 0, "shader-behind3.mov"},
+                          {180, 0, 0, "shader-first4.mp4", 4},
+                          {300, 0, 0, "shader-still.mp4", 0, 40, 200}};   // 2.7 s with no picture, longer than the backend keeps sound
+    for (const Case& c : cases) {
+        Run r;
+        r.shader = true;
+        r.w = 640;
+        r.h = 360;
+        r.frames = c.frames;
+        r.shaderLate = c.late;
+        r.shaderSkipEvery = c.skipEvery;
+        r.shaderFirst = c.first;
+        r.stillFrom = c.stillFrom;
+        r.stillTo = c.stillTo;
+        if (c.stillTo) r.paceMs = 3;   // the returning pictures must find their place free, as they do at the speed of a real game
+        r.path = path(c.leaf);
+        if (r.path.size() > 4 && r.path.compare(r.path.size() - 4, 4, ".mov") == 0) r.preset = presetNamed("Editing (ProRes 422 HQ, MOV)");
+        const Outcome o = runSession(r);
+        CHECK(o.result.ok);
+        if (!o.result.ok) std::printf("  %s: %s\n", c.leaf, o.result.error.c_str());
+        const Info i = inspect(r.path);
+        CHECK(o.result.detail.find(" late=") == std::string::npos || o.result.detail.find(" late=0") != std::string::npos);   // no picture given was left out
+        if (o.result.detail.find(" late=") != std::string::npos && o.result.detail.find(" late=0") == std::string::npos) std::printf("  %s: %s\n", c.leaf, o.result.detail.c_str());
+        CHECK(i.readable && i.videoSamples == c.frames);   // every frame has a picture in the file: its own or the one before it, again
+        if (i.videoSamples != c.frames) std::printf("  %s: %llu pictures for %u frames (%s)\n", c.leaf, (unsigned long long)i.videoSamples, c.frames, o.result.detail.c_str());
+        CHECK(std::fabs(i.videoSec - i.audioSec) < 0.012 && std::fabs(i.videoSec - double(c.frames) / r.fps) < 0.012);   // within a frame
+        if (std::fabs(i.videoSec - i.audioSec) >= 0.012) std::printf("  %s: video %.4f s, audio %.4f s\n", c.leaf, i.videoSec, i.audioSec);
+    }
+}
+
 static void existingFileIsReplaced()
 {
     const std::string file = path("again.mp4");
@@ -977,6 +1029,7 @@ int main(int argc, char** argv)
             prores4444Mov();
             hardwarePreference();
             shaderSource();
+            shaderPicturesLateAndMissing();
             existingFileIsReplaced();
             refusesWhatItCannotWrite();
             profilesAndLevels();
