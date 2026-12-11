@@ -3,8 +3,8 @@
 // combination is tested on every platform.
 //
 //   ffmpeg  the ffmpeg process backend (backend_ffmpeg.cpp); needs a user-installed ffmpeg
-//   os      the operating system's encoder in this process: AVFoundation / VideoToolbox on macOS (backend_avf.mm); a Windows Media
-//           Foundation backend can slot in behind makeOsBackend() without touching the choice below
+//   os      the operating system's encoder in this process: AVFoundation / VideoToolbox on macOS (backend_avf.mm), Media Foundation on
+//           Windows (backend_mf.cpp)
 //   auto    ffmpeg when a usable one is found, else the OS backend where the platform has one (the default)
 #pragma once
 
@@ -26,11 +26,16 @@ enum class FfmpegState { Unchecked, Usable, Missing, TooOld };
 BackendSetting parseBackendSetting(const std::string& s);
 const char* backendSettingName(BackendSetting s);   // "auto" "ffmpeg" "os"
 
-// True where this build contains an OS encoder (macOS today).  Compile-time: the Linux and Windows builds have none.
+// True where this build contains an OS encoder (macOS and Windows).  Compile-time: the Linux build has none.
 bool osBackendCompiled();
-// What the OS encoder can write on this platform (avfCaps() on macOS; on other platforms an empty set that writes nothing).
+// True when that encoder can be used on this machine: always on macOS; on Windows when Media Foundation is installed (the N editions
+// without the Media Feature Pack and some Servers have none).  The first call may take a few milliseconds; the answer is remembered.
+// Defined beside makeOsBackend().
+bool osBackendAvailable();
+// What the OS encoder can write on this platform (avfCaps() on macOS, mfCaps() on Windows; elsewhere an empty set that writes nothing).
 const OsCaps& osCaps();
-// The OS backend of this platform (defined by backend_avf.mm on macOS, backend_os_none.cpp elsewhere); null when osBackendCompiled() is false.
+// The OS backend of this platform (defined by backend_avf.mm on macOS, backend_mf.cpp on Windows, backend_os_none.cpp elsewhere); null
+// when osBackendAvailable() is false.
 std::unique_ptr<RecordBackend> makeOsBackend();
 
 struct BackendChoice {

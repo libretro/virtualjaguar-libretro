@@ -5,11 +5,12 @@ are two ways it does that, and you do not have to choose:
 
 - **ffmpeg**, a free program you install yourself. Virtual Jaguar does not
   bundle it. It writes every preset and format below.
-- **The macOS encoder**, built into macOS (AVFoundation and VideoToolbox). It
-  needs nothing installed. See [Recording without ffmpeg](#recording-without-ffmpeg-macos).
+- **The encoder of the operating system**: the macOS encoder (AVFoundation and
+  VideoToolbox) or the Windows encoder (Media Foundation). It needs nothing
+  installed. See [Recording without ffmpeg](#recording-without-ffmpeg).
 
-On macOS, with nothing installed, recording just works. On Windows and Linux
-recording needs ffmpeg for now (a Windows encoder is planned).
+On macOS and Windows, with nothing installed, recording just works. On Linux
+recording needs ffmpeg (the Flatpak includes one).
 
 The Mac App Store build records with the macOS encoder only. See
 [Mac App Store](#mac-app-store).
@@ -184,22 +185,26 @@ They go after the preset's own arguments, before the file. Colour is converted
 and tagged as BT.709, limited range, for every YUV format; HEVC in MP4 or MOV is
 tagged `hvc1` so QuickTime and browsers open it.
 
-## Recording without ffmpeg (macOS)
+## Recording without ffmpeg
 
 Settings > Recording > **Encoder program** (`record.backend` in `config.ini`) picks
 who writes the file:
 
 | Setting | Meaning |
 | --- | --- |
-| `auto` (default) | ffmpeg when a usable one is found, otherwise the macOS encoder. |
+| `auto` (default) | ffmpeg when a usable one is found, otherwise the macOS or Windows encoder. |
 | `ffmpeg` | Always ffmpeg. Without it, recording says so and nothing is written. |
-| `os` | Always the macOS encoder. Settings > Recording does not look for ffmpeg at all (`auto` looks once, because the choice needs the answer). |
+| `os` | Always the macOS or Windows encoder. Settings > Recording does not look for ffmpeg at all (`auto` looks once, because the choice needs the answer). |
 
 The tab says which one will be used and why ("Using the macOS encoder: ffmpeg was
-not found."). Windows and Linux have no macOS encoder and show no setting: ffmpeg is
-the only encoder there, and a `record.backend = os` copied into `config.ini` from a Mac
-is treated as `auto` (the tab says so in one line). `--record-backend os` on such a
-system is an error.
+not found."). Linux has no such encoder and shows no setting: ffmpeg is the only
+encoder there, and a `record.backend = os` copied into `config.ini` from another
+system is treated as `auto` (the tab says so in one line). `--record-backend os` on
+such a system is an error. The same holds on a Windows without Media Foundation (the
+N editions without the Media Feature Pack, some Windows Server installs).
+
+The macOS encoder is described first; [the Windows encoder](#the-windows-encoder)
+follows.
 
 What the macOS encoder writes, per built-in preset:
 
@@ -242,6 +247,50 @@ core made.
 Checks on a real recording (yarc, 1800 frames, 1600x1200): the file holds all
 1800 pictures, the picture is tagged BT.709 limited, 4:2:0 H.264 High, AAC 48000 Hz;
 video and sound end within 1 ms of each other (6 ms after a ten-minute recording).
+
+### The Windows encoder
+
+The Windows encoder is Media Foundation, which is part of Windows 10 and 11. It
+writes MP4 only:
+
+| Preset | Windows encoder |
+| --- | --- |
+| Share (H.264 MP4) | yes, H.264 + AAC; a hardware encoder when Windows offers one |
+| High quality (HEVC MP4) | yes where this Windows has an HEVC encoder; otherwise starting says it could not find one |
+| Editing (ProRes 422 HQ, MOV) | no: Windows has no ProRes and no MOV. Use ffmpeg |
+| Lossless (FFV1 + FLAC, MKV) | no: use ffmpeg |
+| Small (AV1 + Opus, MKV) | no: use ffmpeg |
+| Image sequence (PNG + FLAC) | no: use ffmpeg |
+
+The rules are the macOS encoder's: a preset it cannot write is refused with a
+sentence and the fix ("The Windows encoder cannot write MKV files. Pick MP4, or set
+the recording backend to ffmpeg."), and the speed word, the pixel format and extra
+ffmpeg arguments are not used. The picture is the same size as ffmpeg's (whole-number
+scaling, no smoothing, odd sizes padded with black) with the same pixel aspect.
+Virtual Jaguar converts the colour itself (BT.709, limited range, 4:2:0) and hands
+the encoder finished pictures, so no Windows colour converter is involved. H.264 is
+High profile, HEVC is Main.
+
+Where it differs:
+
+- **Sound is AAC at 96, 128, 160 or 192 kbps**, the nearest to the preset's rate: those
+  are the rates the Windows AAC encoder has. A 256 kbps preset records at 192. The
+  sound is converted to 48000 Hz, each sample kept at the same moment.
+- **The file is a plain MP4, not a fragmented one.** Its index is written when the
+  recording stops. If the app is closed by force or the encoder stops answering in
+  the middle, the file that is left usually does not play. ffmpeg's and the macOS
+  encoder's files play up to the last second in that case.
+- **A hardware encoder is a preference.** If the graphics card's encoder does not take
+  the size or settings, the recording is made by Windows' software encoder. A preset
+  that names a software encoder (`libx264`) does not try hardware. The result line
+  of a headless run says which was used (`encoder=hardware` or `encoder=software`).
+- A file already at the output path is replaced only when the new recording is
+  finished; until then the recording is in a work file beside it (`.name.vjpartN-N.mp4`).
+
+The automated test records with the Windows encoder and reads the file back with
+Media Foundation: H.264 and AAC streams, the size, every picture present, the
+picture's colours and row order, the duration and the resampled sound. It has not
+been watched on a display or checked on real graphics-card encoders yet (#1278).
 
 ## Choosing an encoder
 
@@ -639,7 +688,7 @@ on screen does, and a window: it is not part of `--headless` runs.
 | `--record-preset NAME` | A built-in preset by its exact name, for example `"Lossless (FFV1 + FLAC, MKV)"`. Default: `Share (H.264 MP4)`. An unknown name is an error. |
 | `--record-source game\|shader` | The picture to record. `shader` needs a window and is an error with `--headless`. |
 | `--record-overlay NAME\|none` | Draw the overlay set NAME on the recording (or the stream); `none` draws nothing. Needs `--record` or `--stream`. An unknown name is an error. See Overlays. |
-| `--record-backend auto\|ffmpeg\|os\|null` | Who writes the file: `auto` (ffmpeg when found, else the macOS encoder), `ffmpeg`, `os` (the macOS encoder; on a build without one this fails with a plain message), or `null`, which counts and hashes frames and sound and writes nothing (testing). Default: the `record.backend` setting, `auto`. |
+| `--record-backend auto\|ffmpeg\|os\|null` | Who writes the file: `auto` (ffmpeg when found, else the macOS or Windows encoder), `ffmpeg`, `os` (the macOS or Windows encoder; on a build without one this fails with a plain message), or `null`, which counts and hashes frames and sound and writes nothing (testing). Default: the `record.backend` setting, `auto`. |
 | `--export FILE` | Batch export (see above), with no game and no visible window (headless; with `--export-shader` a hidden graphics context is made): re-encode FILE with each `--export-preset`. An export run **reads** your data folder (your own presets, the ffmpeg path and VAAPI device from Settings > Recording, shader presets; `--data-dir` names another folder to read) and **writes nothing in it**: no `config.ini`, no instance slot (a running window keeps its own), no temporary folder, no subfolders made (if the folder does not exist at all, the OS's empty per-user folder is all that is created): ctrl-C or SIGTERM cancels it, removes the files it was making and exits 1. Repeat it for more files. The app exits 0 when every job is done, 1 when any failed, and 2 for a bad command line. It prints one line per job: `export: OK <file> [<preset>] -> <output>` (stdout) or `export: FAIL <file> [<preset>]: <reason>` (stderr), then `export: N job(s), M failed`. Cannot be combined with a game or `--record*` flags. |
 | `--export-preset NAME` | A preset to export with, built-in or one of yours (found in the data folder the run reads: yours, or the one `--data-dir` names, for plain and shader exports alike). Repeat it for more. Default: `Share (H.264 MP4)`. An unknown name exits 2. |
 | `--export-dir DIR` | Where the exports go; made if missing. Default: beside each input file. |
@@ -847,7 +896,7 @@ by `***`, and at the end `stream: OK streamed N s ...` or `stream: FAIL ...` (ex
 
 These are planned follow-ups, not part of this release:
 
-- the Windows Media Foundation encoder (the macOS one is in; Windows and Linux still need ffmpeg);
+- an encoder for Linux that needs no ffmpeg (macOS and Windows have one);
 - streaming and saving a copy at the same time (see Streaming, above).
 
 ## Known limits

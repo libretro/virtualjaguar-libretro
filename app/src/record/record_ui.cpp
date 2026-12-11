@@ -70,6 +70,14 @@ namespace vj {
 
 namespace {
 
+// "the macOS encoder", "the Windows encoder": the OS backend's name inside a sentence (osCaps().name starts one).
+std::string osEncoderName()
+{
+    std::string s = rec::osCaps().name;
+    if (!s.empty() && s[0] == 'T') s[0] = 't';
+    return s;
+}
+
 #ifdef __APPLE__
 const char* const kRevealLabel = "Show in Finder";
 #elif defined(_WIN32)
@@ -317,7 +325,7 @@ rec::BackendChoice App::recordChoice(const rec::Preset& preset)
     rec::BackendChoice c;
     c.decided = true;
     c.kind = rec::BackendKind::Os;
-    c.why = std::string("Recording uses ") + rec::osCaps().name + ".";
+    c.why = "Recording uses " + osEncoderName() + ".";
     const std::vector<std::string> bad = rec::osPresetErrors(preset, rec::osCaps());
     if (!bad.empty()) c.error = bad.front();
     return c;
@@ -329,8 +337,8 @@ rec::BackendChoice App::recordChoice(const rec::Preset& preset)
                : ffmpegInfo_.tooOld ? rec::FfmpegState::TooOld
                                     : rec::FfmpegState::Usable;
     f.explicitRequest = !recordBackend_.empty();
-    f.osAvailable = rec::osBackendCompiled();
-    f.osName = rec::osCaps().name;
+    f.osAvailable = rec::osBackendAvailable();
+    f.osName = osEncoderName();
     if (f.osAvailable) {
         const std::vector<std::string> bad = rec::osPresetErrors(preset, rec::osCaps());
         if (!bad.empty()) f.osPresetProblem = bad.front();
@@ -432,7 +440,7 @@ void App::startRecordingFromUi()
     case RecReady::TooOld: showRecordingSettings(true); break;   // the install panel says what to do
     case RecReady::NoEncoder:
         if (const rec::BackendChoice c = recordChoice(); !streamIntent_ && c.decided && c.kind == rec::BackendKind::Os)
-            toast(c.error.empty() ? "The macOS encoder cannot record this preset. Pick another in Settings > Recording." : c.error, 8.0, 2);
+            toast(c.error.empty() ? std::string(rec::osCaps().name) + " cannot record this preset. Pick another in Settings > Recording." : c.error, 8.0, 2);
 #if VJ_RECORD_FFMPEG
         else toast("No usable encoder for " + wantedEncoder() + ". Pick another in Settings > Recording.", 6.0, 2);
 #else
@@ -911,10 +919,10 @@ void App::drawRecordingTab()
     const bool osChosen = choice.decided && choice.kind == rec::BackendKind::Os;
     (void)osChosen;
 #if !VJ_RECORD_FFMPEG
-    ImGui::TextWrapped("Recording uses %s.", rec::osCaps().name);
+    ImGui::TextWrapped("Recording uses %s.", osEncoderName().c_str());
 #else
-    if (rec::osBackendCompiled())
-        ImGui::TextWrapped("Recording uses %s. ffmpeg, a free program Virtual Jaguar does not include, adds more formats and encoders.", rec::osCaps().name);
+    if (rec::osBackendAvailable())
+        ImGui::TextWrapped("Recording uses %s. ffmpeg, a free program Virtual Jaguar does not include, adds more formats and encoders.", osEncoderName().c_str());
     else
         ImGui::TextWrapped("Recording needs ffmpeg, a free program. Virtual Jaguar does not include it.");
 #endif
@@ -923,7 +931,7 @@ void App::drawRecordingTab()
 #if VJ_RECORD_FFMPEG
     // ---- ffmpeg: looked for the first time this tab is shown ------------------------------------------------------------------------------
     // Not at all when the setting is the OS encoder (nothing here needs ffmpeg); once for automatic (the choice needs the answer).
-    const bool wantsFfmpegLook = rec::parseBackendSetting(effectiveBackendSetting()) != rec::BackendSetting::Os || !rec::osBackendCompiled();
+    const bool wantsFfmpegLook = rec::parseBackendSetting(effectiveBackendSetting()) != rec::BackendSetting::Os || !rec::osBackendAvailable();
     if (wantsFfmpegLook && !u.job.running && recFlow_.phase() == rec::Phase::Idle && recordBackend_ != "null") {
         if (!ffmpegChecked_) {
             recFlow_.beginBackgroundCheck();
@@ -940,8 +948,8 @@ void App::drawRecordingTab()
     ImGui::SeparatorText("Recording");
     // Backend (#1271)
 #if VJ_RECORD_FFMPEG
-    if (rec::osBackendCompiled()) {
-        const char* labels[] = {"Automatic", "ffmpeg", "The macOS encoder"};
+    if (rec::osBackendAvailable()) {
+        const char* labels[] = {"Automatic", "ffmpeg", rec::osCaps().name};
         const rec::BackendSetting cur = rec::parseBackendSetting(effectiveBackendSetting());
         int idx = cur == rec::BackendSetting::Ffmpeg ? 1 : cur == rec::BackendSetting::Os ? 2 : 0;
         ImGui::SetNextItemWidth(ui::fitWidth(0.6f, 14.0f, 28.0f));
@@ -949,10 +957,10 @@ void App::drawRecordingTab()
             recordBackend_ = recordBackend_ == "null" ? recordBackend_ : std::string();   // choosing here ends the command line's override
             setRecordingSetting("record.backend", idx == 1 ? "ffmpeg" : idx == 2 ? "os" : "auto");
         }
-        ui::hint("Automatic uses ffmpeg when it is installed, and the macOS encoder when it is not.");
+        ui::hint("Automatic uses ffmpeg when it is installed, and %s when it is not.", osEncoderName().c_str());
     }
 #endif
-    if (rec::osBackendCompiled() && VJ_RECORD_FFMPEG) {   // (elsewhere there is only one choice: nothing to say)
+    if (rec::osBackendAvailable() && VJ_RECORD_FFMPEG) {   // (elsewhere there is only one choice: nothing to say)
         if (!choice.decided) ImGui::TextUnformatted(rec::kIndicatorChecking);
         else if (!choice.why.empty()) ImGui::TextWrapped("%s", choice.why.c_str());
     }
@@ -1269,7 +1277,7 @@ void App::drawRecordingTab()
         if (!recFfmpegUser_.empty() && recFfmpegUser_ != ffmpegInfo_.path)
             ui::coloredWrapped(ui::vec4(ui::pal().warning), ("The ffmpeg you chose (" + baseName(recFfmpegUser_) + ") could not be used.").c_str());
     } else if (ffmpegChecked_ && osChosen && effectiveBackendSetting() != "ffmpeg") {
-        ImGui::TextWrapped("ffmpeg is not needed: recording uses %s. Install it only for the formats and encoders it adds.", rec::osCaps().name);
+        ImGui::TextWrapped("ffmpeg is not needed: recording uses %s. Install it only for the formats and encoders it adds.", osEncoderName().c_str());
     } else if (ffmpegChecked_) {
         const bool tooOld = ffmpegProbed_ && ffmpegInfo_.tooOld;
         if (!u.haveHint) {
