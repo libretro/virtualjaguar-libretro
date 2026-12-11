@@ -908,16 +908,24 @@ bool CoreHost::loadContent(const std::string& path, std::string& err,
             return false;
         }
     } else {
-        if (!readFile(boot, contentData_) || contentData_.empty()) {
-            err = "cannot read " + boot;
+        loadStep("reading the game file", true);
+        bool cancelled = false;
+        if (!readFileCancellable(boot, contentData_, loadCancelled, cancelled) || contentData_.empty()) {
+            err = cancelled ? "cancelled" : "cannot read " + boot;
             stopSession();
             return false;
         }
         gi.data = contentData_.data();
         gi.size = contentData_.size();
     }
+    if (loadCancelled && loadCancelled()) {   // the last point a load can stop: the core is not interruptible
+        err = "cancelled";
+        stopSession();
+        return false;
+    }
 
     contentPath_ = boot;   // an .m3u: the disc in the tray; the playlist is what was opened (finishLoad)
+    loadStep(fullpath ? "starting the game (the core opens the disc image)" : "starting the game");
     if (!retro_load_game(&gi)) {
         err = "the core rejected " + boot;
         contentPath_.clear();
@@ -960,6 +968,10 @@ bool CoreHost::readPlaylist(const std::string& m3uPath, std::vector<std::string>
     return true;
 }
 
+void CoreHost::loadStep(const char* step, bool cancellable) {
+    if (onLoadStep) onLoadStep(step, cancellable);
+}
+
 bool CoreHost::loadNoContent(std::string& err) {
     if (noteOffOwner("loadNoContent")) { err = "called off the emulation thread"; return false; }
     if (inFrame_) { err = "the debugger has the game halted (resume it first: F9)"; return false; }
@@ -989,7 +1001,9 @@ void CoreHost::stopSession() {
         if (onDebugIface) onDebugIface(nullptr);
     }
     if (loaded_) {
+        loadStep("writing the save file");
         flushSaveRam(true);
+        loadStep("shutting down the game");
         retro_unload_game();
         loaded_ = false;
     }

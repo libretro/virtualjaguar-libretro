@@ -2,6 +2,8 @@
 // ImGui draw list; no private shader or GL loader beyond what the ImGui GL3
 // backend already carries).
 #pragma once
+
+#include <functional>
 #include <cstdint>
 
 #include "aspect_choices.h"
@@ -40,7 +42,9 @@ public:
     // A "busy" frame while a call() holds the core (#967): the window cleared dark, eight blocks in a ring, one lit and
     // turning.  Scissored clears only (no shader, no texture), so it is safe in the middle of an ImGui frame; the GL
     // state it touches is saved and restored.
-    void drawBusy(int fbWidth, int fbHeight, double seconds);
+    // `overlay` (the busy frame's words and buttons) runs after the ring, with the window's framebuffer bound and the
+    // viewport covering it; it must leave the GL state as it found it.
+    void drawBusy(int fbWidth, int fbHeight, double seconds, const std::function<void()>& overlay = {});
     bool hasFrame() const { return w_ > 0; }
     unsigned texture() const { return tex_; }
     unsigned frameWidth() const { return w_; }

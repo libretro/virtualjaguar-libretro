@@ -190,7 +190,7 @@ void VideoOut::destroyTexture(unsigned tex) {
 // A "busy" frame while a call() holds the core (#967): the window cleared dark, eight blocks in a ring, one lit and
 // turning.  Scissored clears only (no shader, no texture), so it is safe in the middle of an ImGui frame; the GL
 // state it touches is saved and restored.
-void VideoOut::drawBusy(int fbW, int fbH, double seconds) {
+void VideoOut::drawBusy(int fbW, int fbH, double seconds, const std::function<void()>& overlay) {
     typedef void (*BindFramebufferFn)(GLenum target, GLuint framebuffer);
     typedef void (*GetFloatvFn)(GLenum pname, GLfloat* data);
     static BindFramebufferFn bindFbo = (BindFramebufferFn)SDL_GL_GetProcAddress("glBindFramebuffer");
@@ -220,7 +220,9 @@ void VideoOut::drawBusy(int fbW, int fbH, double seconds) {
         glClearColor(v, v, v, 1.0f);
         glClear(GL_COLOR_BUFFER_BIT);
     }
-    if (!scissor) glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_SCISSOR_TEST);
+    if (overlay) overlay();
+    if (scissor) glEnable(GL_SCISSOR_TEST);
     glScissor(sc[0], sc[1], sc[2], sc[3]);
     glViewport(vp[0], vp[1], vp[2], vp[3]);
     glClearColor(cc[0], cc[1], cc[2], cc[3]);

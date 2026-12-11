@@ -18,6 +18,8 @@
 
 #include "achievements.h"
 #include "audio.h"
+#include "busy_overlay.h"
+#include "busy_status.h"
 #include "bios.h"
 #include "cheat_store.h"
 #include "cheats.h"
@@ -225,6 +227,8 @@ public:
     Netplay netplay{host};   // link-cable play over the network
     DebugSession debug;      // the core's debug interface: Tools menu, halt pump, breakpoints (debug/debug_session.h)
     // ---- the emulation thread (#967; docs/app-emulation-thread-design.md) ------------------------------------
+    // What a slow open / close / switch / save is doing right now (the busy frame shows it; the log keeps the timings).
+    BusyStatus busy;
     EmuThread emu;              // inline (no thread) unless this run turned it on (emuThreadThisRun)
     FrameExchange frames;       // finished frames, emulation thread -> UI thread
     InputSnapshot inputSnap;    // the newest input, UI thread -> the core's poll
@@ -729,6 +733,19 @@ private:
     std::unique_ptr<EmuClient> emuClient_;
     void startEmuThread();                     // after the window and the audio device; stays inline if it cannot
     void busyFrame(double waited, unsigned tick);   // EmuThread::call's wait hook (>= 250 ms): the spinner frame
+    void dropBusyInput();                           // flush the queued click / Esc that answered the busy frame
+    void busyDone(const BusyStatus::Report& r);     // an operation ended: log it when slow, say so when very slow
+    std::function<bool()> orCancelled(std::function<bool()> giveUp);   // giveUp, or the user cancelled the operation
+    BusyOverlay busyOverlay_;                  // the busy frame's words and buttons (its own ImGui context)
+    bool busyAteInput_ = false;                // a click / Esc chose something on the busy frame: not for the UI under it
+    double busyLogAt_ = 0;                     // the next "still waiting" log line (seconds waited)
+    std::string testBusyShot_;                 // VJ_TEST_BUSY_SHOT: where the busy frame saves a picture of itself
+    int testBusyShots_ = 0;
+    std::string testPress_;                    // VJ_TEST_BUSY_PRESS=cancel|esc|quit@ms: queues that click or key for the busy frame
+    unsigned testPressAtMs_ = 0;
+    int testPresses_ = 0;
+    unsigned testCancelAfterMs_ = 0;           // VJ_TEST_BUSY_CANCEL_MS: the busy frame asks for a cancel after this long
+    Uint64 slowUiLoggedNs_ = 0;                // the last "[ui] slow frame" line (at most one a second)
     void stopEmuThread();                      // exits the process if the thread is stuck in the core
     void emuRunOneFrame();                     // emulation thread: one frame, then publish it
     double emuAudioQueuedMs() const;           // mode A's audio clock, or -1 for none
