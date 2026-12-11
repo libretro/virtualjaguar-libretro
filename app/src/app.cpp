@@ -990,7 +990,19 @@ void App::busyFrame(double waited, unsigned tick) {
 
 // An operation the busy frame could have shown has ended.  Anything over 250 ms is in the log with its steps; one that
 // took seconds says so on screen, naming the slow step, so a slow drive or server is not a mystery.
+void App::dropBusyInput() {
+    if (!busyAteInput_) return;
+    busyAteInput_ = false;
+    SDL_PumpEvents();
+    SDL_FlushEvent(SDL_EVENT_MOUSE_BUTTON_DOWN);
+    SDL_FlushEvent(SDL_EVENT_KEY_DOWN);
+}
+
 void App::busyDone(const BusyStatus::Report& r) {
+    // Here, not only at the top of the main loop: an operation started from inside handleEvent (a dropped file, a
+    // menu command) returns into the SDL_PollEvent loop that is already running, which would hand the Cancel click
+    // or Esc to the UI under the busy frame (Esc would also leave fullscreen).
+    dropBusyInput();
     if (r.seconds < 0.25) return;
     const std::string line = r.line();
     std::fprintf(stderr, "[busy] %s\n", line.c_str());
@@ -3162,12 +3174,7 @@ int App::runInteractive(const CliArgs& a) {
                 std::fprintf(stderr, "[perf] resumed=%d\n", was ? 1 : 0);
             }
         }
-        if (busyAteInput_) {   // the click or Esc that answered the busy frame is not also for the UI under it
-            busyAteInput_ = false;
-            SDL_PumpEvents();
-            SDL_FlushEvent(SDL_EVENT_MOUSE_BUTTON_DOWN);
-            SDL_FlushEvent(SDL_EVENT_KEY_DOWN);
-        }
+        dropBusyInput();   // the click or Esc that answered the busy frame is not also for the UI under it
         const Uint64 uiIter0 = SDL_GetTicksNS();
         SDL_Event e;
         while (SDL_PollEvent(&e)) handleEvent(e, false);

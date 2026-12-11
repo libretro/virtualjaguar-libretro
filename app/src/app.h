@@ -733,6 +733,7 @@ private:
     std::unique_ptr<EmuClient> emuClient_;
     void startEmuThread();                     // after the window and the audio device; stays inline if it cannot
     void busyFrame(double waited, unsigned tick);   // EmuThread::call's wait hook (>= 250 ms): the spinner frame
+    void dropBusyInput();                           // flush the queued click / Esc that answered the busy frame
     void busyDone(const BusyStatus::Report& r);     // an operation ended: log it when slow, say so when very slow
     std::function<bool()> orCancelled(std::function<bool()> giveUp);   // giveUp, or the user cancelled the operation
     BusyOverlay busyOverlay_;                  // the busy frame's words and buttons (its own ImGui context)
