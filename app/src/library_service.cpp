@@ -1091,4 +1091,18 @@ void LibraryService::pump() {
     }
 }
 
+std::string LibraryService::datTitle(bool disc, uint32_t crc, const std::vector<std::string>& names) const {
+    const lib::Dat& dat = disc ? discs_ : carts_;
+    if (dat.empty()) return std::string();
+    if (crc)
+        if (const lib::DatGame* g = dat.byCrc(crc)) return g->name;
+    for (const std::string& name : names) {
+        if (name.empty()) continue;
+        if (const lib::DatGame* g = dat.byName(name)) return g->name;
+        if (disc)
+            if (const lib::DatGame* g = dat.byLooseName(name, std::string())) return g->name;
+    }
+    return std::string();
+}
+
 }  // namespace vj

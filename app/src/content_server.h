@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <functional>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -23,6 +24,9 @@ struct Game {
     std::string id, name, entityType, systemId;
     neuro::Json payload;
     std::string artwork = {};
+    // CRC-32 of the cartridge image when known (RomM lists it; any server's game gets it once downloaded),
+    // 0 = unknown.  Identifies the game in the local dat, for its title and libretro-thumbnails cover.
+    uint32_t crc = 0;
 };
 
 struct Addon {
@@ -36,6 +40,13 @@ struct Addon {
 struct Page {
     std::vector<Game> games;
     std::string nextCursor;
+};
+
+// A failed request, typed so the library can tell an unreachable server from a rejected token.
+struct RequestError : std::runtime_error {
+    enum Kind { Offline, Auth, Other };
+    RequestError(Kind k, const std::string& message) : std::runtime_error(message), kind(k) {}
+    Kind kind;
 };
 
 // Server origins and remote paths are validated before credentials or local files are used.
@@ -69,5 +80,22 @@ private:
     Transport transport_;
     Protocol protocol_;
 };
+
+// Every Jaguar cartridge and CD the token can read, across all ECS libraries, fetched page by page
+// (cancellable between pages) and de-duplicated.  At most 10000 games.
+std::vector<Game> fetchCatalog(const Client& client, const std::atomic<bool>* cancel = nullptr);
+bool isDisc(const Game& game);
+// The server's file name for a game (ECS source / asset name, RomM title), for name-based identification.
+std::string fileName(const Game& game);
+// A .7z / .rar the app cannot open (a .zip with one cartridge image in it is extracted on download).
+bool unsupportedArchive(const Game& game);
+
+// Extracts the single Jaguar cartridge image from a .zip (stored or deflated entries) into
+// <cacheRoot>/extracted/<hash>/ and returns its path; reuses an earlier extraction.  `crc` gets the image's CRC-32.
+std::string extractZipCart(const std::string& zipPath, const std::string& cacheRoot, uint32_t* crc = nullptr);
+
+// The on-disk catalog cache: a schema version, when it was fetched, and the games.  Never holds credentials.
+std::string catalogJson(const std::vector<Game>& games, int64_t refreshed);
+bool parseCatalog(const std::string& text, std::vector<Game>& games, int64_t& refreshed);
 
 } // namespace vj::ecs
