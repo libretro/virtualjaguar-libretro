@@ -15,6 +15,12 @@
 #include "paths.h"
 #include "sha256.h"
 
+#define MINIZ_NO_ARCHIVE_APIS
+#define MINIZ_NO_STDIO
+#define MINIZ_NO_TIME
+#define MINIZ_NO_ZLIB_COMPATIBLE_NAMES
+#include "miniz.h"
+
 namespace vj::ecs {
 namespace fs = std::filesystem;
 using neuro::Json;
@@ -211,6 +217,17 @@ std::string launchFile(const std::vector<File>& files) {
         require(choices.size() <= 1, "This item has several games. Choose a separate item or a disc playlist.");
         if (!choices.empty()) return choices.front();
     }
+    std::vector<std::string> archives;
+    for (const File& file : files) {
+        const std::string ext = pathExt(file.path);
+        if (!file.game) continue;
+        if (ext == "7z" || ext == "rar")
+            throw std::runtime_error("This game is a ." + ext + " archive, which the app cannot open. Store it on the "
+                                     "server as a .zip or an unpacked cartridge image.");
+        if (ext == "zip") archives.push_back(file.path);
+    }
+    require(archives.size() <= 1, "This item has several archives. Choose a separate item.");
+    if (!archives.empty()) return archives.front();   // extracted after the download
     throw std::runtime_error("This game has no supported cartridge or disc image.");
 }
 
@@ -370,6 +387,13 @@ Page Client::games(const std::string& library, const std::string& search, const 
             const std::string& name = item["name"].asString();
             page.games.push_back({rommId(item["id"]), name.empty() ? text(item["fs_name"]) : name,
                                   gateway ? "gateway" : "romm", system, Json(), item["path_cover_small"].asString()});
+            // RomM lists the ROM's CRC-32 as hex (crc_hash); a multi-file game has none worth using.
+            const std::string crc = lower(item["crc_hash"].asString());
+            if (crc.size() == 8 && crc.find_first_not_of("0123456789abcdef") == std::string::npos)
+                page.games.back().crc = uint32_t(std::stoul(crc, nullptr, 16));
+            Json source = Json::object();
+            source.set("name", Json::string(item["fs_name"].asString()));
+            page.games.back().payload = std::move(source);
         }
         return page;
     }
@@ -674,10 +698,12 @@ std::string Client::download(const Game& game, const std::string& cacheRoot, con
         total += file.size;
     }
     if (selected.empty()) selected = launchFile(files);
-    require(lib::isCartExt(pathExt(selected)) || lib::isDiscExt(pathExt(selected)), "Unsupported game image.");
+    const bool zip = pathExt(selected) == "zip";
+    require(zip || lib::isCartExt(pathExt(selected)) || lib::isDiscExt(pathExt(selected)), "Unsupported game image.");
     const std::string identity = origin_ + "\n" + game.entityType + "\n" + game.id;
-    return downloadFiles(origin_, token_, transport_, files, selected, total, cacheRoot,
-                         identity, true, cancel, progress);
+    const std::string path = downloadFiles(origin_, token_, transport_, files, selected, total, cacheRoot,
+                                           identity, true, cancel, progress);
+    return zip ? extractZipCart(path, cacheRoot) : path;
 }
 
 std::string Client::downloadAddon(const Addon& addon, const std::string& cacheRoot,
@@ -698,6 +724,91 @@ constexpr int kCatalogVersion = 1;
 } // namespace
 
 bool isDisc(const Game& game) { return game.systemId == kCatalogSystems[1]; }
+
+std::string fileName(const Game& game) {
+    const std::string& name = game.payload[game.entityType == "asset" ? "relativePath" : "name"].asString();
+    return name.empty() ? game.name : name.substr(name.find_last_of('/') == std::string::npos ? 0 : name.find_last_of('/') + 1);
+}
+
+bool unsupportedArchive(const Game& game) {
+    const std::string ext = pathExt(fileName(game));
+    return ext == "7z" || ext == "rar";
+}
+
+namespace {
+uint32_t le16(const std::vector<unsigned char>& b, size_t at) { return uint32_t(b[at]) | uint32_t(b[at + 1]) << 8; }
+uint32_t le32(const std::vector<unsigned char>& b, size_t at) { return le16(b, at) | le16(b, at + 2) << 16; }
+constexpr uint64_t kZipLimit = 256ull << 20;     // the archive
+constexpr uint64_t kImageLimit = 64ull << 20;    // the cartridge in it (a Jaguar cartridge is at most 6 MiB)
+} // namespace
+
+std::string extractZipCart(const std::string& zipPath, const std::string& cacheRoot, uint32_t* crcOut) {
+    std::error_code error;
+    const uint64_t size = fs::file_size(fs::u8path(zipPath), error);
+    require(!error && size >= 22 && size <= kZipLimit, "The zip is empty or too large.");
+    std::vector<unsigned char> zip;
+    require(readFile(zipPath, zip) && zip.size() == size, "Could not read the downloaded zip.");
+    // The end of central directory record: within the last 64 KiB + 22 bytes (its comment comes after it).
+    size_t end = std::string::npos;
+    for (size_t at = zip.size() - 22 + 1; at-- > 0 && zip.size() - at <= 65557;)
+        if (le32(zip, at) == 0x06054b50) { end = at; break; }
+    require(end != std::string::npos, "The download is not a zip archive.");
+    const uint32_t count = le16(zip, end + 10), dirSize = le32(zip, end + 12), dirAt = le32(zip, end + 16);
+    require(count != 0xffff && dirAt != 0xffffffff, "Zip64 archives are not supported.");
+    require(uint64_t(dirAt) + dirSize <= end, "The zip archive is damaged.");
+    struct Entry { std::string name; uint32_t method, crc, packed, unpacked, local; };
+    std::vector<Entry> carts;
+    size_t at = dirAt;
+    for (uint32_t i = 0; i < count; ++i) {
+        require(at + 46 <= end && le32(zip, at) == 0x02014b50, "The zip archive is damaged.");
+        const uint32_t flags = le16(zip, at + 8), nameLen = le16(zip, at + 28);
+        const uint32_t extraLen = le16(zip, at + 30), commentLen = le16(zip, at + 32);
+        require(at + 46 + nameLen <= end, "The zip archive is damaged.");
+        Entry entry{std::string(zip.begin() + long(at + 46), zip.begin() + long(at + 46 + nameLen)), le16(zip, at + 10),
+                    le32(zip, at + 16), le32(zip, at + 20), le32(zip, at + 24), le32(zip, at + 42)};
+        at += 46 + nameLen + extraLen + commentLen;
+        if (entry.name.empty() || entry.name.back() == '/' || entry.name.back() == '\\') continue;
+        if (!lib::isCartExt(pathExt(entry.name))) continue;
+        require(!(flags & 1), "The zip is encrypted.");
+        carts.push_back(std::move(entry));
+    }
+    require(!carts.empty(), "The zip holds no Jaguar cartridge image.");
+    require(carts.size() == 1, "The zip holds several cartridge images. Store each game as its own zip.");
+    const Entry& cart = carts.front();
+    require(cart.method == 0 || cart.method == 8, "The zip uses a compression method the app cannot read.");
+    require(cart.unpacked <= kImageLimit, "The cartridge image in the zip is too large.");
+    require(uint64_t(cart.local) + 30 <= dirAt && le32(zip, cart.local) == 0x04034b50, "The zip archive is damaged.");
+    const size_t data = cart.local + 30 + le16(zip, cart.local + 26) + le16(zip, cart.local + 28);
+    require(uint64_t(data) + cart.packed <= dirAt, "The zip archive is damaged.");
+
+    std::string name = cart.name.substr(cart.name.find_last_of("/\\") == std::string::npos ? 0 : cart.name.find_last_of("/\\") + 1);
+    require(safeRelativePath(name), "The zip holds an unsafe file name.");
+    const fs::path folder = fs::u8path(cacheRoot) / "extracted" / sha256Hex(zipPath.data(), zipPath.size());
+    const fs::path target = folder / fs::u8path(name);
+    if (crcOut) *crcOut = cart.crc;
+    if (fs::exists(target, error) && fs::file_size(target, error) == cart.unpacked) return target.u8string();
+
+    std::vector<unsigned char> image(cart.unpacked);
+    if (cart.method == 0) {
+        require(cart.packed == cart.unpacked, "The zip archive is damaged.");
+        std::copy(zip.begin() + long(data), zip.begin() + long(data + cart.packed), image.begin());
+    } else {
+        mz_stream stream{};
+        require(mz_inflateInit2(&stream, -MZ_DEFAULT_WINDOW_BITS) == MZ_OK, "Could not start decompressing the zip.");
+        stream.next_in = zip.data() + data;
+        stream.avail_in = cart.packed;
+        stream.next_out = image.data();
+        stream.avail_out = cart.unpacked;
+        const int status = mz_inflate(&stream, MZ_FINISH);
+        const uint64_t written = stream.total_out;
+        mz_inflateEnd(&stream);
+        require(status == MZ_STREAM_END && written == cart.unpacked, "The zip archive is damaged.");
+    }
+    require(lib::crc32Update(0, image.data(), image.size()) == cart.crc, "The zip's cartridge image failed its CRC check.");
+    fs::create_directories(folder, error);
+    require(writeFileAtomic(target.u8string(), image.data(), image.size()), "Could not save the extracted cartridge.");
+    return target.u8string();
+}
 
 std::vector<Game> fetchCatalog(const Client& client, const std::atomic<bool>* cancel) {
     std::vector<Game> games;
@@ -729,7 +840,8 @@ std::string catalogJson(const std::vector<Game>& games, int64_t refreshed) {
         Json item = Json::object();
         item.set("id", Json::string(game.id)).set("name", Json::string(game.name))
             .set("entityType", Json::string(game.entityType)).set("systemId", Json::string(game.systemId))
-            .set("artwork", Json::string(game.artwork)).set("payload", game.payload);
+            .set("artwork", Json::string(game.artwork)).set("payload", game.payload)
+            .set("crc", Json::number(double(game.crc)));
         list.push(std::move(item));
     }
     Json root = Json::object();
@@ -751,6 +863,8 @@ bool parseCatalog(const std::string& text, std::vector<Game>& games, int64_t& re
             return false;
         parsed.push_back({item["id"].asString(), item["name"].asString(), item["entityType"].asString(), system,
                           item["payload"], item["artwork"].asString()});
+        const double crc = item["crc"].asNumber();
+        if (crc > 0 && crc <= 4294967295.0) parsed.back().crc = uint32_t(crc);
     }
     games = std::move(parsed);
     refreshed = int64_t(root["refreshed"].asNumber());

@@ -52,6 +52,10 @@ public:
     int64_t refreshed = 0;     // when the catalog was last fetched (seconds since the epoch), 0 = never
     char token[2048] = {};
     std::string message, credentialNotice, readyPath;
+    bool messageIsError = false;   // the last download / add-on request failed: the status line shows it as a warning
+    std::string failedKey;         // gameKey() of the game whose download failed last, "" = none
+    static std::string gameKey(const ecs::Game& game) { return game.entityType + "\n" + game.id; }
+    void saveCache() const;        // the catalog as it is now (after a download taught it a CRC)
     std::vector<ecs::Game> games;
     std::vector<ecs::Addon> addons;
     bool addonsLoaded = false;
@@ -75,6 +79,8 @@ private:
         ecs::RequestError::Kind failure = ecs::RequestError::Other;
         bool failed = false, copied = false;
         int64_t refreshed = 0;
+        std::string gameKey;   // Download: the game it was for
+        uint32_t crc = 0;      // Download: the cartridge's CRC-32 (without a copier header), 0 = not a cartridge
     };
     void start(std::function<Result()> task);
     static Result run(const std::function<Result()>& task);

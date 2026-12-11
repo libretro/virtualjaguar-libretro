@@ -487,6 +487,8 @@ void drawServerStatus(App& app, ContentServerTab& tab) {
         }
         ImGui::SameLine();
         if (ImGui::SmallButton("Cancel##download")) tab.cancel();
+    } else if (!tab.message.empty() && tab.messageIsError) {
+        ui::coloredWrapped(ui::vec4(ui::pal().warning), ("Could not play it: " + tab.message).c_str());
     } else if (!tab.message.empty() && tab.status == ContentServerTab::Status::Online) {
         ui::hint("%s", tab.message.c_str());
     }
@@ -1134,7 +1136,23 @@ void drawServerCell(App& app, LibraryService& svc, ContentServerTab& tab, int in
     const bool ring = focus && deskPadShown(app);
     if (ring) deskDrawFocusShadow(dl, a0, a1, 4.0f);
     dl->AddRectFilled(a0, a1, ui::u32(hovered ? ui::pal().cardBgHover : ui::pal().cardBg), 4.0f);
-    const ArtView v = tab.cover(game, svc);
+    ArtView v = tab.cover(game, svc);
+    // No cover from the server: identify the game in the local dat (its CRC once known, else its file name and
+    // title, which are often No-Intro / Redump names) and use the library's own art (covers folder, then
+    // libretro-thumbnails when Download art is on).
+    if (v.state == ArtView::Missing || v.state == ArtView::None) {
+        const std::string dat = svc.datTitle(disc, game.crc, {pathStem(ecs::fileName(game)), game.name});
+        if (!dat.empty()) {
+            lib::Entry known;
+            known.title = known.datName = dat;
+            known.section = disc ? lib::Section::Disc : lib::Section::Cart;
+            known.file.kind = disc ? lib::Kind::Disc : lib::Kind::Cart;
+            known.match = lib::Match::Name;
+            v = svc.art(known);
+        }
+    }
+    const bool archive = ecs::unsupportedArchive(game);
+    const bool failed = !tab.failedKey.empty() && tab.failedKey == ContentServerTab::gameKey(game);
     bool placeholder = false;
     if (v.state == ArtView::Ready && v.tex && v.w > 0 && v.h > 0) {
         const float k = std::min((cellW - 4.0f) / (float)v.w, (artH - 4.0f) / (float)v.h);
@@ -1152,6 +1170,13 @@ void drawServerCell(App& app, LibraryService& svc, ContentServerTab& tab, int in
     if (ring) deskDrawFocusRing(dl, a0, a1, 4.0f);
     if (disc) drawBadge(dl, ImVec2(a0.x + 4, a0.y + 4), "CD");
     else if (placeholder) drawBadge(dl, ImVec2(a0.x + 4, a0.y + 4), "Cart");
+    if (archive || failed) {   // top-right, where a local tile shows "?": this one will not play
+        const char* mark = archive ? (pathExt(ecs::fileName(game)) == "rar" ? "RAR" : "7z") : "!";
+        const float w = ImGui::CalcTextSize(mark).x + 8;
+        dl->AddRectFilled(ImVec2(a1.x - 4 - w, a0.y + 4), ImVec2(a1.x - 4, a0.y + 4 + ImGui::GetFontSize() + 2),
+                          ui::u32(ui::pal().warning), 3.0f);
+        dl->AddText(ImVec2(a1.x - w, a0.y + 5), ui::u32(ui::pal().badgeText), mark);
+    }
     if (tab.downloading && tab.downloadingGame == index) {   // a bar along the bottom of the art
         const uint64_t all = tab.total();
         const float f = all ? std::min(1.0f, float(double(tab.received()) / double(all))) : 0.0f;
@@ -1167,7 +1192,13 @@ void drawServerCell(App& app, LibraryService& svc, ContentServerTab& tab, int in
         ui::beginWrappedTooltip();
         ImGui::TextWrapped("%s", game.name.c_str());
         ImGui::Separator();
-        ImGui::TextDisabled("%s on %s", disc ? "Jaguar CD" : "Cartridge", tab.name.c_str());
+        ImGui::TextDisabled("%s on %s: %s", disc ? "Jaguar CD" : "Cartridge", tab.name.c_str(), ecs::fileName(game).c_str());
+        if (game.crc) ImGui::TextDisabled("CRC32 %08X", game.crc);
+        if (archive)
+            ui::coloredWrapped(ui::vec4(ui::pal().warning), "A 7z / RAR archive: the app cannot open it. Store it on the "
+                                                            "server as a .zip or an unpacked image.");
+        else if (failed)
+            ui::coloredWrapped(ui::vec4(ui::pal().warning), ("Last try failed: " + tab.message).c_str());
         ImGui::TextDisabled(tab.busy ? "Wait for the current download to finish."
                             : (tab.loadInPlace || svc.folders().empty()) ? "Click to download into the server cache and play."
                                                                          : "Click to copy into your library folder and play.");

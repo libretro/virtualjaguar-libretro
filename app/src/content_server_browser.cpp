@@ -122,7 +122,16 @@ void ContentServerTab::pump() {
             std::string inFlight;
             if (downloadingGame >= 0 && size_t(downloadingGame) < games.size())
                 inFlight = games[size_t(downloadingGame)].entityType + "\n" + games[size_t(downloadingGame)].id;
+            std::map<std::string, uint32_t> known;
+            for (const auto& game : games)
+                if (game.crc) known[gameKey(game)] = game.crc;
             games = std::move(catalog->games);
+            bool learned = false;
+            for (auto& game : games) {
+                const auto found = known.find(gameKey(game));
+                if (!game.crc && found != known.end()) { game.crc = found->second; learned = true; }
+            }
+            if (learned) saveCache();
             if (!inFlight.empty()) {
                 downloadingGame = -1;
                 for (size_t i = 0; i < games.size(); ++i)
@@ -135,12 +144,15 @@ void ContentServerTab::pump() {
     if (!result) return;
     busy = downloading = false;
     downloadingGame = -1;
+    messageIsError = false;
     if (cancel_.load()) {
         message = "Cancelled.";
         return;
     }
     if (result->failed) {
         message = result->error;
+        messageIsError = true;
+        failedKey = result->gameKey;
         if (result->failure == ecs::RequestError::Auth) status = Status::AuthFailed;
         else if (result->failure == ecs::RequestError::Offline && !refreshing()) status = Status::Offline;
         return;
@@ -157,6 +169,14 @@ void ContentServerTab::pump() {
         if (!patchReady) message = "Saved add-on to " + result->path;
         break;
     case Kind::Download:
+        failedKey.clear();
+        if (result->crc) {   // remembered with the list: the tile can now be identified by checksum
+            for (auto& game : games)
+                if (gameKey(game) == result->gameKey && game.crc != result->crc) {
+                    game.crc = result->crc;
+                    saveCache();
+                }
+        }
         readyPath = std::move(result->path);
         copiedToLibrary = result->copied;
         launchReady = true;
@@ -166,6 +186,13 @@ void ContentServerTab::pump() {
         message = "The server request failed.";
         break;
     }
+}
+
+void ContentServerTab::saveCache() const {
+    std::error_code error;
+    fs::create_directories(fs::u8path(cacheDir()), error);
+    const std::string text = ecs::catalogJson(games, refreshed);
+    writeFileAtomic(cacheDir() + "catalog.json", text.data(), text.size());
 }
 
 void ContentServerTab::refresh() {
@@ -250,13 +277,20 @@ void ContentServerTab::download(int index, const std::string& copyTo) {
     const ecs::Client client(origin, token, http::get, protocol);
     const ecs::Game game = games[size_t(index)];
     const std::string server = name;
+    failedKey.clear();
     start([this, client, game, copyTo, server] {
         Result result;
         result.kind = Kind::Download;
+        result.gameKey = gameKey(game);
         result.path = client.download(game, root_, &cancel_, [this](uint64_t received, uint64_t total) {
             received_.store(received);
             total_.store(total);
         });
+        std::vector<unsigned char> image;
+        if (lib::isCartExt(pathExt(result.path)) && readFile(result.path, image) && image.size() <= (64u << 20)) {
+            const uint32_t header = lib::cartHeaderSize(image.data(), image.size());
+            result.crc = lib::crc32Update(0, image.data() + header, image.size() - header);
+        }
         if (copyTo.empty()) return result;
         // The published copy is <root>/<identity hash>/<version>/...: copy that folder, keeping its layout
         // (a CD's tracks sit next to its descriptor).

@@ -1,7 +1,9 @@
 #include "content_server.h"
+#include "library.h"
 #include "content_server_browser.h"
 #include "config.h"
 #include "m3u.h"
+#include "paths.h"
 #include "secret_store.h"
 #include "sha256.h"
 
@@ -13,6 +15,12 @@
 #include <map>
 #include <stdexcept>
 #include <thread>
+
+#define MINIZ_NO_ARCHIVE_APIS
+#define MINIZ_NO_STDIO
+#define MINIZ_NO_TIME
+#define MINIZ_NO_ZLIB_COMPATIBLE_NAMES
+#include "miniz.h"
 
 namespace fs = std::filesystem;
 using namespace vj;
@@ -298,6 +306,90 @@ static void fullCatalog() {
     CHECK(rejects([&] { ecs::fetchCatalog(loop.client()); }));
 }
 
+// A zip built the way archivers write one: local headers, data (stored or raw deflate), central directory, end record.
+static std::string zipOf(const std::vector<std::pair<std::string, std::string>>& entries, bool deflate) {
+    std::string out, dir;
+    const auto u16 = [](std::string& s, uint32_t v) { s += char(v & 0xff); s += char((v >> 8) & 0xff); };
+    const auto u32 = [&](std::string& s, uint32_t v) { u16(s, v & 0xffff); u16(s, v >> 16); };
+    for (const auto& entry : entries) {
+        std::string data = entry.second;
+        if (deflate) {
+            size_t packed = 0;
+            void* raw = tdefl_compress_mem_to_heap(entry.second.data(), entry.second.size(), &packed, TDEFL_DEFAULT_MAX_PROBES);
+            data.assign(static_cast<const char*>(raw), packed);
+            mz_free(raw);
+        }
+        const uint32_t crc = lib::crc32Update(0, entry.second.data(), entry.second.size());
+        const uint32_t local = uint32_t(out.size());
+        u32(out, 0x04034b50); u16(out, 20); u16(out, 0); u16(out, deflate ? 8 : 0); u32(out, 0);
+        u32(out, crc); u32(out, uint32_t(data.size())); u32(out, uint32_t(entry.second.size()));
+        u16(out, uint32_t(entry.first.size())); u16(out, 0);
+        out += entry.first + data;
+        u32(dir, 0x02014b50); u16(dir, 20); u16(dir, 20); u16(dir, 0); u16(dir, deflate ? 8 : 0); u32(dir, 0);
+        u32(dir, crc); u32(dir, uint32_t(data.size())); u32(dir, uint32_t(entry.second.size()));
+        u16(dir, uint32_t(entry.first.size())); u16(dir, 0); u16(dir, 0); u16(dir, 0); u16(dir, 0); u32(dir, 0);
+        u32(dir, local);
+        dir += entry.first;
+    }
+    const uint32_t dirAt = uint32_t(out.size());
+    out += dir;
+    u32(out, 0x06054b50); u16(out, 0); u16(out, 0); u16(out, uint32_t(entries.size())); u16(out, uint32_t(entries.size()));
+    u32(out, uint32_t(dir.size())); u32(out, dirAt); u16(out, 0);
+    return out;
+}
+
+static void zipArchives(const fs::path& root) {
+    const std::string cart(4096, '\x5a'), header = "JAGUAR";
+    const auto extract = [&](const std::string& zip, const char* name, uint32_t* crc = nullptr) {
+        const fs::path file = root / "zips" / name;
+        fs::create_directories(file.parent_path());
+        std::ofstream(file, std::ios::binary) << zip;
+        return ecs::extractZipCart(file.u8string(), (root / "zip-cache").u8string(), crc);
+    };
+    uint32_t crc = 0;
+    const std::string stored = extract(zipOf({{"Game (World).j64", cart}}, false), "stored.zip", &crc);
+    CHECK(bytes(fs::u8path(stored)) == cart && fs::u8path(stored).filename() == "Game (World).j64");
+    CHECK(crc == lib::crc32Update(0, cart.data(), cart.size()));
+    // Deflated, in a folder, next to a readme: the one cartridge image is what comes out.
+    const std::string deflated = extract(zipOf({{"readme.txt", "hello"}, {"sub/Game.jag", cart + header}}, true), "deflated.zip");
+    CHECK(bytes(fs::u8path(deflated)) == cart + header && fs::u8path(deflated).filename() == "Game.jag");
+    CHECK(extract(zipOf({{"sub/Game.jag", cart + header}}, true), "deflated.zip") == deflated);   // reused
+    CHECK(rejects([&] { extract(zipOf({{"a.j64", cart}, {"b.j64", cart}}, true), "two.zip"); }));
+    CHECK(rejects([&] { extract(zipOf({{"readme.txt", "hello"}}, false), "none.zip"); }));
+    CHECK(rejects([&] { extract("not a zip at all, just some bytes padding it out", "bogus.zip"); }));
+    std::string corrupt = zipOf({{"c.j64", cart}}, false);
+    corrupt[40] ^= 1;   // inside the stored data: the CRC no longer matches
+    CHECK(rejects([&] { extract(corrupt, "corrupt.zip"); }));
+
+    // Through the client: a server game that is a .zip boots as the cartridge inside it.
+    Fixture fixture;
+    const std::string zip = zipOf({{"Zip Game (USA).j64", cart}}, true);
+    fixture.responses["/api/v1/sources/zip-1/content"] = zip;
+    Json payload = Json::object();
+    payload.set("name", Json::string("Zip Game (USA).zip")).set("size", Json::number(double(zip.size())))
+        .set("availability", Json::string("local"));
+    const ecs::Game game{"zip-1", "Zip Game (USA)", "source", "com.provenance.jaguar", payload};
+    CHECK(ecs::fileName(game) == "Zip Game (USA).zip" && !ecs::unsupportedArchive(game));
+    const std::string launch = fixture.client().download(game, (root / "zip-server").u8string(), nullptr);
+    CHECK(bytes(fs::u8path(launch)) == cart && pathExt(launch) == "j64");
+    // A 7z says what to do instead of failing generically, before anything downloads.
+    Json sevenZip = Json::object();
+    sevenZip.set("name", Json::string("Seven (USA).7z")).set("size", Json::number(10)).set("availability", Json::string("local"));
+    const ecs::Game seven{"seven", "Seven (USA)", "source", "com.provenance.jaguar", sevenZip};
+    CHECK(ecs::unsupportedArchive(seven));
+    std::string why;
+    try { fixture.client().download(seven, (root / "zip-server").u8string(), nullptr); }
+    catch (const std::exception& error) { why = error.what(); }
+    CHECK(why.find(".7z archive") != std::string::npos);
+    // A known CRC survives the catalog cache.
+    auto withCrc = game;
+    withCrc.crc = 0xdeadbeef;
+    std::vector<ecs::Game> restored;
+    int64_t when = 0;
+    CHECK(ecs::parseCatalog(ecs::catalogJson({withCrc}, 1), restored, when) && restored.size() == 1 &&
+          restored.front().crc == 0xdeadbeef);
+}
+
 static void requestErrorKinds() {
     const auto kindOf = [](const ecs::Client& client) {
         try { client.libraries(); } catch (const ecs::RequestError& error) { return int(error.kind); }
@@ -356,6 +448,7 @@ static void tests(const fs::path& root) {
     rommGatewayContract(root);
     rommArtworkPaths();
     fullCatalog();
+    zipArchives(root);
     requestErrorKinds();
     persistedServerIdentity(root);
     CHECK(ecs::normalizeOrigin("HTTP://Example.COM:080/") == "http://example.com");
@@ -568,6 +661,10 @@ static int network(const std::string& origin, const std::string& rommOrigin, con
     browser.download(managed);
     if (!wait(browser) || !browser.launchReady) { std::fprintf(stderr, "FAIL download: %s\n", browser.message.c_str()); return 3; }
     const std::string managedLaunch = browser.readyPath;
+    {
+        const std::string image = bytes(fs::u8path(managedLaunch));
+        CHECK(browser.games[size_t(managed)].crc == lib::crc32Update(0, image.data(), image.size()));   // identifies the tile
+    }
     browser.download(1 - managed);
     if (!wait(browser) || !browser.launchReady) return 4;
     CHECK(bytes(fs::u8path(browser.readyPath)) == bytes(fs::u8path(managedLaunch)));
@@ -664,6 +761,7 @@ static int network(const std::string& origin, const std::string& rommOrigin, con
     // A restart shows every saved list before any request, and remembers the selected server.
     auto& restoredEcs = *restored.tabs[0];
     CHECK(restoredEcs.status == Status::Unchecked && restoredEcs.games.size() == 2 && restoredEcs.refreshed > 0);
+    CHECK(std::count_if(restoredEcs.games.begin(), restoredEcs.games.end(), [](const ecs::Game& g) { return g.crc != 0; }) == 2);
     CHECK(restored.tabs[1]->games.size() == 3 && restored.tabs[2]->games.empty());
     CHECK(restored.active() == restored.tabs[1].get());
     CHECK(std::string(restoredEcs.token) == "fixture-token");

@@ -673,7 +673,8 @@ vj_app_shaders(virtualjaguar)
 vj_app_shader_assets(virtualjaguar)
 set_target_properties(virtualjaguar PROPERTIES OUTPUT_NAME virtualjaguar)
 vj_optimise(virtualjaguar)
-target_include_directories(virtualjaguar PRIVATE src src/debug "${VJ_ROOT}/src/debug")
+target_include_directories(virtualjaguar PRIVATE src src/debug "${VJ_ROOT}/src/debug"
+    "${VJ_ROOT}/deps/libchdr/deps/miniz-3.1.1")   # content_server.cpp: zip extraction on vj_libchdr's inflate
 target_link_libraries(virtualjaguar PRIVATE vj_core vj_library vj_file_access vj_imgui vj_rcheevos ${VJ_RECORD_AVF_LIB} ${VJ_SDL3_TARGET} ${VJ_ACH_LIBS} ${VJ_SECRET_LIBS})
 target_link_libraries(virtualjaguar PRIVATE vj_build_channel)
 target_compile_definitions(virtualjaguar PRIVATE ${VJ_ACH_DEFS})
