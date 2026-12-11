@@ -62,13 +62,30 @@ bool ContentServerTab::loadCache() {
 
 void ContentServerTab::stop() {
     cancel_.store(true);
+    refreshCancel_.store(true);
     worker_.stop();
+    refreshWorker_.stop();
     clearCovers();
     std::lock_guard<std::mutex> lock(mutex_);
     result_.reset();
+    refreshResult_.reset();
     busy = downloading = false;
     downloadingGame = -1;
     if (status == Status::Refreshing) status = Status::Unchecked;
+}
+
+ContentServerTab::Result ContentServerTab::run(const std::function<Result()>& task) {
+    Result result;
+    try { result = task(); }
+    catch (const ecs::RequestError& error) {
+        result.failed = true;
+        result.failure = error.kind;
+        result.error = error.what();
+    } catch (const std::exception& error) {
+        result.failed = true;
+        result.error = error.what();
+    }
+    return result;
 }
 
 void ContentServerTab::start(std::function<Result()> task) {
@@ -78,48 +95,58 @@ void ContentServerTab::start(std::function<Result()> task) {
     cancel_.store(false);
     worker_.start();
     worker_.post([this, task = std::move(task)] {
-        Result result;
-        try { result = task(); }
-        catch (const ecs::RequestError& error) {
-            result.failed = true;
-            result.failure = error.kind;
-            result.error = error.what();
-        } catch (const std::exception& error) {
-            result.failed = true;
-            result.error = error.what();
-        }
+        Result result = run(task);
         std::lock_guard<std::mutex> lock(mutex_);
         result_ = std::move(result);
     });
 }
 
 void ContentServerTab::pump() {
-    std::optional<Result> result;
+    std::optional<Result> catalog, result;
     {
         std::lock_guard<std::mutex> lock(mutex_);
+        catalog.swap(refreshResult_);
         result.swap(result_);
     }
+    if (catalog && status == Status::Refreshing) {
+        if (refreshCancel_.load()) {
+            status = Status::Unchecked;
+            message = "Refresh cancelled.";
+        } else if (catalog->failed) {
+            message = catalog->error;
+            status = catalog->failure == ecs::RequestError::Auth ? Status::AuthFailed : Status::Offline;
+        } else {
+            // A download in flight copied its game when it started; only its progress bar follows it to the new index.
+            status = Status::Online;
+            message.clear();
+            std::string inFlight;
+            if (downloadingGame >= 0 && size_t(downloadingGame) < games.size())
+                inFlight = games[size_t(downloadingGame)].entityType + "\n" + games[size_t(downloadingGame)].id;
+            games = std::move(catalog->games);
+            if (!inFlight.empty()) {
+                downloadingGame = -1;
+                for (size_t i = 0; i < games.size(); ++i)
+                    if (games[i].entityType + "\n" + games[i].id == inFlight) downloadingGame = int(i);
+            }
+            refreshed = catalog->refreshed;
+            selectGame(-1);
+        }
+    }
     if (!result) return;
-    const bool wasRefreshing = status == Status::Refreshing;
     busy = downloading = false;
     downloadingGame = -1;
     if (cancel_.load()) {
         message = "Cancelled.";
-        if (wasRefreshing) status = Status::Unchecked;
         return;
     }
     if (result->failed) {
         message = result->error;
         if (result->failure == ecs::RequestError::Auth) status = Status::AuthFailed;
-        else if (result->failure == ecs::RequestError::Offline || wasRefreshing) status = Status::Offline;
+        else if (result->failure == ecs::RequestError::Offline && !refreshing()) status = Status::Offline;
         return;
     }
-    if (wasRefreshing) status = Status::Online;
     switch (result->kind) {
     case Kind::Catalog:
-        games = std::move(result->games);
-        refreshed = result->refreshed;
-        selectGame(-1);
         break;
     case Kind::Addons:
         addons = std::move(result->addons);
@@ -133,7 +160,7 @@ void ContentServerTab::pump() {
         readyPath = std::move(result->path);
         copiedToLibrary = result->copied;
         launchReady = true;
-        status = Status::Online;
+        if (!refreshing()) status = Status::Online;
         break;
     case Kind::Error:
         message = "The server request failed.";
@@ -142,26 +169,32 @@ void ContentServerTab::pump() {
 }
 
 void ContentServerTab::refresh() {
-    if (busy) return;
+    if (refreshing()) return;
     if (!http::available()) {
         status = Status::Offline;
         message = "This build has no HTTP support.";
         return;
     }
     status = Status::Refreshing;
+    refreshCancel_.store(false);
     const ecs::Client client(origin, token, http::get, protocol);
     const std::string dir = cacheDir();
-    start([this, client, dir] {
-        Result result;
-        result.kind = Kind::Catalog;
-        result.games = ecs::fetchCatalog(client, &cancel_);
-        result.refreshed = now();
-        // The cache is a convenience: a failure to write it never fails the refresh.
-        std::error_code error;
-        fs::create_directories(fs::u8path(dir), error);
-        const std::string text = ecs::catalogJson(result.games, result.refreshed);
-        writeFileAtomic(dir + "catalog.json", text.data(), text.size());
-        return result;
+    refreshWorker_.start();
+    refreshWorker_.post([this, client, dir] {
+        Result result = run([&] {
+            Result fetched;
+            fetched.kind = Kind::Catalog;
+            fetched.games = ecs::fetchCatalog(client, &refreshCancel_);
+            fetched.refreshed = now();
+            // The cache is a convenience: a failure to write it never fails the refresh.
+            std::error_code error;
+            fs::create_directories(fs::u8path(dir), error);
+            const std::string text = ecs::catalogJson(fetched.games, fetched.refreshed);
+            writeFileAtomic(dir + "catalog.json", text.data(), text.size());
+            return fetched;
+        });
+        std::lock_guard<std::mutex> lock(mutex_);
+        refreshResult_ = std::move(result);
     });
 }
 
@@ -235,9 +268,20 @@ void ContentServerTab::download(int index, const std::string& copyTo) {
         fs::path published = fs::u8path(root_) / *part++;
         if (part == relative.end()) throw std::runtime_error("Could not locate the downloaded game.");
         published /= *part;
-        const fs::path target = fs::u8path(copyTo) / fs::u8path(folderName(server, "Server")) /
-                                fs::u8path(folderName(game.name, "Game"));
+        // One folder per game: a marker names its owner, and a same-titled game gets a folder of its own.
+        const std::string owner = game.entityType + "\n" + game.id + "\n";
+        const fs::path shelf = fs::u8path(copyTo) / fs::u8path(folderName(server, "Server"));
+        fs::path target = shelf / fs::u8path(folderName(game.name, "Game"));
+        const auto ownedBy = [](const fs::path& dir) {
+            std::vector<unsigned char> marker;
+            return readFile((dir / ".vj-server-game").u8string(), marker) ? std::string(marker.begin(), marker.end())
+                                                                             : std::string();
+        };
+        if (fs::exists(target) && ownedBy(target) != owner)
+            target = shelf / fs::u8path(folderName(game.name, "Game") + " [" + fnvHex(owner).substr(0, 8) + "]");
         fs::create_directories(target);
+        if (ownedBy(target) != owner && !writeFileAtomic((target / ".vj-server-game").u8string(), owner.data(), owner.size()))
+            throw std::runtime_error("Could not write to the library folder.");
         fs::copy(published, target, fs::copy_options::recursive | fs::copy_options::overwrite_existing);
         result.path = (target / launch.lexically_relative(published)).u8string();
         result.copied = true;
@@ -404,6 +448,7 @@ ContentServerTab* ContentServerBrowser::active() {
 void ContentServerBrowser::select(int index) {
     const std::string key = index >= 0 && size_t(index) < tabs.size() ? tabs[size_t(index)]->credentialKey() : "";
     if (key == activeKey_) return;
+    if (auto* left = active()) left->clearCovers();   // textures only: the covers stay on disk
     activeKey_ = key;
     if (auto* tab = active())
         if (tab->status == ContentServerTab::Status::Unchecked) tab->refresh();

@@ -22,8 +22,10 @@ public:
     ~ContentServerTab() { stop(); }
     void stop();
     void pump();
-    // Fetches the full catalog.  A failure keeps the cached list and only changes the status.
+    // Fetches the full catalog on its own worker, so cached games stay playable meanwhile.  A failure keeps the
+    // cached list and only changes the status.
     void refresh();
+    void cancelRefresh() { refreshCancel_.store(true); }
     void selectGame(int game);
     void loadAddons();
     // Downloads into the server cache and launches it.  With `copyTo` set (a library folder), the
@@ -32,7 +34,7 @@ public:
     void downloadAddon(const ecs::Addon& addon, bool boot);
     ArtView cover(const ecs::Game& game, LibraryService& library);
     void clearCovers();
-    void cancel() { cancel_.store(true); }
+    void cancel() { cancel_.store(true); }   // the running download or add-on request
 
     enum class Status { Unchecked, Refreshing, Online, Offline, AuthFailed };
     const std::string name, origin;
@@ -41,7 +43,8 @@ public:
     std::string cacheDir() const;   // <root>/servers/<hash of credentialKey>/
     bool loadCache();
     Status status = Status::Unchecked;
-    bool busy = false, downloading = false, rememberToken = true;
+    bool busy = false, downloading = false, rememberToken = true;   // busy: a download or add-on request
+    bool refreshing() const { return status == Status::Refreshing; }
     bool launchReady = false, copiedToLibrary = false;
     bool loadInPlace = true;   // boot from the server cache; off = copy into a library folder first
     int filter = 0;            // 0 all, 1 cartridges, 2 CDs
@@ -74,6 +77,7 @@ private:
         int64_t refreshed = 0;
     };
     void start(std::function<Result()> task);
+    static Result run(const std::function<Result()>& task);
     void pumpCovers(LibraryService& library);
     struct Cover {
         ArtView view;
@@ -97,6 +101,9 @@ private:
     std::atomic<uint64_t> received_{0}, total_{0};
     std::mutex mutex_;
     std::optional<Result> result_;
+    Worker refreshWorker_;
+    std::atomic<bool> refreshCancel_{false};
+    std::optional<Result> refreshResult_;
 };
 
 class ContentServerBrowser {

@@ -337,7 +337,7 @@ void drawToolbar(App& app, LibraryService& svc, char* search, int& filter, bool 
     if (ImGui::Button("Servers...")) app.contentServers.show = true;
     if (server) {
         flow.next(ui::Flow::buttonW("Refresh"));
-        ImGui::BeginDisabled(server->busy);
+        ImGui::BeginDisabled(server->refreshing());
         if (ImGui::Button("Refresh")) server->refresh();
         ImGui::EndDisabled();
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
@@ -470,6 +470,11 @@ void drawServerStatus(App& app, ContentServerTab& tab) {
         ui::hint("%s: %s, %zu games%s%s", tab.name.c_str(), state, tab.games.size(), when.empty() ? "" : ", saved ", when.c_str());
         break;
     }
+    if (tab.refreshing()) {
+        ImGui::TextUnformatted(tab.games.empty() ? "Loading the game list..." : "Updating the game list (the saved one stays playable)...");
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Cancel##refresh")) tab.cancelRefresh();
+    }
     if (tab.busy) {
         if (tab.downloading) {
             const uint64_t total = tab.total(), received = tab.received();
@@ -478,10 +483,10 @@ void drawServerStatus(App& app, ContentServerTab& tab) {
             std::snprintf(text, sizeof text, "Downloading %.1f / %.1f MiB", double(received) / 1048576, double(total) / 1048576);
             ImGui::ProgressBar(fraction, ImVec2(ui::em(22.0f), 0), text);
         } else {
-            ImGui::TextUnformatted(tab.status == ContentServerTab::Status::Refreshing ? "Loading the game list..." : "Working...");
+            ImGui::TextUnformatted("Loading add-ons...");
         }
         ImGui::SameLine();
-        if (ImGui::SmallButton("Cancel")) tab.cancel();
+        if (ImGui::SmallButton("Cancel##download")) tab.cancel();
     } else if (!tab.message.empty() && tab.status == ContentServerTab::Status::Online) {
         ui::hint("%s", tab.message.c_str());
     }
@@ -1163,7 +1168,7 @@ void drawServerCell(App& app, LibraryService& svc, ContentServerTab& tab, int in
         ImGui::TextWrapped("%s", game.name.c_str());
         ImGui::Separator();
         ImGui::TextDisabled("%s on %s", disc ? "Jaguar CD" : "Cartridge", tab.name.c_str());
-        ImGui::TextDisabled(tab.busy ? "Wait for the current download or refresh to finish."
+        ImGui::TextDisabled(tab.busy ? "Wait for the current download to finish."
                             : (tab.loadInPlace || svc.folders().empty()) ? "Click to download into the server cache and play."
                                                                          : "Click to copy into your library folder and play.");
         ImGui::TextDisabled("Right-click for add-ons.");

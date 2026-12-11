@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import urllib.parse
 import zlib
 
@@ -56,7 +57,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if url.path == "/public":
             body = b"public"
         else:
-            if self.headers.get("Authorization") != "Bearer fixture-token":
+            if self.headers.get("Authorization") not in ("Bearer fixture-token", "Bearer slow-fixture-token"):
                 failures.append("request omitted bearer authentication")
                 self.send_error(401)
                 return
@@ -65,6 +66,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             elif url.path == "/api/v1/browse-libraries":
                 value = {"items": [{"id": "library", "name": "Test shelf"}], "nextCursor": None}
             elif url.path == "/api/v1/browse":
+                if self.headers.get("Authorization") == "Bearer slow-fixture-token":
+                    time.sleep(1.0)  # a large catalog: downloads must not wait for it
                 if query.get("systemId") not in (["com.provenance.jaguar"], ["com.provenance.jaguarcd"]):
                     failures.append("missing Jaguar system filter")
                 if query.get("systemId") == ["com.provenance.jaguarcd"]:

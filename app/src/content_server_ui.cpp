@@ -23,7 +23,7 @@ namespace {
 void drawServer(App& app, ContentServerBrowser& manager, ContentServerTab& tab, size_t index, int& remove) {
     ImGui::TextDisabled("%s, %s", tab.protocol == ecs::Protocol::RomM ? "RomM" : "Emulation Server", tab.origin.c_str());
     ImGui::Text("Status: %s, %zu games", serverStatusText(tab), tab.games.size());
-    ImGui::BeginDisabled(tab.busy);
+    ImGui::BeginDisabled(tab.refreshing());
     ImGui::SetNextItemWidth(ui::fitWidth(0.7f, 14, 42));
     ImGui::InputText("Access token", tab.token, sizeof tab.token, ImGuiInputTextFlags_Password);
     ImGui::Checkbox("Remember token in credential store", &tab.rememberToken);
@@ -43,9 +43,11 @@ void drawServer(App& app, ContentServerBrowser& manager, ContentServerTab& tab, 
         app.library.show = true;
     }
     flow.next(ui::Flow::buttonW("Forget server"));
+    ImGui::BeginDisabled(tab.busy);   // not while a download writes into its cache
     if (ImGui::Button("Forget server")) remove = int(index);
     ImGui::EndDisabled();
-    if (tab.busy && ImGui::Button("Cancel")) tab.cancel();
+    ImGui::EndDisabled();
+    if (tab.refreshing() && ImGui::Button("Cancel refresh")) tab.cancelRefresh();
     if (!tab.message.empty()) ImGui::TextWrapped("%s", tab.message.c_str());
 }
 

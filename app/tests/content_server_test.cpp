@@ -530,14 +530,17 @@ static int network(const std::string& origin, const std::string& rommOrigin, con
     offline.refresh();
     romm.refresh();
     browser.refresh();
-    const auto wait = [](ContentServerTab& state) {
+    // Waits for the tab's download / add-on request and its catalog refresh; waitDownload for the former only.
+    const auto waitFor = [](ContentServerTab& state, bool refresh) {
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
-        while (state.busy && std::chrono::steady_clock::now() < deadline) {
+        while ((state.busy || (refresh && state.refreshing())) && std::chrono::steady_clock::now() < deadline) {
             state.pump();
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
         }
-        return !state.busy;
+        return !state.busy && !(refresh && state.refreshing());
     };
+    const auto wait = [&](ContentServerTab& state) { return waitFor(state, true); };
+    const auto waitDownload = [&](ContentServerTab& state) { return waitFor(state, false); };
     using Status = ContentServerTab::Status;
     // The whole catalog arrives in one refresh: no paging in the UI.
     if (!wait(browser) || browser.status != Status::Online || browser.games.size() != 2) {
@@ -569,6 +572,20 @@ static int network(const std::string& origin, const std::string& rommOrigin, con
     if (!wait(browser) || !browser.launchReady) return 4;
     CHECK(bytes(fs::u8path(browser.readyPath)) == bytes(fs::u8path(managedLaunch)));
     CHECK(fs::u8path(browser.readyPath).stem() != fs::u8path(managedLaunch).stem());
+    // Load in place off: two different games with the same title get a folder each.
+    const fs::path shelf = root / "library";
+    browser.download(managed, shelf.u8string());
+    CHECK(wait(browser) && browser.launchReady && browser.copiedToLibrary);
+    const fs::path firstCopy = fs::u8path(browser.readyPath);
+    browser.download(1 - managed, shelf.u8string());
+    CHECK(wait(browser) && browser.launchReady && browser.copiedToLibrary);
+    const fs::path secondCopy = fs::u8path(browser.readyPath);
+    CHECK(firstCopy.parent_path() != secondCopy.parent_path());
+    CHECK(bytes(firstCopy) == bytes(fs::u8path(managedLaunch)) && bytes(secondCopy) == bytes(firstCopy));
+    browser.download(managed, shelf.u8string());   // the same game again reuses its own folder
+    CHECK(wait(browser) && fs::u8path(browser.readyPath).parent_path() == firstCopy.parent_path());
+    browser.download(1 - managed);   // back to the cached copy the patch checks below compare against
+    CHECK(wait(browser) && browser.launchReady && !browser.copiedToLibrary);
     browser.selectGame(1 - managed);
     browser.loadAddons();
     CHECK(wait(browser) && browser.addonsLoaded && browser.addons.size() == 1);
@@ -656,8 +673,11 @@ static int network(const std::string& origin, const std::string& rommOrigin, con
     std::snprintf(restoredEcs.token, sizeof restoredEcs.token, "%s", "wrong-token");
     restoredEcs.refresh();
     CHECK(wait(restoredEcs) && restoredEcs.status == Status::AuthFailed && restoredEcs.games.size() == 2);
-    std::snprintf(restoredEcs.token, sizeof restoredEcs.token, "%s", "fixture-token");
+    // The saved list stays playable while a (slow) refresh runs.
+    std::snprintf(restoredEcs.token, sizeof restoredEcs.token, "%s", "slow-fixture-token");
     restoredEcs.refresh();
+    restoredEcs.download(0);
+    CHECK(waitDownload(restoredEcs) && restoredEcs.launchReady && restoredEcs.refreshing());
     CHECK(wait(restoredEcs) && restoredEcs.status == Status::Online && restoredEcs.games.size() == 2);
     for (const auto& tab : restored.tabs)
         CHECK(bytes(fs::u8path(tab->cacheDir()) / "catalog.json").find("fixture-token") == std::string::npos);
