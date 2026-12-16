@@ -599,6 +599,7 @@ static void makeFakeScript()
          "printf '%s\\n' \"$@\" > \"$D/args\"\n"
          "case \"$(cat \"$D/mode\")\" in\n"
          "  ok) echo out_time_us=1000000; echo progress=continue; printf x > \"$OUT\"; echo out_time_us=2000000; echo progress=end; exit 0;;\n"
+         "  frames) printf x > \"$(dirname \"$OUT\")/frame_000001.png\"; printf x > \"$OUT\"; echo progress=end; exit 0;;\n"
          "  warn) printf x > \"$OUT\"; echo 'a warning' >&2; echo progress=end; exit 0;;\n"
          "  fail) printf partial > \"$OUT\"; echo \"first\" >&2; echo \"Unknown encoder 'nope'\" >&2; exit 1;;\n"
          "  hang) printf partial > \"$OUT\"; echo out_time_us=1000000; echo progress=continue; exec sleep 30;;\n"
@@ -733,9 +734,12 @@ static void ffmpegJob()
     fakeFfmpeg("fail", fx("inspect_ffv1_flac.txt"));
     v = runOne(h, builtin("Image sequence (PNG + FLAC)"), in, folder);
     CHECK(v.state == JobState::Failed && !fs::exists(pathFromUtf8(folder)));
-    fakeFfmpeg("ok", fx("inspect_ffv1_flac.txt"));
+    fakeFfmpeg("ok", fx("inspect_ffv1_flac.txt"));   // ffmpeg succeeds but writes only the sound: not an export, and nothing is left
     v = runOne(h, builtin("Image sequence (PNG + FLAC)"), in, folder);
-    CHECK(v.state == JobState::Done && fs::is_directory(pathFromUtf8(folder)));
+    CHECK(v.state == JobState::Failed && v.error == "ffmpeg finished but wrote no pictures" && !fs::exists(pathFromUtf8(folder)));
+    fakeFfmpeg("frames", fx("inspect_ffv1_flac.txt"));
+    v = runOne(h, builtin("Image sequence (PNG + FLAC)"), in, folder);
+    CHECK(v.state == JobState::Done && fs::exists(pathFromUtf8(folder) / "frame_000001.png"));
 }
 
 static void ffmpegJobCancel()
