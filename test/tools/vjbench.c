@@ -434,7 +434,7 @@ int main(int argc, char **argv)
             {
                 char *end;
                 long v = strtol(argv[++a], &end, 10);
-                if (*end || v < 0)
+                if (end == argv[a] || *end || v < 0)
                 {
                     fprintf(stderr, "vjbench: bad --warmup '%s'\n", argv[a]);
                     return 2;
@@ -448,9 +448,32 @@ int main(int argc, char **argv)
             usage();
             return 0;
         }
-        if (!strcmp(argv[a], "--press") && a + 1 < argc
-            && num_press < MAX_PRESS)
-            press[num_press++] = argv[a + 1];
+        /* The harness reads these three with atoi and drops one that has
+         * no value, so a typo would still print a result: check here. */
+        if (!strcmp(argv[a], "--frames") || !strcmp(argv[a], "--press")
+            || !strcmp(argv[a], "--option"))
+        {
+            if (a + 1 >= argc)
+            {
+                fprintf(stderr, "vjbench: %s needs a value\n", argv[a]);
+                usage();
+                return 2;
+            }
+            if (!strcmp(argv[a], "--frames"))
+            {
+                char *end;
+                long v = strtol(argv[a + 1], &end, 10);
+                if (end == argv[a + 1] || *end || v < 1 || v > 100000000L)
+                {
+                    fprintf(stderr, "vjbench: bad --frames '%s'\n",
+                            argv[a + 1]);
+                    return 2;
+                }
+            }
+            else if (!strcmp(argv[a], "--press") && num_press < MAX_PRESS)
+                press[num_press++] = argv[a + 1];
+            hargv[hargc++] = argv[a++];
+        }
         hargv[hargc++] = argv[a];
     }
 
@@ -506,7 +529,8 @@ int main(int argc, char **argv)
     }
 
     /* Bus numbers are zero without DRAM Timing: default it on. */
-    for (i = 0; i < cfg.num_options; i++)
+    /* The harness gives the core the first match, so report that one. */
+    for (i = 0; i < cfg.num_options && !dram_timing; i++)
         if (!strcmp(cfg.options[i].key, DRAM_TIMING_KEY))
             dram_timing = cfg.options[i].value;
     if (!dram_timing)

@@ -191,4 +191,26 @@ if ! grep -q "vjbench: the core failed to load ROM" "$WORK/bad.err"; then
     exit 1
 fi
 
+# A typo in the script must fail, not print a benchmark of something else.
+for BAD in "--frames 12abc" "--frames" "--press"; do
+    # $BAD deliberately unquoted: it is a flag plus an optional value.
+    if "$BENCH" "$CORE" "$ROM" $BAD > "$WORK/arg.json" 2> "$WORK/arg.err"; then
+        echo "FAIL: vjbench accepted '$BAD'" >&2
+        exit 1
+    fi
+    if [ -s "$WORK/arg.json" ]; then
+        echo "FAIL: vjbench printed output for '$BAD'" >&2
+        exit 1
+    fi
+done
+
+# The core uses the first of a repeated option, so the JSON must name it.
+"$BENCH" "$CORE" "$ROM" --warmup 5 --frames 10 \
+    --option virtualjaguar_dram_timing=disabled \
+    --option virtualjaguar_dram_timing=measured > "$WORK/dup.json" 2> "$WORK/dup.err"
+if ! grep -q '"dram_timing":"disabled"' "$WORK/dup.json"; then
+    echo "FAIL: dram_timing does not name the value the core used" >&2
+    exit 1
+fi
+
 echo "vjbench_test: PASS"
