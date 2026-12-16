@@ -1361,7 +1361,7 @@ clean:
 		test/test_subsystem_init test/test_subsystem_timeline \
 		test/test_irq_cascade test/test_boot_patterns test/test_fountain_crash test/test_audio_pipeline \
 		test/test_audio_clipping test/test_audio_presence test/test_audio_boundary test/test_audio_rate test/test_pit_clock_rate \
-		test/test_blitter_mmio test/test_blitter_cmd test/test_eeprom_lifecycle \
+		test/test_blitter_mmio test/test_blitter_cmd test/test_eeprom_lifecycle test/test_almanac_timing \
 		test/test_eeprom_read_race \
 		test/test_tom_visible_window test/test_framebuffer_integrity \
 		test/test_butch_cd test/test_bios_config test/test_boot_config \
