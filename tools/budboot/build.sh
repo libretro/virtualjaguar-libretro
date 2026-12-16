@@ -27,5 +27,13 @@ python3 "$HERE/rmac2gas.py" "$SRC" > "$TMP/budboot.gas.s"
     -o "$TMP/budboot.elf" "$TMP/budboot.o"
 PARK="$("${PREFIX}nm" "$TMP/budboot.elf" | awk '$3 == "L_rejected_halt" { print toupper($1) }')"
 
-python3 "$HERE/bin2c.py" "$TMP/budboot.bin" "$PARK" > "$OUT"
+if [ -z "$PARK" ]; then
+    echo "build.sh: no L_rejected_halt symbol in the assembled image; $OUT left as it was" >&2
+    exit 1
+fi
+
+# Generate beside the other temporaries and move into place only on success,
+# so a failure never leaves the tracked budboot.c truncated.
+python3 "$HERE/bin2c.py" "$TMP/budboot.bin" "$PARK" > "$TMP/budboot.c"
+mv "$TMP/budboot.c" "$OUT"
 echo "wrote $OUT ($(wc -c < "$TMP/budboot.bin") bytes of code, park PC \$$PARK)"
