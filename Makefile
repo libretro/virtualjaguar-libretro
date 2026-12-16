@@ -1361,7 +1361,7 @@ clean:
 		test/test_subsystem_init test/test_subsystem_timeline \
 		test/test_irq_cascade test/test_boot_patterns test/test_fountain_crash test/test_audio_pipeline \
 		test/test_audio_clipping test/test_audio_presence test/test_audio_boundary test/test_audio_rate test/test_pit_clock_rate \
-		test/test_blitter_mmio test/test_blitter_cmd test/test_eeprom_lifecycle \
+		test/test_blitter_mmio test/test_blitter_cmd test/test_eeprom_lifecycle test/test_almanac_timing \
 		test/test_eeprom_read_race \
 		test/test_tom_visible_window test/test_framebuffer_integrity \
 		test/test_butch_cd test/test_bios_config test/test_boot_config \
@@ -1433,7 +1433,7 @@ test: export VJ_EXPECT_BUILD := $(shell ./scripts/build-id.sh)
 # invocations get different values.
 test: EEPROM_GEN_TOOL := /tmp/vj_gen_eeprom_test_rom_$(shell echo $$PPID)
 test: EEPROM_FIXTURE := /tmp/vj_eeprom_lifecycle_$(shell echo $$PPID).j64
-test: test/test_dram_timing test/test_cheat test/test_event_queue test/test_jlink test/test_jlink_tcp test/test_jlink_discover test/test_voicechat test/test_jlink_netpacket test/test_voicemodem_netpacket test/test_voice_netpacket test/test_uart_loopback test/test_jlink_negotiate test/test_blitter_simd test/test_dsp_mac40 test/test_titledb test/test_titlehook test/test_biosdb test/tools/test_gdbstub_proto \
+test: test/test_dram_timing test/test_almanac_timing test/test_cheat test/test_event_queue test/test_jlink test/test_jlink_tcp test/test_jlink_discover test/test_voicechat test/test_jlink_netpacket test/test_voicemodem_netpacket test/test_voice_netpacket test/test_uart_loopback test/test_jlink_negotiate test/test_blitter_simd test/test_dsp_mac40 test/test_titledb test/test_titlehook test/test_biosdb test/tools/test_gdbstub_proto \
 		$(TARGET) test/test_m68k_ops test/test_m68k_irq_ssp test/test_m68k_prefetch test/test_gpu_ops test/test_gpu_interleave test/test_mmult test/test_tom_readback test/test_jerry_readback test/test_dsp_ops \
 		test/test_dsp_unit test/test_hle_bios test/test_subsystem_init \
 		test/test_subsystem_timeline test/test_irq_cascade test/test_boot_patterns \
@@ -1477,6 +1477,7 @@ test: test/test_dram_timing test/test_cheat test/test_event_queue test/test_jlin
 	@# CI runner owns.  Uses `make -n` deliberately; see the script header.
 	@bash test/tools/simd_matrix_check.sh
 	./test/test_dram_timing
+	./test/test_almanac_timing
 	./test/test_cheat
 	./test/test_event_queue
 	./test/test_jlink
@@ -2707,6 +2708,9 @@ test/tools/test_cart_probe_video: test/tools/test_cart_probe_video.c test/tools/
 
 test/test_dram_timing: test/test_dram_timing.c src/core/bus_arbiter.c src/core/bus_arbiter.h
 	$(CC) -O2 -Wall -std=c99 -o $@ test/test_dram_timing.c src/core/bus_arbiter.c
+
+test/test_almanac_timing: test/test_almanac_timing.c test/almanac_timing.h src/core/bus_arbiter.c src/core/bus_arbiter.h src/core/event.h src/core/jaguar.h
+	$(CC) -O2 -Wall -std=c99 $(INCFLAGS) -o $@ test/test_almanac_timing.c src/core/bus_arbiter.c
 
 test/tools/netlink_game: test/tools/netlink_game.c test/harness/harness.c test/harness/harness.h
 	$(CC) -O2 -Wall -std=c99 $(INCFLAGS) -Itest \
