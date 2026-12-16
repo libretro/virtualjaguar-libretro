@@ -773,6 +773,7 @@ jobs:
           src\core\universalhdr.c src\jerry\wavetable.c src\jerry\voicemodem.c src\core\vj_frontend_ext.c src\debug\vjdebug.c ^
           src\bios\jagbios.c ^
           src\bios\jagbios_m.c ^
+          src\bios\budboot\budboot.c ^
           src\bios\jagcdbios.c src\bios\jagdevcdbios.c ^
           src\m68000\m68kinterface.c ^
           src\debug\gdbstub.c src\debug\gdbtarget.c src\debug\gdbsock.c ^

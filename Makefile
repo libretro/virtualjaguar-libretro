@@ -1359,7 +1359,7 @@ clean:
 		test/test_dsp_mac40 test/test_m68k_ops test/test_m68k_irq_ssp test/test_m68k_prefetch test/test_gpu_ops test/test_gpu_interleave test/test_mmult test/test_tom_readback test/test_jerry_readback \
 		test/test_dsp_ops test/test_dsp_unit test/test_hle_bios \
 		test/test_subsystem_init test/test_subsystem_timeline \
-		test/test_irq_cascade test/test_boot_patterns test/test_fountain_crash test/test_audio_pipeline \
+		test/test_irq_cascade test/test_boot_patterns test/test_fountain_crash test/test_open_boot_rom test/test_audio_pipeline \
 		test/test_audio_clipping test/test_audio_presence test/test_audio_boundary test/test_audio_rate test/test_pit_clock_rate \
 		test/test_blitter_mmio test/test_blitter_cmd test/test_eeprom_lifecycle test/test_almanac_timing \
 		test/test_eeprom_read_race \
@@ -1437,7 +1437,7 @@ test: test/test_dram_timing test/test_almanac_timing test/test_cheat test/test_e
 		$(TARGET) test/test_m68k_ops test/test_m68k_irq_ssp test/test_m68k_prefetch test/test_gpu_ops test/test_gpu_interleave test/test_mmult test/test_tom_readback test/test_jerry_readback test/test_dsp_ops \
 		test/test_dsp_unit test/test_hle_bios test/test_subsystem_init \
 		test/test_subsystem_timeline test/test_irq_cascade test/test_boot_patterns \
-		test/test_fountain_crash \
+		test/test_fountain_crash test/test_open_boot_rom \
 		test/test_audio_pipeline test/test_audio_clipping test/test_audio_presence test/test_audio_boundary test/test_audio_rate test/test_pit_clock_rate \
 		test/test_blitter_mmio test/test_blitter_cmd test/test_eeprom_lifecycle test/test_eeprom_read_race test/test_tom_visible_window \
 		test/test_framebuffer_integrity test/test_state_compat \
@@ -1630,6 +1630,9 @@ test: test/test_dram_timing test/test_almanac_timing test/test_cheat test/test_e
 	else \
 		bash scripts/test-skip.sh record "Fountain live abort (#469)" "no /tmp/fountain_vj.j64"; \
 	fi
+	@# Open boot ROM (budboot): staged image, vector park, and a public
+	@# cart (test/roms/yarc.j64) starting behind it.  No private ROM needed.
+	./test/test_open_boot_rom ./$(TARGET) --quiet
 	@# test_audio_pipeline takes an OPTIONAL positional ROM; without it, its
 	@# onset check and its BIOS-vs-HLE comparison skip unconditionally --
 	@# with ROMs, without ROMs, always.  It was invoked bare, so those two
@@ -2656,6 +2659,14 @@ test/test_uart_core: test/test_uart_core.c test/harness/harness.c test/harness/h
 test/test_fountain_crash: test/test_fountain_crash.c test/harness/harness.c test/harness/harness.h
 	$(CC) -O2 -Wall -std=c99 $(INCFLAGS) -Itest \
 		-o $@ test/test_fountain_crash.c test/harness/harness.c -ldl -lm
+
+# 'Cart BIOS Type' = Open (budboot).  The budboot image is linked in as
+# independent comparison data, like test_cart_bios_loader's Atari images.
+test/test_open_boot_rom: test/test_open_boot_rom.c test/harness/harness.c test/harness/harness.h \
+		src/bios/budboot/budboot.c src/bios/budboot/budboot.h
+	$(CC) -O2 -Wall -std=c99 $(INCFLAGS) -Itest \
+		-o $@ test/test_open_boot_rom.c src/bios/budboot/budboot.c \
+		test/harness/harness.c -ldl -lm
 
 test/test_netlink_host: test/test_netlink_host.c test/harness/harness.c test/harness/harness.h
 	$(CC) -O2 -Wall -std=c99 $(INCFLAGS) -Itest \

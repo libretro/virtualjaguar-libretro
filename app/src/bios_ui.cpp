@@ -67,7 +67,10 @@ void drawRole(App& app, bios::Role role) {
     std::string autoText;
     if (cart) {
         const std::string t = host.optionValueFor("virtualjaguar_bios_type", "k");
-        autoText = t == "m" ? "built-in Model M" : t == "custom" ? "system folder file, else Series K" : "built-in Series K";
+        autoText = t == "m" ? "built-in Model M"
+                 : t == "custom" ? "system folder file, else Series K"
+                 : t == "open" ? "built-in open boot ROM (budboot)"
+                 : "built-in Series K";
     } else {
         autoText = host.optionValueFor("virtualjaguar_cd_bios_type", "retail") == "dev"
                        ? "system folder, else built-in developer"
@@ -90,7 +93,7 @@ void drawRole(App& app, bios::Role role) {
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
         ui::beginWrappedTooltip();
         ImGui::TextWrapped("%s",
-                           cart ? "Auto lets the core decide (the built-in Series K or Model M image, or a jagboot file in the "
+                           cart ? "Auto lets the core decide (the built-in Series K, Model M or open budboot image, or a jagboot file in the "
                                   "system folder with Auto picks = Custom). Picking a file runs exactly that 128 KiB boot ROM, "
                                   "whatever it is called and wherever it lives."
                                 : "Auto lets the core decide (a CD BIOS file in the system folder, else the built-in image). "
@@ -100,9 +103,10 @@ void drawRole(App& app, bios::Role role) {
 
     // ---- what Auto picks ----
     if (cart) {
-        static const char* const v[] = {"k", "m", "custom"};
-        static const char* const l[] = {"Series K (built in)", "Model M (built in)", "Custom: a jagboot file in the system folder"};
-        optionCombo(app, "Auto picks", "virtualjaguar_bios_type", v, l, 3, "k",
+        static const char* const v[] = {"k", "m", "custom", "open"};
+        static const char* const l[] = {"Series K (built in)", "Model M (built in)", "Custom: a jagboot file in the system folder",
+                                        "Open: budboot, a free boot ROM with no Atari code (built in)"};
+        optionCombo(app, "Auto picks", "virtualjaguar_bios_type", v, l, 4, "k",
                     "Which boot ROM Auto means. Applied when the game starts.");
     } else {
         static const char* const v[] = {"retail", "dev"};
