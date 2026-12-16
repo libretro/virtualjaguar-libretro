@@ -1,5 +1,24 @@
-Virtual Jaguar v3.15.0 libretro
+Virtual Jaguar v3.16.0 libretro
 =============================
+
+The desktop app records and streams gameplay, server games join the library,
+and Super Burnout plays in stereo. Core options and v17 savestates carry over.
+Full notes: docs/RELEASE_NOTES_v3.16.0.md
+
+* App: video recording (F12) through ffmpeg or the macOS / Windows encoder,
+  from the game's picture or the shader's, with editable presets (#1261, #1271).
+* App: overlays on recordings and streams (#1272), RTMP/SRT/WHIP streaming
+  (#1275), batch export and shaders on existing recordings (#1273, #1274).
+* App: the recording keys are no longer also sent to the game.
+* App: Emulation Server and RomM servers are library tabs with a saved
+  catalog (#1294).
+* App: slow opens, closes and switches name their step and can be cancelled
+  (#1297).
+* A 16-bit write at LTXD/RTXD's own address reaches the register; Super
+  Burnout's right channel was silent (#1259).
+
+Virtual Jaguar v3.15.0 libretro
+------------------------------
 
 DRAM Timing gains a Measured setting fitted to a real NTSC Jaguar; experimental
 and off by default. Core options and v17 savestates carry over.
