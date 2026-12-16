@@ -62,6 +62,17 @@ be changed in Settings > Recording.
 - **Super Burnout plays in stereo.** Its sound program writes the right channel
   with a 16-bit store to the register's own address, which the core ignored, so
   the right channel was silent in every earlier release (#1259).
+- **An open cart boot ROM.** Cart BIOS Type has a new choice, Open (budboot), a
+  free replacement by Budfolk with no Atari code. The default is still Series K.
+  Games that rely on Atari's boot code may misbehave with it (#1305).
+- **GPU timing corrected in the experimental modes.** With DRAM Timing on
+  Measured, a GPU load from main RAM or the cartridge cost twice what a console
+  takes. With GPU/DSP Pipeline Timing on, two external loads could share the
+  bus; now they take turns. Games may run at a different speed than in 3.15.0
+  with either option on. Both are off by default, and nothing changes then
+  (#1306).
+- **Bus Profiler,** a new option for homebrew developers, reports what used the
+  bus in each frame. It is off by default and does not change emulation (#1302).
 
 ## Packaging
 
@@ -71,11 +82,12 @@ be changed in Settings > Recording.
 
 ## Compatibility
 
-Core options and savestates (v17) carry over from 3.15.0.
+Existing core options and savestates (v17) carry over from 3.15.0.
 
 The cart boot matrix (155 titles) and the CD boot matrix (28 cases) were
-regenerated on this release's build: no title moved backward or forward against
-v3.15.0. The sound fix was compared with the build before it on 160 cartridge
+regenerated for this release with default settings, before #1302, #1305 and #1306
+were merged: no title moved backward or forward against v3.15.0. Those three
+change nothing unless their options are turned on. The sound fix was compared with the build before it on 160 cartridge
 images and 35 discs: only Super Burnout's sound changed.
 
 No commercial games are included; supply your own game files.

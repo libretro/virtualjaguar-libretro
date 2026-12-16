@@ -16,6 +16,11 @@ Full notes: docs/RELEASE_NOTES_v3.16.0.md
   (#1297).
 * A 16-bit write at LTXD/RTXD's own address reaches the register; Super
   Burnout's right channel was silent (#1259).
+* Cart BIOS Type: Open (budboot), a free boot ROM with no Atari code (#1305).
+* Experimental timing modes, off by default: a GPU load costs half as much in
+  Measured DRAM Timing, and Pipeline Timing runs one GPU bus transaction at a
+  time (#1306).
+* Bus Profiler option for homebrew developers, off by default (#1302).
 
 Virtual Jaguar v3.15.0 libretro
 ------------------------------
