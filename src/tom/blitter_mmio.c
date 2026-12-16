@@ -230,9 +230,13 @@ static void BlitterTimingChargeAccess(uint32_t who)
       busArbiter.m68k_pending_stall += remaining;
       if (busArbiter.m68k_pending_stall > 442780u)
          busArbiter.m68k_pending_stall = 442780u;
-      /* Only what the cap let through was billed. */
+      /* Only what the cap let through was billed.  The halfline charge
+       * is not capped, so the debt can already sit above the cap and the
+       * clamp then lowers it: nothing was billed in that case. */
       BUSPROF_ADD(BUSPROF_BLIT_HOLD,
-            (busArbiter.m68k_pending_stall - owed) * 100u, remaining ? 1 : 0);
+            (busArbiter.m68k_pending_stall > owed
+               ? busArbiter.m68k_pending_stall - owed : 0u) * 100u,
+            remaining ? 1 : 0);
    }
 }
 
@@ -801,8 +805,11 @@ void BlitterWriteWord(uint32_t offset, uint16_t data, uint32_t who/*=UNKNOWN*/)
             busArbiter.m68k_pending_stall += busClks;
          if (busArbiter.m68k_pending_stall > 442780u)
             busArbiter.m68k_pending_stall = 442780u;
+         /* Same clamp as above: a debt already over the cap bills
+          * nothing more than what the 68000 paid here. */
          BUSPROF_ADD(BUSPROF_BLIT_HOLD,
-               (paidClks + busArbiter.m68k_pending_stall - owed) * 100u, 1);
+               (paidClks + (busArbiter.m68k_pending_stall > owed
+                  ? busArbiter.m68k_pending_stall - owed : 0u)) * 100u, 1);
       }
    }
 }
