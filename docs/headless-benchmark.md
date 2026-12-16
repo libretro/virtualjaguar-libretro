@@ -157,7 +157,7 @@ NTSC); percentages are of all system clocks in the window:
 | `worst_line_frame` | integer | Frame number where `worst_line` was seen |
 | `clks_avg` | object | Average clocks per frame for each profiler category |
 | `clks_max` | object | Largest single-frame clocks for each category |
-| `count` | object | Events behind each category, summed over the window (accesses, refresh cycles, blits, stalls).  For `op_hold` and `risc_hold` it is the halflines that carried a charge; a blit the debt cap billed nothing for is not counted |
+| `count` | object | Events behind each category, summed over the window (accesses that waited or were charged, refresh cycles, blits, stalls).  For `op_hold` and `risc_hold` it is the halflines that carried a charge; a blit the debt cap billed nothing for is not counted |
 
 The categories in `clks_avg`, `clks_max` and `count` are the profiler's:
 `m68k_wait_rom`, `m68k_wait_dram`, `m68k_wait_io`, `gpu_bus`, `dsp_bus`,
