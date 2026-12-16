@@ -43,6 +43,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -106,8 +107,52 @@ static void usage(void)
         "  --option K=V      core option, repeatable\n"
         "  --load-state F    restore a save state after the ROM loads\n"
         "  --bios            boot through the BIOS\n"
+        "  --system-dir DIR  where the BIOS is looked up (default /tmp)\n"
         "Schema: docs/headless-benchmark.md\n",
         DEFAULT_WARMUP);
+}
+
+/* Largest frame count or frame number a flag may carry.  Two of them
+ * still add up inside an unsigned. */
+#define MAX_COUNT 100000000L
+
+/* A whole decimal number in [lo, MAX_COUNT], nothing before or after it. */
+static int parse_count(const char *s, size_t len, long lo, unsigned *out)
+{
+    long v = 0;
+    size_t k;
+
+    if (len == 0 || len > 9)
+        return 0;
+    for (k = 0; k < len; k++)
+    {
+        if (s[k] < '0' || s[k] > '9')
+            return 0;
+        v = v * 10 + (s[k] - '0');
+    }
+    if (v < lo || v > MAX_COUNT)
+        return 0;
+    if (out)
+        *out = (unsigned)v;
+    return 1;
+}
+
+/* FRAME:BUTTON[:HOLD] with whole numbers.  The harness reads the numbers
+ * with atoi, so "nope:a" would press at frame 0.  It checks the button
+ * name itself, and keeps only 63 characters of the spec. */
+static int press_ok(const char *spec)
+{
+    const char *btn = strchr(spec, ':');
+    const char *hold;
+
+    if (!btn || strlen(spec) > 63
+        || !parse_count(spec, (size_t)(btn - spec), 0, NULL))
+        return 0;
+    btn++;
+    hold = strchr(btn, ':');
+    if (hold == btn || !*btn)
+        return 0;
+    return !hold || parse_count(hold + 1, strlen(hold + 1), 1, NULL);
 }
 
 /* FNV-1a over the visible pixels (X byte masked off), seeded with the
@@ -409,7 +454,7 @@ int main(int argc, char **argv)
     unsigned long rom_size = 0;
     unsigned num_press = 0, warmup = DEFAULT_WARMUP, i, total;
     unsigned unique = 0, runs = 0, run_len = 0, run_worst = 0;
-    int have_prev = 0, own_profile = 0, hargc = 0, a, fd;
+    int have_prev = 0, own_profile = 0, hargc = 0, positionals = 0, a, fd;
     FILE *out;
 
     /* Take our own flags out before the harness sees argv: it skips flags
@@ -420,60 +465,81 @@ int main(int argc, char **argv)
     hargv[hargc++] = argv[0];
     for (a = 1; a < argc; a++)
     {
-        if (!strcmp(argv[a], "--warmup") || !strcmp(argv[a], "--out"))
-        {
-            if (a + 1 >= argc)
-            {
-                fprintf(stderr, "vjbench: %s needs a value\n", argv[a]);
-                usage();
-                return 2;
-            }
-            if (!strcmp(argv[a], "--out"))
-                out_path = argv[++a];
-            else
-            {
-                char *end;
-                long v = strtol(argv[++a], &end, 10);
-                if (end == argv[a] || *end || v < 0)
-                {
-                    fprintf(stderr, "vjbench: bad --warmup '%s'\n", argv[a]);
-                    return 2;
-                }
-                warmup = (unsigned)v;
-            }
-            continue;
-        }
-        if (!strcmp(argv[a], "--help") || !strcmp(argv[a], "-h"))
+        const char *arg = argv[a], *val;
+
+        if (!strcmp(arg, "--help") || !strcmp(arg, "-h"))
         {
             usage();
             return 0;
         }
-        /* The harness reads these three with atoi and drops one that has
-         * no value, so a typo would still print a result: check here. */
-        if (!strcmp(argv[a], "--frames") || !strcmp(argv[a], "--press")
-            || !strcmp(argv[a], "--option"))
+        if (!strcmp(arg, "--bios"))
         {
-            if (a + 1 >= argc)
+            hargv[hargc++] = argv[a];
+            continue;
+        }
+        if (arg[0] != '-')
+        {
+            /* The core and the ROM.  The harness drops a third one. */
+            if (++positionals > 2)
             {
-                fprintf(stderr, "vjbench: %s needs a value\n", argv[a]);
+                fprintf(stderr, "vjbench: unexpected argument '%s'\n", arg);
                 usage();
                 return 2;
             }
-            if (!strcmp(argv[a], "--frames"))
-            {
-                char *end;
-                long v = strtol(argv[a + 1], &end, 10);
-                if (end == argv[a + 1] || *end || v < 1 || v > 100000000L)
-                {
-                    fprintf(stderr, "vjbench: bad --frames '%s'\n",
-                            argv[a + 1]);
-                    return 2;
-                }
-            }
-            else if (!strcmp(argv[a], "--press") && num_press < MAX_PRESS)
-                press[num_press++] = argv[a + 1];
-            hargv[hargc++] = argv[a++];
+            hargv[hargc++] = argv[a];
+            continue;
         }
+        /* Every other flag takes a value.  The harness skips a flag it
+         * does not know and drops one with no value, so a typo would
+         * still print a result, of a different run: refuse it here. */
+        if (strcmp(arg, "--warmup") && strcmp(arg, "--out")
+            && strcmp(arg, "--frames") && strcmp(arg, "--press")
+            && strcmp(arg, "--option") && strcmp(arg, "--load-state")
+            && strcmp(arg, "--system-dir"))
+        {
+            fprintf(stderr, "vjbench: unknown option '%s'\n", arg);
+            usage();
+            return 2;
+        }
+        if (a + 1 >= argc)
+        {
+            fprintf(stderr, "vjbench: %s needs a value\n", arg);
+            usage();
+            return 2;
+        }
+        val = argv[++a];
+        if (!strcmp(arg, "--out"))
+        {
+            out_path = val;
+            continue;
+        }
+        if (!strcmp(arg, "--warmup"))
+        {
+            if (!parse_count(val, strlen(val), 0, &warmup))
+            {
+                fprintf(stderr, "vjbench: bad --warmup '%s'\n", val);
+                return 2;
+            }
+            continue;
+        }
+        if (!strcmp(arg, "--frames")
+            && !parse_count(val, strlen(val), 1, NULL))
+        {
+            fprintf(stderr, "vjbench: bad --frames '%s'\n", val);
+            return 2;
+        }
+        if (!strcmp(arg, "--press"))
+        {
+            if (!press_ok(val))
+            {
+                fprintf(stderr, "vjbench: bad --press '%s' (want "
+                                "FRAME:BUTTON[:HOLD])\n", val);
+                return 2;
+            }
+            if (num_press < MAX_PRESS)
+                press[num_press++] = val;
+        }
+        hargv[hargc++] = argv[a - 1];
         hargv[hargc++] = argv[a];
     }
 
@@ -482,7 +548,17 @@ int main(int argc, char **argv)
     env_profile = getenv("VJ_BUS_PROFILE");
     if (env_profile && env_profile[0]
         && strlen(env_profile) < sizeof(profile_path))
+    {
         strcpy(profile_path, env_profile);
+        /* A file left there by an earlier run must not be read back as
+         * this run's if the core turns out to write none. */
+        if (remove(profile_path) != 0 && errno != ENOENT)
+        {
+            fprintf(stderr, "vjbench: cannot replace the bus profile at "
+                            "'%s'\n", profile_path);
+            return 1;
+        }
+    }
     else
     {
         tmpdir = getenv("TMPDIR");
@@ -502,9 +578,9 @@ int main(int argc, char **argv)
         setenv("VJ_BUS_PROFILE", profile_path, 1);
     }
 
-    /* stdout carries the JSON and nothing else. */
-    if (!out_path)
-        cfg.quiet = 1;
+    /* stdout carries the JSON and nothing else, and stays empty with
+     * --out: the harness would announce a restored state there. */
+    cfg.quiet = 1;
 
     if (!harness_init_from_args(&cfg, hargc, hargv))
     {
@@ -672,6 +748,14 @@ int main(int argc, char **argv)
     fprintf(out, ",\n\"options\":{");
     for (i = 0; i < cfg.num_options; i++)
     {
+        unsigned j;
+        /* The core is given the first of a repeated key: name that one,
+         * once.  A second member would win in most JSON readers. */
+        for (j = 0; j < i; j++)
+            if (!strcmp(cfg.options[j].key, cfg.options[i].key))
+                break;
+        if (j < i)
+            continue;
         fprintf(out, "%s", i ? "," : "");
         json_string(out, cfg.options[i].key);
         fputc(':', out);

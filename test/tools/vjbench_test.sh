@@ -192,7 +192,10 @@ if ! grep -q "vjbench: the core failed to load ROM" "$WORK/bad.err"; then
 fi
 
 # A typo in the script must fail, not print a benchmark of something else.
-for BAD in "--frames 12abc" "--frames" "--press"; do
+for BAD in "--frames 12abc" "--frames" "--press" "--load-state" \
+           "--warmup 4294967295" "--warmup 5x" "--press nope:a:1" \
+           "--press 10:a:x" "--press 10:a:0" "--press 10" \
+           "--frmaes 10" "extra-positional"; do
     # $BAD deliberately unquoted: it is a flag plus an optional value.
     if "$BENCH" "$CORE" "$ROM" $BAD > "$WORK/arg.json" 2> "$WORK/arg.err"; then
         echo "FAIL: vjbench accepted '$BAD'" >&2
@@ -210,6 +213,24 @@ done
     --option virtualjaguar_dram_timing=measured > "$WORK/dup.json" 2> "$WORK/dup.err"
 if ! grep -q '"dram_timing":"disabled"' "$WORK/dup.json"; then
     echo "FAIL: dram_timing does not name the value the core used" >&2
+    exit 1
+fi
+if [ "$(grep -o '"virtualjaguar_dram_timing":"[a-z]*"' "$WORK/dup.json")" \
+        != '"virtualjaguar_dram_timing":"disabled"' ]; then
+    echo "FAIL: options does not list the repeated key once, as used" >&2
+    exit 1
+fi
+
+# A profile left at VJ_BUS_PROFILE by an earlier run must not survive a run
+# that writes none (here: no core to write one).
+echo '{"stale":true}' > "$WORK/stale.jsonl"
+if VJ_BUS_PROFILE="$WORK/stale.jsonl" "$BENCH" "$WORK/no-such-core.so" "$ROM" \
+        --frames 5 > "$WORK/stale.json" 2> "$WORK/stale.err"; then
+    echo "FAIL: vjbench exited 0 without a core" >&2
+    exit 1
+fi
+if [ -e "$WORK/stale.jsonl" ]; then
+    echo "FAIL: an earlier run's bus profile was left in place" >&2
     exit 1
 fi
 
