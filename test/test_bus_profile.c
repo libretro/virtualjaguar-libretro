@@ -68,7 +68,7 @@ int main(void)
     op = bus_arbiter_op_take();
     refresh = bus_arbiter_refresh_clocks(64u * 6u * 10u);     /* 10 refreshes */
     BUSPROF_ADD(BUSPROF_BLIT_HOLD, 1234u * 100u, 1);
-    BUSPROF_HALFLINE(20, 5, 845);    /* line 10 */
+    BUSPROF_HALFLINE(20, op + refresh, 845);    /* line 10, nothing capped */
     BUSPROF_HALFLINE(21, 7, 845);    /* line 10 */
     BUSPROF_HALFLINE(40, 9, 845);    /* line 20 */
     BUSPROF_END_FRAME();
@@ -84,7 +84,7 @@ int main(void)
               "GPU local RAM never reaches the bus, so it is not counted");
         check(f->x100[BUSPROF_DSP_BUS] == (uint64_t)dsp * 100u && dsp > 0,
               "DSP tally equals what the arbiter charged");
-        check(f->count[BUSPROF_DSP_BUS] == 2, "a DSP long counts two bus cycles");
+        check(f->count[BUSPROF_DSP_BUS] == 1, "a DSP long is one access, like a GPU one");
         check(cyc == 2 && f->x100[BUSPROF_M68K_WAIT_ROM] == 400u,
               "68K ROM waits: 2 accesses x 2 sysclks over the bus cycle");
         check(f->x100[BUSPROF_M68K_WAIT_DRAM] == 0,
@@ -96,7 +96,7 @@ int main(void)
               "refresh hold: 10 refresh cycles");
         check(f->x100[BUSPROF_BLIT_HOLD] == 123400u, "direct tally is kept");
         check(f->frame_clks == 3u * 845u, "frame length sums the halflines");
-        check(f->worst_line == 10 && f->worst_line_clks == 12,
+        check(f->worst_line == 10 && f->worst_line_clks == op + refresh + 7,
               "worst scanline sums its two halflines");
     }
 
@@ -117,6 +117,28 @@ int main(void)
               "measured: with no OP traffic the hold is all RISC");
     }
     bus_arbiter_set_measured(0);
+
+    /* Frame 2: a saturated halfline.  The halfline callback caps what it
+     * bills the 68K, and the holders must add up to that, not to what
+     * they asked for. */
+    bus_arbiter_op_charge(900);
+    op = bus_arbiter_op_take();
+    refresh = bus_arbiter_refresh_clocks(64u * 6u * 10u);
+    BUSPROF_HALFLINE(60, 300, 845);
+    BUSPROF_END_FRAME();
+    f = bus_profile_last();
+    if (f)
+    {
+        check(op + refresh > 300, "the holders asked for more than the cap");
+        check(f->x100[BUSPROF_OP_HOLD] + f->x100[BUSPROF_REFRESH_HOLD]
+              + f->x100[BUSPROF_RISC_HOLD] <= 30000u
+              && f->x100[BUSPROF_OP_HOLD] + f->x100[BUSPROF_REFRESH_HOLD]
+              + f->x100[BUSPROF_RISC_HOLD] >= 29998u,
+              "capped halfline: holds add up to what was billed");
+        check(f->x100[BUSPROF_OP_HOLD]
+              == ((uint64_t)op * 100u * 30000u) / ((uint64_t)(op + refresh) * 100u),
+              "capped halfline: each holder keeps its share");
+    }
 
     check(bus_profile_cat_name(BUSPROF_M68K_STALLED) != NULL
           && strcmp(bus_profile_cat_name(BUSPROF_M68K_STALLED), "m68k_stalled") == 0
@@ -140,7 +162,7 @@ int main(void)
             if (strstr(line, "\"summary\":true"))
             {
                 nsummary++;
-                check(strstr(line, "\"frames\":2") != NULL, "summary counts 2 frames");
+                check(strstr(line, "\"frames\":3") != NULL, "summary counts 3 frames");
                 check(strstr(line, "\"top_holder\":\"blitter\"") != NULL,
                       "summary names the largest holder");
             }
@@ -153,7 +175,7 @@ int main(void)
             }
         }
         fclose(fp);
-        check(nlines == 3 && nsummary == 1, "2 frame objects + 1 summary, in that order");
+        check(nlines == 4 && nsummary == 1, "3 frame objects + 1 summary, in that order");
     }
     remove(path);
 

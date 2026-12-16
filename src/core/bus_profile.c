@@ -41,6 +41,10 @@ static struct BusProfFrame cur;       /* frame in progress               */
 static struct BusProfFrame last;      /* last closed frame               */
 static int have_last = 0;
 static uint32_t line_clks[BUSPROF_MAX_LINES];
+/* OP, refresh and RISC holds of the halfline in progress.  The halfline
+ * callback caps their sum before billing the 68K, so they are held here
+ * until bus_profile_halfline() says how much was billed. */
+static uint64_t hl_x100[BUSPROF_CAT_COUNT];
 
 /* Totals since profiling started, for the closing summary. */
 static double sum_x100[BUSPROF_CAT_COUNT];
@@ -79,6 +83,7 @@ static void busprof_reset_totals(void)
    memset(&cur, 0, sizeof(cur));
    memset(&last, 0, sizeof(last));
    memset(line_clks, 0, sizeof(line_clks));
+   memset(hl_x100, 0, sizeof(hl_x100));
    memset(sum_x100, 0, sizeof(sum_x100));
    memset(max_x100, 0, sizeof(max_x100));
    memset(win_x100, 0, sizeof(win_x100));
@@ -97,14 +102,44 @@ void bus_profile_add(int cat, uint32_t x100, uint32_t n)
 {
    if (cat < 0 || cat >= BUSPROF_CAT_COUNT)
       return;
-   cur.x100[cat] += x100;
+   if (cat == BUSPROF_OP_HOLD || cat == BUSPROF_REFRESH_HOLD
+       || cat == BUSPROF_RISC_HOLD)
+      hl_x100[cat] += x100;
+   else
+      cur.x100[cat] += x100;
    cur.count[cat] += n;
+}
+
+/* Move the pending halfline holds into the frame.  billed_x100 is what the
+ * 68K was charged for them; when the caller's cap cut the charge, each
+ * holder keeps its share of what was billed.  Pass NULL to keep them
+ * whole. */
+static void busprof_commit_halfline(const uint64_t *billed_x100)
+{
+   static const int cats[3] =
+   {
+      BUSPROF_OP_HOLD, BUSPROF_REFRESH_HOLD, BUSPROF_RISC_HOLD
+   };
+   uint64_t sum = 0;
+   int i;
+   for (i = 0; i < 3; i++)
+      sum += hl_x100[cats[i]];
+   for (i = 0; i < 3; i++)
+   {
+      uint64_t v = hl_x100[cats[i]];
+      if (billed_x100 && sum > *billed_x100)
+         v = (v * *billed_x100) / sum;
+      cur.x100[cats[i]] += v;
+      hl_x100[cats[i]] = 0;
+   }
 }
 
 void bus_profile_halfline(uint32_t halfline, uint32_t hold_clks,
                           uint32_t halfline_clks)
 {
    uint32_t line = halfline >> 1;
+   uint64_t billed = (uint64_t)hold_clks * 100u;
+   busprof_commit_halfline(&billed);
    cur.frame_clks += halfline_clks;
    if (line < BUSPROF_MAX_LINES)
       line_clks[line] += hold_clks;
@@ -201,6 +236,8 @@ void bus_profile_end_frame(void)
    uint32_t i;
    double stall;
 
+   /* Holds taken outside a halfline (tests, tools) were never capped. */
+   busprof_commit_halfline(NULL);
    cur.worst_line = 0;
    cur.worst_line_clks = 0;
    for (i = 0; i < BUSPROF_MAX_LINES; i++)

@@ -73,6 +73,10 @@ All times are whole system clocks (26.59 MHz NTSC; 1690 per scanline).
 
 Holds are charged when they happen and paid by the 68000 a little later, so
 `m68k_stalled` in one frame need not equal the sum of that frame's holds.
+The arbiter caps what it bills the 68000 (a halfline cannot hold more bus
+than it contains, and blit debt stops at one field); the holds are what was
+billed after those caps, with a capped halfline split between its holders in
+proportion.  A GPU or DSP access counts once, whatever its width.
 
 The summary object has `"summary":true`, `frames`, `avg_frame_clks`,
 `avg_clks`, `max_clks` (per-frame maximum of each key), `m68k_stalled_pct`,

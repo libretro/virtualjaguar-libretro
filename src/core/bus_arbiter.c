@@ -391,7 +391,7 @@ uint32_t bus_arbiter_dsp_access(uint32_t addr, int is_long)
      * before S1; the DSP always pays its real 1x bus cost.  Scaling it
      * too starved Doom's MiniLoop on the dspfinished handshake at
      * scales >= 10 -- a property of the stress knob, not of hardware. */
-    BUSPROF_ADD(BUSPROF_DSP_BUS, cost * 100u, is_long ? 2 : 1);
+    BUSPROF_ADD(BUSPROF_DSP_BUS, cost * 100u, 1);
     return cost;
 }
 
