@@ -218,7 +218,7 @@ static void BlitterTimingChargeAccess(uint32_t who)
    }
    else if (who != DSP)
    {
-      BUSPROF_ADD(BUSPROF_BLIT_HOLD, remaining * 100u, remaining ? 1 : 0);
+      uint32_t owed = busArbiter.m68k_pending_stall;
       /* Cap the total owed at one field.  On hardware nothing
        * accumulates across fields -- a blit finishes inside its
        * field and the bus frees -- so unbounded debt is an artifact
@@ -230,6 +230,9 @@ static void BlitterTimingChargeAccess(uint32_t who)
       busArbiter.m68k_pending_stall += remaining;
       if (busArbiter.m68k_pending_stall > 442780u)
          busArbiter.m68k_pending_stall = 442780u;
+      /* Only what the cap let through was billed. */
+      BUSPROF_ADD(BUSPROF_BLIT_HOLD,
+            (busArbiter.m68k_pending_stall - owed) * 100u, remaining ? 1 : 0);
    }
 }
 
@@ -767,7 +770,10 @@ void BlitterWriteWord(uint32_t offset, uint16_t data, uint32_t who/*=UNKNOWN*/)
        * blit is owed afterwards. */
       if (busArbiter.measured && busClks)
       {
-         BUSPROF_ADD(BUSPROF_BLIT_HOLD, busClks * 100u, 1);
+         /* Profiler: what the 68K paid on the spot, plus what the cap
+          * below lets it go on owing. */
+         uint32_t owed = busArbiter.m68k_pending_stall;
+         uint32_t paidClks = 0;
          if ((who == M68K || JaguarM68KSliceActive())
              && !busArbiter.m68k_irq_prio)
          {
@@ -784,7 +790,8 @@ void BlitterWriteWord(uint32_t offset, uint16_t data, uint32_t who/*=UNKNOWN*/)
             regs.remainingCycles -= take;
             paid = (take == cycScaled) ? cyc
                  : (int32_t)(((int64_t)take * 100) / (int64_t)m68kClockScalePct);
-            BUSPROF_ADD(BUSPROF_M68K_STALLED, (uint32_t)paid * 200u, 1);
+            paidClks = (uint32_t)paid << 1;
+            BUSPROF_ADD(BUSPROF_M68K_STALLED, paidClks * 100u, 1);
             busArbiter.m68k_pending_stall += (uint32_t)(cyc - paid) << 1;
             /* blitterBusyClks stays set: a GPU touching the blitter
              * still waits the blit out.  The 68K does not pay it again
@@ -794,6 +801,8 @@ void BlitterWriteWord(uint32_t offset, uint16_t data, uint32_t who/*=UNKNOWN*/)
             busArbiter.m68k_pending_stall += busClks;
          if (busArbiter.m68k_pending_stall > 442780u)
             busArbiter.m68k_pending_stall = 442780u;
+         BUSPROF_ADD(BUSPROF_BLIT_HOLD,
+               (paidClks + busArbiter.m68k_pending_stall - owed) * 100u, 1);
       }
    }
 }

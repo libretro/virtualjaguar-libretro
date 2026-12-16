@@ -6798,6 +6798,10 @@ bool retro_load_game(const struct retro_game_info *info)
                                   || has_extension(info->path, "chd")
                                   || has_extension(info->path, "iso"));
 
+   /* A load that failed after the bus profiler started never reaches
+    * retro_unload_game(): close that run so this one starts clean. */
+   bus_profile_shutdown();
+
    environ_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, desc);
 
    /* Report that save states are deterministic (no quirks).
@@ -7822,6 +7826,10 @@ void retro_deinit(void)
    /* iOS never dlcloses the core: drop the frontend-extension latch so the
     * next session re-negotiates instead of inheriting this one's answer. */
    VJExtDeinit();
+
+   /* Frontends may deinit without unloading: write the bus profile's
+    * summary and close its file here too (a no-op when already closed). */
+   bus_profile_shutdown();
 
    /* Belt-and-suspenders: shut down emulator subsystems if the frontend
     * calls deinit without unload first (videoBuffer != NULL means a game

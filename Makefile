@@ -1355,7 +1355,7 @@ $(CORE_DIR)/libretro.o: $(VERSION_H)
 
 clean:
 	rm -f $(TARGET) $(TARGET_NRO) $(OBJECTS) $(BUILD_CONFIG_STAMP) $(LEGACY_LINK_MODE_STAMP) \
-		test/test_cheat test/test_event_queue test/test_blitter_simd \
+		test/test_cheat test/test_event_queue test/test_blitter_simd test/test_bus_profile \
 		test/test_dsp_mac40 test/test_m68k_ops test/test_m68k_irq_ssp test/test_m68k_prefetch test/test_gpu_ops test/test_gpu_interleave test/test_mmult test/test_tom_readback test/test_jerry_readback \
 		test/test_dsp_ops test/test_dsp_unit test/test_hle_bios \
 		test/test_subsystem_init test/test_subsystem_timeline \
@@ -2731,10 +2731,11 @@ test/test_pit_clock_rate: test/test_pit_clock_rate.c \
 # `static INLINE`, and every other build of that file gets INLINE from the
 # core's own -DINLINE="inline".  log.h's vj_log_cb is stubbed in the test.
 test/test_blitter_mmio: test/test_blitter_mmio.c src/tom/blitter_mmio.c \
+		src/core/bus_profile.c src/core/bus_profile.h \
 		src/tom/blitter_internal.h src/tom/blitter.h src/core/vjag_memory.h \
 		src/core/settings.h src/core/log.h
 	$(CC) -O2 -Wall -std=c99 -DINLINE=inline $(INCFLAGS) \
-		-o $@ test/test_blitter_mmio.c src/tom/blitter_mmio.c
+		-o $@ test/test_blitter_mmio.c src/tom/blitter_mmio.c src/core/bus_profile.c
 
 test/test_tom_visible_window: test/test_tom_visible_window.c src/tom/tom.c \
 		src/tom/tom.h src/core/vjag_memory.h src/core/settings.h
