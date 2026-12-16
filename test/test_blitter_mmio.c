@@ -51,6 +51,7 @@ void CrashDetectNoteBlit(uint32_t b_count, uint32_t b_cmd, uint32_t a1_base,
  * stub settings above, so the timing path short-circuits; these only
  * need to link). */
 #include "bus_arbiter.h"
+#include "bus_profile.h"
 struct BusArbiter busArbiter;
 void GPUChargeBusStall(uint32_t sysclks) { (void)sysclks; }
 /* the 68K's registers: measured mode stalls the 68K for a blit it starts
@@ -299,6 +300,45 @@ static void test_measured_blit_charge(void)
          "measured: debt cap: %u, expected 442780", (unsigned)busArbiter.m68k_pending_stall);
 }
 
+/* The bus profiler reports what the cap let through, never more. */
+static void test_measured_blit_profile(void)
+{
+   const struct BusProfFrame *f;
+
+   bus_profile_configure(BUSPROF_OUT_LOG, NULL, NULL);
+
+   /* 10 clocks of headroom: the blit is billed 10 */
+   measured_blit(T_PIXEL16, T_PIXEL16, 0, GPU, 0, 0, 0);
+   busArbiter.m68k_pending_stall = 442780u - 10u;
+   BlitterTimingSetBusy(0);
+   bus_profile_end_frame();
+   BlitterWriteLong(T_B_CMD, 0, GPU);
+   bus_profile_end_frame();
+   f = bus_profile_last();
+   CHECK(f && f->x100[BUSPROF_BLIT_HOLD] == 10u * 100u,
+         "profile: blit at the cap billed %lu, expected 1000",
+         f ? (unsigned long)f->x100[BUSPROF_BLIT_HOLD] : 0ul);
+   CHECK(f && f->count[BUSPROF_BLIT_HOLD] == 1,
+         "profile: a billed blit counts once, got %lu",
+         f ? (unsigned long)f->count[BUSPROF_BLIT_HOLD] : 0ul);
+
+   /* The halfline charge is not capped, so the debt can already be over
+    * the cap.  The clamp then lowers it and the blit is billed nothing. */
+   busArbiter.m68k_pending_stall = 442780u + 1000u;
+   BlitterTimingSetBusy(0);
+   BlitterWriteLong(T_B_CMD, 0, GPU);
+   bus_profile_end_frame();
+   f = bus_profile_last();
+   CHECK(f && f->x100[BUSPROF_BLIT_HOLD] == 0,
+         "profile: blit over the cap billed %lu, expected 0",
+         f ? (unsigned long)f->x100[BUSPROF_BLIT_HOLD] : 0ul);
+   CHECK(f && f->count[BUSPROF_BLIT_HOLD] == 0,
+         "profile: a blit billed nothing is not counted, got %lu",
+         f ? (unsigned long)f->count[BUSPROF_BLIT_HOLD] : 0ul);
+
+   bus_profile_shutdown();
+}
+
 static void test_measured_dsta2_units(void)
 {
    /* A1 -> A2 blit (DSTA2): the destination window is A2, so phrase mode
@@ -346,6 +386,7 @@ int main(void)
    test_direct_write_does_not_corrupt_phraseint();
    test_asymmetric_halves();
    test_measured_blit_charge();
+   test_measured_blit_profile();
    test_measured_dsta2_units();
 
    if (failures == 0)

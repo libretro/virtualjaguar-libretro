@@ -9,6 +9,9 @@
 #          (same semantics as find-rom.sh arguments).
 # Lines starting with '#' and blank lines are ignored.
 #
+# A line starting with 'states/' is a savestate fixture: an exact path under
+# the corpus root, no patterns, copied from the Makefile rule that loads it.
+#
 # Regenerate the manifest after editing:  make roms-manifest
 Iron Soldier (1994).jag|Iron Soldier (World)*.j64|Iron Soldier.jag
 Iron Soldier 2 (World).j64|Iron Soldier 2*.j64|Iron Soldier 2*.jag
@@ -19,3 +22,5 @@ Doom - Evil Unleashed (1994).jag|Doom (World)*.j64|Doom.jag
 Alien vs Predator (1994).jag|*Alien*Predator*.jag|*Alien*Predator*.j64
 BALLOONS.BIN|Balloons*.bin|Balloon*.bin
 *BIOS* Atari Jaguar (World).j64
+Checkered Flag (1994).jag|Checkered Flag*.jag|Checkered Flag*.j64
+states/Checkered Flag (1994).state.auto

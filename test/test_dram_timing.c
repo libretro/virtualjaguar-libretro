@@ -278,6 +278,17 @@ int main(void)
               "measured: $E40000-$EFFFFF is priced as DRAM, not ROM");
         busArbiter.m68k_kind = BUS_K_READ;
 
+        /* A GPU load from DRAM: the bus probe's console ran a four-
+         * instruction GPU loop at 7 clocks a turn in its own RAM and 30
+         * with one DRAM load in it; Budfolk's Almanac publishes 25.3 to
+         * 26.0 clocks for the load beside a running 68000.  The load
+         * holds the GPU for about that, not for two loads' worth. */
+        {
+            uint32_t gpu_dram = bus_arbiter_charge_access(BM_GPU, 0x00080000);
+            check(gpu_dram >= 23 && gpu_dram <= 28,
+                  "measured: a GPU load from DRAM costs 23 to 28 sysclks");
+        }
+
         /* Re-applying the option (an unrelated option change) keeps the
          * row and the pending RISC traffic; a mode change clears them. */
         busArbiter.m68k_row = 0x4;

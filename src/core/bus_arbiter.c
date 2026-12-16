@@ -7,6 +7,7 @@
  */
 
 #include "bus_arbiter.h"
+#include "bus_profile.h"
 #include <string.h>
 #include <stdlib.h>
 
@@ -65,7 +66,14 @@ static const uint8_t dram_refresh_table[4] = { 5, 4, 4, 3 };
 #define MEASURED_RISC_CAP           420
 #define MEASURED_BLIT_RS_X100       920
 #define MEASURED_BLIT_RD_X100       230
-#define MEASURED_GPU_PCT            1100
+/* The GPU's ROM/DRAM access as a percentage of the table cost.  The
+ * console ran the probe's four-instruction GPU loop at 7 clocks a turn
+ * in its own RAM and 30 with one DRAM load in it.  The gateway takes one
+ * bus transaction at a time (gpu.c, GPUPipeMemAccess), so the loop then
+ * turns once per transaction: issue 2 + grant 2 + 26.  This was 1100
+ * (55 clocks) while the pipeline model let two loads share the bus,
+ * which fitted the loop's rate with twice the real cost per load. */
+#define MEASURED_GPU_PCT            520
 #define MEASURED_W_ROM_X100         1180
 #define MEASURED_W_MISS_X100        450
 #define MEASURED_RISC_DSP_X100      950
@@ -232,6 +240,8 @@ uint32_t bus_arbiter_charge_access(int master, uint32_t addr)
     if (busArbiter.measured && master != BM_CPU && (addr & 0xFFFFFF) < 0xE40000
         && ((addr & 0xFFFFFF) < 0x200000 || (addr & 0xFFFFFF) >= 0x800000))
         busArbiter.risc_accum_x100 += busArbiter.risc_x100;
+    if (master == BM_GPU)
+        BUSPROF_ADD(BUSPROF_GPU_BUS, cost * 100u, 1);
     return cost;
 }
 
@@ -259,6 +269,7 @@ uint32_t bus_arbiter_m68k_access(uint32_t addr, uint32_t naccesses,
             uint32_t off = (10u - (busArbiter.rom_clocks < 10 ? busArbiter.rom_clocks : 10u)) * 100u;
             x100 = busArbiter.w_rom_x100 > off ? busArbiter.w_rom_x100 - off : 0u;
             x100 *= naccesses;
+            BUSPROF_ADD(BUSPROF_M68K_WAIT_ROM, x100, x100 ? naccesses : 0u);
         }
         else if (addr < 0xF00000)
         {
@@ -274,6 +285,7 @@ uint32_t bus_arbiter_m68k_access(uint32_t addr, uint32_t naccesses,
                 x100 += busArbiter.w_miss_x100;
                 busArbiter.m68k_row = row;
             }
+            BUSPROF_ADD(BUSPROF_M68K_WAIT_DRAM, x100, x100 ? naccesses : 0u);
         }
         else
         {
@@ -282,6 +294,7 @@ uint32_t bus_arbiter_m68k_access(uint32_t addr, uint32_t naccesses,
                 return 0;
             x100 -= M68K_BUS_CYCLE_SYSCLKS * 100u;
             x100 *= naccesses;
+            BUSPROF_ADD(BUSPROF_M68K_WAIT_IO, x100, naccesses);
         }
         /* carry is in sysclk x scale_pct units (see below) */
         busArbiter.m68k_sysclk_carry += x100 * scale_pct / 100u;
@@ -319,6 +332,11 @@ uint32_t bus_arbiter_m68k_access(uint32_t addr, uint32_t naccesses,
     sysclks = per_access * naccesses;
     if (sysclks == 0)
         return 0;
+    BUSPROF_ADD(((addr & 0xFFFFFF) >= 0x800000 && (addr & 0xFFFFFF) < 0xE40000)
+                   ? BUSPROF_M68K_WAIT_ROM
+                   : (addr & 0xFFFFFF) >= 0xF00000 ? BUSPROF_M68K_WAIT_IO
+                                                   : BUSPROF_M68K_WAIT_DRAM,
+                sysclks * 100u, naccesses);
 
     /* Wall sysclks -> the 68K's scaled cycle domain (cycle-domain
      * contract, bus_arbiter.h): a stock 68K cycle is 2 sysclks and the
@@ -380,6 +398,7 @@ uint32_t bus_arbiter_dsp_access(uint32_t addr, int is_long)
      * before S1; the DSP always pays its real 1x bus cost.  Scaling it
      * too starved Doom's MiniLoop on the dspfinished handshake at
      * scales >= 10 -- a property of the stress knob, not of hardware. */
+    BUSPROF_ADD(BUSPROF_DSP_BUS, cost * 100u, 1);
     return cost;
 }
 
@@ -396,6 +415,7 @@ void bus_arbiter_op_charge(uint32_t sysclks)
 uint32_t bus_arbiter_op_take(void)
 {
     uint32_t clks;
+    uint32_t risc = 0;   /* the GPU/DSP share of clks, for the profiler */
     clks = busArbiter.op_clk_accum;
     busArbiter.op_clk_accum = 0;
     if (busArbiter.measured)
@@ -406,12 +426,18 @@ uint32_t bus_arbiter_op_take(void)
          * quarter of the bus (timing cart), so at most risc_cap */
         {
             uint32_t r = busArbiter.risc_accum_x100 / 100u;
-            clks += r < busArbiter.risc_cap ? r : busArbiter.risc_cap;
+            risc = r < busArbiter.risc_cap ? r : busArbiter.risc_cap;
+            clks += risc;
             busArbiter.risc_accum_x100 = 0;
         }
     }
     if (busArbiter.contention_scale > 1)
+    {
         clks *= busArbiter.contention_scale;
+        risc *= busArbiter.contention_scale;
+    }
+    BUSPROF_ADD(BUSPROF_OP_HOLD, (clks - risc) * 100u, clks > risc ? 1 : 0);
+    BUSPROF_ADD(BUSPROF_RISC_HOLD, risc * 100u, risc ? 1 : 0);
     return clks;
 }
 
@@ -427,6 +453,7 @@ uint32_t bus_arbiter_refresh_clocks(uint32_t elapsed_sysclks)
     clks = nrefresh * busArbiter.dram_refresh_clks;
     if (busArbiter.contention_scale > 1)
         clks *= busArbiter.contention_scale;
+    BUSPROF_ADD(BUSPROF_REFRESH_HOLD, clks * 100u, nrefresh);
     return clks;
 }
 
