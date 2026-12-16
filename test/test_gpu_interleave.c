@@ -662,6 +662,67 @@ int main(void)
             "the shadow does not slow the vertex pipeline: %.2f vs %.2f",
             best, naive_per);
    }
+
+   /* ---- 8. external loads: one bus transaction at a time ---------- */
+   /* docs/gpu-timing-verilator-results.md, measured on the netlist with
+    * a 2-clock memory cycle (D = 2, a DRAM page hit): a load is usable
+    * 7 + D = 9 clocks after it issues (section 1), and back-to-back
+    * external loads run at 6.00 clocks each (section 2a/2d) -- the
+    * gateway holds the bus for issue 2 + grant 2 + D and takes the next
+    * transfer only then (docs/gpu-timing-spec.md R9/R10: "any
+    * load/store issues while the gateway is active" stalls).  Only the
+    * 3-clock data return overlaps the next transfer. */
+   printf("\n-- 8. external loads through the gateway (R9/R10) -----------\n");
+   {
+      uint8_t *ba = (uint8_t *)dlsym(handle, "busArbiter");
+      uint8_t row_miss_was;
+      uint64_t t1, t13, tuse;
+      int n, i;
+
+      if (!ba) { fprintf(stderr, "Missing: busArbiter\n"); return 1; }
+      /* offsetof(struct BusArbiter, dram_row_miss) == 0 (the same byte
+       * view test_dsp_unit.c takes).  0 makes a DRAM access the bare
+       * 2-clock page cycle, the D = 2 the netlist runs used. */
+      row_miss_was = ba[0];
+      ba[0] = 0;
+
+      t1 = t13 = 0;
+      for (n = 1; n <= 13; n += 12)
+      {
+         prep();
+         emit_movei(1, 0x00100000);
+         for (i = 0; i < 8; i++) emit(OP_NOP);
+         for (i = 0; i < n; i++) emit(OP_LOAD(1, 8 + i));
+         emit_halt();
+         run();
+         snapshot(&m);
+         if (n == 1) t1 = m.ticks; else t13 = m.ticks;
+      }
+      printf("12 more back-to-back DRAM loads: %llu ticks (%.2f a load)\n",
+             (unsigned long long)(t13 - t1), (double)(t13 - t1) / 12.0);
+      CHECK(t13 - t1 == 12 * 6,
+            "back-to-back external loads run at 6 clocks each at D=2 "
+            "(netlist: 6.00), got %.2f", (double)(t13 - t1) / 12.0);
+
+      /* The latency to a dependent use is 7 + D whatever the rate: the
+       * same program as the single load above plus the add. */
+      prep();
+      emit_movei(1, 0x00100000);
+      for (i = 0; i < 8; i++) emit(OP_NOP);
+      emit(OP_LOAD(1, 8));
+      emit(OP_ADD(8, 20));         /* reads the loaded register */
+      emit_halt();
+      run();
+      snapshot(&m);
+      tuse = m.ticks;
+      printf("load ; dependent add: the add retires %llu ticks after "
+             "the load\n", (unsigned long long)(tuse - t1));
+      CHECK(tuse - t1 == 7 + 2,
+            "a dependent use retires 7 + D = 9 clocks after the load "
+            "(netlist: 9), got %llu", (unsigned long long)(tuse - t1));
+
+      ba[0] = row_miss_was;
+   }
    printf("\n=== %d passed, %d failed ===\n", passes, fails);
    p_retro_unload_game();
    p_retro_deinit();
