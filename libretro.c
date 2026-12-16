@@ -28,6 +28,7 @@ int64_t rfread(void* buffer, size_t elem_size, size_t elem_count, RFILE* stream)
 #include "file.h"
 #include "jagbios.h"
 #include "jagbios_m.h"
+#include "budboot/budboot.h"
 #include "jagcdbios.h"
 #include "jagdevcdbios.h"
 #include "jaguar.h"
@@ -3962,6 +3963,8 @@ static void check_variables(void)
          vjs.biosType = BT_M_SERIES;
       else if (strcmp(var.value, "custom") == 0)
          vjs.biosType = BT_CUSTOM;
+      else if (strcmp(var.value, "open") == 0)
+         vjs.biosType = BT_OPEN;
       else
          vjs.biosType = BT_K_SERIES;
    }
@@ -6090,6 +6093,15 @@ static void apply_cart_bios_autodetect(const struct retro_game_info *info)
             !def || strcmp(var.value, def) == 0)
          cart_bios_type_from_path(info->path);
       LOG_INF("[BOOT] GPU-only cart -- real boot ROM enabled (jagcrypt)\n");
+      /* budboot verifies a boot block's signature at most; it never runs
+       * the decrypted GPU program, and that program is the whole cart
+       * here.  Only an Atari boot ROM can start one. */
+      if (vjs.biosType == BT_OPEN)
+      {
+         vjs.biosType = BT_K_SERIES;
+         LOG_WRN("[BOOT] the open boot ROM (budboot) cannot start a "
+                 "GPU-only cart -- using Series K for this cart\n");
+      }
    }
 }
 
@@ -6235,6 +6247,15 @@ static void stage_cart_boot_rom(void)
       LOG_INF("[BOOT] cart boot ROM: Series K (fallback)\n");
       bios_staged_event(VJ_BIOS_CART_BOOT, jagMemSpace + 0xE00000, 0x20000,
                         VJ_BIOS_SRC_BUILTIN, "Series K boot ROM");
+      return;
+   }
+
+   if (vjs.biosType == BT_OPEN)
+   {
+      BudbootStage(jagMemSpace + 0xE00000);
+      LOG_INF("[BOOT] cart boot ROM: Open (budboot)\n");
+      bios_staged_event(VJ_BIOS_CART_BOOT, jagMemSpace + 0xE00000, 0x20000,
+                        VJ_BIOS_SRC_BUILTIN, "budboot open boot ROM");
       return;
    }
 
@@ -7331,6 +7352,15 @@ bool retro_load_game(const struct retro_game_info *info)
 
    JaguarInit();                                             // set up hardware
    CrashDetectReset();                                       // zero per-game watchdog state
+   /* budboot starts cartridges and nothing else: it has no CD start, and
+    * with an empty slot it would jump through a blank cartridge header.
+    * The Atari boot ROM stays in charge of both. */
+   if (vjs.biosType == BT_OPEN && (!info || jaguar_cd_mode))
+   {
+      vjs.biosType = BT_K_SERIES;
+      LOG_INF("[BOOT] the open boot ROM (budboot) only starts cartridges "
+              "-- using Series K here\n");
+   }
    stage_cart_boot_rom();
 
    JaguarSetScreenPitch(videoWidth * shadowHiresN);

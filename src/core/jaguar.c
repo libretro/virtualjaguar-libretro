@@ -42,6 +42,7 @@
 #include "jaggd.h"
 #include "nvmbios.h"
 #include "settings.h"
+#include "budboot/budboot.h"
 #include "tom.h"
 #include "vjtrace.h"
 #ifdef VJ_TRACE
@@ -1603,9 +1604,14 @@ void JaguarReset(void)
       if (!bootConfig.isCDGame)
       {
          unsigned v;
+         /* budboot is a different image with its own BRA.S *; $E005DC is
+          * $FF padding there.  Told apart by content, so a budboot image
+          * staged from a file parks correctly too. */
+         uint32_t parkPC = BudbootIsStaged(jagMemSpace + 0xE00000)
+            ? (uint32_t)BUDBOOT_PARK_PC : (uint32_t)BIOS_ROM_PARK_PC;
 
          for (v = 2; v <= 255; v++)
-            SET32(jaguarMainRAM, v * 4, BIOS_ROM_PARK_PC);
+            SET32(jaguarMainRAM, v * 4, parkPC);
       }
    }
    else
