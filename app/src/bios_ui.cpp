@@ -147,10 +147,17 @@ void drawRole(App& app, bios::Role role) {
         ui::hint("Cartridges currently boot through HLE, so this file is used only by GPU-only demos and when you Boot the boot ROM.");
 
     // ---- boot it ----
-    if (ImGui::Button(cart ? "Boot this ROM (empty slot)" : "Boot the CD BIOS (no disc)")) app.bootBios(role);
+    // budboot only starts cartridges, so the core boots an empty slot through Series K when Auto picks Open. Say so here
+    // rather than promise a ROM that will not run.
+    const bool openAuto = cart && chosen.empty() && host.optionValueFor("virtualjaguar_bios_type", "k") == "open";
+    if (ImGui::Button(!cart ? "Boot the CD BIOS (no disc)" : openAuto ? "Boot Series K (empty slot)" : "Boot this ROM (empty slot)"))
+        app.bootBios(role);
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
         ui::beginWrappedTooltip();
-        ImGui::TextWrapped("%s", cart ? "Starts the console through the boot ROM above with nothing in the cartridge slot: the Jaguar "
+        ImGui::TextWrapped("%s", openAuto ? "The open boot ROM (budboot) only starts cartridges, so with nothing in the cartridge slot this "
+                                            "starts the console through the built-in Series K boot ROM instead: the Jaguar logo, then it "
+                                            "waits for a cartridge."
+                                 : cart ? "Starts the console through the boot ROM above with nothing in the cartridge slot: the Jaguar "
                                         "logo, then it waits for a cartridge."
                                       : "Starts the Jaguar CD player through the CD BIOS above with no disc: its logo and the screen "
                                         "that asks for a disc, with the Memory Track plugged in.");

@@ -79,6 +79,10 @@ NUM_T		.equ	$1F0260
 NUM_R		.equ	$1F02B0
 WORK_END	.equ	$1F0300
 VEC_INT		.equ	$100		; Tom's interrupts use vector 64
+; Local change for virtualjaguar-libretro, not in upstream budboot 1.0 (which writes $FFFF here): the video
+; interrupt line left for the cartridge is the first vertical blank halfline, the value measured after Atari's
+; boot ROM ($207). A cartridge that enables the video interrupt without writing VI relies on it.
+HANDOFF_VI	.equ	519
 INTRO_FIELDS	.equ	90
 LOGO		.equ	$1F0100		; start screen bitmap, 1 bit per pixel, 64 x 8
 STOPLIST	.equ	$1FFFF8		; STOP object left for the program
@@ -189,7 +193,7 @@ set_timing:
 	move.w	#PAL_VDB,VDB
 .common:
 	move.w	#$FFFF,VDE		; VDE = $FFFF on real consoles (TRM, measured)
-	move.w	#$FFFF,VI
+	move.w	#HANDOFF_VI,VI	; local change, see HANDOFF_VI
 	rts
 
 ; ----------------------------------------------------------------------------------------------------- intro
@@ -218,7 +222,7 @@ intro_off:
 	move.w	#$1F00,INT1		; all Tom interrupts off and their pending bits cleared, else the first
 					; interrupt the cartridge allows would arrive at once
 	clr.w	INT2
-	move.w	#$FFFF,VI
+	move.w	#HANDOFF_VI,VI	; local change, see HANDOFF_VI
 	clr.l	VEC_INT
 	rts
 

@@ -4,7 +4,7 @@
  * budboot is a free boot ROM by Budfolk (src/bios/budboot/).  It is a
  * different image from the Atari boot ROMs, so the staging code and the
  * reset code each have one thing to get right for it, and a cartridge has
- * to come up behind it.  Four arms, none of which needs a private ROM:
+ * to come up behind it.  Five arms, none of which needs a private ROM:
  *
  *   1. open_boot_rom_staged.  test/roms/yarc.j64 + 'BIOS (Cartridges)' =
  *      Real + type 'open'.  The 128 KB window at $E00000 holds the budboot
@@ -22,6 +22,11 @@
  *      (the Rayman Demo value src/core/file.c documents).  budboot jumps
  *      through that long unchecked and would park at $E002C8, so the core
  *      boots this cart through HLE, which enters it at $800000.
+ *   5. open_cart_gets_video_interrupts.  A cart that enables the video
+ *      interrupt without writing VI, as Raiden does, and counts the
+ *      interrupts it gets.  It relies on the line the boot ROM leaves in
+ *      VI; upstream budboot leaves $FFFF, which never fires, and the copy
+ *      in this tree leaves the first vertical blank halfline instead.
  *
  * The budboot image is linked into THIS binary (src/bios/budboot/budboot.c)
  * purely as independent comparison data, the way test_cart_bios_loader.c
@@ -48,6 +53,8 @@
 #define RUN_FRAMES           300u
 #define RAW_CART_SIZE        0x100000u
 #define RAW_CART_FRAMES      30u
+#define VI_CART_FRAMES       60u
+#define VI_CART_COUNTER      0x4000u
 #define M68K_REG_PC          16      /* UAE core register index, as in
                                       * test/tools/cart_boot_probe.c */
 
@@ -260,13 +267,97 @@ static int check_raw_layout_uses_hle(harness_config *cfg, char *detail,
     return 1;
 }
 
+/* 1 MiB with a header: start address $802000, flags bit 0 set (no start
+ * screen).  The program clears a counter in RAM, installs a handler at
+ * vector 64, enables Tom's video interrupt WITHOUT writing VI, and loops;
+ * the handler counts, acknowledges and returns. */
+static int write_vi_cart(const char *path)
+{
+    static const uint8_t header[12] = { 0x04, 0x04, 0x04, 0x04,
+                                        0x00, 0x80, 0x20, 0x00,
+                                        0x00, 0x00, 0x00, 0x01 };
+    static const uint8_t program[26] = {
+        0x42, 0xB8, 0x40, 0x00,                          /* clr.l  $4000.w            */
+        0x21, 0xFC, 0x00, 0x80, 0x20, 0x20, 0x01, 0x00,  /* move.l #$802020,$100.w    */
+        0x33, 0xFC, 0x00, 0x01, 0x00, 0xF0, 0x00, 0xE0,  /* move.w #$0001,INT1        */
+        0x46, 0xFC, 0x20, 0x00,                          /* move.w #$2000,sr          */
+        0x60, 0xFE                                       /* bra.s  *                  */
+    };
+    static const uint8_t handler[22] = {
+        0x52, 0xB8, 0x40, 0x00,                          /* addq.l #1,$4000.w         */
+        0x33, 0xFC, 0x01, 0x01, 0x00, 0xF0, 0x00, 0xE0,  /* move.w #$0101,INT1        */
+        0x33, 0xFC, 0x00, 0x00, 0x00, 0xF0, 0x00, 0xE2,  /* move.w #0,INT2            */
+        0x4E, 0x73                                       /* rte                       */
+    };
+    uint8_t *buf = (uint8_t *)calloc(1, RAW_CART_SIZE);
+    FILE *f;
+    size_t nw;
+
+    if (!buf)
+        return 0;
+    memcpy(buf + 0x400, header, sizeof(header));
+    memcpy(buf + 0x2000, program, sizeof(program));
+    memcpy(buf + 0x2020, handler, sizeof(handler));
+    f = fopen(path, "wb");
+    if (!f) {
+        free(buf);
+        return 0;
+    }
+    nw = fwrite(buf, 1, RAW_CART_SIZE, f);
+    fclose(f);
+    free(buf);
+    return nw == RAW_CART_SIZE;
+}
+
+static int check_cart_gets_video_interrupts(harness_config *cfg, char *detail,
+                                            size_t n)
+{
+    unsigned int (*get_reg)(void *, int);
+    uint8_t *(*get_ram)(void);
+    uint8_t *ram;
+    unsigned long pc = 0;
+    unsigned long count;
+    unsigned f;
+
+    get_reg = (unsigned int (*)(void *, int))harness_dlsym(cfg, "m68k_get_reg");
+    get_ram = (uint8_t *(*)(void))harness_dlsym(cfg, "GetRamPtr");
+    if (!get_reg || !get_ram) {
+        snprintf(detail, n, "m68k_get_reg or GetRamPtr not exported");
+        return 0;
+    }
+    for (f = 0; f < VI_CART_FRAMES; f++) {
+        harness_step(cfg);
+        pc = get_reg(NULL, M68K_REG_PC) & 0xFFFFFFul;
+    }
+    ram   = get_ram();
+    count = ((unsigned long)ram[VI_CART_COUNTER] << 24)
+          | ((unsigned long)ram[VI_CART_COUNTER + 1] << 16)
+          | ((unsigned long)ram[VI_CART_COUNTER + 2] << 8)
+          |  (unsigned long)ram[VI_CART_COUNTER + 3];
+    if (pc < 0x802000ul || pc > 0x802040ul) {
+        snprintf(detail, n, "the cart did not start: final pc=$%06lX", pc);
+        return 0;
+    }
+    /* The counter is a fill pattern until the cart clears it, so an absurd
+     * value means the program never ran rather than many interrupts. */
+    if (count == 0 || count > VI_CART_FRAMES * 2) {
+        snprintf(detail, n, "%lu video interrupts in %u frames, final pc=$%06lX",
+                 count, VI_CART_FRAMES, pc);
+        return 0;
+    }
+    snprintf(detail, n, "%lu video interrupts in %u frames behind budboot",
+             count, VI_CART_FRAMES);
+    return 1;
+}
+
 int main(int argc, char **argv)
 {
     harness_config cfg = HARNESS_CONFIG_DEFAULT;
-    harness_result results[4];
-    char detail[4][160];
+    harness_result results[5];
+    char detail[5][160];
     char gpu_cart_path[64];
     char raw_cart_path[64];
+    char vi_cart_path[64];
     unsigned nres = 0;
     int ok = 1;
     int staged;
@@ -275,6 +366,8 @@ int main(int argc, char **argv)
              "/tmp/vj_open_gpu_only_%ld.j64", (long)getpid());
     snprintf(raw_cart_path, sizeof(raw_cart_path),
              "/tmp/vj_open_raw_layout_%ld.j64", (long)getpid());
+    snprintf(vi_cart_path, sizeof(vi_cart_path),
+             "/tmp/vj_open_vi_%ld.j64", (long)getpid());
 
     /* Arms 1 and 2: a real public cartridge behind budboot. */
     if (!harness_init_from_args(&cfg, argc, argv))
@@ -350,9 +443,33 @@ int main(int argc, char **argv)
         ok &= used_hle;
         nres++;
     }
-    harness_report(&cfg, results, nres);
     harness_shutdown(&cfg);
     remove(raw_cart_path);
+
+    /* Arm 5: a cart that relies on the VI line the boot ROM leaves. */
+    if (!harness_init_from_args(&cfg, argc, argv))
+        return 1;
+    cfg.use_bios = 1;
+    cfg.rom_path = vi_cart_path;
+    harness_set_option(&cfg, "virtualjaguar_bios_type", "open");
+    if (!write_vi_cart(vi_cart_path) || !harness_load_rom(&cfg)) {
+        fprintf(stderr, "FAIL: cannot write or load %s\n", vi_cart_path);
+        harness_shutdown(&cfg);
+        remove(vi_cart_path);
+        return 1;
+    }
+    {
+        int got_vi = check_cart_gets_video_interrupts(&cfg, detail[nres],
+                                                      sizeof(detail[nres]));
+        results[nres].status = got_vi ? "PASS" : "FAIL";
+        results[nres].name   = "open_cart_gets_video_interrupts";
+        results[nres].detail = detail[nres];
+        ok &= got_vi;
+        nres++;
+    }
+    harness_report(&cfg, results, nres);
+    harness_shutdown(&cfg);
+    remove(vi_cart_path);
 
     return ok ? 0 : 1;
 }

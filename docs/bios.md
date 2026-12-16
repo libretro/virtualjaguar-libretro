@@ -69,11 +69,19 @@ then starts the cartridge. It differs from the Atari boot ROMs in ways a game ca
   left in memory may misbehave. HLE or Series K is the fix.
 - It does not run a cartridge's encrypted boot block, so it cannot start GPU-only /
   jagcrypt carts. The core logs a warning and uses Series K for those.
-- It has no CD start. CD content, and a boot with no cartridge, use Series K.
+- It has no CD start. CD content, and a boot with no cartridge, use Series K. The
+  standalone app's empty-slot button is labelled Series K while Open is the automatic
+  pick.
 - It enters the cartridge through the start address in the header (`$800404`) and
   does not check it. A cart with no usable address there (a raw image that starts at
   `$800000`, an erased header, an Alpine image) is booted through HLE instead, with a
   warning in the log. Series K halts on a raw-layout cart as well.
+
+The copy in this tree differs from upstream in one value: it leaves the video
+interrupt line (`VI`) on the first vertical blank halfline, as the core's HLE start
+does, where upstream leaves `$FFFF`, a line that is never reached. A cartridge that
+enables the video interrupt without setting the line would otherwise never get one.
+See the [budboot README](../src/bios/budboot/README.md).
 
 It has been run against the two public test cartridges in `test/roms/`
 (`test/test_open_boot_rom.c`). It has not been swept across the commercial library.
