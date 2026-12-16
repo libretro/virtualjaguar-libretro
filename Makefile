@@ -2713,8 +2713,8 @@ test/test_dram_timing: test/test_dram_timing.c src/core/bus_arbiter.c src/core/b
 test/test_bus_profile: test/test_bus_profile.c src/core/bus_arbiter.c src/core/bus_arbiter.h src/core/bus_profile.c src/core/bus_profile.h
 	$(CC) -O2 -Wall -std=c99 -o $@ test/test_bus_profile.c src/core/bus_arbiter.c src/core/bus_profile.c
 
-test/test_almanac_timing: test/test_almanac_timing.c test/almanac_timing.h src/core/bus_arbiter.c src/core/bus_arbiter.h src/core/event.h src/core/jaguar.h
-	$(CC) -O2 -Wall -std=c99 $(INCFLAGS) -o $@ test/test_almanac_timing.c src/core/bus_arbiter.c
+test/test_almanac_timing: test/test_almanac_timing.c test/almanac_timing.h src/core/bus_arbiter.c src/core/bus_arbiter.h src/core/bus_profile.c src/core/bus_profile.h src/core/event.h src/core/jaguar.h
+	$(CC) -O2 -Wall -std=c99 $(INCFLAGS) -o $@ test/test_almanac_timing.c src/core/bus_arbiter.c src/core/bus_profile.c
 
 test/tools/netlink_game: test/tools/netlink_game.c test/harness/harness.c test/harness/harness.h
 	$(CC) -O2 -Wall -std=c99 $(INCFLAGS) -Itest \
