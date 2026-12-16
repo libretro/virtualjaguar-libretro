@@ -3750,8 +3750,8 @@ static void check_variables(void)
       }
       if (bp_mask && !busProfileActive && !busArbiter.enabled)
          bus_profile_log_line("[bus] Bus Profiler is on but DRAM Timing is "
-                              "off, so nothing is charged and every count "
-                              "will read zero");
+                              "off: only GPU/DSP Pipeline Timing and Blitter "
+                              "Bus Timing charges, if on, will show");
       bus_profile_configure(bp_mask, bp_path, bus_profile_log_line);
    }
    /* No charging happens while disabled, so a carry left over from a

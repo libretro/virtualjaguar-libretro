@@ -1452,6 +1452,14 @@ void HalflineCallback(void)
          blitPausedClks = charge;
       BUSPROF_HALFLINE(vc & 0x7FF, charge, halfclks);
    }
+   else
+   {
+      /* DRAM Timing off: GPU/DSP Pipeline Timing and Blitter Bus Timing
+       * still tally charges, so the frame needs its length for the
+       * percentages to mean anything. */
+      BUSPROF_HALFLINE(vc & 0x7FF, 0,
+            USEC_TO_RISC_CYCLES(JaguarGetHalflinePeriodUs()));
+   }
    VJT_BUS_HALFLINE((uint32_t)vc);
 
    /* Blitter bus-time window decays with real time: a blit finishes on
