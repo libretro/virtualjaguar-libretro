@@ -125,6 +125,8 @@ int main(void)
     op = bus_arbiter_op_take();
     refresh = bus_arbiter_refresh_clocks(64u * 6u * 10u);
     BUSPROF_HALFLINE(60, 300, 845);
+    /* VC is 11 bits: the last scanline a field can name is 1023. */
+    BUSPROF_HALFLINE(2046, 301, 845);
     BUSPROF_END_FRAME();
     f = bus_profile_last();
     if (f)
@@ -138,6 +140,8 @@ int main(void)
         check(f->x100[BUSPROF_OP_HOLD]
               == ((uint64_t)op * 100u * 30000u) / ((uint64_t)(op + refresh) * 100u),
               "capped halfline: each holder keeps its share");
+        check(f->worst_line == 1023 && f->worst_line_clks == 301,
+              "the last scanline VC can name can be the worst one");
     }
 
     check(bus_profile_cat_name(BUSPROF_M68K_STALLED) != NULL
@@ -170,6 +174,7 @@ int main(void)
             {
                 check(strstr(line, "\"frame\":0") != NULL
                       && strstr(line, "\"gpu_bus\":15") != NULL
+                      && strstr(line, "\"m68k_stalled_pct\":0.00,") != NULL
                       && strstr(line, "\"worst_line\":10") != NULL,
                       "frame object carries frame, clks and worst line");
             }

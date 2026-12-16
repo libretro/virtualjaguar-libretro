@@ -219,6 +219,7 @@ static void BlitterTimingChargeAccess(uint32_t who)
    else if (who != DSP)
    {
       uint32_t owed = busArbiter.m68k_pending_stall;
+      uint32_t billed;
       /* Cap the total owed at one field.  On hardware nothing
        * accumulates across fields -- a blit finishes inside its
        * field and the bus frees -- so unbounded debt is an artifact
@@ -233,10 +234,9 @@ static void BlitterTimingChargeAccess(uint32_t who)
       /* Only what the cap let through was billed.  The halfline charge
        * is not capped, so the debt can already sit above the cap and the
        * clamp then lowers it: nothing was billed in that case. */
-      BUSPROF_ADD(BUSPROF_BLIT_HOLD,
-            (busArbiter.m68k_pending_stall > owed
-               ? busArbiter.m68k_pending_stall - owed : 0u) * 100u,
-            remaining ? 1 : 0);
+      billed = busArbiter.m68k_pending_stall > owed
+             ? busArbiter.m68k_pending_stall - owed : 0u;
+      BUSPROF_ADD(BUSPROF_BLIT_HOLD, billed * 100u, billed ? 1 : 0);
    }
 }
 
@@ -778,6 +778,7 @@ void BlitterWriteWord(uint32_t offset, uint16_t data, uint32_t who/*=UNKNOWN*/)
           * below lets it go on owing. */
          uint32_t owed = busArbiter.m68k_pending_stall;
          uint32_t paidClks = 0;
+         uint32_t billed;
          if ((who == M68K || JaguarM68KSliceActive())
              && !busArbiter.m68k_irq_prio)
          {
@@ -807,9 +808,9 @@ void BlitterWriteWord(uint32_t offset, uint16_t data, uint32_t who/*=UNKNOWN*/)
             busArbiter.m68k_pending_stall = 442780u;
          /* Same clamp as above: a debt already over the cap bills
           * nothing more than what the 68000 paid here. */
-         BUSPROF_ADD(BUSPROF_BLIT_HOLD,
-               (paidClks + (busArbiter.m68k_pending_stall > owed
-                  ? busArbiter.m68k_pending_stall - owed : 0u)) * 100u, 1);
+         billed = paidClks + (busArbiter.m68k_pending_stall > owed
+                ? busArbiter.m68k_pending_stall - owed : 0u);
+         BUSPROF_ADD(BUSPROF_BLIT_HOLD, billed * 100u, billed ? 1 : 0);
       }
    }
 }

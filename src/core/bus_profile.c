@@ -168,6 +168,20 @@ static double busprof_pct(double x100, double frame_clks)
    return x100 / frame_clks;   /* x100 / clks == percent */
 }
 
+/* A percentage as JSON, two decimals.  Written from integers: "%.2f"
+ * prints a comma under a frontend's comma-decimal LC_NUMERIC, which is
+ * not a JSON number. */
+static void busprof_write_pct(FILE *fp, double pct)
+{
+   unsigned long v;
+   if (!(pct > 0.0))
+      pct = 0.0;
+   if (pct > 1000000.0)
+      pct = 1000000.0;
+   v = (unsigned long)(pct * 100.0 + 0.5);
+   fprintf(fp, "%lu.%02lu", v / 100ul, v % 100ul);
+}
+
 static void busprof_write_frame(const struct BusProfFrame *f)
 {
    int i, top;
@@ -187,8 +201,10 @@ static void busprof_write_frame(const struct BusProfFrame *f)
    for (i = 0; i < BUSPROF_CAT_COUNT; i++)
       fprintf(out_file, "%s\"%s\":%lu", i ? "," : "", busprof_names[i],
               (unsigned long)f->count[i]);
-   fprintf(out_file, "},\"m68k_stalled_pct\":%.2f,\"top_holder\":",
-           busprof_pct(x[BUSPROF_M68K_STALLED], (double)f->frame_clks));
+   fprintf(out_file, "},\"m68k_stalled_pct\":");
+   busprof_write_pct(out_file,
+         busprof_pct(x[BUSPROF_M68K_STALLED], (double)f->frame_clks));
+   fprintf(out_file, ",\"top_holder\":");
    if (top >= 0)
       fprintf(out_file, "\"%s\"", busprof_holder_names[top]);
    else
@@ -303,8 +319,10 @@ static void busprof_write_summary(void)
    for (i = 0; i < BUSPROF_CAT_COUNT; i++)
       fprintf(out_file, "%s\"%s\":%.0f", i ? "," : "", busprof_names[i],
               max_x100[i] / 100.0);
-   fprintf(out_file, "},\"m68k_stalled_pct\":%.2f,\"top_holder\":",
-           busprof_pct(sum_x100[BUSPROF_M68K_STALLED], sum_frame_clks));
+   fprintf(out_file, "},\"m68k_stalled_pct\":");
+   busprof_write_pct(out_file,
+         busprof_pct(sum_x100[BUSPROF_M68K_STALLED], sum_frame_clks));
+   fprintf(out_file, ",\"top_holder\":");
    if (top >= 0)
       fprintf(out_file, "\"%s\"", busprof_holder_names[top]);
    else

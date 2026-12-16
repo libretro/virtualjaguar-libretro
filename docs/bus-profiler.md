@@ -67,7 +67,7 @@ All times are whole system clocks (26.59 MHz NTSC; 1690 per scanline).
 | `blit_hold` | Clocks blits held the 68000 off the bus |
 | `blit_gpu_wait` | Clocks the GPU waited for a blit it started |
 | `m68k_stalled` | Clocks of stall the 68000 actually paid this frame |
-| `count` | Events behind each total (accesses, refresh cycles, blits, stalls) |
+| `count` | Events behind each total: accesses, refresh cycles, blits that were billed, stalls.  For `op_hold` and `risc_hold`, the halflines that carried a charge |
 | `top_holder` | Largest of `op`, `refresh`, `risc`, `blitter`, or `null` |
 | `worst_line`, `worst_line_clks` | Scanline with the most OP + refresh + RISC hold |
 

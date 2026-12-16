@@ -318,6 +318,9 @@ static void test_measured_blit_profile(void)
    CHECK(f && f->x100[BUSPROF_BLIT_HOLD] == 10u * 100u,
          "profile: blit at the cap billed %lu, expected 1000",
          f ? (unsigned long)f->x100[BUSPROF_BLIT_HOLD] : 0ul);
+   CHECK(f && f->count[BUSPROF_BLIT_HOLD] == 1,
+         "profile: a billed blit counts once, got %lu",
+         f ? (unsigned long)f->count[BUSPROF_BLIT_HOLD] : 0ul);
 
    /* The halfline charge is not capped, so the debt can already be over
     * the cap.  The clamp then lowers it and the blit is billed nothing. */
@@ -329,6 +332,9 @@ static void test_measured_blit_profile(void)
    CHECK(f && f->x100[BUSPROF_BLIT_HOLD] == 0,
          "profile: blit over the cap billed %lu, expected 0",
          f ? (unsigned long)f->x100[BUSPROF_BLIT_HOLD] : 0ul);
+   CHECK(f && f->count[BUSPROF_BLIT_HOLD] == 0,
+         "profile: a blit billed nothing is not counted, got %lu",
+         f ? (unsigned long)f->count[BUSPROF_BLIT_HOLD] : 0ul);
 
    bus_profile_shutdown();
 }
