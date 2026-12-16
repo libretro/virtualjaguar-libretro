@@ -262,7 +262,7 @@ uint32_t bus_arbiter_m68k_access(uint32_t addr, uint32_t naccesses,
             uint32_t off = (10u - (busArbiter.rom_clocks < 10 ? busArbiter.rom_clocks : 10u)) * 100u;
             x100 = busArbiter.w_rom_x100 > off ? busArbiter.w_rom_x100 - off : 0u;
             x100 *= naccesses;
-            BUSPROF_ADD(BUSPROF_M68K_WAIT_ROM, x100, naccesses);
+            BUSPROF_ADD(BUSPROF_M68K_WAIT_ROM, x100, x100 ? naccesses : 0u);
         }
         else if (addr < 0xF00000)
         {
@@ -278,7 +278,7 @@ uint32_t bus_arbiter_m68k_access(uint32_t addr, uint32_t naccesses,
                 x100 += busArbiter.w_miss_x100;
                 busArbiter.m68k_row = row;
             }
-            BUSPROF_ADD(BUSPROF_M68K_WAIT_DRAM, x100, naccesses);
+            BUSPROF_ADD(BUSPROF_M68K_WAIT_DRAM, x100, x100 ? naccesses : 0u);
         }
         else
         {
