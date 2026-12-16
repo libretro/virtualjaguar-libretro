@@ -34,6 +34,7 @@ core and with a `TEST_EXPORTS=1` core alike.
 | `--option KEY=VALUE` | Set a core option.  Repeatable |
 | `--load-state FILE` | Restore a save state right after the ROM loads |
 | `--bios` | Boot through the BIOS instead of HLE |
+| `--system-dir DIR` | Where the BIOS is looked up (default `/tmp`) |
 
 `--press` frame numbers count from the first frame of the run, **warmup
 included**: frame 1 is the first frame the core runs.  Every frame number in
@@ -48,7 +49,8 @@ log lines go to stderr.
 
 **Exit status:** 0 with the JSON on success.  1 with a message on stderr and
 no JSON when the core or the ROM does not load or the run cannot be measured.
-2 on a usage error.
+2 on a usage error: an unknown flag, a flag without its value, a number that
+is not a whole number in range, or a third positional argument.
 
 ### DRAM Timing defaults to `measured`
 
@@ -68,7 +70,7 @@ Example (the command above; line breaks as printed):
 ```json
 {"schema_version":1,
 "rom":"yarc.j64","rom_size":1048576,"rom_crc32":"714716b2",
-"core_name":"Virtual Jaguar","core_version":"v3.15.0 6f66ed0",
+"core_name":"Virtual Jaguar","core_version":"v3.15.0 03a3ca9",
 "dram_timing":"measured","bios":false,"load_state":null,
 "options":{"virtualjaguar_dram_timing":"measured"},
 "input":["150:b:5","200:right:30"],
@@ -80,8 +82,8 @@ Example (the command above; line breaks as printed):
   "top_holder":"op","worst_line":48,"worst_line_clks":357,"worst_line_frame":121,
   "clks_avg":{"m68k_wait_rom":5204.2,"m68k_wait_dram":1227.2,"m68k_wait_io":7.0,"gpu_bus":11079.2,"dsp_bus":0.0,"op_hold":62832.0,"refresh_hold":3459.2,"risc_hold":1292.8,"blit_hold":36476.9,"blit_gpu_wait":31084.7,"m68k_stalled":104056.4},
   "clks_max":{"m68k_wait_rom":5310,"m68k_wait_dram":1276,"m68k_wait_io":7,"gpu_bus":12858,"dsp_bus":0,"op_hold":62832,"refresh_hold":3462,"risc_hold":1505,"blit_hold":37386,"blit_gpu_wait":32474,"m68k_stalled":105562},
-  "count":{"m68k_wait_rom":132306,"m68k_wait_dram":90609,"m68k_wait_io":600,"gpu_bus":86428,"dsp_bus":0,"op_hold":0,"refresh_hold":345922,"risc_hold":0,"blit_hold":2384,"blit_gpu_wait":1138,"m68k_stalled":237670}},
-"host":{"deterministic":false,"retro_run_ms_avg":4.917,"retro_run_ms_p50":4.913,"retro_run_ms_p95":4.981,"retro_run_ms_worst":5.137,"host_fps":203.4}}
+  "count":{"m68k_wait_rom":132306,"m68k_wait_dram":90609,"m68k_wait_io":600,"gpu_bus":86428,"dsp_bus":0,"op_hold":72300,"refresh_hold":345922,"risc_hold":4025,"blit_hold":2384,"blit_gpu_wait":1138,"m68k_stalled":237670}},
+"host":{"deterministic":false,"retro_run_ms_avg":5.175,"retro_run_ms_p50":5.129,"retro_run_ms_p95":5.343,"retro_run_ms_worst":10.974,"host_fps":193.2}}
 ```
 
 ### What is deterministic
@@ -155,7 +157,7 @@ NTSC); percentages are of all system clocks in the window:
 | `worst_line_frame` | integer | Frame number where `worst_line` was seen |
 | `clks_avg` | object | Average clocks per frame for each profiler category |
 | `clks_max` | object | Largest single-frame clocks for each category |
-| `count` | object | Events behind each category, summed over the window (accesses, refresh cycles, blits, stalls).  `op_hold` and `risc_hold` are charged per scanline and carry no event count |
+| `count` | object | Events behind each category, summed over the window (accesses, refresh cycles, blits, stalls).  For `op_hold` and `risc_hold` it is the halflines that carried a charge; a blit the debt cap billed nothing for is not counted |
 
 The categories in `clks_avg`, `clks_max` and `count` are the profiler's:
 `m68k_wait_rom`, `m68k_wait_dram`, `m68k_wait_io`, `gpu_bus`, `dsp_bus`,
