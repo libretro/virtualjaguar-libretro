@@ -624,6 +624,13 @@ int main(int argc, char **argv)
 
     /* Unload: the core closes the bus profile here. */
     harness_shutdown(&cfg);
+    if (!have_prev)
+    {
+        /* Without one picture, game_fps would read 0 for a run that
+         * simply was not measured. */
+        fprintf(stderr, "vjbench: the core presented no video frame\n");
+        goto fail;
+    }
     if (!read_bus_profile(profile_path, warmup, total - warmup, &bt))
         goto fail;
     if (own_profile)
