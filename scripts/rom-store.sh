@@ -128,7 +128,11 @@ gh_cli() {
 # be nine round trips and nine chances to end up half-updated, and at 22 MB
 # there is nothing to gain from partial transfers.
 gh_publish() {
-  local staging zip src rel want n=0
+  local staging zip src rel want resolved n=0
+  # Resolve before anything is packed.  `done < <(resolve_patterns) || die`
+  # never fired: the shell discards a process substitution's exit status, so
+  # a file missing from the corpus went out as a short archive, exit 0.
+  resolved=$(resolve_patterns) || die "local corpus is incomplete; cannot publish"
   staging=$(mktemp -d "${TMPDIR:-/tmp}/vjroms.XXXXXX")
   zip="$staging/$GH_ASSET"
   mkdir -p "$staging/pack"
@@ -143,7 +147,7 @@ gh_publish() {
     mkdir -p "$staging/pack/$(dirname "$rel")"
     cp "$src" "$staging/pack/$rel"
     n=$((n + 1))
-  done < <(resolve_patterns) || { command rm -rf "$staging"; die "local corpus is incomplete; cannot publish"; }
+  done <<< "$resolved"
   ( cd "$staging/pack" && zip -q -r -X "$zip" . ) || { command rm -rf "$staging"; die "zip failed"; }
   note "packed $n file(s) -> $GH_ASSET ($(filesize "$zip") bytes)"
   # Create the release on first publish; --clobber replaces the asset after.
@@ -161,7 +165,7 @@ gh_publish() {
 }
 
 gh_fetch() {
-  local staging hash size rel extra
+  local staging hash size rel f left rejected=0
   staging=$(mktemp -d "${TMPDIR:-/tmp}/vjroms.XXXXXX")
   note "get $GH_REPO release $GH_TAG :: $GH_ASSET"
   gh_cli release download "$GH_TAG" --repo "$GH_REPO" --pattern "$GH_ASSET" \
@@ -173,18 +177,30 @@ gh_fetch() {
   # archive must never be able to masquerade as a verified corpus.
   unzip -qo "$staging/$GH_ASSET" -d "$staging/pack" \
     || { command rm -rf "$staging"; die "unzip failed"; }
+  # unzip restores symlinks, and a manifest path that ran through one would
+  # make the move below take a file from outside the staging tree.  publish
+  # packs regular files only, so a symlink means the archive is not ours.
+  if [ -n "$(find "$staging/pack" -type l | head -n 1)" ]; then
+    command rm -rf "$staging"; die "archive contains a symlink; nothing installed"
+  fi
   mkdir -p "$DEST"
-  # Install only the files the manifest names.  cmd_verify hashes manifest
-  # entries and nothing else, so anything more in the archive would land in
-  # DEST unchecked and find-rom.sh would hand it to a test as a good dump.
+  # Install only the files the manifest names, and only once size and hash
+  # match.  cmd_verify hashes manifest entries and nothing else, so anything
+  # more in the archive would land in DEST unchecked and find-rom.sh would
+  # hand it to a test as a good dump.
   while read -r hash size rel; do
     [ -n "${rel:-}" ] || continue
-    [ -f "$staging/pack/$rel" ] || continue
+    f="$staging/pack/$rel"
+    [ -f "$f" ] || continue
+    if [ "$(filesize "$f")" != "$size" ] || [ "$(sha256 "$f")" != "$hash" ]; then
+      note "rejected $rel: the archive's copy does not match the manifest"
+      rejected=$((rejected + 1)); continue
+    fi
     mkdir -p "$DEST/$(dirname "$rel")"
-    mv -f "$staging/pack/$rel" "$DEST/$rel"
+    mv -f "$f" "$DEST/$rel"
   done < "$MANIFEST"
-  extra=$(find "$staging/pack" -type f | wc -l | tr -d ' ')
-  [ "$extra" -eq 0 ] || note "ignored $extra file(s) in the archive that the manifest does not name"
+  left=$(find "$staging/pack" -type f | wc -l | tr -d ' ')
+  [ "$left" -eq "$rejected" ] || note "ignored $((left - rejected)) file(s) in the archive that the manifest does not name"
   command rm -rf "$staging"
 }
 
@@ -277,7 +293,8 @@ cmd_publish() {
   [ -f "$MANIFEST" ] || die "no manifest -- run: $0 manifest"
   store_configured || { note "SKIP: store not configured (see ENV in $0)"; exit 77; }
   if [ "$BACKEND" = github ]; then gh_publish; return; fi
-  local src rel n=0 want
+  local src rel n=0 want resolved
+  resolved=$(resolve_patterns) || die "local corpus is incomplete; cannot publish"
   while IFS=$'\t' read -r src rel; do
     [ -n "${rel:-}" ] || continue
     # Cross-check against the manifest before uploading: publishing a file
@@ -289,7 +306,7 @@ cmd_publish() {
     note "put $rel"
     aws_s3 cp "$src" "s3://$VJ_ROM_BUCKET/$PREFIX/$rel" >/dev/null || die "upload failed: $rel"
     n=$((n + 1))
-  done < <(resolve_patterns) || die "local corpus is incomplete; cannot publish"
+  done <<< "$resolved"
   note "published $n file(s) to s3://$VJ_ROM_BUCKET/$PREFIX/"
 }
 

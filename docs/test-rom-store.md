@@ -161,9 +161,11 @@ ROMS_PRIVATE_ROOT=test/roms/tier1 make test
   the next run's fast path would treat it as a verified corpus.
 - **Nothing reaches a test without a manifest hash.** `publish` refuses, on
   both backends, a file the manifest does not name or names with another
-  hash, and the GitHub fetch installs only the files the manifest names. So
-  when `tier1.patterns` gains a line, the order is `make roms-manifest`, then
-  `make roms-publish`; publishing first stops with `is not in the manifest`.
+  hash, or a corpus with a listed file missing. The GitHub fetch installs
+  only the files the manifest names, each after its size and hash match, and
+  refuses an archive that contains a symlink. So when `tier1.patterns` gains
+  a line, the order is `make roms-manifest`, then `make roms-publish`;
+  publishing first stops with `is not in the manifest`.
 - **`manifest` and `publish` share one resolver.** They both walk
   `tier1.patterns`; neither re-derives a source path by globbing a manifest
   basename. That is not hypothetical tidiness — the first version did re-glob,
