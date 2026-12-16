@@ -259,6 +259,22 @@ struct retro_core_option_v2_definition option_defs_us[] = {
       },
       "disabled"
    },
+   {
+      "virtualjaguar_bus_profile",
+      "Bus Profiler (Developers)",
+      NULL,
+      "For homebrew developers: report where the bus went each frame. Shows how long the 68000 was held off the bus and by whom (blitter, Object Processor, GPU/DSP traffic, DRAM refresh), the 68000's own wait states on ROM and DRAM, what the GPU and DSP paid for loads and stores outside their local RAM, and the scanline that cost most. 'Log' writes one summary line a second to the frontend log. 'JSON File' writes one JSON object per frame, and a closing summary, to virtualjaguar-bus-profile.jsonl in the save directory, for scripts and CI. It only counts what the timing model charges, so it reads zero unless DRAM Timing is Enabled or Measured (Measured is the one fitted to a real console). Changes nothing about emulation. Leave Off for playing games.",
+      NULL,
+      "diagnostics",
+      {
+         { "disabled", "Off" },
+         { "log",      "Log" },
+         { "json",     "JSON File" },
+         { "both",     "Log + JSON File" },
+         { NULL, NULL },
+      },
+      "disabled"
+   },
    /* Speed category, ordered by what a user should try first: the two
     * free fast-forwards (identical output, less work), then the two
     * overclocks, which change what the game computes and can break it.

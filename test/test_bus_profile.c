@@ -1,0 +1,163 @@
+/* test_bus_profile.c -- unit test for the bus profiler (src/core/bus_profile.c).
+ *
+ * The profiler has no model of its own: it tallies the charges the bus
+ * arbiter makes.  So the test drives the arbiter directly and checks that
+ * each tally equals what the arbiter returned, that a frame closes into
+ * bus_profile_last(), that nothing is counted while profiling is off, and
+ * that the JSON Lines file holds one object per frame plus the summary.
+ *
+ * Links bus_arbiter.c and bus_profile.c directly (like test_dram_timing).
+ */
+#include <string.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdint.h>
+#include "../src/core/bus_arbiter.h"
+#include "../src/core/bus_profile.h"
+
+static int fails = 0;
+static int log_lines = 0;
+
+static void check(int cond, const char *what)
+{
+    printf("%s %s\n", cond ? "PASS" : "FAIL", what);
+    if (!cond) fails++;
+}
+
+static void count_log(const char *line)
+{
+    (void)line;
+    log_lines++;
+}
+
+int main(void)
+{
+    const struct BusProfFrame *f;
+    const char *path = "test_bus_profile.tmp.jsonl";
+    uint32_t gpu, dsp, refresh, op, cyc;
+    char line[4096];
+    FILE *fp;
+    int nlines = 0, nsummary = 0, i;
+
+    bus_arbiter_init();
+    bus_arbiter_update_memcon(0x1861);
+    bus_arbiter_update_memcon2(0x35CC);
+    busArbiter.enabled = 1;
+    busArbiter.contention_scale = 1;
+
+    /* Off: hooks must count nothing and there is no last frame. */
+    check(busProfileActive == 0, "off by default");
+    (void)bus_arbiter_charge_access(BM_GPU, 0x00080000);
+    BUSPROF_END_FRAME();
+    check(bus_profile_last() == NULL, "off: no frame is recorded");
+
+    /* JSON asked for with no path: refused, stays off. */
+    bus_profile_configure(BUSPROF_OUT_JSON, "", NULL);
+    check(busProfileActive == 0, "JSON without a path does not start");
+
+    bus_profile_configure(BUSPROF_OUT_JSON | BUSPROF_OUT_LOG, path, count_log);
+    check(busProfileActive == 1, "configure starts profiling");
+
+    /* Frame 0: one of each charge the arbiter makes. */
+    gpu = bus_arbiter_charge_access(BM_GPU, 0x00080000);      /* DRAM  */
+    gpu += bus_arbiter_charge_access(BM_GPU, 0x00800000);     /* ROM   */
+    (void)bus_arbiter_charge_access(BM_GPU, 0x00F03000);      /* local */
+    dsp = bus_arbiter_dsp_access(0x00080000, 1);              /* long  */
+    cyc = bus_arbiter_m68k_access(0x00800000, 2, 100);        /* ROM   */
+    bus_arbiter_op_charge(40);
+    op = bus_arbiter_op_take();
+    refresh = bus_arbiter_refresh_clocks(64u * 6u * 10u);     /* 10 refreshes */
+    BUSPROF_ADD(BUSPROF_BLIT_HOLD, 1234u * 100u, 1);
+    BUSPROF_HALFLINE(20, 5, 845);    /* line 10 */
+    BUSPROF_HALFLINE(21, 7, 845);    /* line 10 */
+    BUSPROF_HALFLINE(40, 9, 845);    /* line 20 */
+    BUSPROF_END_FRAME();
+
+    f = bus_profile_last();
+    check(f != NULL, "a closed frame is available");
+    if (f)
+    {
+        check(f->frame == 0, "first frame is number 0");
+        check(f->x100[BUSPROF_GPU_BUS] == (uint64_t)gpu * 100u && gpu == 15,
+              "GPU tally equals what the arbiter charged (DRAM 5 + ROM 10)");
+        check(f->count[BUSPROF_GPU_BUS] == 2,
+              "GPU local RAM never reaches the bus, so it is not counted");
+        check(f->x100[BUSPROF_DSP_BUS] == (uint64_t)dsp * 100u && dsp > 0,
+              "DSP tally equals what the arbiter charged");
+        check(f->count[BUSPROF_DSP_BUS] == 2, "a DSP long counts two bus cycles");
+        check(cyc == 2 && f->x100[BUSPROF_M68K_WAIT_ROM] == 400u,
+              "68K ROM waits: 2 accesses x 2 sysclks over the bus cycle");
+        check(f->x100[BUSPROF_M68K_WAIT_DRAM] == 0,
+              "68K DRAM costs nothing outside measured mode");
+        check(f->x100[BUSPROF_OP_HOLD] == (uint64_t)op * 100u && op == 40,
+              "OP hold equals the drained OP occupancy");
+        check(f->x100[BUSPROF_REFRESH_HOLD] == (uint64_t)refresh * 100u
+              && f->count[BUSPROF_REFRESH_HOLD] == 10,
+              "refresh hold: 10 refresh cycles");
+        check(f->x100[BUSPROF_BLIT_HOLD] == 123400u, "direct tally is kept");
+        check(f->frame_clks == 3u * 845u, "frame length sums the halflines");
+        check(f->worst_line == 10 && f->worst_line_clks == 12,
+              "worst scanline sums its two halflines");
+    }
+
+    /* Frame 1: measured mode bills RISC traffic to the 68K, capped. */
+    bus_arbiter_set_measured(1);
+    for (i = 0; i < 4; i++)
+        (void)bus_arbiter_charge_access(BM_GPU, 0x00080000);
+    op = bus_arbiter_op_take();
+    BUSPROF_END_FRAME();
+    f = bus_profile_last();
+    if (f)
+    {
+        check(f->frame == 1, "second frame is number 1");
+        check(f->x100[BUSPROF_BLIT_HOLD] == 0, "tallies reset between frames");
+        check(f->x100[BUSPROF_RISC_HOLD] == (uint64_t)op * 100u && op > 0,
+              "measured: RISC traffic is billed to the 68K as risc_hold");
+        check(f->x100[BUSPROF_OP_HOLD] == 0,
+              "measured: with no OP traffic the hold is all RISC");
+    }
+    bus_arbiter_set_measured(0);
+
+    check(bus_profile_cat_name(BUSPROF_M68K_STALLED) != NULL
+          && strcmp(bus_profile_cat_name(BUSPROF_M68K_STALLED), "m68k_stalled") == 0
+          && bus_profile_cat_name(BUSPROF_CAT_COUNT) == NULL,
+          "category names cover the enum and nothing past it");
+
+    bus_profile_shutdown();
+    check(busProfileActive == 0, "shutdown stops profiling");
+    check(log_lines == 1, "shutdown logs the partial window once");
+
+    fp = fopen(path, "r");
+    check(fp != NULL, "JSON Lines file was written");
+    if (fp)
+    {
+        while (fgets(line, sizeof(line), fp))
+        {
+            size_t n = strlen(line);
+            nlines++;
+            if (n < 2 || line[0] != '{' || line[n - 2] != '}' || line[n - 1] != '\n')
+                fails++, printf("FAIL line %d is not one JSON object\n", nlines);
+            if (strstr(line, "\"summary\":true"))
+            {
+                nsummary++;
+                check(strstr(line, "\"frames\":2") != NULL, "summary counts 2 frames");
+                check(strstr(line, "\"top_holder\":\"blitter\"") != NULL,
+                      "summary names the largest holder");
+            }
+            else if (nlines == 1)
+            {
+                check(strstr(line, "\"frame\":0") != NULL
+                      && strstr(line, "\"gpu_bus\":15") != NULL
+                      && strstr(line, "\"worst_line\":10") != NULL,
+                      "frame object carries frame, clks and worst line");
+            }
+        }
+        fclose(fp);
+        check(nlines == 3 && nsummary == 1, "2 frame objects + 1 summary, in that order");
+    }
+    remove(path);
+
+    printf("\n%s (%d failure%s)\n", fails ? "FAILED" : "ALL PASSED", fails,
+           fails == 1 ? "" : "s");
+    return fails ? 1 : 0;
+}

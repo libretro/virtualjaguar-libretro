@@ -37,6 +37,7 @@
 #include "m68000/m68kinterface.h"
 #include "m68000/cpudefs.h"   /* regs.remainingCycles — 68K DRAM self-cost */
 #include "bus_arbiter.h"
+#include "bus_profile.h"
 #include "memtrack.h"
 #include "jaggd.h"
 #include "nvmbios.h"
@@ -1449,6 +1450,7 @@ void HalflineCallback(void)
       busArbiter.m68k_pending_stall += charge;
       if (busArbiter.measured)
          blitPausedClks = charge;
+      BUSPROF_HALFLINE(vc & 0x7FF, charge, halfclks);
    }
    VJT_BUS_HALFLINE((uint32_t)vc);
 
@@ -2055,6 +2057,7 @@ static void M68KExecuteWithStalls(uint32_t cycles)
       cycles -= stall;
       m68kSliceStall = stall;
       VJT_BUS_M68K_STALL(stall);
+      BUSPROF_ADD(BUSPROF_M68K_STALLED, (stall << 1) * 100u, 1);
       /* A slice fully consumed by stall must not fall through to
        * m68k_execute(0): the UAE core's main loop is a do/while, so
        * even a zero-cycle budget executes exactly one instruction --

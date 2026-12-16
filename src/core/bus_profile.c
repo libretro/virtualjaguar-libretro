@@ -1,0 +1,341 @@
+/*
+ * bus_profile.c -- per-frame bus-time profiler.  See bus_profile.h.
+ */
+
+#include "bus_profile.h"
+#include <stdio.h>
+#include <string.h>
+
+int busProfileActive = 0;
+
+/* Keep in sync with enum BusProfCat. */
+static const char *const busprof_names[BUSPROF_CAT_COUNT] =
+{
+   "m68k_wait_rom",
+   "m68k_wait_dram",
+   "m68k_wait_io",
+   "gpu_bus",
+   "dsp_bus",
+   "op_hold",
+   "refresh_hold",
+   "risc_hold",
+   "blit_hold",
+   "blit_gpu_wait",
+   "m68k_stalled"
+};
+
+/* The four holds, i.e. who kept the 68000 off the bus. */
+static const int busprof_holders[4] =
+{
+   BUSPROF_OP_HOLD, BUSPROF_REFRESH_HOLD, BUSPROF_RISC_HOLD, BUSPROF_BLIT_HOLD
+};
+static const char *const busprof_holder_names[4] =
+{
+   "op", "refresh", "risc", "blitter"
+};
+
+#define BUSPROF_LOG_EVERY 60   /* frames between log lines */
+#define BUSPROF_PATH_MAX  1024
+
+static struct BusProfFrame cur;       /* frame in progress               */
+static struct BusProfFrame last;      /* last closed frame               */
+static int have_last = 0;
+static uint32_t line_clks[BUSPROF_MAX_LINES];
+
+/* Totals since profiling started, for the closing summary. */
+static double sum_x100[BUSPROF_CAT_COUNT];
+static double max_x100[BUSPROF_CAT_COUNT];
+static double sum_frame_clks;
+static uint32_t frames_done;
+static uint32_t worst_frame;          /* frame with the most 68K stall   */
+static double worst_frame_stall_x100;
+
+/* Totals since the last log line. */
+static double win_x100[BUSPROF_CAT_COUNT];
+static double win_frame_clks;
+static uint32_t win_frames;
+static uint32_t win_worst_line;
+static uint32_t win_worst_line_clks;
+
+static int out_mask = 0;
+static char out_path[BUSPROF_PATH_MAX];
+static FILE *out_file = NULL;
+static bus_profile_log_t out_log = NULL;
+
+const char *bus_profile_cat_name(int cat)
+{
+   if (cat < 0 || cat >= BUSPROF_CAT_COUNT)
+      return NULL;
+   return busprof_names[cat];
+}
+
+const struct BusProfFrame *bus_profile_last(void)
+{
+   return have_last ? &last : NULL;
+}
+
+static void busprof_reset_totals(void)
+{
+   memset(&cur, 0, sizeof(cur));
+   memset(&last, 0, sizeof(last));
+   memset(line_clks, 0, sizeof(line_clks));
+   memset(sum_x100, 0, sizeof(sum_x100));
+   memset(max_x100, 0, sizeof(max_x100));
+   memset(win_x100, 0, sizeof(win_x100));
+   have_last = 0;
+   sum_frame_clks = 0.0;
+   frames_done = 0;
+   worst_frame = 0;
+   worst_frame_stall_x100 = 0.0;
+   win_frame_clks = 0.0;
+   win_frames = 0;
+   win_worst_line = 0;
+   win_worst_line_clks = 0;
+}
+
+void bus_profile_add(int cat, uint32_t x100, uint32_t n)
+{
+   if (cat < 0 || cat >= BUSPROF_CAT_COUNT)
+      return;
+   cur.x100[cat] += x100;
+   cur.count[cat] += n;
+}
+
+void bus_profile_halfline(uint32_t halfline, uint32_t hold_clks,
+                          uint32_t halfline_clks)
+{
+   uint32_t line = halfline >> 1;
+   cur.frame_clks += halfline_clks;
+   if (line < BUSPROF_MAX_LINES)
+      line_clks[line] += hold_clks;
+}
+
+/* Index into busprof_holders[] of the largest hold, -1 when all are 0. */
+static int busprof_top_holder(const double *x100)
+{
+   int i, top = -1;
+   double best = 0.0;
+   for (i = 0; i < 4; i++)
+   {
+      if (x100[busprof_holders[i]] > best)
+      {
+         best = x100[busprof_holders[i]];
+         top = i;
+      }
+   }
+   return top;
+}
+
+static double busprof_pct(double x100, double frame_clks)
+{
+   if (frame_clks <= 0.0)
+      return 0.0;
+   return x100 / frame_clks;   /* x100 / clks == percent */
+}
+
+static void busprof_write_frame(const struct BusProfFrame *f)
+{
+   int i, top;
+   double x[BUSPROF_CAT_COUNT];
+
+   if (!out_file)
+      return;
+   for (i = 0; i < BUSPROF_CAT_COUNT; i++)
+      x[i] = (double)f->x100[i];
+   top = busprof_top_holder(x);
+   fprintf(out_file, "{\"frame\":%lu,\"frame_clks\":%lu,\"clks\":{",
+           (unsigned long)f->frame, (unsigned long)f->frame_clks);
+   for (i = 0; i < BUSPROF_CAT_COUNT; i++)
+      fprintf(out_file, "%s\"%s\":%.0f", i ? "," : "", busprof_names[i],
+              x[i] / 100.0);
+   fprintf(out_file, "},\"count\":{");
+   for (i = 0; i < BUSPROF_CAT_COUNT; i++)
+      fprintf(out_file, "%s\"%s\":%lu", i ? "," : "", busprof_names[i],
+              (unsigned long)f->count[i]);
+   fprintf(out_file, "},\"m68k_stalled_pct\":%.2f,\"top_holder\":",
+           busprof_pct(x[BUSPROF_M68K_STALLED], (double)f->frame_clks));
+   if (top >= 0)
+      fprintf(out_file, "\"%s\"", busprof_holder_names[top]);
+   else
+      fprintf(out_file, "null");
+   fprintf(out_file, ",\"worst_line\":%lu,\"worst_line_clks\":%lu}\n",
+           (unsigned long)f->worst_line, (unsigned long)f->worst_line_clks);
+}
+
+static void busprof_log_window(void)
+{
+   char buf[320];
+   int top;
+
+   if (!out_log || win_frames == 0)
+      return;
+   top = busprof_top_holder(win_x100);
+   sprintf(buf,
+           "[bus] %lu frames: 68K held off %.1f%% (blitter %.1f%% OP %.1f%% "
+           "RISC %.1f%% refresh %.1f%%), 68K waits ROM %.1f%% DRAM %.1f%%, "
+           "GPU bus %.1f%%, DSP bus %.1f%%, top holder %s, worst line %lu "
+           "(%lu clks)",
+           (unsigned long)win_frames,
+           busprof_pct(win_x100[BUSPROF_M68K_STALLED], win_frame_clks),
+           busprof_pct(win_x100[BUSPROF_BLIT_HOLD], win_frame_clks),
+           busprof_pct(win_x100[BUSPROF_OP_HOLD], win_frame_clks),
+           busprof_pct(win_x100[BUSPROF_RISC_HOLD], win_frame_clks),
+           busprof_pct(win_x100[BUSPROF_REFRESH_HOLD], win_frame_clks),
+           busprof_pct(win_x100[BUSPROF_M68K_WAIT_ROM], win_frame_clks),
+           busprof_pct(win_x100[BUSPROF_M68K_WAIT_DRAM], win_frame_clks),
+           busprof_pct(win_x100[BUSPROF_GPU_BUS], win_frame_clks),
+           busprof_pct(win_x100[BUSPROF_DSP_BUS], win_frame_clks),
+           top >= 0 ? busprof_holder_names[top] : "none",
+           (unsigned long)win_worst_line,
+           (unsigned long)win_worst_line_clks);
+   out_log(buf);
+   memset(win_x100, 0, sizeof(win_x100));
+   win_frame_clks = 0.0;
+   win_frames = 0;
+   win_worst_line = 0;
+   win_worst_line_clks = 0;
+}
+
+void bus_profile_end_frame(void)
+{
+   uint32_t i;
+   double stall;
+
+   cur.worst_line = 0;
+   cur.worst_line_clks = 0;
+   for (i = 0; i < BUSPROF_MAX_LINES; i++)
+   {
+      if (line_clks[i] > cur.worst_line_clks)
+      {
+         cur.worst_line_clks = line_clks[i];
+         cur.worst_line = i;
+      }
+   }
+   cur.frame = frames_done;
+
+   for (i = 0; i < BUSPROF_CAT_COUNT; i++)
+   {
+      double v = (double)cur.x100[i];
+      sum_x100[i] += v;
+      win_x100[i] += v;
+      if (v > max_x100[i])
+         max_x100[i] = v;
+   }
+   sum_frame_clks += (double)cur.frame_clks;
+   win_frame_clks += (double)cur.frame_clks;
+   if (cur.worst_line_clks > win_worst_line_clks)
+   {
+      win_worst_line_clks = cur.worst_line_clks;
+      win_worst_line = cur.worst_line;
+   }
+   stall = (double)cur.x100[BUSPROF_M68K_STALLED];
+   if (stall > worst_frame_stall_x100)
+   {
+      worst_frame_stall_x100 = stall;
+      worst_frame = cur.frame;
+   }
+   frames_done++;
+   win_frames++;
+
+   if (out_mask & BUSPROF_OUT_JSON)
+      busprof_write_frame(&cur);
+   if ((out_mask & BUSPROF_OUT_LOG) && win_frames >= BUSPROF_LOG_EVERY)
+      busprof_log_window();
+
+   last = cur;
+   have_last = 1;
+   memset(&cur, 0, sizeof(cur));
+   memset(line_clks, 0, sizeof(line_clks));
+}
+
+static void busprof_write_summary(void)
+{
+   int i, top;
+
+   if (!out_file)
+      return;
+   top = busprof_top_holder(sum_x100);
+   fprintf(out_file, "{\"summary\":true,\"frames\":%lu,\"avg_frame_clks\":%.0f,"
+                     "\"avg_clks\":{",
+           (unsigned long)frames_done,
+           frames_done ? sum_frame_clks / (double)frames_done : 0.0);
+   for (i = 0; i < BUSPROF_CAT_COUNT; i++)
+      fprintf(out_file, "%s\"%s\":%.0f", i ? "," : "", busprof_names[i],
+              frames_done ? sum_x100[i] / 100.0 / (double)frames_done : 0.0);
+   fprintf(out_file, "},\"max_clks\":{");
+   for (i = 0; i < BUSPROF_CAT_COUNT; i++)
+      fprintf(out_file, "%s\"%s\":%.0f", i ? "," : "", busprof_names[i],
+              max_x100[i] / 100.0);
+   fprintf(out_file, "},\"m68k_stalled_pct\":%.2f,\"top_holder\":",
+           busprof_pct(sum_x100[BUSPROF_M68K_STALLED], sum_frame_clks));
+   if (top >= 0)
+      fprintf(out_file, "\"%s\"", busprof_holder_names[top]);
+   else
+      fprintf(out_file, "null");
+   fprintf(out_file, ",\"worst_frame\":%lu,\"worst_frame_stalled_clks\":%.0f}\n",
+           (unsigned long)worst_frame, worst_frame_stall_x100 / 100.0);
+}
+
+void bus_profile_shutdown(void)
+{
+   if (!busProfileActive)
+      return;
+   busProfileActive = 0;
+   if (out_mask & BUSPROF_OUT_LOG)
+      busprof_log_window();
+   if (out_file)
+   {
+      busprof_write_summary();
+      fclose(out_file);
+      out_file = NULL;
+   }
+   out_mask = 0;
+   out_path[0] = '\0';
+   out_log = NULL;
+}
+
+void bus_profile_configure(int mask, const char *json_path,
+                           bus_profile_log_t log_fn)
+{
+   if (!json_path)
+      json_path = "";
+   if (mask & BUSPROF_OUT_JSON)
+   {
+      if (!json_path[0] || strlen(json_path) >= BUSPROF_PATH_MAX)
+         mask &= ~BUSPROF_OUT_JSON;
+   }
+   if (mask == 0)
+   {
+      bus_profile_shutdown();
+      return;
+   }
+   /* Same request as the one running: keep the run and its file. */
+   if (busProfileActive && mask == out_mask
+       && (!(mask & BUSPROF_OUT_JSON) || strcmp(json_path, out_path) == 0))
+   {
+      out_log = log_fn;
+      return;
+   }
+   bus_profile_shutdown();
+   busprof_reset_totals();
+   out_log = log_fn;
+   if (mask & BUSPROF_OUT_JSON)
+   {
+      out_file = fopen(json_path, "w");
+      if (out_file)
+         strcpy(out_path, json_path);
+      else
+      {
+         mask &= ~BUSPROF_OUT_JSON;
+         if (log_fn)
+            log_fn("[bus] could not open the bus profile file for writing");
+      }
+   }
+   if (mask == 0)
+   {
+      out_log = NULL;
+      return;
+   }
+   out_mask = mask;
+   busProfileActive = 1;
+}

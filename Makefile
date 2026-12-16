@@ -1433,7 +1433,7 @@ test: export VJ_EXPECT_BUILD := $(shell ./scripts/build-id.sh)
 # invocations get different values.
 test: EEPROM_GEN_TOOL := /tmp/vj_gen_eeprom_test_rom_$(shell echo $$PPID)
 test: EEPROM_FIXTURE := /tmp/vj_eeprom_lifecycle_$(shell echo $$PPID).j64
-test: test/test_dram_timing test/test_cheat test/test_event_queue test/test_jlink test/test_jlink_tcp test/test_jlink_discover test/test_voicechat test/test_jlink_netpacket test/test_voicemodem_netpacket test/test_voice_netpacket test/test_uart_loopback test/test_jlink_negotiate test/test_blitter_simd test/test_dsp_mac40 test/test_titledb test/test_titlehook test/test_biosdb test/tools/test_gdbstub_proto \
+test: test/test_dram_timing test/test_bus_profile test/test_cheat test/test_event_queue test/test_jlink test/test_jlink_tcp test/test_jlink_discover test/test_voicechat test/test_jlink_netpacket test/test_voicemodem_netpacket test/test_voice_netpacket test/test_uart_loopback test/test_jlink_negotiate test/test_blitter_simd test/test_dsp_mac40 test/test_titledb test/test_titlehook test/test_biosdb test/tools/test_gdbstub_proto \
 		$(TARGET) test/test_m68k_ops test/test_m68k_irq_ssp test/test_m68k_prefetch test/test_gpu_ops test/test_gpu_interleave test/test_mmult test/test_tom_readback test/test_jerry_readback test/test_dsp_ops \
 		test/test_dsp_unit test/test_hle_bios test/test_subsystem_init \
 		test/test_subsystem_timeline test/test_irq_cascade test/test_boot_patterns \
@@ -1477,6 +1477,7 @@ test: test/test_dram_timing test/test_cheat test/test_event_queue test/test_jlin
 	@# CI runner owns.  Uses `make -n` deliberately; see the script header.
 	@bash test/tools/simd_matrix_check.sh
 	./test/test_dram_timing
+	./test/test_bus_profile
 	./test/test_cheat
 	./test/test_event_queue
 	./test/test_jlink
@@ -2705,8 +2706,11 @@ test/tools/test_cart_probe_video: test/tools/test_cart_probe_video.c test/tools/
 	$(CC) -O2 -Wall -std=c99 $(INCFLAGS) \
 		-o $@ test/tools/test_cart_probe_video.c test/harness/harness.c -ldl -lm
 
-test/test_dram_timing: test/test_dram_timing.c src/core/bus_arbiter.c src/core/bus_arbiter.h
-	$(CC) -O2 -Wall -std=c99 -o $@ test/test_dram_timing.c src/core/bus_arbiter.c
+test/test_dram_timing: test/test_dram_timing.c src/core/bus_arbiter.c src/core/bus_arbiter.h src/core/bus_profile.c src/core/bus_profile.h
+	$(CC) -O2 -Wall -std=c99 -o $@ test/test_dram_timing.c src/core/bus_arbiter.c src/core/bus_profile.c
+
+test/test_bus_profile: test/test_bus_profile.c src/core/bus_arbiter.c src/core/bus_arbiter.h src/core/bus_profile.c src/core/bus_profile.h
+	$(CC) -O2 -Wall -std=c99 -o $@ test/test_bus_profile.c src/core/bus_arbiter.c src/core/bus_profile.c
 
 test/tools/netlink_game: test/tools/netlink_game.c test/harness/harness.c test/harness/harness.h
 	$(CC) -O2 -Wall -std=c99 $(INCFLAGS) -Itest \
