@@ -66,7 +66,14 @@ static const uint8_t dram_refresh_table[4] = { 5, 4, 4, 3 };
 #define MEASURED_RISC_CAP           420
 #define MEASURED_BLIT_RS_X100       920
 #define MEASURED_BLIT_RD_X100       230
-#define MEASURED_GPU_PCT            1100
+/* The GPU's ROM/DRAM access as a percentage of the table cost.  The
+ * console ran the probe's four-instruction GPU loop at 7 clocks a turn
+ * in its own RAM and 30 with one DRAM load in it.  The gateway takes one
+ * bus transaction at a time (gpu.c, GPUPipeMemAccess), so the loop then
+ * turns once per transaction: issue 2 + grant 2 + 26.  This was 1100
+ * (55 clocks) while the pipeline model let two loads share the bus,
+ * which fitted the loop's rate with twice the real cost per load. */
+#define MEASURED_GPU_PCT            520
 #define MEASURED_W_ROM_X100         1180
 #define MEASURED_W_MISS_X100        450
 #define MEASURED_RISC_DSP_X100      950

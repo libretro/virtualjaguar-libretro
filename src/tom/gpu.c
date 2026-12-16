@@ -178,7 +178,7 @@ static uint32_t gpu_pipe_core_stall;
 
 static uint64_t gpu_pipe_clock;        /* cycles executed since reset */
 static uint64_t gpu_ext_done[2];       /* split-transaction load/store slots */
-static uint64_t gpu_gate_issue_free;   /* gateway issue-phase serialization */
+static uint64_t gpu_gate_issue_free;   /* gateway free: its bus transaction over */
 static uint64_t gpu_local_busy_until;  /* local load engine */
 static uint64_t gpu_reg_ready[32];     /* pending load/div result per reg */
 /* Domain of each pending result: nonzero = the wait is external
@@ -432,8 +432,9 @@ static void GPUPipeCheckUse(uint32_t index)
  * load arms the 3-tick use-block and the local engine accepts one op
  * per 2 ticks.  Anything else is a split-transaction external
  * transfer: TWO pending slots, a store first drains pending loads
- * (EXECON.NET), the issue phase serializes back-to-back memops, and
- * only USE of the result (or slot exhaustion) blocks. */
+ * (EXECON.NET), the gateway takes back-to-back memops one bus
+ * transaction at a time, and only USE of the result (or the gateway
+ * being busy) blocks. */
 static void GPUPipeMemAccess(uint32_t addr, int isLoad)
 {
    uint64_t t, t0, done;
@@ -485,7 +486,10 @@ static void GPUPipeMemAccess(uint32_t addr, int isLoad)
       cost = GPU_PIPE_IO_CLKS;
    done = t + GPU_PIPE_EXT_ISSUE + GPU_PIPE_GRANT_CLKS + cost
         + (isLoad ? GPU_PIPE_EXT_RETURN : 0);
-   gpu_gate_issue_free = t + GPU_PIPE_EXT_ISSUE;
+   /* The gateway is active for the whole bus transaction and takes the
+    * next load/store only then (R9/R10); a load's data return overlaps
+    * it.  Netlist, D=2: back-to-back external loads at 6.00 clocks. */
+   gpu_gate_issue_free = t + GPU_PIPE_EXT_ISSUE + GPU_PIPE_GRANT_CLKS + cost;
    slot = (gpu_ext_done[0] <= gpu_ext_done[1]) ? 0 : 1;
    gpu_ext_done[slot] = done;
    if (isLoad)

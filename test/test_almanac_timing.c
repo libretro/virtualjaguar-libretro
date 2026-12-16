@@ -86,6 +86,18 @@ static void check_measured(const char *id, double pub, double emu,
     if (!ok) fails++;
 }
 
+/* A measured figure published as a range: the model's number within
+ * ALMANAC_TOL_PCT of the range's ends. */
+static void check_range(const struct almanac_point *p, double emu,
+                        const char *what)
+{
+    int ok = within(emu, p->lo, p->hi);
+    printf("%s %s: published %.1f-%.1f, emulator %.2f (tolerance %.0f%%)"
+           " -- %s\n", ok ? "PASS" : "FAIL", p->id, p->lo, p->hi, emu,
+           ALMANAC_TOL_PCT, what);
+    if (!ok) fails++;
+}
+
 /* A figure the model is known not to reproduce.  Never fails; if a later
  * change brings the model within tolerance the line says so, and the
  * entry should then become a check. */
@@ -443,10 +455,10 @@ int main(void)
                   "tracks no row for the GPU)");
         known_gap(&almanac_timing[ALM_TOM_DRAM_LOAD], me_dram,
                   "measured mode, GPU load from DRAM, bus otherwise idle");
-        known_gap(&almanac_timing[ALM_TOM_DRAM_LOAD_68K], me_dram,
-                  "measured mode, GPU load from DRAM, against the column "
-                  "with the 68000 running (the probe behind the measured "
-                  "mode ran its GPU loads beside a running 68000)");
+        check_range(&almanac_timing[ALM_TOM_DRAM_LOAD_68K], me_dram,
+                    "measured mode, GPU load from DRAM, against the column "
+                    "with the 68000 running (the probe behind the measured "
+                    "mode ran its GPU loads beside a running 68000)");
         known_gap(&almanac_timing[ALM_TOM_DRAM_STORE], en_dram,
                   "enabled mode, GPU store to DRAM");
         known_gap(&almanac_timing[ALM_TOM_DRAM_STORE], me_dram,
