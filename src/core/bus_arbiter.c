@@ -429,8 +429,8 @@ uint32_t bus_arbiter_op_take(void)
         clks *= busArbiter.contention_scale;
         risc *= busArbiter.contention_scale;
     }
-    BUSPROF_ADD(BUSPROF_OP_HOLD, (clks - risc) * 100u, 0);
-    BUSPROF_ADD(BUSPROF_RISC_HOLD, risc * 100u, 0);
+    BUSPROF_ADD(BUSPROF_OP_HOLD, (clks - risc) * 100u, clks > risc ? 1 : 0);
+    BUSPROF_ADD(BUSPROF_RISC_HOLD, risc * 100u, risc ? 1 : 0);
     return clks;
 }
 

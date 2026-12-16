@@ -6,9 +6,10 @@ the 68000's own slow cycles cost, and which scanline was worst.
 
 It adds no timing model.  It only tallies the charges the bus arbiter
 (`src/core/bus_arbiter.c`) already makes, so emulation is the same with it on
-or off, and it reports zero unless **DRAM Timing** is `enabled` or `measured`
-(`measured` gives the fullest picture: blitter holds and 68000 DRAM/I-O waits
-exist only there).  The numbers are as good as that model: see the DRAM Timing
+or off.  Set **DRAM Timing** to `enabled` or `measured` for the whole picture
+(`measured` gives the fullest one: blitter holds and 68000 DRAM/I-O waits
+exist only there).  With DRAM Timing off, only what GPU/DSP Pipeline Timing
+and Blitter Bus Timing charge shows up, against the full frame length.  The numbers are as good as that model: see the DRAM Timing
 notes in `docs/RELEASE_NOTES_v3.15.0.md` for what it was fitted against.
 
 ## Turning it on
