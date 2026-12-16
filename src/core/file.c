@@ -139,6 +139,21 @@ static void ReportKnownBadDumpLoaded(uint32_t crc)
 
 static int cart_entry_looks_like_68k(uint16_t op);
 
+/* Is the long at cart+$404 a start address a 68000 could execute from?
+ * Even, and inside main RAM ($000000-$1FFFFF), cart ROM ($800000-$DFFEFF)
+ * or the boot ROM window ($E00000-$E1FFFF).  JaguarLoadFileInternal has
+ * the full reasoning; JaguarCartHasEntryVector asks the same question
+ * before the cart is mapped. */
+static bool cart_entry_vector_valid(uint32_t candidate)
+{
+   uint32_t masked = candidate & 0x00FFFFFF;
+
+   return ((masked & 1) == 0)
+         && ((masked < 0x200000)
+            || (masked >= 0x800000 && masked <= 0xDFFEFF)
+            || (masked >= 0xE00000 && masked <= 0xE1FFFF));
+}
+
 /* Alpine / dev-board ROM images put offset 0 at cart address $802000 and
  * often open with a stub that reads its own header through cart addresses
  * before copying the program to RAM (issue #973).  BadCode4 (Metal) and
@@ -642,11 +657,7 @@ static bool JaguarLoadFileInternal(uint8_t *buffer, size_t bufsize)
        * parked instead of running the game.  Those take the fallback too. */
       {
          uint32_t candidate = GET32(jagMemSpace, 0x800404);
-         uint32_t masked = candidate & 0x00FFFFFF;
-         bool validVector = ((masked & 1) == 0)
-               && ((masked < 0x200000)
-                  || (masked >= 0x800000 && masked <= 0xDFFEFF)
-                  || (masked >= 0xE00000 && masked <= 0xE1FFFF));
+         bool validVector = cart_entry_vector_valid(candidate);
 
          if (validVector)
             jaguarRunAddress = candidate;
@@ -887,6 +898,39 @@ bool JaguarCartNeedsBIOS(const uint8_t *buffer, uint32_t size)
    if (body[0] >= 0xF7 && body[0] <= 0xFE)
       return true;
    return false;
+}
+
+bool JaguarCartHasEntryVector(const uint8_t *buffer, uint32_t size)
+{
+   uint32_t headerSize;
+   uint32_t payload;
+   uint32_t type;
+   uint8_t *body;
+
+   if (!buffer || size == 0)
+      return true;
+
+   headerSize = DetectPrependedHeaderSize((uint8_t *)buffer, size);
+   if (headerSize >= size)
+      return true;
+   body    = (uint8_t *)buffer + headerSize;
+   payload = size - headerSize;
+   /* ParseFileType reads up to offset $1E of a RAM-executable header. */
+   if (payload < 0x20)
+      return true;
+   type    = ParseFileType(body, payload);
+
+   /* An Alpine image is mapped at $802000 with $FF below it, so the long
+    * at $800404 reads $FFFFFFFF whatever the file holds. */
+   if (type == JST_ALPINE)
+      return false;
+   /* RAM-loaded formats carry their own entry and never go through the
+    * cartridge header. */
+   if (type != JST_ROM)
+      return true;
+   if (payload < 0x408)
+      return false;
+   return cart_entry_vector_valid(GET32(body, 0x404));
 }
 
 bool JaguarLoadFile(uint8_t *buffer, size_t bufsize)

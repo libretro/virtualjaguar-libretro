@@ -6035,6 +6035,23 @@ static void apply_cart_bios_autodetect(const struct retro_game_info *info)
                  "GPU-only cart -- using Series K for this cart\n");
       }
    }
+
+   /* budboot enters the cartridge through the long at $800404 and does not
+    * check it.  A raw image that starts at $800000, an erased header and
+    * an Alpine image have no start address there, so budboot would jump
+    * into unmapped space and park.  Series K halts on the raw layout too
+    * (it rejects the cart); the HLE path is the one that starts these (the
+    * loader picks $800000 or $802000 for it), so use it for this cart. */
+   if (vjs.useJaguarBIOS && vjs.biosType == BT_OPEN &&
+         info->data && info->size > 0 &&
+         !JaguarCartHasEntryVector((const uint8_t *)info->data,
+            (uint32_t)info->size))
+   {
+      vjs.useJaguarBIOS = false;
+      LOG_WRN("[BOOT] this cart has no start address at $800404 for the "
+              "open boot ROM (budboot) to jump through -- using HLE for "
+              "this cart\n");
+   }
 }
 
 /* Try to load a 128 KB cart boot ROM image from the given path directly

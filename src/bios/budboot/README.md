@@ -71,5 +71,9 @@ Taken from the source, and from running it in this core:
 - Leaves no Atari code behind: no interrupt handler and no sound engine.
   A game that relies on something Atari's boot ROM left in RAM may
   misbehave.
+- Enters the cartridge through the long at `$800404` without checking it. A
+  cart with no usable start address there (raw layout, erased header, Alpine
+  image) would send it into unmapped space, so the core boots those through
+  HLE instead.
 - Has no CD start. The core uses Series K for CD content and for a boot
   with no cartridge.

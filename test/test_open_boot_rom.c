@@ -4,7 +4,7 @@
  * budboot is a free boot ROM by Budfolk (src/bios/budboot/).  It is a
  * different image from the Atari boot ROMs, so the staging code and the
  * reset code each have one thing to get right for it, and a cartridge has
- * to come up behind it.  Three arms, none of which needs a private ROM:
+ * to come up behind it.  Four arms, none of which needs a private ROM:
  *
  *   1. open_boot_rom_staged.  test/roms/yarc.j64 + 'BIOS (Cartridges)' =
  *      Real + type 'open'.  The 128 KB window at $E00000 holds the budboot
@@ -17,6 +17,11 @@
  *   3. open_gpu_only_falls_back.  A cart too small to hold a 68K program
  *      (the GPU-only/jagcrypt shape) with type 'open' gets Series K
  *      instead: budboot never runs a boot block's GPU program.
+ *   4. open_no_entry_vector_uses_hle.  A raw-layout cart: code at $800000
+ *      and, where the header's start address would be, the long $3BE800F0
+ *      (the Rayman Demo value src/core/file.c documents).  budboot jumps
+ *      through that long unchecked and would park at $E002C8, so the core
+ *      boots this cart through HLE, which enters it at $800000.
  *
  * The budboot image is linked into THIS binary (src/bios/budboot/budboot.c)
  * purely as independent comparison data, the way test_cart_bios_loader.c
@@ -41,6 +46,8 @@
 #define BUDBOOT_RESET_SSP    0x001FFFF0u
 #define GPU_ONLY_CART_SIZE   0x2000u
 #define RUN_FRAMES           300u
+#define RAW_CART_SIZE        0x100000u
+#define RAW_CART_FRAMES      30u
 #define M68K_REG_PC          16      /* UAE core register index, as in
                                       * test/tools/cart_boot_probe.c */
 
@@ -199,18 +206,75 @@ static int check_fallback(harness_config *cfg, char *detail, size_t n)
     return 1;
 }
 
+/* 1 MiB, no header: NOP / NOP / BRA.S back to $800000 at offset 0, and
+ * instruction bytes at $400-$407 whose second long is not an address. */
+static int write_raw_layout_cart(const char *path)
+{
+    static const uint8_t loop[6]   = { 0x4E, 0x71, 0x4E, 0x71, 0x60, 0xFA };
+    static const uint8_t at400[8]  = { 0x23, 0xFC, 0x00, 0x00,
+                                       0x3B, 0xE8, 0x00, 0xF0 };
+    uint8_t *buf = (uint8_t *)calloc(1, RAW_CART_SIZE);
+    FILE *f;
+    size_t nw;
+
+    if (!buf)
+        return 0;
+    memcpy(buf, loop, sizeof(loop));
+    memcpy(buf + 0x400, at400, sizeof(at400));
+    f = fopen(path, "wb");
+    if (!f) {
+        free(buf);
+        return 0;
+    }
+    nw = fwrite(buf, 1, RAW_CART_SIZE, f);
+    fclose(f);
+    free(buf);
+    return nw == RAW_CART_SIZE;
+}
+
+static int check_raw_layout_uses_hle(harness_config *cfg, char *detail,
+                                     size_t n)
+{
+    unsigned int (*get_reg)(void *, int);
+    unsigned long pc = 0;
+    unsigned f;
+    int in_rom = 0;
+
+    get_reg = (unsigned int (*)(void *, int))harness_dlsym(cfg, "m68k_get_reg");
+    if (!get_reg) {
+        snprintf(detail, n, "m68k_get_reg not exported");
+        return 0;
+    }
+    for (f = 0; f < RAW_CART_FRAMES; f++) {
+        harness_step(cfg);
+        pc = get_reg(NULL, M68K_REG_PC) & 0xFFFFFFul;
+        if (pc >= 0xE00000ul && pc <= 0xE3FFFFul)
+            in_rom++;
+    }
+    if (in_rom || pc < 0x800000ul || pc > 0x800004ul) {
+        snprintf(detail, n, "final_pc=$%06lX, %d frames ended in the boot ROM",
+                 pc, in_rom);
+        return 0;
+    }
+    snprintf(detail, n, "HLE entered the cart at $800000, final pc=$%06lX", pc);
+    return 1;
+}
+
 int main(int argc, char **argv)
 {
     harness_config cfg = HARNESS_CONFIG_DEFAULT;
-    harness_result results[3];
-    char detail[3][160];
+    harness_result results[4];
+    char detail[4][160];
     char gpu_cart_path[64];
+    char raw_cart_path[64];
     unsigned nres = 0;
     int ok = 1;
     int staged;
 
     snprintf(gpu_cart_path, sizeof(gpu_cart_path),
              "/tmp/vj_open_gpu_only_%ld.j64", (long)getpid());
+    snprintf(raw_cart_path, sizeof(raw_cart_path),
+             "/tmp/vj_open_raw_layout_%ld.j64", (long)getpid());
 
     /* Arms 1 and 2: a real public cartridge behind budboot. */
     if (!harness_init_from_args(&cfg, argc, argv))
@@ -262,9 +326,33 @@ int main(int argc, char **argv)
         ok &= fell_back;
         nres++;
     }
-    harness_report(&cfg, results, nres);
     harness_shutdown(&cfg);
     remove(gpu_cart_path);
+
+    /* Arm 4: no start address at $800404; HLE starts this cart. */
+    if (!harness_init_from_args(&cfg, argc, argv))
+        return 1;
+    cfg.use_bios = 1;
+    cfg.rom_path = raw_cart_path;
+    harness_set_option(&cfg, "virtualjaguar_bios_type", "open");
+    if (!write_raw_layout_cart(raw_cart_path) || !harness_load_rom(&cfg)) {
+        fprintf(stderr, "FAIL: cannot write or load %s\n", raw_cart_path);
+        harness_shutdown(&cfg);
+        remove(raw_cart_path);
+        return 1;
+    }
+    {
+        int used_hle = check_raw_layout_uses_hle(&cfg, detail[nres],
+                                                 sizeof(detail[nres]));
+        results[nres].status = used_hle ? "PASS" : "FAIL";
+        results[nres].name   = "open_no_entry_vector_uses_hle";
+        results[nres].detail = detail[nres];
+        ok &= used_hle;
+        nres++;
+    }
+    harness_report(&cfg, results, nres);
+    harness_shutdown(&cfg);
+    remove(raw_cart_path);
 
     return ok ? 0 : 1;
 }
