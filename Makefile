@@ -1375,7 +1375,7 @@ clean:
 		test/tools/test_frame_timing test/tools/test_runahead_determinism test/tools/test_pertitle_db test/tools/test_option_explain \
 		test/tools/test_disk_control test/tools/cd_wedge_probe \
 		test/test_biosdb test/test_cart_bios_loader \
-		test/test_titledb test/test_titlehook test/tools/test_hook_gate test/tools/test_upload_illegal_park test/tools/test_flipout_851 test/tools/test_ffyl_856 test/tools/test_ruiner_866 test/tools/test_raw_binary_boot test/tools/test_blitter_hung test/tools/test_club_drive_611 test/tools/test_doom_pace_gate test/tools/test_cf_canary test/tools/bus_census_probe \
+		test/test_titledb test/test_titlehook test/tools/test_hook_gate test/tools/test_upload_illegal_park test/tools/test_flipout_851 test/tools/test_ffyl_856 test/tools/test_ruiner_866 test/tools/test_raw_binary_boot test/tools/test_blitter_hung test/tools/test_club_drive_611 test/tools/test_doom_pace_gate test/tools/test_cf_canary test/tools/bus_census_probe test/tools/vjbench \
 		test/tools/test_wedge_spin test/tools/test_music_demo_dsp_bank test/tools/test_texdump test/tools/test_texreplace test/test_voicechat test/test_voice_netpacket test/tools/test_voicechat_inertness test/tools/voicechat_pair test/tools/i2s_lag_probe test/tools/kart_line_probe \
 		test/tools/dsp_idle_probe_falsify test/tools/dsp_idle_ab \
 		test/tools/gpu_idle_probe_falsify test/tools/gpu_idle_ab test/tools/idle_skip_scale_ab \
@@ -1433,7 +1433,7 @@ test: export VJ_EXPECT_BUILD := $(shell ./scripts/build-id.sh)
 # invocations get different values.
 test: EEPROM_GEN_TOOL := /tmp/vj_gen_eeprom_test_rom_$(shell echo $$PPID)
 test: EEPROM_FIXTURE := /tmp/vj_eeprom_lifecycle_$(shell echo $$PPID).j64
-test: test/test_dram_timing test/test_bus_profile test/test_cheat test/test_event_queue test/test_jlink test/test_jlink_tcp test/test_jlink_discover test/test_voicechat test/test_jlink_netpacket test/test_voicemodem_netpacket test/test_voice_netpacket test/test_uart_loopback test/test_jlink_negotiate test/test_blitter_simd test/test_dsp_mac40 test/test_titledb test/test_titlehook test/test_biosdb test/tools/test_gdbstub_proto \
+test: test/test_dram_timing test/test_bus_profile test/tools/vjbench test/test_cheat test/test_event_queue test/test_jlink test/test_jlink_tcp test/test_jlink_discover test/test_voicechat test/test_jlink_netpacket test/test_voicemodem_netpacket test/test_voice_netpacket test/test_uart_loopback test/test_jlink_negotiate test/test_blitter_simd test/test_dsp_mac40 test/test_titledb test/test_titlehook test/test_biosdb test/tools/test_gdbstub_proto \
 		$(TARGET) test/test_m68k_ops test/test_m68k_irq_ssp test/test_m68k_prefetch test/test_gpu_ops test/test_gpu_interleave test/test_mmult test/test_tom_readback test/test_jerry_readback test/test_dsp_ops \
 		test/test_dsp_unit test/test_hle_bios test/test_subsystem_init \
 		test/test_subsystem_timeline test/test_irq_cascade test/test_boot_patterns \
@@ -1585,6 +1585,10 @@ test: test/test_dram_timing test/test_bus_profile test/test_cheat test/test_even
 	@# into test/tools/ on first run (see the script header); needs only
 	@# the in-tree test/roms/yarc.j64, never test/roms/private.
 	bash test/tools/vjtrace_selftest.sh ./$(TARGET)
+	@# Headless benchmark (docs/headless-benchmark.md): JSON schema, bus
+	@# profile present, and the emulated numbers byte-identical across two
+	@# runs.  In-tree test/roms/yarc.j64 only.
+	bash test/tools/vjbench_test.sh ./$(TARGET)
 	@# Boot-matrix shared logic (matrix_common.sh): core-fault verdicts must
 	@# never be blamed on a title, and the row cache must ignore docs-only
 	@# changes. Synthetic logs only -- no ROMs, no core, runs in <1s.
@@ -3484,6 +3488,17 @@ test/test_chd_unit: test/test_chd_unit.c $(SOURCES_LIBCHDR)
 tools/jagcd/jagcd-chd-check: tools/jagcd/jagcd-chd-check.c $(SOURCES_LIBCHDR)
 	$(CC) -O2 -Wall -std=c99 $(INCFLAGS) $(LIBCHDR_CFLAGS) \
 		-o $@ tools/jagcd/jagcd-chd-check.c $(SOURCES_LIBCHDR)
+
+# Headless benchmark for CI (docs/headless-benchmark.md): one JSON object
+# per run.  Needs only the retro_* ABI plus the VJ_BUS_PROFILE environment
+# variable, so it lives outside the TEST_EXPORTS=1 branch and runs against
+# a plain `make` core as well as the wide-ABI one `make test` builds.
+test/tools/vjbench: test/tools/vjbench.c src/core/crc32.c src/core/crc32.h \
+		test/harness/harness.c test/harness/harness.h
+	$(CC) -O2 -Wall -std=c99 $(INCFLAGS) \
+		-o $@ test/tools/vjbench.c test/harness/harness.c \
+		src/core/crc32.c \
+		$(if $(filter Linux,$(shell uname -s)),-ldl) -lm
 
 lint:
 	@scripts/c89-lint.sh

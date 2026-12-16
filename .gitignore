@@ -93,6 +93,7 @@ test/tools/procontroller_decode_test
 test/tools/sixd_decode_test
 test/tools/tuning_identity
 test/tools/gdb_determinism_probe
+test/tools/vjbench
 # vjtrace flight-recorder analyzer/smoke tools -- built on demand by
 # test/tools/vjtrace_selftest.sh (and by hand per each tool's own header
 # comment); never tracked, same Mach-O-on-Linux-CI hazard as above.
