@@ -128,11 +128,16 @@ tags into a page fragment** — that is how tags drift apart page to page.
   degrade to the same fallback; none of them fail the build. Override the
   fallback with `--build-date YYYY-MM-DD` (default: today, UTC — never
   hardcoded in the script).
-- **robots.txt** is emitted with an absolute `Sitemap:` line. Be aware it is
-  only advisory here: `robots.txt` is honoured at a *domain root*, and this
-  site lives under a subdirectory of a domain this repository does not control.
-  Treat it as documentation of the sitemap location, not as this host's policy
-  file, and don't expect the sitemap to be auto-discovered from it.
+- **robots.txt** is emitted with an absolute `Sitemap:` line. The site is a
+  domain root (`jaguar.provenance-emu.com`), so crawlers honour it as the
+  host's policy: everything may be crawled.
+- **llms.txt / llms-full.txt** ([llmstxt.org](https://llmstxt.org)) are
+  generated from the same page fragments: the index lists every page with its
+  `description` comment, the full file carries each page's text. Nothing to
+  maintain; a new page appears in both.
+- **404.html** is what GitHub Pages serves for a missing path. It is rendered
+  with the shared layout, carries `noindex`, no canonical or JSON-LD, and a
+  `<base href>` of `SITE_BASE` so its relative links work at any depth.
 - Semantic rules the generator upholds: `lang="en"`, exactly **one `<h1>` per
   page** (the site title in the header is an `<a>`, not a heading — leave it
   that way), and descriptive `alt` on every image.

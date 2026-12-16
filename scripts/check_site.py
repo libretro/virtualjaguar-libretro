@@ -297,6 +297,38 @@ def check_robots(out):
           "robots.txt has no absolute 'Sitemap:' line")
 
 
+def check_llms(out):
+    for name in ("llms.txt", "llms-full.txt"):
+        path = out / name
+        if not check(path.is_file(), "missing " + name):
+            continue
+        body = path.read_text(encoding="utf-8")
+        check(body.startswith("# "), name + " does not open with an H1")
+        check(not DASH_RE.search(body), name + " contains an em or en dash")
+        for p in ALL_PAGES:
+            check(page_url(p) in body, "%s does not list %s" % (name, page_url(p)))
+
+
+def check_404(out):
+    path = out / "404.html"
+    if not check(path.is_file(), "missing 404.html"):
+        return
+    body = path.read_text(encoding="utf-8")
+    check('<base href="%s">' % SITE_BASE in body,
+          "404.html: no <base href> (its relative links break off the root)")
+    check('<meta name="robots" content="noindex">' in body,
+          "404.html: not noindex")
+    check('rel="canonical"' not in body, "404.html: claims a canonical URL")
+    for href in re.findall(r'<a href="([^"]+)"', body):
+        if re.match(r"^(https?:|mailto:|#)", href):
+            continue
+        target = urldefrag(href)[0] or "index.html"
+        if target.endswith("/") or target == ".":
+            target = target.rstrip(".").rstrip("/") + "/index.html"
+        check((out / target).exists(),
+              "404.html: link %r resolves to nothing" % href)
+
+
 CHEATS_MANIFEST_MAX = 256 * 1024
 CHEATS_TREE_MAX = 1024 * 1024
 CRC_RE = re.compile(r'^\s*vj_rom_crc32\s*=\s*"([0-9A-Fa-f]{8})"', re.M)
@@ -423,6 +455,8 @@ def main():
 
     check_sitemap(out)
     check_robots(out)
+    check_llms(out)
+    check_404(out)
     for problem in check_cheats(out):
         check(False, problem)
 
@@ -432,7 +466,7 @@ def main():
         for f in FAILS:
             sys.stderr.write("  - %s\n" % f)
         return 1
-    print("check_site.py: OK -- %d pages, sitemap and robots.txt verified"
+    print("check_site.py: OK -- %d pages, sitemap, robots.txt, llms.txt and 404.html verified"
           % len(parsed))
     return 0
 
