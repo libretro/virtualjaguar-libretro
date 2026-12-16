@@ -26,6 +26,11 @@ Core option **Bus Profiler (Developers)** (`virtualjaguar_bus_profile`):
 For headless and CI runs, set the environment variable `VJ_BUS_PROFILE=<path>`
 instead: it writes the JSON file to that path whatever the option says.
 
+If the file cannot be opened, or a write to it fails, the frontend log says
+so once and the JSON output stops; the log output, if on, carries on.  The
+file is tried again when the option or the path changes, or on the next
+content load.
+
 ```sh
 VJ_BUS_PROFILE=/tmp/yarc.jsonl ./test/tools/frame_cost_probe \
     ./virtualjaguar_libretro.so test/roms/yarc.j64 --frames 300 \
@@ -67,7 +72,7 @@ All times are whole system clocks (26.59 MHz NTSC; 1690 per scanline).
 | `blit_hold` | Clocks blits held the 68000 off the bus |
 | `blit_gpu_wait` | Clocks the GPU waited for a blit it started |
 | `m68k_stalled` | Clocks of stall the 68000 actually paid this frame |
-| `count` | Events behind each total: accesses, refresh cycles, blits that were billed, stalls.  For `op_hold` and `risc_hold`, the halflines that carried a charge |
+| `count` | Events behind each total: accesses that waited or were charged, refresh cycles, blits that were billed, stalls.  For `op_hold` and `risc_hold`, the halflines that carried a charge |
 | `top_holder` | Largest of `op`, `refresh`, `risc`, `blitter`, or `null` |
 | `worst_line`, `worst_line_clks` | Scanline with the most OP + refresh + RISC hold |
 

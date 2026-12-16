@@ -30,6 +30,17 @@ static void count_log(const char *line)
     log_lines++;
 }
 
+static int open_fails = 0;
+static int write_fails = 0;
+
+static void count_file_errors(const char *line)
+{
+    if (strstr(line, "could not open"))
+        open_fails++;
+    if (strstr(line, "writing the bus profile file failed"))
+        write_fails++;
+}
+
 int main(void)
 {
     const struct BusProfFrame *f;
@@ -183,6 +194,78 @@ int main(void)
         check(nlines == 4 && nsummary == 1, "3 frame objects + 1 summary, in that order");
     }
     remove(path);
+
+    /* A file that will not open: the run goes on as log only, and asking
+     * for the same thing again (every core option change does) neither
+     * restarts the run nor tries the file again. */
+    bus_profile_configure(BUSPROF_OUT_LOG | BUSPROF_OUT_JSON,
+                          "no-such-dir-for-test/profile.jsonl", count_file_errors);
+    check(busProfileActive == 1 && open_fails == 1,
+          "a file that will not open leaves the log running, said once");
+    BUSPROF_END_FRAME();
+    BUSPROF_END_FRAME();
+    bus_profile_configure(BUSPROF_OUT_LOG | BUSPROF_OUT_JSON,
+                          "no-such-dir-for-test/profile.jsonl", count_file_errors);
+    BUSPROF_END_FRAME();
+    f = bus_profile_last();
+    check(f != NULL && f->frame == 2 && open_fails == 1,
+          "the same request again keeps the run and does not retry the file");
+    bus_profile_shutdown();
+    bus_profile_configure(BUSPROF_OUT_JSON,
+                          "no-such-dir-for-test/profile.jsonl", count_file_errors);
+    check(busProfileActive == 0 && open_fails == 2,
+          "JSON only with a file that will not open stays off");
+    bus_profile_configure(BUSPROF_OUT_JSON,
+                          "no-such-dir-for-test/profile.jsonl", count_file_errors);
+    check(open_fails == 2, "and the same request again is not retried");
+    bus_profile_shutdown();
+
+    /* A file that takes no data (Linux /dev/full): the failure is
+     * reported once, at the close or when stdio first flushes. */
+    fp = fopen("/dev/full", "w");
+    if (fp)
+    {
+        fclose(fp);
+        bus_profile_configure(BUSPROF_OUT_JSON, "/dev/full", count_file_errors);
+        check(busProfileActive == 1, "profiling to /dev/full starts");
+        BUSPROF_END_FRAME();
+        bus_profile_shutdown();
+        check(write_fails == 1, "a write that fails at the close is reported");
+
+        write_fails = 0;
+        bus_profile_configure(BUSPROF_OUT_JSON, "/dev/full", count_file_errors);
+        for (i = 0; i < 2000 && busProfileActive; i++)
+            BUSPROF_END_FRAME();
+        check(busProfileActive == 0 && write_fails == 1,
+              "a write that fails mid-run stops the JSON output, said once");
+        bus_profile_configure(BUSPROF_OUT_JSON, "/dev/full", count_file_errors);
+        check(busProfileActive == 0, "and the same request does not reopen the file");
+        bus_profile_shutdown();
+        check(write_fails == 1, "nothing more is reported at shutdown");
+    }
+    else
+        printf("SKIP no /dev/full here: write failures not exercised\n");
+
+    /* count is the accesses that waited, in both timing modes. */
+    bus_profile_configure(BUSPROF_OUT_LOG, "", NULL);
+    bus_arbiter_set_measured(1);
+    busArbiter.w_fetch_x100 = busArbiter.w_read_x100 = busArbiter.w_write_x100 = 0;
+    busArbiter.w_miss_x100 = 0;
+    (void)bus_arbiter_m68k_access(0x00001000, 3, 100);
+    BUSPROF_END_FRAME();
+    f = bus_profile_last();
+    check(f != NULL && f->x100[BUSPROF_M68K_WAIT_DRAM] == 0
+          && f->count[BUSPROF_M68K_WAIT_DRAM] == 0,
+          "measured: accesses with no wait are not counted");
+    busArbiter.w_fetch_x100 = busArbiter.w_read_x100 = busArbiter.w_write_x100 = 100;
+    (void)bus_arbiter_m68k_access(0x00001000, 3, 100);
+    BUSPROF_END_FRAME();
+    f = bus_profile_last();
+    check(f != NULL && f->x100[BUSPROF_M68K_WAIT_DRAM] == 300u
+          && f->count[BUSPROF_M68K_WAIT_DRAM] == 3,
+          "measured: accesses that waited are counted");
+    bus_arbiter_set_measured(0);
+    bus_profile_shutdown();
 
     printf("\n%s (%d failure%s)\n", fails ? "FAILED" : "ALL PASSED", fails,
            fails == 1 ? "" : "s");

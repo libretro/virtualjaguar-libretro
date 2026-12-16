@@ -3717,6 +3717,7 @@ static void check_variables(void)
       const char *bp_env = getenv("VJ_BUS_PROFILE");
       const char *bp_dir = NULL;
       char bp_path[1024];
+      static int bp_no_dir_warned = 0;
 
       bp_path[0] = '\0';
       if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
@@ -3744,9 +3745,19 @@ static void check_variables(void)
                bp_dir = NULL;
          }
          if (bp_dir && strlen(bp_dir) + 40 < sizeof(bp_path))
+         {
             sprintf(bp_path, "%s/virtualjaguar-bus-profile.jsonl", bp_dir);
+            bp_no_dir_warned = 0;
+         }
          else
+         {
             bp_mask &= ~BUSPROF_OUT_JSON;
+            if (!bp_no_dir_warned)
+               bus_profile_log_line("[bus] Bus Profiler: the frontend gave "
+                                    "no usable save or system directory, so "
+                                    "the JSON file is not written");
+            bp_no_dir_warned = 1;
+         }
       }
       if (bp_mask && !busProfileActive && !busArbiter.enabled)
          bus_profile_log_line("[bus] Bus Profiler is on but DRAM Timing is "

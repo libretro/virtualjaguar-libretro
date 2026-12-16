@@ -62,9 +62,15 @@ static uint32_t win_worst_line;
 static uint32_t win_worst_line_clks;
 
 static int out_mask = 0;
-static char out_path[BUSPROF_PATH_MAX];
 static FILE *out_file = NULL;
 static bus_profile_log_t out_log = NULL;
+
+/* The last request as the caller made it.  out_mask can end up smaller
+ * (the file would not open, or a write failed), and a repeat of the same
+ * request must not restart the run because of that. */
+static int req_valid = 0;
+static int req_mask = 0;
+static char req_path[BUSPROF_PATH_MAX];
 
 const char *bus_profile_cat_name(int cat)
 {
@@ -213,6 +219,26 @@ static void busprof_write_frame(const struct BusProfFrame *f)
            (unsigned long)f->worst_line, (unsigned long)f->worst_line_clks);
 }
 
+/* A write to the file failed (disk full, device gone).  Stop writing so
+ * the run does not go on producing a file that looks complete, and say so
+ * once. */
+static void busprof_drop_json(void)
+{
+   if (!out_file)
+      return;
+   fclose(out_file);
+   out_file = NULL;
+   out_mask &= ~BUSPROF_OUT_JSON;
+   if (out_log)
+      out_log("[bus] writing the bus profile file failed: the file is "
+              "incomplete and JSON output is off");
+   if (out_mask == 0)
+   {
+      busProfileActive = 0;
+      out_log = NULL;
+   }
+}
+
 static void busprof_log_window(void)
 {
    char buf[320];
@@ -290,8 +316,12 @@ void bus_profile_end_frame(void)
    frames_done++;
    win_frames++;
 
-   if (out_mask & BUSPROF_OUT_JSON)
+   if (out_file)
+   {
       busprof_write_frame(&cur);
+      if (ferror(out_file))
+         busprof_drop_json();
+   }
    if ((out_mask & BUSPROF_OUT_LOG) && win_frames >= BUSPROF_LOG_EVERY)
       busprof_log_window();
 
@@ -333,6 +363,7 @@ static void busprof_write_summary(void)
 
 void bus_profile_shutdown(void)
 {
+   req_valid = 0;
    if (!busProfileActive)
       return;
    busProfileActive = 0;
@@ -340,12 +371,19 @@ void bus_profile_shutdown(void)
       busprof_log_window();
    if (out_file)
    {
+      int failed;
+
       busprof_write_summary();
-      fclose(out_file);
+      /* stdio buffers, so a full disk can first show at the close */
+      failed = ferror(out_file);
+      if (fclose(out_file) != 0)
+         failed = 1;
       out_file = NULL;
+      if (failed && out_log)
+         out_log("[bus] writing the bus profile file failed: the file is "
+                 "incomplete");
    }
    out_mask = 0;
-   out_path[0] = '\0';
    out_log = NULL;
 }
 
@@ -364,22 +402,29 @@ void bus_profile_configure(int mask, const char *json_path,
       bus_profile_shutdown();
       return;
    }
-   /* Same request as the one running: keep the run and its file. */
-   if (busProfileActive && mask == out_mask
-       && (!(mask & BUSPROF_OUT_JSON) || strcmp(json_path, out_path) == 0))
+   /* Same request as the last one: keep the run, its totals and its
+    * file.  That holds when the file would not open or a write failed
+    * too: the run goes on with what is left (the log, or nothing) and
+    * the file is not tried again until the request changes. */
+   if (req_valid && mask == req_mask
+       && (!(mask & BUSPROF_OUT_JSON) || strcmp(json_path, req_path) == 0))
    {
-      out_log = log_fn;
+      if (busProfileActive)
+         out_log = log_fn;
       return;
    }
    bus_profile_shutdown();
    busprof_reset_totals();
+   req_valid = 1;
+   req_mask = mask;
+   req_path[0] = '\0';
+   if (mask & BUSPROF_OUT_JSON)
+      strcpy(req_path, json_path);
    out_log = log_fn;
    if (mask & BUSPROF_OUT_JSON)
    {
       out_file = fopen(json_path, "w");
-      if (out_file)
-         strcpy(out_path, json_path);
-      else
+      if (!out_file)
       {
          mask &= ~BUSPROF_OUT_JSON;
          if (log_fn)
