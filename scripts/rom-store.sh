@@ -190,6 +190,8 @@ aws_s3() {
 # size column is what lets fetch detect a truncated download before hashing.
 # Resolve every pattern line against the local corpus, emitting
 #   "<local-abs-path><TAB><path-under-DEST>"
+# ROM lines land in ROMS/; "states/<file>" lines keep their path, which is
+# where the Makefile looks for them under ROMS_PRIVATE_ROOT.
 # Both `manifest` and `publish` go through this, so they cannot disagree
 # about which local file an entry means.  Re-deriving the source by globbing
 # the manifest's basename is what the first version did, and it broke on
@@ -200,6 +202,20 @@ resolve_patterns() {  # -> lines on stdout; returns 1 if anything is missing
   local line pats f missing=0
   while IFS= read -r line; do
     case "$line" in ''|'#'*) continue ;; esac
+    # A savestate fixture is named by its exact path under the corpus root,
+    # never by pattern: find-rom.sh rejects anything that is not loadable
+    # media on purpose, and a state belongs to one ROM dump, so a glob that
+    # picked up a different file would hand the test a state it cannot load.
+    case "$line" in states/*)
+      f="${ROMS_PRIVATE_ROOT:-test/roms/private}/$line"
+      case "$f" in /*) ;; *) f="$REPO/$f" ;; esac
+      if [ ! -f "$f" ]; then
+        echo "rom-store: MISSING from local corpus: $line" >&2
+        missing=$((missing + 1)); continue
+      fi
+      printf '%s\t%s\n' "$f" "$line"
+      continue ;;
+    esac
     IFS='|' read -r -a pats <<< "$line"
     f=$( cd "$REPO" && bash scripts/find-rom.sh "${pats[@]}" 2>/dev/null ) || f=""
     if [ -z "$f" ]; then
@@ -214,17 +230,28 @@ resolve_patterns() {  # -> lines on stdout; returns 1 if anything is missing
 
 cmd_manifest() {
   [ -f "$PATTERNS" ] || die "no pattern list at $PATTERNS"
-  local src rel n=0 complete=1
+  local src rel n=0 complete=1 resolved
+  # Resolve into a file first. `done < <(resolve_patterns) || complete=0`
+  # looks equivalent and is not: the shell discards a process substitution's
+  # exit status, so a missing file printed its MISSING line and the manifest
+  # was still written, short, with exit 0 -- and the test that wanted the
+  # file then skipped in CI as if nothing had been asked for.
+  resolved=$(mktemp "${TMPDIR:-/tmp}/vjroms.XXXXXX") || die "mktemp failed"
+  resolve_patterns > "$resolved" || complete=0
+  if [ "$complete" -ne 1 ]; then
+    command rm -f "$resolved"
+    die "entries above are missing from the local corpus; manifest left unchanged"
+  fi
   : > "$MANIFEST.tmp"
   while IFS=$'\t' read -r src rel; do
     [ -n "${rel:-}" ] || continue
     printf '%s  %s  %s\n' "$(sha256 "$src")" "$(filesize "$src")" "$rel" >> "$MANIFEST.tmp"
     n=$((n + 1))
-  done < <(resolve_patterns) || complete=0
+  done < "$resolved"
+  command rm -f "$resolved"
   LC_ALL=C sort -k3 "$MANIFEST.tmp" > "$MANIFEST"
   command rm -f "$MANIFEST.tmp"
   note "manifest: $n entries -> $MANIFEST"
-  [ "$complete" -eq 1 ] || die "pattern(s) matched nothing; manifest is INCOMPLETE"
 }
 
 # ---------------------------------------------------------------- publish ---

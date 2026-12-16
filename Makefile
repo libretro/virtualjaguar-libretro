@@ -2058,7 +2058,7 @@ test: test/test_dram_timing test/test_bus_profile test/test_almanac_timing test/
 		bash scripts/test-skip.sh record "Doom pace gate (S0, #408)" "no ROM matching 'Doom*' in the private corpus"; \
 	fi
 	@rom=$$(bash scripts/find-rom.sh 'Checkered Flag (1994).jag' 'Checkered Flag*.jag' 'Checkered Flag*.j64'); \
-	state="test/roms/private/states/Checkered Flag (1994).state.auto"; \
+	state="$${ROMS_PRIVATE_ROOT:-test/roms/private}/states/Checkered Flag (1994).state.auto"; \
 	if [ -n "$$rom" ] && [ -f "$$state" ]; then \
 		raw=$$(mktemp /tmp/vj_cf_canary.XXXXXX) && \
 		python3 scripts/rzip_extract.py "$$state" "$$raw" >/dev/null && \
