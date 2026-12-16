@@ -174,7 +174,8 @@ ICON_PNG_SIZES = (192, 512)
 
 # Page order defines nav order.
 PAGES = ["index.html", "download.html", "app.html", "compatibility.html",
-         "enhancements.html", "performance.html", "why-this-core.html"]
+         "enhancements.html", "performance.html", "why-this-core.html",
+         "news.html"]
 # Legal pages: built, in the sitemap and checked like any other page, but kept
 # out of the primary nav -- they are linked from the footer instead.
 LEGAL_PAGES = ["privacy.html", "terms.html"]

@@ -1,0 +1,79 @@
+<!-- title: News | Virtual Jaguar libretro -->
+<!-- nav: News -->
+<!-- description: Release write-ups for the Virtual Jaguar libretro core and desktop app: what changed, how it was measured, and what still isn't fixed. -->
+
+<h1>News</h1>
+<p class="lede">
+  Release write-ups, newest first. The full notes for every release are in
+  <a href="{{REPO}}/tree/develop/docs">docs/RELEASE_NOTES_v*.md</a>.
+</p>
+
+<article class="win" id="v3-15-0-measured-dram-timing">
+  <h2>v3.15.0: bus timing measured on a real Jaguar</h2>
+  <div class="win-body">
+    <p><time datetime="2026-12-16">2026-12-16</time> &middot; Joe Mattiello &middot;
+       <a href="{{REPO}}/blob/develop/docs/RELEASE_NOTES_v3.15.0.md">release notes</a></p>
+
+    <p>
+      Since v3.0.0 our release announcements have ended on the same ask: one
+      measurement on real hardware would settle the timing model. The
+      existing <code>virtualjaguar_dram_timing=enabled</code> charges bus
+      time from the documented DRAM cycle lengths. Documented isn&rsquo;t
+      measured. In v3.0.0, Doom ran about 1.5x too fast against it.
+    </p>
+    <p>
+      slaapliedje ran bus-probe cartridges on an NTSC console and sent the
+      numbers (<a href="{{REPO}}/pull/1243">#1243</a>, reviewed and extended in
+      <a href="{{REPO}}/pull/1246">#1246</a>). v3.15.0 turns them into a third
+      setting, <code>virtualjaguar_dram_timing=measured</code>:
+    </p>
+    <ul>
+      <li>a 68000 bus cycle costs by where it goes: cartridge ROM by
+          <code>ROMSPEED</code>, DRAM by fetch, read or write, plus a penalty
+          when the cycle changes DRAM row;</li>
+      <li>a taken branch pays for the prefetch it throws away;</li>
+      <li>a blit stalls the 68000 for its measured duration: about 2.2
+          system clocks a phrase for a fill, 11.4 for a copy, 13.7 for a copy
+          that also reads its destination;</li>
+      <li>GPU and DSP accesses to ROM and DRAM take 68000 bus time.</li>
+    </ul>
+
+    <h3>Tempest 2000&rsquo;s torn title screen</h3>
+    <p>
+      With the first cut of Measured, Tempest 2000&rsquo;s title sequence ran
+      no 68000 interrupt at all on 243 of 800 frames, and the picture tore.
+      Bus time owed for blits and GPU traffic was being paid before the
+      interrupt handler, so the handler that rebuilds the display list
+      starved. Measured mode now follows the console&rsquo;s bus priority list
+      as the release notes describe it: the 68000 outranks the GPU and the
+      blitter from the interrupt request until the handler writes
+      <code>INT2</code>, and pays the debt after
+      the handler. Every frame gets its interrupt (<a href="{{REPO}}/issues/1254">#1254</a>).
+    </p>
+
+    <h3>What it doesn&rsquo;t do</h3>
+    <p>
+      The constants come from one NTSC console. PAL isn&rsquo;t fitted. Like
+      <code>enabled</code>, Measured switches DSP Idle-Loop Fast-Forward off
+      and costs performance. Carts start later in it (frame 761 instead of
+      492 for one title), and Tempest 2000&rsquo;s title draws a new picture
+      every fourth field instead of every field. Neither figure has been
+      compared with a console yet. It&rsquo;s a setting for timing
+      investigation, off by default, and with it off v3.15.0 emulates the
+      same as v3.14.0: all 160 ROMs of the private corpus give the same
+      picture and sound frame for frame over 600 frames.
+    </p>
+    <p>
+      Savestates stay at v17. A 3.14.0 state loads, and a state written in
+      Measured mode carries the bus position and interrupt priority, so
+      run-ahead, rewind and netplay stay deterministic there too. Separately
+      from that corpus, the cart boot matrix (155 titles) and CD boot
+      matrix (28 cases) didn&rsquo;t move in either direction.
+    </p>
+    <p>
+      PAL numbers are the next measurement we need. If you have a PAL Jaguar
+      and a flash cart, say so on <a href="{{REPO}}/issues/1254">#1254</a>.
+      Downloads are on the <a href="download.html">download page</a>.
+    </p>
+  </div>
+</article>
