@@ -1,0 +1,79 @@
+# TEMPORARY measurement job for PR 1306. Not for merge: it lives only on
+# ci/pace-compare-** branches and is deleted with the branch.
+#
+# Builds the core at this branch's head and at its merge base with develop,
+# fetches the Tier-1 ROMs the same way c-cpp.yml does, and prints the Doom
+# pace numbers for both under the timing options PR 1306 touches.
+name: Pace compare (temporary)
+
+on:
+  push:
+    branches: [ 'ci/pace-compare-**' ]
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    name: Doom pace, head vs base
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        fetch-depth: 0
+
+    - name: Fetch Tier-1 ROMs
+      env:
+        VJ_ROM_GH_REPO: ${{ secrets.VJ_ROM_GH_REPO }}
+        GH_TOKEN: ${{ secrets.VJ_ROM_GH_TOKEN }}
+        VJ_ROM_ENDPOINT: ${{ secrets.VJ_ROM_ENDPOINT }}
+        VJ_ROM_BUCKET: ${{ secrets.VJ_ROM_BUCKET }}
+        VJ_ROM_KEY: ${{ secrets.VJ_ROM_KEY }}
+        VJ_ROM_SECRET: ${{ secrets.VJ_ROM_SECRET }}
+      run: bash scripts/rom-store.sh fetch
+
+    - name: Build head and base
+      run: |
+        set -e
+        base=$(git merge-base HEAD origin/develop)
+        echo "head=$(git rev-parse HEAD) base=$base"
+        git worktree add ../base "$base"
+        for d in . ../base; do
+          ( cd "$d" && make -j"$(nproc)" TEST_EXPORTS=1 >/dev/null \
+            && make TEST_EXPORTS=1 test/tools/test_doom_pace_gate >/dev/null )
+        done
+
+    - name: Measure
+      env:
+        ROMS_PRIVATE_ROOT: test/roms/tier1
+      run: |
+        set -u
+        root=$PWD
+        doom=$(bash scripts/find-rom.sh 'Doom - Evil Unleashed (1994).jag' 'Doom (World)*.j64' 'Doom.jag')
+        cf=$(bash scripts/find-rom.sh 'Checkered Flag (1994).jag' 'Checkered Flag*.jag' 'Checkered Flag*.j64' || true)
+        [ -n "$doom" ] || { echo "no Doom in the Tier-1 set"; exit 1; }
+        case "$doom" in /*) ;; *) doom="$root/$doom" ;; esac
+        echo "PACE_COMPARE checkered_flag_in_tier1=$([ -n "$cf" ] && echo yes || echo no)"
+        run() { # label dir options...
+          label=$1; dir=$2; shift 2
+          out=$( cd "$dir" && ./test/tools/test_doom_pace_gate ./virtualjaguar_libretro.so "$doom" \
+                   --baseline "$root/test/tools/timing_gate_baseline.txt" --measure-only "$@" 2>&1 )
+          echo "PACE_COMPARE $label rc=$? $(printf '%s\n' "$out" | grep '^DOOM_PACE_RESULT' \
+               | sed -E 's/.*(flips=[0-9]+ mean_fpf=[0-9.]+).*(min_live300=[0-9]+ busy_fpf_mean=[0-9.]+).*(work_pct=[0-9.]+).*/\1 \2 \3/')"
+          printf '%s\n' "$out" | grep -E 'gap histogram' | sed "s/^/PACE_COMPARE $label /"
+        }
+        D=virtualjaguar_dram_timing; P=virtualjaguar_gpu_pipeline_timing
+        for side in base head; do
+          dir=$([ "$side" = base ] && echo ../base || echo .)
+          run "$side stock"             "$dir"
+          run "$side measured"          "$dir" --option $D=measured
+          run "$side pipeline"          "$dir" --option $P=enabled
+          run "$side table+pipeline"    "$dir" --option $D=enabled  --option $P=enabled
+          run "$side measured+pipeline" "$dir" --option $D=measured --option $P=enabled
+        done
+        for side in base head; do
+          dir=$([ "$side" = base ] && echo ../base || echo .)
+          ( cd "$dir" && VJ_SCALES="1 2 3 4 5 6 7 8" bash test/tools/dram_scale_sweep.sh \
+              "$PWD/virtualjaguar_libretro.so" "$doom" 1500 2>&1 | sed "s/^/PACE_COMPARE sweep $side /" ) || true
+        done
