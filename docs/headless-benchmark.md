@@ -1,0 +1,214 @@
+# Headless benchmark (`vjbench`)
+
+`test/tools/vjbench` boots a ROM with no window and no sound device,
+optionally plays a scripted input sequence, runs a fixed number of frames and
+prints **one JSON object**: how fast the game itself runs, where the emulated
+bus time goes, and what the run cost the host.  It is meant for CI: one run
+per game, one object per run, the same schema every time.
+
+It is built on the shared test harness (`test/harness/`) and reads the bus
+numbers from the bus profiler ([`bus-profiler.md`](bus-profiler.md)).
+
+## Build and run
+
+```sh
+make -j4                        # the core (a plain build is enough)
+make test/tools/vjbench         # the tool
+
+test/tools/vjbench ./virtualjaguar_libretro.so test/roms/yarc.j64 \
+    --warmup 120 --frames 300 \
+    --press 150:b:5 --press 200:right:30 \
+    --out yarc.json
+```
+
+The tool needs only the public libretro API, so it works with the shipped
+core and with a `TEST_EXPORTS=1` core alike.
+
+| Argument | Meaning |
+|---|---|
+| `core` `rom` | Positional: the core library, then the ROM |
+| `--frames N` | Frames to measure (default 300) |
+| `--warmup N` | Frames to run first, unmeasured (default 60) |
+| `--out FILE` | Write the JSON to `FILE` instead of stdout |
+| `--press FRAME:BUTTON[:HOLD]` | Hold `BUTTON` from `FRAME` for `HOLD` frames (default 10).  Repeatable.  Buttons: `up down left right a b c pause option 0`-`6` |
+| `--option KEY=VALUE` | Set a core option.  Repeatable |
+| `--load-state FILE` | Restore a save state right after the ROM loads |
+| `--bios` | Boot through the BIOS instead of HLE |
+| `--system-dir DIR` | Where the BIOS is looked up (default `/tmp`) |
+
+`--press` frame numbers count from the first frame of the run, **warmup
+included**: frame 1 is the first frame the core runs.  Every frame number in
+the output uses the same numbering.
+
+The numbers describe the measured window only.  Pick a warmup that gets the
+title past its boot and loading screens (or start from `--load-state`), or
+the window measures those instead of the game.
+
+Without `--out`, stdout carries the JSON object and nothing else; the core's
+log lines go to stderr.
+
+**Exit status:** 0 with the JSON on success.  1 with a message on stderr and
+no JSON when the core or the ROM does not load or the run cannot be measured.
+2 on a usage error: an unknown flag, a flag without its value, a number that
+is not a whole number in range, or a third positional argument.
+
+### DRAM Timing defaults to `measured`
+
+The bus profiler tallies what the bus arbiter charges, and the arbiter
+charges nothing unless **DRAM Timing** (`virtualjaguar_dram_timing`) is
+`enabled` or `measured`.  So that the bus numbers are not all zero, `vjbench`
+sets `virtualjaguar_dram_timing=measured` unless you pass your own
+`--option virtualjaguar_dram_timing=...`.  The value in effect is reported as
+`dram_timing`.  This is not the core's default, and it changes emulated
+timing: the same title can show a different `game_fps` with it `disabled`.
+With it `disabled` every `bus` number is 0.
+
+## Output
+
+Example (the command above; line breaks as printed):
+
+```json
+{"schema_version":1,
+"rom":"yarc.j64","rom_size":1048576,"rom_crc32":"714716b2",
+"core_name":"Virtual Jaguar","core_version":"v3.15.0 03a3ca9",
+"dram_timing":"measured","bios":false,"load_state":null,
+"options":{"virtualjaguar_dram_timing":"measured"},
+"input":["150:b:5","200:right:30"],
+"warmup_frames":120,"frames":300,"refresh_hz":60.0544,
+"unique_frames":289,"game_fps":57.852,"game_frame_runs":289,"game_frame_ms_avg":17.285,"game_frame_ms_worst":33.303,
+"bus":{"frames":300,"frame_clks_avg":442780.0,
+  "share_pct":{"op":14.190,"blitter":8.238,"gpu":2.502,"dsp":0.000,"refresh":0.781,"m68k_wait":1.454},
+  "m68k_stalled_pct":23.501,"m68k_stalled_pct_worst":23.841,"m68k_stalled_worst_frame":175,
+  "top_holder":"op","worst_line":48,"worst_line_clks":357,"worst_line_frame":121,
+  "clks_avg":{"m68k_wait_rom":5204.2,"m68k_wait_dram":1227.2,"m68k_wait_io":7.0,"gpu_bus":11079.2,"dsp_bus":0.0,"op_hold":62832.0,"refresh_hold":3459.2,"risc_hold":1292.8,"blit_hold":36476.9,"blit_gpu_wait":31084.7,"m68k_stalled":104056.4},
+  "clks_max":{"m68k_wait_rom":5310,"m68k_wait_dram":1276,"m68k_wait_io":7,"gpu_bus":12858,"dsp_bus":0,"op_hold":62832,"refresh_hold":3462,"risc_hold":1505,"blit_hold":37386,"blit_gpu_wait":32474,"m68k_stalled":105562},
+  "count":{"m68k_wait_rom":132306,"m68k_wait_dram":90609,"m68k_wait_io":600,"gpu_bus":86428,"dsp_bus":0,"op_hold":72300,"refresh_hold":345922,"risc_hold":4025,"blit_hold":2384,"blit_gpu_wait":1138,"m68k_stalled":237670}},
+"host":{"deterministic":false,"retro_run_ms_avg":5.175,"retro_run_ms_p50":5.129,"retro_run_ms_p95":5.343,"retro_run_ms_worst":10.974,"host_fps":193.2}}
+```
+
+### What is deterministic
+
+Everything **outside `host`** is produced by the emulation alone.  The same
+core build, ROM, options and input script give the same bytes on every run
+and every machine, so those numbers can be compared across CI runners and
+stored as baselines.  `host` is always the last member of the object, so a
+consumer that wants a stable artifact can drop it.
+
+Everything **inside `host`** is wall-clock time on the machine that ran the
+benchmark.  It changes from run to run.
+
+A different core build can change the emulated numbers: that is the point of
+tracking them.  `core_version` says which build produced a result.
+
+### Schema (`schema_version` 1)
+
+Identity and configuration:
+
+| Key | Type | Meaning |
+|---|---|---|
+| `schema_version` | integer | 1.  Raised when a key is removed or changes meaning; new keys may be added without raising it |
+| `rom` | string | File name of the ROM, without its directory |
+| `rom_size` | integer | Size of the ROM file in bytes |
+| `rom_crc32` | string | CRC-32 of the ROM file, 8 lower-case hex digits |
+| `core_name`, `core_version` | string | From the core's `retro_get_system_info` (version and git revision) |
+| `dram_timing` | string | Value of `virtualjaguar_dram_timing` in effect (see above) |
+| `bios` | boolean | `true` when `--bios` was given |
+| `load_state` | string or null | File name of the `--load-state` file |
+| `options` | object | Every core option the run set, the `dram_timing` default included |
+| `input` | array of strings | The `--press` arguments, as given and in order |
+| `warmup_frames` | integer | Frames run before measuring |
+| `frames` | integer | Frames measured |
+
+Game speed, from the video output of the measured frames:
+
+| Key | Type | Meaning |
+|---|---|---|
+| `refresh_hz` | number | The core's refresh rate (its A/V info): emulated frames per second of emulated time |
+| `unique_frames` | integer | Measured frames whose picture differs from the frame before.  The first measured frame is compared with the last warmup frame (with `--warmup 0` it has no predecessor and counts as new); a frame the core repeats counts as identical |
+| `game_fps` | number | `unique_frames / (frames / refresh_hz)`: new pictures per emulated second |
+| `game_frame_runs` | integer | Runs of identical consecutive frames in the measured window.  A run that crosses either end of the window is counted with the part inside it |
+| `game_frame_ms_avg` | number | Average run length, in ms at `refresh_hz`: `frames / game_frame_runs * 1000 / refresh_hz` |
+| `game_frame_ms_worst` | number | Longest run, in ms at `refresh_hz`: the longest the screen went without changing |
+
+A game that renders at 30 fps on a 60 Hz console reads `game_fps` near 30 and
+`game_frame_ms_avg` near 33.3.  A static screen reads `game_fps` 0 and a
+frame time as long as the window.  A pause or a title screen is not slowdown;
+script the input so the window covers gameplay.
+
+`bus`, from the bus profiler's per-frame records for the measured frames
+(warmup frames are left out).  A *clock* is one system clock (26.59 MHz
+NTSC); percentages are of all system clocks in the window:
+
+| Key | Type | Meaning |
+|---|---|---|
+| `frames` | integer | Profiler frames aggregated; equals the top-level `frames` |
+| `frame_clks_avg` | number | Average system clocks per frame |
+| `share_pct.op` | number | Object processor holding the bus (`op_hold`) |
+| `share_pct.blitter` | number | Blits holding the 68000 off the bus (`blit_hold`) |
+| `share_pct.gpu` | number | GPU external (main bus) accesses (`gpu_bus`) |
+| `share_pct.dsp` | number | DSP external (main bus) accesses (`dsp_bus`) |
+| `share_pct.refresh` | number | DRAM refresh (`refresh_hold`) |
+| `share_pct.m68k_wait` | number | The 68000's own wait states: `m68k_wait_rom + m68k_wait_dram + m68k_wait_io` |
+| `m68k_stalled_pct` | number | Share of the window the 68000 spent stalled, held off the bus by the other masters |
+| `m68k_stalled_pct_worst` | number | The same share in the worst single frame |
+| `m68k_stalled_worst_frame` | integer | Frame number of that frame (first such frame; same numbering as `--press`) |
+| `top_holder` | string or null | Largest of `op`, `refresh`, `risc`, `blitter` over the window; `null` when all are 0 |
+| `worst_line`, `worst_line_clks` | integer | Scanline with the most OP + refresh + RISC hold in any measured frame, and that hold in clocks |
+| `worst_line_frame` | integer | Frame number where `worst_line` was seen |
+| `clks_avg` | object | Average clocks per frame for each profiler category |
+| `clks_max` | object | Largest single-frame clocks for each category |
+| `count` | object | Events behind each category, summed over the window (accesses that waited or were charged, refresh cycles, blits, stalls).  For `op_hold` and `risc_hold` it is the halflines that carried a charge; a blit the debt cap billed nothing for is not counted |
+
+The categories in `clks_avg`, `clks_max` and `count` are the profiler's:
+`m68k_wait_rom`, `m68k_wait_dram`, `m68k_wait_io`, `gpu_bus`, `dsp_bus`,
+`op_hold`, `refresh_hold`, `risc_hold`, `blit_hold`, `blit_gpu_wait`,
+`m68k_stalled`.  [`bus-profiler.md`](bus-profiler.md) defines each one.
+
+The `share_pct` values are separate tallies, not slices of one pie: they do
+not add up to 100, and some overlap (GPU and DSP traffic is partly billed to
+the 68000 as `risc_hold`).  Holds are charged when they happen and paid by
+the 68000 a little later, so `m68k_stalled_pct` need not equal the sum of
+the holds.
+
+`host` (not deterministic):
+
+| Key | Type | Meaning |
+|---|---|---|
+| `deterministic` | boolean | Always `false`: a marker that this object is host-dependent |
+| `retro_run_ms_avg` | number | Average wall-clock ms per `retro_run` over the measured frames |
+| `retro_run_ms_p50`, `retro_run_ms_p95` | number | Median and 95th percentile (nearest rank) |
+| `retro_run_ms_worst` | number | Slowest single frame |
+| `host_fps` | number | `1000 / retro_run_ms_avg`: emulated frames per wall-clock second |
+
+The time the tool itself spends hashing each frame is subtracted.
+
+## Caveats
+
+- **The bus numbers are the emulator's model**, not a logic-analyser capture.
+  They are as good as the DRAM Timing model they tally; see
+  [`bus-profiler.md`](bus-profiler.md) for what it covers and its limits.
+  Use them to compare builds of a game with each other, not as measurements
+  of a console.
+- **Host numbers need a quiet machine.**  A shared CI runner is noisy; treat
+  `host` as a rough indicator and never compare it across machines.  For
+  careful host-side work use `make benchmark` and
+  [`profiling.md`](profiling.md).
+- `game_fps` counts changed pictures.  A game that redraws an identical
+  picture reads lower than its real render rate, and a title that animates
+  one pixel every frame reads the full refresh rate.
+- If `VJ_BUS_PROFILE` is already set, the tool writes the profile there and
+  leaves the file in place, with all frames in it, warmup included.
+  Otherwise it uses a temporary file and removes it.
+
+## Test
+
+`test/tools/vjbench_test.sh [core]` runs the tool on `test/roms/yarc.j64` and
+checks the schema, that `bus.m68k_stalled_pct` is above 0, that two runs are
+byte-identical once `host` is removed, and that a rejected ROM gives a
+non-zero exit and no JSON.  `make test` runs it.
+
+## Credit
+
+The idea of headless scripted runs for CI comes from jagemu's `jagrun`,
+described in Budfolk's Atari Jaguar Almanac (atari-jaguar.com).  No code or
+data from it is used here.

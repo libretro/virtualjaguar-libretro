@@ -24,6 +24,7 @@ int64_t rfread(void* buffer, size_t elem_size, size_t elem_count, RFILE* stream)
 #include "crc32.h"
 #include "biosdb.h"
 #include "bus_arbiter.h"
+#include "bus_profile.h"
 #include "file.h"
 #include "jagbios.h"
 #include "jagbios_m.h"
@@ -3365,6 +3366,13 @@ static int clock_scale_parse_percent(const char *v, uint32_t *out)
    return 1;
 }
 
+/* Bus profiler -> frontend log (bus_profile.h). */
+static void bus_profile_log_line(const char *line)
+{
+   if (vj_log_cb)
+      vj_log_cb(RETRO_LOG_INFO, "%s\n", line);
+}
+
 static void check_variables(void)
 {
    unsigned i;
@@ -3697,6 +3705,66 @@ static void check_variables(void)
    bus_arbiter_set_measured(busArbiter.enabled && var.value
                             && strcmp(var.value, "measured") == 0);
    m68kChargeJumps = busArbiter.measured;
+
+   /* Bus profiler (developers): a readout of what the arbiter above
+    * charges, so it is read after it.  VJ_BUS_PROFILE=<path> switches the
+    * JSON output on from the environment and names the file, for headless
+    * runs that cannot set core options. */
+   var.key = "virtualjaguar_bus_profile";
+   var.value = NULL;
+   {
+      int bp_mask = 0;
+      const char *bp_env = getenv("VJ_BUS_PROFILE");
+      const char *bp_dir = NULL;
+      char bp_path[1024];
+      static int bp_no_dir_warned = 0;
+
+      bp_path[0] = '\0';
+      if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
+      {
+         if (strcmp(var.value, "log") == 0)
+            bp_mask = BUSPROF_OUT_LOG;
+         else if (strcmp(var.value, "json") == 0)
+            bp_mask = BUSPROF_OUT_JSON;
+         else if (strcmp(var.value, "both") == 0)
+            bp_mask = BUSPROF_OUT_LOG | BUSPROF_OUT_JSON;
+      }
+      if (bp_env && bp_env[0] && strlen(bp_env) < sizeof(bp_path))
+      {
+         bp_mask |= BUSPROF_OUT_JSON;
+         strcpy(bp_path, bp_env);
+      }
+      else if (bp_mask & BUSPROF_OUT_JSON)
+      {
+         if (!(environ_cb(RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY, &bp_dir)
+               && bp_dir && bp_dir[0]))
+         {
+            bp_dir = NULL;
+            if (!(environ_cb(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY, &bp_dir)
+                  && bp_dir && bp_dir[0]))
+               bp_dir = NULL;
+         }
+         if (bp_dir && strlen(bp_dir) + 40 < sizeof(bp_path))
+         {
+            sprintf(bp_path, "%s/virtualjaguar-bus-profile.jsonl", bp_dir);
+            bp_no_dir_warned = 0;
+         }
+         else
+         {
+            bp_mask &= ~BUSPROF_OUT_JSON;
+            if (!bp_no_dir_warned)
+               bus_profile_log_line("[bus] Bus Profiler: the frontend gave "
+                                    "no usable save or system directory, so "
+                                    "the JSON file is not written");
+            bp_no_dir_warned = 1;
+         }
+      }
+      if (bp_mask && !busProfileActive && !busArbiter.enabled)
+         bus_profile_log_line("[bus] Bus Profiler is on but DRAM Timing is "
+                              "off: only GPU/DSP Pipeline Timing and Blitter "
+                              "Bus Timing charges, if on, will show");
+      bus_profile_configure(bp_mask, bp_path, bus_profile_log_line);
+   }
    /* No charging happens while disabled, so a carry left over from a
     * runtime toggle (or an older savestate) must not leak into the
     * first charged access when the option is re-enabled.  The
@@ -6741,6 +6809,10 @@ bool retro_load_game(const struct retro_game_info *info)
                                   || has_extension(info->path, "chd")
                                   || has_extension(info->path, "iso"));
 
+   /* A load that failed after the bus profiler started never reaches
+    * retro_unload_game(): close that run so this one starts clean. */
+   bus_profile_shutdown();
+
    environ_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, desc);
 
    /* Report that save states are deterministic (no quirks).
@@ -7146,6 +7218,7 @@ bool retro_load_game(const struct retro_game_info *info)
          free(sampleBuffer);
          sampleBuffer = NULL;
          TitleDBSetContent(NULL, 0);
+         bus_profile_shutdown();
          return false;
       }
    }
@@ -7281,6 +7354,7 @@ bool retro_load_game(const struct retro_game_info *info)
       free(sampleBuffer);
       sampleBuffer = NULL;
       TitleDBSetContent(NULL, 0);
+      bus_profile_shutdown();
       return false;
    }
 
@@ -7301,6 +7375,7 @@ bool retro_load_game(const struct retro_game_info *info)
          free(sampleBuffer);
          sampleBuffer = NULL;
          TitleDBSetContent(NULL, 0);
+         bus_profile_shutdown();
          return false;
       }
    }
@@ -7390,6 +7465,8 @@ void retro_unload_game(void)
    content_loaded    = false;
    no_game_active    = false;
    update_option_visibility();
+   /* Close the bus profile: writes its summary and closes the file. */
+   bus_profile_shutdown();
    JaguarDone();
 
 #ifdef VJ_TRACE
@@ -7763,6 +7840,10 @@ void retro_deinit(void)
    /* iOS never dlcloses the core: drop the frontend-extension latch so the
     * next session re-negotiates instead of inheriting this one's answer. */
    VJExtDeinit();
+
+   /* Frontends may deinit without unloading: write the bus profile's
+    * summary and close its file here too (a no-op when already closed). */
+   bus_profile_shutdown();
 
    /* Belt-and-suspenders: shut down emulator subsystems if the frontend
     * calls deinit without unload first (videoBuffer != NULL means a game
@@ -8419,6 +8500,7 @@ void retro_run(void)
 
    DACPrepareFrame(vjs.hardwareTypeNTSC == 1 ? BUFNTSC : BUFPAL);
    JaguarExecuteNew();
+   BUSPROF_END_FRAME();
    cheat_apply_all();
    /* Mix far-end voice into sampleBuffer after emulation, before the
     * frontend batch submit -- dac.c untouched; not in any savestate. */

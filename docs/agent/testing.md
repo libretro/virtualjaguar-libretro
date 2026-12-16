@@ -99,6 +99,12 @@ Build: `cc -O2 -Wall -std=c99 $(INCFLAGS) -o test_foo test_foo.c test/harness/ha
   external accesses that function so any tool (S0 gate, CF canary) sees the result — a one-shot
   cross-check, never a tuning knob. Doom 68K wait loops: `9C80:9C8A 4662:4670` (GPU done flag),
   `E36A:E386 E30E:E336` (dspfinished), `12F74:12F80 4670:4688` ($279D4); DSP idle `F1B092:F1B0A0`.
+- `test/tools/vjbench` — headless benchmark for CI (`make test/tools/vjbench`, plain or
+  TEST_EXPORTS core; `docs/headless-benchmark.md` has the schema). One JSON object per run:
+  deterministic game fps / frame time from the video output and the bus profiler's per-chip bus
+  shares for the measured frames, plus host `retro_run` ms under `host`. Defaults
+  `virtualjaguar_dram_timing=measured` (bus numbers are zero without it), which is not the core
+  default. `test/tools/vjbench_test.sh` (schema + determinism on yarc) runs in `make test`.
 - `test/tools/corpus_ab_sweep.sh` — A/B two cores across a ROM corpus, comparing the **full**
   framebuffer hash stream: `corpus_ab_sweep.sh <base-core> <new-core> [rom-dir]`
   (`FRAMES`, `TMO`, `VJ_ROMS`). Use it before merging anything that touches rendering. Two guards,
