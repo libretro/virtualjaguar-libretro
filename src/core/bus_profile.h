@@ -59,7 +59,9 @@ enum BusProfCat
    BUSPROF_CAT_COUNT
 };
 
-#define BUSPROF_MAX_LINES 512
+/* VC is an 11-bit halfline counter and VP is programmable, so a field
+ * can run to 2048 halflines: cover every scanline it can name. */
+#define BUSPROF_MAX_LINES 1024
 
 struct BusProfFrame
 {

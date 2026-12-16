@@ -2065,6 +2065,8 @@ static void M68KExecuteWithStalls(uint32_t cycles)
       cycles -= stall;
       m68kSliceStall = stall;
       VJT_BUS_M68K_STALL(stall);
+      /* `cycles` and `stall` are stock 68K cycles here: the clock scale
+       * is applied below, after the stall, so << 1 is exact sysclks. */
       BUSPROF_ADD(BUSPROF_M68K_STALLED, (stall << 1) * 100u, 1);
       /* A slice fully consumed by stall must not fall through to
        * m68k_execute(0): the UAE core's main loop is a do/while, so
