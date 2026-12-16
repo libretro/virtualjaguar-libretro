@@ -70,6 +70,10 @@ then starts the cartridge. It differs from the Atari boot ROMs in ways a game ca
 - It does not run a cartridge's encrypted boot block, so it cannot start GPU-only /
   jagcrypt carts. The core logs a warning and uses Series K for those.
 - It has no CD start. CD content, and a boot with no cartridge, use Series K.
+- It enters the cartridge through the start address in the header (`$800404`) and
+  does not check it. A cart with no usable address there (a raw image that starts at
+  `$800000`, an erased header, an Alpine image) is booted through HLE instead, with a
+  warning in the log. Series K halts on a raw-layout cart as well.
 
 It has been run against the two public test cartridges in `test/roms/`
 (`test/test_open_boot_rom.c`). It has not been swept across the commercial library.
