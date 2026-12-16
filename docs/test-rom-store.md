@@ -27,6 +27,14 @@ asks for is **9 files, 22 MB**:
 | `BALLOONS.BIN` | lightgun probe |
 | `[BIOS] Atari Jaguar (World).j64` | BIOS-mode boot checks |
 
+Listed in `tier1.patterns` and waiting on the next `make roms-manifest` and
+`make roms-publish` from a machine that has them:
+
+| file | requested by |
+|---|---|
+| `Checkered Flag (1994).jag` | overcharge canary (S0, #408) |
+| `states/Checkered Flag (1994).state.auto` | mid-race savestate the canary loads |
+
 `test/roms/tier1.patterns` is the source of truth, and every entry in it is
 **copied from a real `scripts/find-rom.sh` call site** in the Makefile or
 `test/tools/*.sh`. That is deliberate: the list cannot drift into disagreeing
@@ -151,6 +159,13 @@ ROMS_PRIVATE_ROOT=test/roms/tier1 make test
   tree first.** A half-extracted or tampered zip is rejected (`fetched archive
   does not match the manifest`, exit 1) rather than being left in place where
   the next run's fast path would treat it as a verified corpus.
+- **Nothing reaches a test without a manifest hash.** `publish` refuses, on
+  both backends, a file the manifest does not name or names with another
+  hash, or a corpus with a listed file missing. The GitHub fetch installs
+  only the files the manifest names, each after its size and hash match, and
+  refuses an archive that contains a symlink. So when `tier1.patterns` gains
+  a line, the order is `make roms-manifest`, then `make roms-publish`;
+  publishing first stops with `is not in the manifest`.
 - **`manifest` and `publish` share one resolver.** They both walk
   `tier1.patterns`; neither re-derives a source path by globbing a manifest
   basename. That is not hypothetical tidiness — the first version did re-glob,
@@ -162,7 +177,11 @@ ROMS_PRIVATE_ROOT=test/roms/tier1 make test
 
 1. Add a test that asks for it via `scripts/find-rom.sh`.
 2. Copy that call's patterns into `test/roms/tier1.patterns`.
-3. `make roms-manifest && make roms-publish`, and commit the manifest.
+3. If the test loads a savestate, add a `states/<file name>` line with the
+   exact path the Makefile rule reads under `ROMS_PRIVATE_ROOT`. A state is
+   named exactly, not by pattern, because it only loads against the dump it
+   was made from.
+4. `make roms-manifest && make roms-publish`, and commit the manifest.
 
 The manifest is committed; the ROMs are not, and `test/roms/tier1/` is
 gitignored.
