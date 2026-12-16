@@ -15,7 +15,7 @@
        <a href="{{REPO}}/blob/develop/docs/RELEASE_NOTES_v3.15.0.md">release notes</a></p>
 
     <p>
-      Since v3.0.0 our release posts have ended on the same ask: one
+      Since v3.0.0 our release announcements have ended on the same ask: one
       measurement on real hardware would settle the timing model. The
       existing <code>virtualjaguar_dram_timing=enabled</code> charges bus
       time from the documented DRAM cycle lengths. Documented isn&rsquo;t
@@ -44,9 +44,10 @@
       no 68000 interrupt at all on 243 of 800 frames, and the picture tore.
       Bus time owed for blits and GPU traffic was being paid before the
       interrupt handler, so the handler that rebuilds the display list
-      starved. The hardware&rsquo;s priority list puts the 68000 ahead of the
-      GPU and the blitter from the interrupt request until the handler writes
-      <code>INT2</code>. The core now does the same and pays the debt after
+      starved. Measured mode now follows the console&rsquo;s bus priority list
+      as the release notes describe it: the 68000 outranks the GPU and the
+      blitter from the interrupt request until the handler writes
+      <code>INT2</code>. The core and pays the debt after
       the handler. Every frame gets its interrupt (<a href="{{REPO}}/issues/1254">#1254</a>).
     </p>
 
