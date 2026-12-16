@@ -105,6 +105,11 @@ fi
 
 filesize() { wc -c < "$1" | tr -d ' '; }
 
+# The hash the manifest records for one path-under-DEST; empty if unlisted.
+manifest_hash() {
+  awk -v r="$1" '$0 ~ /  /{ i=index($0,"  "); h=substr($0,1,i-1); rest=substr($0,i+2); j=index(rest,"  "); p=substr(rest,j+2); if (p==r) print h }' "$MANIFEST"
+}
+
 # ------------------------------------------------------------------ store ---
 store_configured() {
   case "$BACKEND" in
@@ -123,12 +128,18 @@ gh_cli() {
 # be nine round trips and nine chances to end up half-updated, and at 22 MB
 # there is nothing to gain from partial transfers.
 gh_publish() {
-  local staging zip src rel n=0
+  local staging zip src rel want n=0
   staging=$(mktemp -d "${TMPDIR:-/tmp}/vjroms.XXXXXX")
   zip="$staging/$GH_ASSET"
   mkdir -p "$staging/pack"
   while IFS=$'\t' read -r src rel; do
     [ -n "${rel:-}" ] || continue
+    # Same cross-check as the S3 path, before anything is packed: a file the
+    # manifest does not name, or names with another hash, would reach every
+    # later fetch as content nothing ever verified.
+    want=$(manifest_hash "$rel")
+    [ -n "$want" ] || { command rm -rf "$staging"; die "$rel is not in the manifest -- run: $0 manifest"; }
+    [ "$(sha256 "$src")" = "$want" ] || { command rm -rf "$staging"; die "$rel: local copy does not match the manifest (regenerate it)"; }
     mkdir -p "$staging/pack/$(dirname "$rel")"
     cp "$src" "$staging/pack/$rel"
     n=$((n + 1))
@@ -150,7 +161,7 @@ gh_publish() {
 }
 
 gh_fetch() {
-  local staging
+  local staging hash size rel extra
   staging=$(mktemp -d "${TMPDIR:-/tmp}/vjroms.XXXXXX")
   note "get $GH_REPO release $GH_TAG :: $GH_ASSET"
   gh_cli release download "$GH_TAG" --repo "$GH_REPO" --pattern "$GH_ASSET" \
@@ -163,10 +174,17 @@ gh_fetch() {
   unzip -qo "$staging/$GH_ASSET" -d "$staging/pack" \
     || { command rm -rf "$staging"; die "unzip failed"; }
   mkdir -p "$DEST"
-  ( cd "$staging/pack" && find . -type f -print0 | while IFS= read -r -d '' f; do
-      mkdir -p "$DEST/$(dirname "${f#./}")"
-      mv -f "$f" "$DEST/${f#./}"
-    done )
+  # Install only the files the manifest names.  cmd_verify hashes manifest
+  # entries and nothing else, so anything more in the archive would land in
+  # DEST unchecked and find-rom.sh would hand it to a test as a good dump.
+  while read -r hash size rel; do
+    [ -n "${rel:-}" ] || continue
+    [ -f "$staging/pack/$rel" ] || continue
+    mkdir -p "$DEST/$(dirname "$rel")"
+    mv -f "$staging/pack/$rel" "$DEST/$rel"
+  done < "$MANIFEST"
+  extra=$(find "$staging/pack" -type f | wc -l | tr -d ' ')
+  [ "$extra" -eq 0 ] || note "ignored $extra file(s) in the archive that the manifest does not name"
   command rm -rf "$staging"
 }
 
@@ -265,7 +283,7 @@ cmd_publish() {
     # Cross-check against the manifest before uploading: publishing a file
     # whose hash the manifest does not name would give every later fetch a
     # mismatch that looks like a corrupt transfer.
-    want=$(awk -v r="$rel" '$0 ~ /  /{ i=index($0,"  "); h=substr($0,1,i-1); rest=substr($0,i+2); j=index(rest,"  "); p=substr(rest,j+2); if (p==r) print h }' "$MANIFEST")
+    want=$(manifest_hash "$rel")
     [ -n "$want" ] || die "$rel is not in the manifest -- run: $0 manifest"
     [ "$(sha256 "$src")" = "$want" ] || die "$rel: local copy does not match the manifest (regenerate it)"
     note "put $rel"
