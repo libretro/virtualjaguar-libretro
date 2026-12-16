@@ -68,3 +68,14 @@ be changed in Settings > Recording.
 - Nightly builds moved to the `nightly-build` tag and release candidates to
   `release-candidate`. The installer scripts and the website already use the new
   names; bookmarks to the old release pages do not work any more (#1257, #1258).
+
+## Compatibility
+
+Core options and savestates (v17) carry over from 3.15.0.
+
+The cart boot matrix (155 titles) and the CD boot matrix (28 cases) were
+regenerated on this release's build: no title moved backward or forward against
+v3.15.0. The sound fix was compared with the build before it on 160 cartridge
+images and 35 discs: only Super Burnout's sound changed.
+
+No commercial games are included; supply your own game files.
