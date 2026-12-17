@@ -557,7 +557,11 @@ static void bt_go_active(void)
    busTraceActive = 1;
 }
 
-void bus_trace_end_frame(void)
+/* Called as each frame starts to run.  A trace set up while content
+ * loads (before the hardware is reset and booted) waits here: frame 1 is
+ * the first frame run, and nothing from the load and the reset is
+ * recorded or counted against N. */
+void bus_trace_begin_frame(void)
 {
    if (!busTraceArmed)
       return;
@@ -603,8 +607,8 @@ static int bt_start(const char *spec, const char *path)
       return 0;
    }
    bt_spec = sp;
-   bt_frame = 1;
-   bt_frame_tick = bt_now(BT_M68K);
+   bt_frame = 0;        /* no frame run yet: the first begins frame 1 */
+   bt_frame_tick = 0;
    bt_first_frame = 0;
    bt_recording = 0;
    bt_written = 0;
@@ -634,9 +638,7 @@ static int bt_start(const char *spec, const char *path)
       bt_say("[bus] writing the bus trace failed: no trace");
       return 0;
    }
-   busTraceArmed = 1;
-   if (bt_frame >= bt_spec.frame)
-      bt_go_active();
+   busTraceArmed = 1;   /* recording waits for bus_trace_begin_frame */
    return 1;
 }
 

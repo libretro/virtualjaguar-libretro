@@ -8632,9 +8632,11 @@ void retro_run(void)
    ShadowHiresFrameTick();
 
    DACPrepareFrame(vjs.hardwareTypeNTSC == 1 ? BUFNTSC : BUFPAL);
+   /* Bus trace frame N starts here: a trace configured while the content
+    * loaded skips the load and the reset (#1319 review). */
+   BUSTRACE_BEGIN_FRAME();
    JaguarExecuteNew();
    BUSPROF_END_FRAME();
-   BUSTRACE_END_FRAME();
    cheat_apply_all();
    /* Mix far-end voice into sampleBuffer after emulation, before the
     * frontend batch submit -- dac.c untouched; not in any savestate. */

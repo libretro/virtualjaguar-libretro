@@ -111,7 +111,7 @@ int bus_trace_configure(const char *spec, const char *path,
 void bus_trace_shutdown(void);
 
 /* Out-of-line bodies behind the macros below. */
-void bus_trace_end_frame(void);
+void bus_trace_begin_frame(void);
 void bus_trace_access(int master, int rw, uint32_t addr, uint32_t data,
                       int size);
 void bus_trace_note(int master, uint32_t charge_x100);
@@ -129,9 +129,11 @@ void bus_trace_observer_reset(void);
 uint32_t bus_trace_lines(void);
 uint32_t bus_trace_open_row(void);
 
-/* Close the frame in progress (count frames, start a waiting trace). */
-#define BUSTRACE_END_FRAME() \
-   do { if (busTraceArmed) bus_trace_end_frame(); } while (0)
+/* A frame starts to run (count frames, start a waiting trace).  Called
+ * just before the machine runs the frame, so a trace configured during
+ * content load starts with the first frame run, not with the boot. */
+#define BUSTRACE_BEGIN_FRAME() \
+   do { if (busTraceArmed) bus_trace_begin_frame(); } while (0)
 /* What the model charged the access `master` makes next, in hundredths of
  * a system clock; notes add up until that access is recorded. */
 #define BUSTRACE_NOTE(m, x100) \

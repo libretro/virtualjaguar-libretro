@@ -4,7 +4,8 @@
  * Drives the trace hooks directly with a fake clock and checks: the spec
  * grammar; that nothing is recorded or counted while both the trace and
  * the profiler are off; the observer's row hits and page misses, and the
- * refresh and handover counters, as the profiler's frame sees them; the
+ * refresh and handover counters, as the profiler's frame sees them; that
+ * a trace set up during the load starts with the first frame run; the
  * trace file's header, line format, start frame and clock, count and end
  * line; the GPU+DSP trigger and its pre-roll; and the file errors.
  *
@@ -216,9 +217,11 @@ int main(void)
     check(bus_trace_configure("3@2", path, count_errors) == 1
           && busTraceArmed == 1 && busTraceActive == 0,
           "configure 3@2: armed, not yet recording");
+    BUSTRACE_BEGIN_FRAME();                                  /* frame 1 at 1000 */
+    check(busTraceActive == 0, "frame 1 of 3@2 does not record");
     bus_trace_access(BT_GPU, BT_READ, 0x001000, 0x11111111, 4);  /* frame 1 */
     now = 5000;
-    BUSTRACE_END_FRAME();                                    /* frame 2 at 5000 */
+    BUSTRACE_BEGIN_FRAME();                                  /* frame 2 at 5000 */
     check(busTraceActive == 1, "frame 2 starts recording");
     now = 5010;
     BUSTRACE_NOTE(BT_GPU, 500u);
@@ -259,10 +262,37 @@ int main(void)
           && busTraceArmed == 0, "the same request again is a no-op");
     bus_trace_shutdown();
 
+    /* ---- the load: nothing before the first frame (#1319 review) ----
+     * The core configures the trace while content loads, before the
+     * hardware reset and the boot: those accesses are not frame 1. */
+    now = 500;
+    check(bus_trace_configure("2", path, count_errors) == 1
+          && busTraceArmed == 1 && busTraceActive == 0 && BUSOBS_ON() == 0,
+          "configured during the load: armed, not recording, not observing");
+    bus_trace_access(BT_M68K, BT_READ, 0x000000, 0x00004000, 4); /* reset SSP */
+    bus_trace_access(BT_M68K, BT_READ, 0x000004, 0x00802000, 4); /* reset PC  */
+    check(bus_trace_lines() == 0, "the reset's reads are not recorded");
+    now = 900;
+    BUSTRACE_BEGIN_FRAME();
+    check(busTraceActive == 1, "the first frame run is frame 1, and records");
+    now = 910;
+    bus_trace_access(BT_GPU, BT_READ, 0x001000, 1, 4);
+    now = 920;
+    bus_trace_access(BT_GPU, BT_READ, 0x001004, 2, 4);       /* the 2nd: end */
+    if (slurp(path, buf, sizeof(buf)))
+        check(strstr(buf, "\n0 1 10 GPU R 001000 00000001 4 0.00 10 10 ")
+              != NULL && access_lines(buf) == 2
+              && strstr(buf, "\n# end: 2 accesses, frames 1 to 1\n") != NULL,
+              "frame 1's clock starts when the frame does, not at the load");
+    else
+        check(0, "the load trace file was written");
+
     /* ---- start clock and the pipelined RISC note ---- */
     now = 0;
     bus_trace_configure("2@1+100", path, count_errors);
-    check(busTraceActive == 1, "frame 1 records from the configure");
+    check(busTraceActive == 0, "frame 1 waits for the frame to begin");
+    BUSTRACE_BEGIN_FRAME();
+    check(busTraceActive == 1, "frame 1 records from its start");
     now = 50;
     bus_trace_access(BT_GPU, BT_READ, 0x5000, 0, 4);         /* before +100 */
     now = 120;
@@ -285,6 +315,7 @@ int main(void)
     /* A long that crosses into the next row is one line, and a miss. */
     now = 0;
     bus_trace_configure("2", path, count_errors);
+    BUSTRACE_BEGIN_FRAME();
     bus_trace_access(BT_M68K, BT_READ, 0x004000, 0x1234, 2);  /* row 4    */
     bus_trace_access(BT_M68K, BT_READ, 0x004ffe, 0xdeadbeef, 4);
     if (slurp(path, buf, sizeof(buf)))
@@ -298,6 +329,7 @@ int main(void)
     /* ---- the GPU+DSP trigger ---- */
     now = 0;
     bus_trace_configure("3@gpudsp:10", path, count_errors);
+    BUSTRACE_BEGIN_FRAME();
     now = 100;
     bus_trace_access(BT_GPU, BT_READ, 0x010000, 1, 4);       /* GPU at 100 */
     now = 105;
@@ -332,10 +364,11 @@ int main(void)
      * review): ready counts from the start of the record's own frame. */
     now = 1000;
     bus_trace_configure("2@gpudsp:10", path, count_errors);
+    BUSTRACE_BEGIN_FRAME();
     now = 1100;
     bus_trace_access(BT_GPU, BT_READ, 0x010000, 1, 4);       /* frame 1   */
     now = 2000;
-    bus_trace_end_frame();                                    /* frame 2   */
+    bus_trace_begin_frame();                                  /* frame 2   */
     now = 2100;
     bus_trace_access(BT_GPU, BT_READ, 0x011000, 2, 4);
     now = 2105;
@@ -360,6 +393,7 @@ int main(void)
      * review: 33 GPU accesses evicted the first of a 32-entry history). */
     now = 0;
     bus_trace_configure("1@gpudsp:10", path, count_errors);
+    BUSTRACE_BEGIN_FRAME();
     for (i = 0; i < 33; i++)
     {
         now = 100u + 20u * (uint64_t)i;
@@ -378,6 +412,7 @@ int main(void)
      * at the start of that stretch. */
     now = 0;
     bus_trace_configure("1@gpudsp:2", path, count_errors);
+    BUSTRACE_BEGIN_FRAME();
     for (i = 0; i < 2000; i++)
     {
         now = 50000u + (uint64_t)i * 3u;
@@ -392,6 +427,7 @@ int main(void)
      * keep its finished file.) */
     now = 0;
     bus_trace_configure("1@1,gpudsp:2", path, count_errors);
+    BUSTRACE_BEGIN_FRAME();
     now = 300;
     bus_trace_access(BT_GPU, BT_READ, 0x010000u, 0, 4);
     now = 100;
@@ -408,6 +444,7 @@ int main(void)
     /* A trigger that never comes: the pre-roll is not written. */
     now = 0;
     bus_trace_configure("3@gpudsp", path, count_errors);
+    BUSTRACE_BEGIN_FRAME();
     for (i = 0; i < 1000; i++)
         bus_trace_access(BT_GPU, BT_READ, 0x1000u + 4u * (uint32_t)i, 0, 4);
     bus_trace_shutdown();
@@ -470,6 +507,7 @@ int main(void)
             fclose(fp);
             trace_errors = 0;
             bus_trace_configure("200000", "/dev/full", count_errors);
+            BUSTRACE_BEGIN_FRAME();
             for (i = 0; i < 200000 && busTraceActive; i++)
                 bus_trace_access(BT_GPU, BT_READ, 0x1000, 0, 4);
             check(busTraceActive == 0 && trace_errors == 1,
