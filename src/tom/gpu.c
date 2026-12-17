@@ -1239,6 +1239,17 @@ uint32_t GPUReadLong(uint32_t offset, uint32_t who/*=UNKNOWN*/)
 		switch (offset)
 		{
 			case 0x00:
+				/* A debugger read (vjdebug peek / RISC disassembly, the GDB
+				 * stub) gets the same value without folding the live N/C/Z
+				 * bits back into gpu_flags: that store is invisible to the
+				 * GPU but changes the savestate, and a peek must change
+				 * nothing. */
+				if (who == DEBUGGER)
+					return ((gpu_flags & 0xFFFFFFF8)
+						| ((uint32_t)(gpu_flag_n ? 1 : 0) << 2)
+						| ((uint32_t)(gpu_flag_c ? 1 : 0) << 1)
+						| (uint32_t)(gpu_flag_z ? 1 : 0)) & 0xFFFFC1FF;
+
 				gpu_flag_c = (gpu_flag_c ? 1 : 0);
 				gpu_flag_z = (gpu_flag_z ? 1 : 0);
 				gpu_flag_n = (gpu_flag_n ? 1 : 0);

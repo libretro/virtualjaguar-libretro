@@ -1005,6 +1005,28 @@ static void partQ(int argc, char **argv)
     CHECK(uart_peek(0xF10030) == 0x5A && (uart_peek(0xF10032) & 0x0080) != 0);
     CHECK(sn <= sizeof s1 && ser(s1, sn) && memcmp(s0, s1, sn) == 0);   /* nothing else moved */
 
+    /* G_FLAGS / D_FLAGS: the live N/C/Z bits sit outside the flags word,
+     * and a bus read of $F02100 / $F1A100 folds them back into it.  Make
+     * the word's copy differ from them (a raw flags write leaves N/C/Z
+     * alone; of the word as found and the word with its low bits flipped,
+     * at least one disagrees), then peek and disassemble the register: the
+     * savestate must not move. */
+    for (t = VJ_DBG_TARGET_GPU; t <= VJ_DBG_TARGET_DSP; t++) {
+        struct vj_debug_regs r;
+        unsigned freg = (t == VJ_DBG_TARGET_GPU) ? 0xF02100u : 0xF1A100u;
+        int flip;
+
+        CHECK(g_if->get_regs(t, &r));
+        for (flip = 1; flip >= 0; flip--) {
+            CHECK(g_if->set_reg(t, VJ_DBG_REG_RISC_FLAGS, r.flags ^ (flip ? 7u : 0u)));
+            CHECK(ser(s0, sn));
+            CHECK(g_if->peek(freg, jerry, 4) == 4);
+            CHECK(g_if->disasm_risc(t, freg, text, sizeof text, &len));
+            CHECK(g_if->disasm_risc(t, freg + 2, text, sizeof text, &len));
+            CHECK(ser(s1, sn) && memcmp(s0, s1, sn) == 0);
+        }
+    }
+
     /* CD: find the DSA pending latch -- the one byte a real 16-bit DSCNTRL
      * read takes from 1 to 0. */
     cn = cd_save(c0);
