@@ -248,7 +248,10 @@ const struct vj_debug_host *GDBTargetGetDebugHost(void);
 /* Initialises the breakpoint tables without opening a socket (idempotent
  * until GDBTargetClose()). */
 void GDBTargetEnsureTables(void);
-/* Execution breakpoints, one target at a time. 0 = ok, -2 = table full. */
+/* Execution breakpoints, one target at a time. 0 = ok, -2 = table full.
+ * Owned separately from the RSP client's Z0/Z1: clearing here never
+ * disarms an address the client also set, and the client's z0 never
+ * disarms one set here. */
 int  GDBTargetBreakSet(int target, unsigned int addr);
 int  GDBTargetBreakClear(int target, unsigned int addr);
 /* Halt on that target's very next instruction. */

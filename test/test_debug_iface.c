@@ -27,6 +27,8 @@
  *   H) texreplace_reload: a pack installed AFTER the game loaded is found by the
  *      reload (the base path and the option survive it), removing it again is
  *      seen too, and with the option off the reload never activates anything.
+ *   K) breakpoints the RSP client and this interface both set at one address
+ *      stay armed until both have cleared them (either order, and detach).
  *   Q) peek / disasm_risc of read-sensitive registers (UART ASIDATA/ASISTAT,
  *      BUTCH DSCNTRL) leave the UART receiver, the DSA response latch and
  *      the whole savestate exactly as they were.
@@ -46,6 +48,7 @@
 #include "harness/harness.h"
 #include "vj_frontend_ext.h"
 #include "vj_debug_iface.h"
+#include "gdbstub.h"
 
 #include <stddef.h>
 #include <stdio.h>
@@ -870,6 +873,62 @@ static void partP(int argc, char **argv)
     remove(path);
 }
 
+/* ---- K: breakpoints shared with a GDB client stay each owner's own ------------------- */
+/* The RSP client (Z0/z0) and this interface arm execution breakpoints in one
+ * table.  Clearing through either must never disarm an address the other
+ * also set -- vjagent's `until` clears its temporary breakpoint when it is
+ * reached, and that must not take a gdb user's breakpoint with it. */
+static void partK(int argc, char **argv)
+{
+    harness_config cfg;
+    const struct GDBTargetOps *(*ops_fn)(void);
+    const struct GDBTargetOps *ops;
+    int *armed;
+    const unsigned X = 0x1FFF00u;   /* never executed: nothing runs while armed */
+
+    reset_script();
+    CHECK(start(&cfg, argc, argv, VJ_CAP_EVENTS | VJ_CAP_DEBUG));
+    run_frames(&cfg, 5);
+    ops_fn = (const struct GDBTargetOps *(*)(void))harness_dlsym(&cfg, "GDBJaguarOps");
+    armed = (int *)harness_dlsym(&cfg, "gdbArmed68K");
+    CHECK(g_if && ops_fn && armed);
+    if (!g_if || !ops_fn || !armed) {
+        harness_shutdown(&cfg);
+        return;
+    }
+    ops = ops_fn();
+    CHECK(ops && ops->insertBreak && ops->removeBreak);
+    CHECK(g_if->attach(&g_host) == 1);
+    CHECK(*armed == 0);
+
+    /* gdb first, then the interface: the interface's clear leaves gdb's. */
+    CHECK(ops->insertBreak(NULL, GDB_BP_SOFTWARE, X, 2) == 0);
+    CHECK(g_if->break_set(VJ_DBG_TARGET_M68K, X) == 1);
+    CHECK(*armed == 1);                                   /* one address, one slot */
+    CHECK(g_if->break_clear(VJ_DBG_TARGET_M68K, X) == 1);
+    CHECK(*armed == 1);                                   /* gdb's still armed */
+    CHECK(ops->removeBreak(NULL, GDB_BP_SOFTWARE, X, 2) == 0);
+    CHECK(*armed == 0);
+
+    /* the interface first, then gdb: gdb's z0 leaves the interface's. */
+    CHECK(g_if->break_set(VJ_DBG_TARGET_M68K, X) == 1);
+    CHECK(ops->insertBreak(NULL, GDB_BP_SOFTWARE, X, 2) == 0);
+    CHECK(ops->removeBreak(NULL, GDB_BP_SOFTWARE, X, 2) == 0);
+    CHECK(*armed == 1);
+    CHECK(g_if->break_clear(VJ_DBG_TARGET_M68K, X) == 1);
+    CHECK(*armed == 0);
+
+    /* detach removes only the interface's interest. */
+    CHECK(ops->insertBreak(NULL, GDB_BP_SOFTWARE, X, 2) == 0);
+    CHECK(g_if->break_set(VJ_DBG_TARGET_M68K, X) == 1);
+    g_if->detach();
+    CHECK(*armed == 1);
+    CHECK(ops->removeBreak(NULL, GDB_BP_SOFTWARE, X, 2) == 0);
+    CHECK(*armed == 0);
+
+    harness_shutdown(&cfg);
+}
+
 /* ---- Q: debugger reads of read-sensitive registers change nothing ---------------------- */
 /* A few registers change state on ANY read, whoever asks: ASIDATA drains the
  * UART receiver and ASISTAT pumps the link; a 16-bit read of BUTCH's DSCNTRL
@@ -985,6 +1044,7 @@ int main(int argc, char **argv)
     partH(argc, argv);
     partW(argc, argv);
     partP(argc, argv);
+    partK(argc, argv);
     partQ(argc, argv);
     partG(argc, argv);
     harness_set_env_hook(NULL);

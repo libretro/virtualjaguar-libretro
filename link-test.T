@@ -134,5 +134,9 @@
     vjPerfActive;
     VJDebug*;
     vjDebugFrame;
+    /* test_debug_iface part K: the RSP client's Z0/z0 backend and the
+     * 68K armed count, to check breakpoint ownership between clients. */
+    GDBJaguarOps;
+    gdbArmed68K;
    local: *;
 };
