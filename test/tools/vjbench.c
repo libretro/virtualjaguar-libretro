@@ -544,7 +544,7 @@ int main(int argc, char **argv)
     char *advisor_line = NULL;
     char core_name[128], core_version[128];
     char **hargv;
-    double *ms, *sorted;
+    double *ms = NULL, *sorted = NULL;
     double refresh_hz, ms_sum = 0.0, ms_worst = 0.0, game_seconds;
     uint64_t prev_hash = 0;
     uint32_t rom_crc = 0;
@@ -698,6 +698,7 @@ int main(int argc, char **argv)
         usage();
         if (own_profile)
             remove(profile_path);
+        free(hargv);
         return 2;
     }
     if (cfg.frames == 0)
@@ -705,6 +706,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "vjbench: --frames must be at least 1\n");
         if (own_profile)
             remove(profile_path);
+        free(hargv);
         return 2;
     }
 
@@ -728,6 +730,7 @@ int main(int argc, char **argv)
                     (unsigned)(sizeof(advisor_dest) - 16));
             if (own_profile)
                 remove(profile_path);
+            free(hargv);
             return 2;
         }
         want_advisor = 1;
@@ -994,5 +997,9 @@ fail:
         remove(profile_path);
     if (own_advisor)
         remove(advisor_path);
+    free(ms);
+    free(sorted);
+    free(hargv);
+    free(advisor_line);
     return 1;
 }
