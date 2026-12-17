@@ -34,6 +34,7 @@
 #include "blit_memo.h"
 #include "bus_arbiter.h"
 #include "../core/vjtrace.h"
+#include "../core/crash_detect.h" /* BusHazardFlagsWrite */
 #include "perf_iface.h"
 #include "gdbstub.h"
 
@@ -1244,6 +1245,7 @@ void DSPWriteLong(uint32_t offset, uint32_t data, uint32_t who/*=UNKNOWN*/)
       {
          case 0x00:
             {
+               uint32_t oldFlags = dsp_flags;
                /* OR, not assign: a host write to D_FLAGS must not drop
                 * an interrupt DSPSetIRQLine latched for the next
                 * instruction boundary.  Re-checking is always safe --
@@ -1252,6 +1254,8 @@ void DSPWriteLong(uint32_t offset, uint32_t data, uint32_t who/*=UNKNOWN*/)
                IMASKCleared = IMASKCleared
                   || ((dsp_flags & IMASK) && !(data & IMASK));
                dsp_flags = (data & ~IMASK) | ((data & IMASK) ? (dsp_flags & IMASK) : 0);
+               /* virtualjaguar_hw_hazards: log only, changes nothing. */
+               BusHazardFlagsWrite(DSP, oldFlags, dsp_flags, who);
                dsp_flag_z = dsp_flags & 0x01;
                dsp_flag_c = (dsp_flags >> 1) & 0x01;
                dsp_flag_n = (dsp_flags >> 2) & 0x01;

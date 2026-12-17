@@ -30,6 +30,8 @@ enum
    BUS_HAZARD_DSP_DMAEN,
    BUS_HAZARD_RISC_CART_READ,
    BUS_HAZARD_BLIT_NEVER_ENDS,
+   BUS_HAZARD_GPU_DMAEN_SET_ACTIVE,
+   BUS_HAZARD_DSP_DMAEN_SET_ACTIVE,
    BUS_HAZARD_KINDS
 };
 enum { CD_DL_STOPPED = 0, CD_DL_NO_ISSUE, CD_DL_STOP_INSN, CD_DL_SPIN, CD_DL_PROGRESS };
@@ -75,6 +77,9 @@ static uint32_t *pc_queue;
 static uint32_t *pc_qptr;
 static uint8_t **main_ram;
 static uint32_t (*jaguar_read_long)(uint32_t, uint32_t);
+static void (*gpu_write_long)(uint32_t, uint32_t, uint32_t);
+static void (*gpu_write_word)(uint32_t, uint16_t, uint32_t);
+static void (*dsp_write_long)(uint32_t, uint32_t, uint32_t);
 
 static unsigned fails;
 
@@ -266,6 +271,88 @@ static void display_cases(void)
    risc_fn(GPU, 0x001000, 4, 0);
    gpu_set_flags(0);
    expect("GPU DMAEN, display inactive", BUS_HAZARD_GPU_DMAEN_ACTIVE, 1);
+   *hw_hazards = 0;
+}
+
+/* Last 68000 PC the bus checks name (pcQueue[pcQPtr - 1]). */
+static void m68k_at(uint32_t pc)
+{
+   pc_queue[(*pc_qptr - 1) & 0x3FF] = pc;
+}
+
+/* The write that sets DMAEN in G_FLAGS / D_FLAGS during active display is
+ * reported by itself, with no external access after it (#1318 review):
+ * through the real GPUWriteLong / DSPWriteLong register paths, a clear ->
+ * set transition only, once per place, not outside the window, not for a
+ * debugger, and not with the option off. */
+static void dmaen_write_cases(void)
+{
+   *hw_hazards = 0;
+   reset_fn();
+   active_at(25);
+   gpu_set_flags(0);
+   m68k_at(0x004000);
+   gpu_write_long(0xF02100, 0x8000, M68K);
+   gpu_set_flags(0);
+   expect("G_FLAGS DMAEN write, option off", BUS_HAZARD_GPU_DMAEN_SET_ACTIVE, 0);
+
+   *hw_hazards = 1;
+   reset_fn();
+
+   /* 68000 sets it during active display: one place.  The low word of a
+    * long write is where DMAEN lives (the high word first is quiet). */
+   active_at(25);
+   gpu_set_flags(0);
+   m68k_at(0x004000);
+   gpu_write_word(0xF02100, 0x0000, M68K);
+   gpu_write_word(0xF02102, 0x8000, M68K);
+   expect("G_FLAGS DMAEN set by 68K, active", BUS_HAZARD_GPU_DMAEN_SET_ACTIVE, 1);
+   /* Already set: no transition, nothing new (other PC). */
+   m68k_at(0x004010);
+   gpu_write_long(0xF02100, 0x8000, M68K);
+   expect("G_FLAGS DMAEN already set", BUS_HAZARD_GPU_DMAEN_SET_ACTIVE, 1);
+   /* Same place again after a clear: logged once. */
+   gpu_set_flags(0);
+   m68k_at(0x004000);
+   gpu_write_long(0xF02100, 0x8000, M68K);
+   expect("G_FLAGS DMAEN same place once", BUS_HAZARD_GPU_DMAEN_SET_ACTIVE, 1);
+   /* A write leaving DMAEN clear is legal. */
+   gpu_set_flags(0);
+   m68k_at(0x004020);
+   gpu_write_long(0xF02100, 0x0020, M68K);
+   expect("G_FLAGS write, DMAEN clear", BUS_HAZARD_GPU_DMAEN_SET_ACTIVE, 1);
+   /* The GPU setting it in its own G_FLAGS: a second place. */
+   gpu_set_flags(0);
+   gpu_set_pc(0xF03302);
+   gpu_write_long(0xF02100, 0x8000, GPU);
+   expect("G_FLAGS DMAEN set by GPU, active", BUS_HAZARD_GPU_DMAEN_SET_ACTIVE, 2);
+   /* A debugger poke is not the program. */
+   gpu_set_flags(0);
+   gpu_write_long(0xF02100, 0x8000, DEBUGGER);
+   expect("G_FLAGS DMAEN set by debugger", BUS_HAZARD_GPU_DMAEN_SET_ACTIVE, 2);
+   /* Outside the OP window: legal. */
+   active_at(23);
+   gpu_set_flags(0);
+   m68k_at(0x004030);
+   gpu_write_long(0xF02100, 0x8000, M68K);
+   expect("G_FLAGS DMAEN set, inactive", BUS_HAZARD_GPU_DMAEN_SET_ACTIVE, 2);
+   gpu_set_flags(0);
+   /* None of these was an external GPU access. */
+   expect("no GPU access check", BUS_HAZARD_GPU_DMAEN_ACTIVE, 0);
+
+   /* D_FLAGS: the 68000 sets it during active display; not outside. */
+   active_at(25);
+   dsp_set_flags(0);
+   m68k_at(0x005000);
+   dsp_write_long(0xF1A100, 0x8000, M68K);
+   expect("D_FLAGS DMAEN set by 68K, active", BUS_HAZARD_DSP_DMAEN_SET_ACTIVE, 1);
+   dsp_set_flags(0);
+   active_at(23);
+   m68k_at(0x005010);
+   dsp_write_long(0xF1A100, 0x8000, M68K);
+   expect("D_FLAGS DMAEN set, inactive", BUS_HAZARD_DSP_DMAEN_SET_ACTIVE, 1);
+   dsp_set_flags(0);
+   expect("no DSP access check", BUS_HAZARD_DSP_DMAEN, 0);
    *hw_hazards = 0;
 }
 
@@ -525,10 +612,14 @@ int main(int argc, char **argv)
    SYM(pc_qptr, "pcQPtr");
    SYM(main_ram, "jaguarMainRAM");
    SYM(jaguar_read_long, "JaguarReadLong");
+   SYM(gpu_write_long, "GPUWriteLong");
+   SYM(gpu_write_word, "GPUWriteWord");
+   SYM(dsp_write_long, "DSPWriteLong");
 
    bus_cases();
    pad_cases();
    display_cases();
+   dmaen_write_cases();
    spin_cases();
    deadlock_cases();
    *hw_hazards = 0;

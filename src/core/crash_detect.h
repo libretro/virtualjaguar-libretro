@@ -99,6 +99,8 @@ enum
    BUS_HAZARD_DSP_DMAEN,          /* DSP external access with DMAEN set */
    BUS_HAZARD_RISC_CART_READ,     /* GPU/DSP data read of cartridge ROM after boot */
    BUS_HAZARD_BLIT_NEVER_ENDS,    /* phrase-mode blit below 8bpp (never ends) */
+   BUS_HAZARD_GPU_DMAEN_SET_ACTIVE, /* G_FLAGS DMAEN set during active display */
+   BUS_HAZARD_DSP_DMAEN_SET_ACTIVE, /* D_FLAGS DMAEN set during active display */
    BUS_HAZARD_KINDS
 };
 
@@ -112,6 +114,12 @@ void BusHazardM68KRead(uint32_t addr, uint32_t pc);
  * dst_x as for CrashDetectNoteBlit. */
 void BusHazardBlit(uint32_t who, uint32_t b_cmd, uint32_t b_count,
                    uint32_t dst_flags, uint32_t dst_x);
+/* A write to G_FLAGS (chip = GPU) or D_FLAGS (chip = DSP) by who, as
+ * GPUWriteLong / DSPWriteLong apply it: old_flags and new_flags are the
+ * register before and after.  Debugger writes (who = DEBUGGER) are left
+ * out. */
+void BusHazardFlagsWrite(uint32_t chip, uint32_t old_flags, uint32_t new_flags,
+                         uint32_t who);
 /* End of a frame (called from CrashDetectFrameTick, whatever the watchdog
  * mode). */
 void BusHazardFrameTick(void);

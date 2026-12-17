@@ -635,6 +635,34 @@ void BusHazardBlit(uint32_t who, uint32_t b_cmd, uint32_t b_count,
                  "until reset (INNER.NET; #800)");
 }
 
+/* DMAEN (bit 15) going from clear to set while the OP is inside its
+ * active window.  The GPU check above (4b) fires on the bus transfers it
+ * then makes; this one names the write that raised the priority, so a
+ * program that sets the bit during active display is reported even if
+ * no external access follows before the window ends.  The DSP at DMA
+ * priority also outranks the OP (JTRM v8 bus priority list). */
+void BusHazardFlagsWrite(uint32_t chip, uint32_t old_flags, uint32_t new_flags,
+                         uint32_t who)
+{
+   if (hwHazards == HAZARDS_OFF)
+      return;
+   if ((old_flags & BH_DMAEN) || !(new_flags & BH_DMAEN))
+      return;
+   if (who == DEBUGGER || !TOMOPLineActive())
+      return;
+   if (chip == GPU)
+      bus_hazard(who, bh_pc(who), BUS_HAZARD_GPU_DMAEN_SET_ACTIVE,
+                 "G_FLAGS DMAEN set during active display: no master may "
+                 "outrank the Object Processor (JTRM v8 TOM bug 24, p.138; "
+                 "HBW p.2 #5): horizontal black stripes");
+   else if (chip == DSP)
+      bus_hazard(who, bh_pc(who), BUS_HAZARD_DSP_DMAEN_SET_ACTIVE,
+                 "D_FLAGS DMAEN set during active display: the DSP at DMA "
+                 "priority outranks the Object Processor (JTRM v8 TOM bug 24, "
+                 "p.138), and its external loads/stores can hang it (HBW p.2 "
+                 "#4)");
+}
+
 void BusHazardFrameTick(void)
 {
    uint32_t pc;
