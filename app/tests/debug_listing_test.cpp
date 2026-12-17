@@ -124,9 +124,11 @@ static void testParse() {
     CHECK(p.files().size() == 2 && p.files()[0] == "game-nopage.s" && p.files()[1] == "jaguar.inc");
     CHECK(whereAt(p, 0x10) == "game-nopage.s:12" && whereAt(p, 0x4C) == "game-nopage.s:25");
 
-    // CRLF line ends read the same
+    // CRLF line ends read the same.  Build them from the fixture's lines with any '\r' already there dropped, so the
+    // input is exactly CRLF however the fixture was checked out (git's autocrlf on Windows hands it over as CRLF).
     std::string crlf;
     for (char c : fixture("game.prn")) {
+        if (c == '\r') continue;
         if (c == '\n') crlf += '\r';
         crlf += c;
     }
