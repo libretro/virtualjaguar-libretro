@@ -89,6 +89,9 @@ The per-instruction state is not saved, so the savestate format is unchanged. In
 end right after a `div` runs one more instruction, the way the core already finishes a load before a slice ends
 (#811), so the quotient restore never has to cross a slice boundary or a savestate. Off and warn never extend a slice.
 The logged-place table is not saved either: after a load a place may be logged again.
+The pipeline model is not in the state either, so a load or divide it still has pending at a load came from the run
+before it: check 3 and the `mmult` external-load check do not report it against the loaded program (nor read the bank
+it was tagged with). What the loaded program issues itself is reported as usual.
 
 ## Gaps
 

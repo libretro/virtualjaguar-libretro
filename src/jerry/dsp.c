@@ -3136,6 +3136,37 @@ static int dsp_hz_ready_live(uint32_t r)
 	return 1;
 }
 
+/* A result still pending when a savestate was loaded: issued before the
+ * load, so never the live bank's (see gpu_hz_forget). */
+#define DSP_HZ_TAG_PRELOAD 2
+
+static int dsp_hz_ready_preload(uint32_t r)
+{
+	return dsp_reg_ready_tag[r] == dsp_reg_ready[r]
+	    && dsp_reg_ready_tag_bank[r] == DSP_HZ_TAG_PRELOAD;
+}
+
+/* DSPStateLoad: retag what the pipeline model still has pending as
+ * issued before the load and drop the earlier run's bank tags
+ * (diagnostic state only, see gpu_hz_forget). */
+static void dsp_hz_forget(void)
+{
+	unsigned r;
+	for (r = 0; r < 32; r++)
+	{
+		if (dsp_reg_ready[r] > dsp_pipe_clock)
+		{
+			dsp_reg_ready_tag[r]      = dsp_reg_ready[r];
+			dsp_reg_ready_tag_bank[r] = DSP_HZ_TAG_PRELOAD;
+		}
+		else
+		{
+			dsp_reg_ready_tag[r]      = 0;
+			dsp_reg_ready_tag_bank[r] = 0;
+		}
+	}
+}
+
 /* DSPUpdateRegisterBanks switched away from bank `oldBank`. */
 static void dsp_hz_bank_switch(int oldBank)
 {
@@ -3219,7 +3250,8 @@ static void dsp_hz_pre(uint32_t pc, uint32_t index)
 		extPending = (dspHzPrevKind == 2);
 		if (!extPending && vjs.gpuPipelineTiming)
 			for (r = 0; r < 32; r++)
-				if (dsp_reg_ready_ext[r] && dsp_reg_ready[r] > dsp_pipe_clock)
+				if (dsp_reg_ready_ext[r] && dsp_reg_ready[r] > dsp_pipe_clock
+				    && !dsp_hz_ready_preload((uint32_t)r))
 				{
 					extPending = 1;
 					break;
@@ -5194,8 +5226,11 @@ size_t DSPStateLoad(const uint8_t *buf)
     * emulation is lost by that (no savestate falls between a strict
     * divide and the move behind it, see dspHzPrevSlot).  A loaded state
     * counts as having set D_FLAGS, so the stale-enables check does not
-    * fire on it. */
+    * fire on it.  What the pipeline model still has pending came from the
+    * run before the load and is not reported against the loaded program
+    * (dsp_hz_forget). */
    dsp_hz_clear();
+   dsp_hz_forget();
    dspFlagsWritten = 1;
 
    return (size_t)(buf - start);

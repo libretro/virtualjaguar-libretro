@@ -1834,6 +1834,11 @@ static void gpu_hazard(uint32_t pc, unsigned kind, const char *fmt, ...)
 #define GPU_HZ_IS_LOAD(index) \
    (((index) >= 39 && (index) <= 44) || (index) == 58 || (index) == 59)
 
+/* Tag "bank" of a result still pending when a savestate was loaded: it
+ * was issued by the program that ran before the load, which is no bank
+ * of the loaded state, so it is never the live bank's (gpu_hz_forget). */
+#define GPU_HZ_TAG_PRELOAD 2
+
 /* The pipeline model's pending result for register number `r` is the
  * live bank's: untagged, or tagged at a bank switch with the bank that is
  * live again now (see gpu_reg_ready_tag). */
@@ -1843,6 +1848,36 @@ static int gpu_hz_ready_live(uint32_t r)
    if (gpu_reg_ready_tag[r] == gpu_reg_ready[r])
       return gpu_reg_ready_tag_bank[r] == live;
    return 1;
+}
+
+/* The pending result for register number `r` predates a savestate load. */
+static int gpu_hz_ready_preload(uint32_t r)
+{
+   return gpu_reg_ready_tag[r] == gpu_reg_ready[r]
+       && gpu_reg_ready_tag_bank[r] == GPU_HZ_TAG_PRELOAD;
+}
+
+/* GPUStateLoad: the pipeline model is not in the state, so what it still
+ * has pending was issued before the load.  Retag it as such, and drop the
+ * bank tags of the run before (a tag left over from there would otherwise
+ * be read against the loaded state's bank).  Diagnostic state only: the
+ * model's own gpu_reg_ready, which emulation reads, is left as it is. */
+static void gpu_hz_forget(void)
+{
+   unsigned r;
+   for (r = 0; r < 32; r++)
+   {
+      if (gpu_reg_ready[r] > gpu_pipe_clock)
+      {
+         gpu_reg_ready_tag[r]      = gpu_reg_ready[r];
+         gpu_reg_ready_tag_bank[r] = GPU_HZ_TAG_PRELOAD;
+      }
+      else
+      {
+         gpu_reg_ready_tag[r]      = 0;
+         gpu_reg_ready_tag_bank[r] = 0;
+      }
+   }
 }
 
 /* GPUUpdateRegisterBanks switched away from bank `oldBank`: what is still
@@ -1957,7 +1992,8 @@ static void gpu_hz_pre(uint32_t pc, uint32_t index)
       extPending = (gpuHzPrevKind == 2);
       if (!extPending && vjs.gpuPipelineTiming)
          for (r = 0; r < 32; r++)
-            if (gpu_reg_ready_ext[r] && gpu_reg_ready[r] > gpu_pipe_clock)
+            if (gpu_reg_ready_ext[r] && gpu_reg_ready[r] > gpu_pipe_clock
+                && !gpu_hz_ready_preload((uint32_t)r))
             {
                extPending = 1;
                break;
@@ -4714,8 +4750,11 @@ size_t GPUStateLoad(const uint8_t *buf)
     * straddles a slice, so no state is saved between the two (see
     * gpuHzPrevSlot); the rest only decides what is logged.  A loaded
     * state counts as having set G_FLAGS, so the stale-enables check does
-    * not fire on it. */
+    * not fire on it.  What the pipeline model still has pending came from
+    * the run before the load and is not reported against the loaded
+    * program (gpu_hz_forget). */
    gpu_hz_clear();
+   gpu_hz_forget();
    gpuFlagsWritten = 1;
 
    return (size_t)(buf - start);

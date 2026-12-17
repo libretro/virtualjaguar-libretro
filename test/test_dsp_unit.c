@@ -1811,6 +1811,61 @@ static void test_risc_hazards_review(void)
               r ? 0u : 1u);
    }
 
+   /* savestate load (Qodo): a divide issued in bank 0, still pending at a
+    * switch to bank 1, is tagged bank 0.  Loading a state whose live bank
+    * is 0 must not read that tag against the loaded program; the loaded
+    * program's own divide is still reported. */
+   {
+      static uint8_t st0[65536];
+      unsigned before;
+      *p_hwHazards = 0;
+      p_vjs->pipetiming = true;
+      hz_setup(0);
+      if (p_DSPPipeTimingReset) p_DSPPipeTimingReset();
+      p_dsp_reg_bank_0[0] = 100;
+      p_dsp_reg_bank_0[1] = 7;
+      p_dsp_reg_bank_0[2] = 0;
+      p_dsp_reg_bank_0[3] = DSP_FLAGS_ADDR;
+      write_dsp_ram16(0x100, OP_DIV(1, 0));
+      write_dsp_ram16(0x102, OP_STORE(3, 2));
+      write_dsp_ram16(0x104, OP_NOP);
+      write_dsp_ram16(0x106, OP_NOP);
+      write_dsp_ram16(0x108, OP_MOVEQ(5, 0));
+      write_idle(0x10A);
+      p_DSPStateSave(st0);                   /* bank 0, nothing pending */
+      p_dsp_reg_bank_0[2] = REGPAGE;         /* the run before the load switches */
+      p_DSPWriteLong(DSP_PC_ADDR, DSP_RAM_BASE + 0x100, 6);
+      p_DSPWriteLong(DSP_CTRL_ADDR, DSPGO, 6);
+      for (t = 0; t < 8 && *p_dsp_pc != DSP_RAM_BASE + 0x108; t++)
+         p_DSPExec(1);                       /* div (bank 0), store -> bank 1, nops */
+      p_DSPWriteLong(DSP_CTRL_ADDR, 0, 6);
+      p_DSPStateLoad(st0);                   /* bank 0 live, divide still pending */
+      *p_hwHazards = 1;
+      before = p_dsp_hazard_places[2];
+      p_DSPWriteLong(DSP_PC_ADDR, DSP_RAM_BASE + 0x108, 6);
+      p_DSPWriteLong(DSP_CTRL_ADDR, DSPGO, 6);
+      p_DSPExec(1);                          /* the loaded program's moveq r0 */
+      p_DSPWriteLong(DSP_CTRL_ADDR, 0, 6);
+      if (p_dsp_hazard_places[2] == before)
+         PASS("savestate load: a divide from before the load, moveq r0 -> not logged");
+      else
+         FAIL("savestate load: the earlier run's divide was reported (%u -> %u)",
+              before, p_dsp_hazard_places[2]);
+      before = p_dsp_hazard_places[2];
+      p_DSPWriteLong(DSP_PC_ADDR, DSP_RAM_BASE + 0x100, 6);
+      p_DSPWriteLong(DSP_CTRL_ADDR, DSPGO, 6);
+      for (t = 0; t < 8 && *p_dsp_pc != DSP_RAM_BASE + 0x10A; t++)
+         p_DSPExec(1);                       /* own div, store, nops, moveq */
+      p_DSPWriteLong(DSP_CTRL_ADDR, 0, 6);
+      p_vjs->pipetiming = false;
+      *p_hwHazards = 0;
+      if (p_dsp_hazard_places[2] == before + 1)
+         PASS("savestate load: the loaded program's own divide, moveq r0 -> logged");
+      else
+         FAIL("savestate load: own divide not reported (%u -> %u)",
+              before, p_dsp_hazard_places[2]);
+   }
+
    /* a debugger write of D_FLAGS counts as written */
    if (p_DSPSetFlags)
    {

@@ -1579,6 +1579,66 @@ static void test_risc_hazards_review(void)
    }
    else
       printf("  SKIP: vjs not exported (bank attribution while off)\n");
+
+   /* 9. Savestate load and bank tags (Qodo): a divide is issued in bank 0
+    * and still pending when a flags store switches to bank 1, which tags
+    * it with bank 0.  Loading a state whose live bank is 0 must not read
+    * that tag against the loaded program: its moveq r0 is not a write
+    * over the earlier run's divide.  A divide the loaded program issues
+    * itself is still reported. */
+   if (p_vjs && p_gpu_pc)
+   {
+      static uint8_t st0[65536];
+      unsigned before;
+      int n;
+      *p_hwHazards = 0;
+      p_vjs->pipetiming = true;
+      prep();
+      if (p_GPUPipeTimingReset) p_GPUPipeTimingReset();
+      p_GPUWriteLong(GPU_FLAGS_ADDR, 0, 1);
+      REG(0) = 100;
+      REG(1) = 7;
+      REG(2) = 0;                        /* the loaded program stays in bank 0 */
+      REG(3) = GPU_FLAGS_ADDR;
+      gw16(0x100, OP_DIV_(1, 0));
+      gw16(0x102, OP_STORE(3, 2));
+      gw16(0x104, OP_NOP);
+      gw16(0x106, OP_MOVEQ(5, 0));
+      gw_idle(0x108);
+      p_GPUStateSave(st0);               /* bank 0, nothing pending */
+      REG(2) = G_REGPAGE;                /* the run before the load switches */
+      go_from_100();
+      for (n = 0; n < 8 && *p_gpu_pc != GPU_RAM_BASE + 0x106; n++)
+         p_GPUExec(1);                   /* div (bank 0), store -> bank 1, nop */
+      p_GPUWriteLong(GPU_CTRL_ADDR, 0, 1);
+      p_GPUStateLoad(st0);               /* bank 0 live again, divide still pending */
+      *p_hwHazards = 1;
+      before = p_gpu_hazard_places[2];
+      p_GPUWriteLong(GPU_PC_ADDR, GPU_RAM_BASE + 0x106, 1);
+      p_GPUWriteLong(GPU_CTRL_ADDR, GPUGO, 1);
+      p_GPUExec(1);                      /* the loaded program's moveq r0 */
+      p_GPUWriteLong(GPU_CTRL_ADDR, 0, 1);
+      if (p_gpu_hazard_places[2] == before)
+         PASS("savestate load: a divide from before the load, moveq r0 -> not logged");
+      else
+         FAIL("savestate load: the earlier run's divide was reported (%u -> %u)",
+              before, p_gpu_hazard_places[2]);
+      /* the loaded program's own divide, nop, moveq: reported */
+      before = p_gpu_hazard_places[2];
+      go_from_100();
+      for (n = 0; n < 8 && *p_gpu_pc != GPU_RAM_BASE + 0x108; n++)
+         p_GPUExec(1);
+      p_GPUWriteLong(GPU_CTRL_ADDR, 0, 1);
+      p_vjs->pipetiming = false;
+      *p_hwHazards = 0;
+      if (p_gpu_hazard_places[2] == before + 1)
+         PASS("savestate load: the loaded program's own divide, moveq r0 -> logged");
+      else
+         FAIL("savestate load: own divide not reported (%u -> %u)",
+              before, p_gpu_hazard_places[2]);
+   }
+   else
+      printf("  SKIP: vjs not exported (savestate bank tags)\n");
 }
 
 static void test_flags_window_savestate(void)
