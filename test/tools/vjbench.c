@@ -20,6 +20,13 @@
  * virtualjaguar_dram_timing defaults to "measured" here unless the caller
  * passes their own --option virtualjaguar_dram_timing=...
  *
+ * --bus-trace SPEC also records a per-access bus trace (#1311): the tool
+ * sets VJ_BUS_TRACE / VJ_BUS_TRACE_SPEC before the core loads, keeps the
+ * file, and names it with its access count under "bus_trace".  SPEC is
+ * the core's (docs/bus-profiler.md): N[@FRAME][+CLK][,gpudsp[:WINDOW]]
+ * or N@gpudsp[:WINDOW]; FRAME counts from the first frame of the run,
+ * warmup included, as --press does.
+ *
  * Needs only the retro_* ABI: works with a plain `make` core and with a
  * TEST_EXPORTS=1 core alike.
  *
@@ -56,6 +63,7 @@
 #define VJBENCH_SCHEMA_VERSION 1
 #define DRAM_TIMING_KEY "virtualjaguar_dram_timing"
 #define DEFAULT_WARMUP 60
+#define DEFAULT_TRACE_FILE "vjbench-bus-trace.txt"
 #define MAX_PRESS HARNESS_MAX_INPUT_EVENTS
 
 /* Bus profiler categories, as named in its JSON (docs/bus-profiler.md). */
@@ -73,6 +81,14 @@ static const char *const cat_names[C__N] =
     "m68k_stalled"
 };
 
+/* Bus profiler event counters (its "events" object, #1311). */
+enum { E_ROW_HITS, E_PAGE_MISSES, E_REFRESH, E_HANDOVERS, E__N };
+
+static const char *const ev_names[E__N] =
+{
+    "dram_row_hits", "dram_page_misses", "refresh_cycles", "m68k_handovers"
+};
+
 typedef struct
 {
     unsigned frames;              /* measured frames found in the profile   */
@@ -85,6 +101,8 @@ typedef struct
     double   worst_line_clks;
     unsigned worst_line;
     unsigned worst_line_frame;
+    unsigned ev_frames;           /* measured frames that carried "events"  */
+    double   ev[E__N];            /* event sums over those frames           */
 } bus_totals;
 
 /* Video state shared with the video callback. */
@@ -108,8 +126,13 @@ static void usage(void)
         "  --load-state F    restore a save state after the ROM loads\n"
         "  --bios            boot through the BIOS\n"
         "  --system-dir DIR  where the BIOS is looked up (default /tmp)\n"
+        "  --bus-trace SPEC  also write a per-access bus trace:\n"
+        "                    N[@FRAME][+CLK][,gpudsp[:WINDOW]] or\n"
+        "                    N@gpudsp[:WINDOW] (docs/bus-profiler.md)\n"
+        "  --bus-trace-out FILE  where it goes (default %s, or\n"
+        "                    $VJ_BUS_TRACE when set)\n"
         "Schema: docs/headless-benchmark.md\n",
-        DEFAULT_WARMUP);
+        DEFAULT_WARMUP, DEFAULT_TRACE_FILE);
 }
 
 /* Largest frame count or frame number a flag may carry.  Two of them
@@ -357,6 +380,23 @@ static int read_bus_profile(const char *path, unsigned warmup,
             bt->worst_line = (unsigned)wl;
             bt->worst_line_frame = seen;
         }
+        /* Event counters: a core older than #1311 has none, and then
+         * "events" reads null rather than failing the run. */
+        {
+            const char *ev = strstr(cnt_end, "\"events\":{");
+            const char *ev_end = ev ? strchr(ev, '}') : NULL;
+            double e[E__N];
+            int k, all = ev_end != NULL;
+
+            for (k = 0; all && k < E__N; k++)
+                all = json_num(ev, ev_end, ev_names[k], &e[k]);
+            if (all)
+            {
+                bt->ev_frames++;
+                for (k = 0; k < E__N; k++)
+                    bt->ev[k] += e[k];
+            }
+        }
     }
     fclose(f);
     if (bt->frames != frames)
@@ -429,7 +469,48 @@ static void write_bus(FILE *out, const bus_totals *bt)
     for (c = 0; c < C__N; c++)
         fprintf(out, "%s\"%s\":%.0f", c ? "," : "", cat_names[c],
                 bt->count[c]);
-    fprintf(out, "}}");
+    fprintf(out, "},\n  \"events\":");
+    /* Only when every measured frame carried them: a partial sum would
+     * read as a lower rate. */
+    if (bt->ev_frames == bt->frames)
+    {
+        double acc = bt->ev[E_ROW_HITS] + bt->ev[E_PAGE_MISSES];
+
+        fprintf(out, "{");
+        for (c = 0; c < E__N; c++)
+            fprintf(out, "%s\"%s\":%.0f", c ? "," : "", ev_names[c],
+                    bt->ev[c]);
+        fprintf(out, "},\"dram_page_miss_pct\":%.3f",
+                acc > 0.0 ? bt->ev[E_PAGE_MISSES] * 100.0 / acc : 0.0);
+    }
+    else
+        fprintf(out, "null,\"dram_page_miss_pct\":null");
+    fprintf(out, "}");
+}
+
+/* The trace file's access lines (everything that is not a # comment),
+ * and whether its closing "# end:" line says the count was reached.
+ * Returns -1 when the file cannot be read. */
+static long count_trace_lines(const char *path, int *complete)
+{
+    FILE *f = fopen(path, "r");
+    char line[512];
+    long n = 0;
+    int at_start = 1;
+
+    *complete = 0;
+    if (!f)
+        return -1;
+    while (fgets(line, sizeof(line), f))
+    {
+        if (at_start && line[0] != '#' && line[0] != '\n')
+            n++;
+        if (at_start && !strncmp(line, "# end: ", 7))
+            *complete = 1;
+        at_start = strchr(line, '\n') != NULL;
+    }
+    fclose(f);
+    return n;
 }
 
 int main(int argc, char **argv)
@@ -443,6 +524,9 @@ int main(int argc, char **argv)
     void (*get_avinfo)(struct retro_system_av_info *);
     const char *press[MAX_PRESS];
     const char *out_path = NULL, *env_profile, *dram_timing = NULL;
+    const char *trace_spec = NULL, *trace_out = NULL, *env_trace;
+    long trace_lines = 0;
+    int trace_complete = 0;
     const char *tmpdir;
     char profile_path[1024];
     char core_name[128], core_version[128];
@@ -495,7 +579,8 @@ int main(int argc, char **argv)
         if (strcmp(arg, "--warmup") && strcmp(arg, "--out")
             && strcmp(arg, "--frames") && strcmp(arg, "--press")
             && strcmp(arg, "--option") && strcmp(arg, "--load-state")
-            && strcmp(arg, "--system-dir"))
+            && strcmp(arg, "--system-dir") && strcmp(arg, "--bus-trace")
+            && strcmp(arg, "--bus-trace-out"))
         {
             fprintf(stderr, "vjbench: unknown option '%s'\n", arg);
             usage();
@@ -511,6 +596,31 @@ int main(int argc, char **argv)
         if (!strcmp(arg, "--out"))
         {
             out_path = val;
+            continue;
+        }
+        if (!strcmp(arg, "--bus-trace"))
+        {
+            /* The core checks the grammar and says no by writing no
+             * file (checked after the load); refuse the obvious here. */
+            if (val[0] < '1' || val[0] > '9'
+                || strspn(val, "0123456789@+,:gpuds") != strlen(val)
+                || strlen(val) > 64)
+            {
+                fprintf(stderr, "vjbench: bad --bus-trace '%s' (want "
+                                "N[@FRAME][+CLK][,gpudsp[:WINDOW]])\n", val);
+                return 2;
+            }
+            trace_spec = val;
+            continue;
+        }
+        if (!strcmp(arg, "--bus-trace-out"))
+        {
+            if (!val[0])
+            {
+                fprintf(stderr, "vjbench: empty --bus-trace-out\n");
+                return 2;
+            }
+            trace_out = val;
             continue;
         }
         if (!strcmp(arg, "--warmup"))
@@ -578,6 +688,31 @@ int main(int argc, char **argv)
         setenv("VJ_BUS_PROFILE", profile_path, 1);
     }
 
+    /* The bus trace, like the profile, is configured when the core reads
+     * its options.  Without --bus-trace, a VJ_BUS_TRACE the caller set
+     * stays theirs: the core traces, and the JSON says nothing of it. */
+    if (trace_spec)
+    {
+        env_trace = getenv("VJ_BUS_TRACE");
+        if (!trace_out)
+            trace_out = (env_trace && env_trace[0]) ? env_trace
+                                                    : DEFAULT_TRACE_FILE;
+        if (strlen(trace_out) >= 1000)
+        {
+            fprintf(stderr, "vjbench: --bus-trace-out path too long\n");
+            goto fail;
+        }
+        /* An old file must not be read back as this run's. */
+        if (remove(trace_out) != 0 && errno != ENOENT)
+        {
+            fprintf(stderr, "vjbench: cannot replace the bus trace at "
+                            "'%s'\n", trace_out);
+            goto fail;
+        }
+        setenv("VJ_BUS_TRACE", trace_out, 1);
+        setenv("VJ_BUS_TRACE_SPEC", trace_spec, 1);
+    }
+
     /* stdout carries the JSON and nothing else, and stays empty with
      * --out: the harness would announce a restored state there. */
     cfg.quiet = 1;
@@ -629,6 +764,24 @@ int main(int argc, char **argv)
         fprintf(stderr, "vjbench: the core failed to load ROM '%s'\n",
                 cfg.rom_path);
         goto fail;
+    }
+    /* The core opens the trace and writes its header while loading; no
+     * file now means it refused the spec or the path, or predates #1311.
+     * Say so before spending the run. */
+    if (trace_spec)
+    {
+        FILE *tf = fopen(trace_out, "r");
+
+        if (!tf)
+        {
+            fprintf(stderr, "vjbench: the core opened no bus trace at '%s' "
+                            "-- a spec it refused (see its log), a path it "
+                            "cannot write, or a core without the bus "
+                            "trace\n", trace_out);
+            harness_shutdown(&cfg);
+            goto fail;
+        }
+        fclose(tf);
     }
 
     memset(&sysinfo, 0, sizeof(sysinfo));
@@ -711,6 +864,16 @@ int main(int argc, char **argv)
         goto fail;
     if (own_profile)
         remove(profile_path);
+    if (trace_spec)
+    {
+        trace_lines = count_trace_lines(trace_out, &trace_complete);
+        if (trace_lines < 0)
+        {
+            fprintf(stderr, "vjbench: cannot read the bus trace '%s'\n",
+                    trace_out);
+            goto fail;
+        }
+    }
 
     for (i = 0; i < cfg.frames; i++)
     {
@@ -776,6 +939,18 @@ int main(int argc, char **argv)
             (double)cfg.frames / (double)runs * 1000.0 / refresh_hz,
             (double)run_worst * 1000.0 / refresh_hz);
     write_bus(out, &bt);
+    fprintf(out, ",\n\"bus_trace\":");
+    if (trace_spec)
+    {
+        fprintf(out, "{\"spec\":");
+        json_string(out, trace_spec);
+        fprintf(out, ",\"file\":");
+        json_string(out, trace_out);
+        fprintf(out, ",\"lines\":%ld,\"complete\":%s}", trace_lines,
+                trace_complete ? "true" : "false");
+    }
+    else
+        fprintf(out, "null");
     fprintf(out, ",\n\"host\":{\"deterministic\":false,"
                  "\"retro_run_ms_avg\":%.3f,\"retro_run_ms_p50\":%.3f,"
                  "\"retro_run_ms_p95\":%.3f,\"retro_run_ms_worst\":%.3f,"

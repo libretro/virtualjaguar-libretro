@@ -35,6 +35,8 @@ core and with a `TEST_EXPORTS=1` core alike.
 | `--load-state FILE` | Restore a save state right after the ROM loads |
 | `--bios` | Boot through the BIOS instead of HLE |
 | `--system-dir DIR` | Where the BIOS is looked up (default `/tmp`) |
+| `--bus-trace SPEC` | Also write a per-access bus trace.  `SPEC` is `N[@FRAME][+CLK][,gpudsp[:WINDOW]]` or `N@gpudsp[:WINDOW]`, as in [`bus-profiler.md`](bus-profiler.md#bus-trace); `FRAME` counts like `--press` |
+| `--bus-trace-out FILE` | Where the trace goes (default `vjbench-bus-trace.txt` in the current directory, or `$VJ_BUS_TRACE` when that is set).  The file is replaced, and kept after the run |
 
 `--press` frame numbers count from the first frame of the run, **warmup
 included**: frame 1 is the first frame the core runs.  Every frame number in
@@ -50,7 +52,8 @@ log lines go to stderr.
 **Exit status:** 0 with the JSON on success.  1 with a message on stderr and
 no JSON when the core or the ROM does not load or the run cannot be measured.
 2 on a usage error: an unknown flag, a flag without its value, a number that
-is not a whole number in range, or a third positional argument.
+is not a whole number in range, or a third positional argument.  A
+`--bus-trace` spec the core refuses gives exit 1 before the run starts.
 
 ### DRAM Timing defaults to `measured`
 
@@ -82,7 +85,9 @@ Example (the command above; line breaks as printed):
   "top_holder":"op","worst_line":48,"worst_line_clks":357,"worst_line_frame":121,
   "clks_avg":{"m68k_wait_rom":5204.2,"m68k_wait_dram":1227.2,"m68k_wait_io":7.0,"gpu_bus":11079.2,"dsp_bus":0.0,"op_hold":62832.0,"refresh_hold":3459.2,"risc_hold":1292.8,"blit_hold":36476.9,"blit_gpu_wait":31084.7,"m68k_stalled":104056.4},
   "clks_max":{"m68k_wait_rom":5310,"m68k_wait_dram":1276,"m68k_wait_io":7,"gpu_bus":12858,"dsp_bus":0,"op_hold":62832,"refresh_hold":3462,"risc_hold":1505,"blit_hold":37386,"blit_gpu_wait":32474,"m68k_stalled":105562},
-  "count":{"m68k_wait_rom":132306,"m68k_wait_dram":90609,"m68k_wait_io":600,"gpu_bus":86428,"dsp_bus":0,"op_hold":72300,"refresh_hold":345922,"risc_hold":4025,"blit_hold":2384,"blit_gpu_wait":1138,"m68k_stalled":237670}},
+  "count":{"m68k_wait_rom":132306,"m68k_wait_dram":90609,"m68k_wait_io":600,"gpu_bus":86428,"dsp_bus":0,"op_hold":72300,"refresh_hold":345922,"risc_hold":4025,"blit_hold":2384,"blit_gpu_wait":1138,"m68k_stalled":237670},
+  "events":{"dram_row_hits":11247567,"dram_page_misses":232441,"refresh_cycles":345922,"m68k_handovers":476010},"dram_page_miss_pct":2.025},
+"bus_trace":null,
 "host":{"deterministic":false,"retro_run_ms_avg":5.175,"retro_run_ms_p50":5.129,"retro_run_ms_p95":5.343,"retro_run_ms_worst":10.974,"host_fps":193.2}}
 ```
 
@@ -158,6 +163,8 @@ NTSC); percentages are of all system clocks in the window:
 | `clks_avg` | object | Average clocks per frame for each profiler category |
 | `clks_max` | object | Largest single-frame clocks for each category |
 | `count` | object | Events behind each category, summed over the window (accesses that waited or were charged, refresh cycles, blits, stalls).  For `op_hold` and `risc_hold` it is the halflines that carried a charge; a blit the debt cap billed nothing for is not counted |
+| `events` | object or null | The profiler's event counters summed over the window: `dram_row_hits`, `dram_page_misses`, `refresh_cycles`, `m68k_handovers` ([`bus-profiler.md`](bus-profiler.md#event-counters) defines them and their limits).  `null` with a core that has none |
+| `dram_page_miss_pct` | number or null | `dram_page_misses` as a share of `dram_row_hits + dram_page_misses`; `null` when `events` is |
 
 The categories in `clks_avg`, `clks_max` and `count` are the profiler's:
 `m68k_wait_rom`, `m68k_wait_dram`, `m68k_wait_io`, `gpu_bus`, `dsp_bus`,
@@ -169,6 +176,17 @@ not add up to 100, and some overlap (GPU and DSP traffic is partly billed to
 the 68000 as `risc_hold`).  Holds are charged when they happen and paid by
 the 68000 a little later, so `m68k_stalled_pct` need not equal the sum of
 the holds.
+
+`bus_trace`: `null` without `--bus-trace`, else:
+
+| Key | Type | Meaning |
+|---|---|---|
+| `spec` | string | The `--bus-trace` spec |
+| `file` | string | Where the trace was written, as given |
+| `lines` | integer | Access lines in the file (pre-roll lines before a trigger included; `#` comment lines not) |
+| `complete` | boolean | `true` when the trace reached its count; `false` when the run ended first (or the trigger never came) |
+
+Turning the trace on changes no other number in the JSON.
 
 `host` (not deterministic):
 
@@ -199,13 +217,18 @@ The time the tool itself spends hashing each frame is subtracted.
 - If `VJ_BUS_PROFILE` is already set, the tool writes the profile there and
   leaves the file in place, with all frames in it, warmup included.
   Otherwise it uses a temporary file and removes it.
+- Without `--bus-trace`, a `VJ_BUS_TRACE` already in the environment still
+  makes the core trace, but `bus_trace` reads `null`.
 
 ## Test
 
 `test/tools/vjbench_test.sh [core]` runs the tool on `test/roms/yarc.j64` and
 checks the schema, that `bus.m68k_stalled_pct` is above 0, that two runs are
 byte-identical once `host` is removed, and that a rejected ROM gives a
-non-zero exit and no JSON.  `make test` runs it.
+non-zero exit and no JSON.  It also runs `--bus-trace` twice and checks that
+the trace has the asked-for lines in the documented format, that the two
+traces are identical, and that the JSON is the same as without the trace.
+`make test` runs it.
 
 ## Credit
 
