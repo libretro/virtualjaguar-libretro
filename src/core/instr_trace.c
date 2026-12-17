@@ -119,6 +119,8 @@ static char               it_path[ITRACE_PATH_MAX];
  * or it_path itself when it_direct is set. */
 static char               it_part[ITRACE_PATH_MAX + sizeof(ITRACE_PART_SUFFIX)];
 static int                it_direct;       /* writing in place: no rename */
+static int                it_plain_only;   /* instr_trace_set_plain_only  */
+static int                it_cfg_plain;    /* it_plain_only when configured */
 static uint32_t           it_start_arg;    /* as given (0 = next)      */
 static uint32_t           it_start;        /* resolved first frame     */
 static uint32_t           it_count;
@@ -380,10 +382,12 @@ static void it_finish(void)
    }
    if (it_dropped)
    {
+      /* Only the slice that hit the cap reaches the hook after it (the
+       * loops stop calling at their next slice): a lower bound. */
       snprintf(it_line, sizeof(it_line),
-               "[itrace] row cap %lu reached: %s more instructions in "
-               "the window were not recorded", (unsigned long)it_max,
-               u64_dec(it_dropped, n_dropped));
+               "[itrace] row cap %lu reached: at least %s more "
+               "instructions in the window were not recorded",
+               (unsigned long)it_max, u64_dec(it_dropped, n_dropped));
       it_emit();
    }
 }
@@ -419,11 +423,22 @@ int instr_trace_configure(unsigned cpu_mask, const char *path,
    }
    if (it_configured && cpu_mask == it_mask && !strcmp(path, it_path)
        && start_frame == it_start_arg && frames == it_count
-       && max_rows == it_max)
+       && max_rows == it_max && it_plain_only == it_cfg_plain)
       return 1;
 
    it_stop();
    it_direct = it_path_is_special(path);
+   if (it_direct && it_plain_only)
+   {
+      /* Not opened at all: a link here may have been swapped in after
+       * the caller checked the path. */
+      it_status = ITRACE_STATUS_FAILED;
+      snprintf(it_line, sizeof(it_line),
+               "[itrace] %s is not a plain file: the instruction trace "
+               "is not recorded", path);
+      it_emit();
+      return 0;
+   }
    snprintf(it_part, sizeof(it_part), "%s%s", path,
             it_direct ? "" : ITRACE_PART_SUFFIX);
    it_buf = (itrace_rec *)malloc(ITRACE_BUF_RECORDS * sizeof(itrace_rec));
@@ -473,6 +488,7 @@ int instr_trace_configure(unsigned cpu_mask, const char *path,
    it_cpu_rows[ITRACE_CPU_GPU] = 0;
    it_cpu_rows[ITRACE_CPU_DSP] = 0;
    it_configured = 1;
+   it_cfg_plain  = it_plain_only;
    it_done       = 0;
    snprintf(it_line, sizeof(it_line),
             "[itrace] recording %s instructions, frames %lu-%lu, to %s",
@@ -543,10 +559,16 @@ uint32_t instr_trace_frame(void)
    return it_frame;
 }
 
+void instr_trace_set_plain_only(int on)
+{
+   it_plain_only = on ? 1 : 0;
+}
+
 void instr_trace_shutdown(void)
 {
    it_stop();
    it_frame = 0;
+   it_plain_only = 0;
 }
 
 void instr_trace_record(unsigned cpu, uint32_t pc, uint32_t next_pc,
@@ -573,7 +595,8 @@ void instr_trace_record(unsigned cpu, uint32_t pc, uint32_t next_pc,
          it_emit();
       }
       /* Nothing more fits: stop the exec loops calling at the next
-       * slice.  it_dropped then counts only this slice's remainder. */
+       * slice.  it_dropped then counts only this slice's remainder, so
+       * it_finish logs it as a lower bound. */
       instrTraceGPU = 0;
       instrTraceDSP = 0;
       return;

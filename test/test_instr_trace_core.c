@@ -35,7 +35,10 @@
  *     the general path), and whose register a late load write-back
  *     overwrote, shows the immediate it read;
  *   - the trace option with no save or system directory logs a warning
- *     instead of recording nothing in silence.
+ *     instead of recording nothing in silence;
+ *   - an overlong VJ_INSTR_TRACE is refused, not replaced by the option's
+ *     default path;
+ *   - VJ_INSTR_TRACE_PLAIN_ONLY (vjbench) refuses a link at the path.
  */
 #ifndef _POSIX_C_SOURCE
 #define _POSIX_C_SOURCE 200112L   /* setenv under -std=c99 */
@@ -47,6 +50,7 @@
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <unistd.h>
 
 #include "../libretro-common/include/libretro.h"
 
@@ -206,6 +210,14 @@ static bool environment(unsigned cmd, void *data)
 }
 
 static int passes, fails;
+
+static int file_exists(const char *p)
+{
+   FILE *f = fopen(p, "r");
+   if (!f) return 0;
+   fclose(f);
+   return 1;
+}
 #define CHECK(cond, ...) do { if (cond) passes++; else { fails++; \
    printf("  FAIL (line %d): ", __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
 
@@ -883,6 +895,61 @@ int main(void)
       CHECK(strstr(itrace_log, "no save or system directory") != NULL
             && strstr(itrace_log, "not recorded") != NULL,
             "a selected trace with nowhere to go says so: %s", itrace_log);
+   }
+
+   /* ---- VJ_INSTR_TRACE too long: refused, not the option's default ------- */
+   printf("-- an overlong VJ_INSTR_TRACE is refused, not replaced by the default path\n");
+   {
+      struct retro_game_info bad;
+      char longpath[1200];
+      const char *def = "/tmp/virtualjaguar-instr-trace.csv";
+      memset(&bad, 0, sizeof(bad));
+      bad.path = "/nonexistent-dir/vj_itrace_no_such_disc.cue";
+      memset(longpath, 'a', sizeof(longpath) - 1);
+      memcpy(longpath, "/tmp/", 5);
+      longpath[sizeof(longpath) - 1] = '\0';
+      remove(def);
+      g_trace_opt = "gpu";
+      setenv("VJ_INSTR_TRACE", longpath, 1);
+      itrace_log[0] = '\0';
+      CHECK(!p_retro_load_game(&bad), "loading a missing disc fails");
+      unsetenv("VJ_INSTR_TRACE");
+      g_trace_opt = NULL;
+      CHECK(strstr(itrace_log, "recording") == NULL && !file_exists(def),
+            "the option's default path is not written: %s", itrace_log);
+      CHECK(strstr(itrace_log, "VJ_INSTR_TRACE is too long") != NULL,
+            "the too-long path is reported: %s", itrace_log);
+      remove(def);
+   }
+
+   /* ---- VJ_INSTR_TRACE_PLAIN_ONLY: a link at the path is not followed ---- */
+   printf("-- VJ_INSTR_TRACE_PLAIN_ONLY refuses a link at the trace path\n");
+   {
+      struct retro_game_info bad;
+      const char *victim = "/tmp/vj_itrace_core_victim.txt";
+      const char *link_path = "/tmp/vj_itrace_core_link.csv";
+      char got[32] = "";
+      FILE *v;
+      memset(&bad, 0, sizeof(bad));
+      bad.path = "/nonexistent-dir/vj_itrace_no_such_disc.cue";
+      remove(link_path);
+      v = fopen(victim, "w");
+      if (v) { fputs("keep\n", v); fclose(v); }
+      CHECK(v && symlink(victim, link_path) == 0, "plant a link at the trace path");
+      setenv("VJ_INSTR_TRACE", link_path, 1);
+      setenv("VJ_INSTR_TRACE_PLAIN_ONLY", "1", 1);
+      itrace_log[0] = '\0';
+      CHECK(!p_retro_load_game(&bad), "loading a missing disc fails");
+      unsetenv("VJ_INSTR_TRACE");
+      unsetenv("VJ_INSTR_TRACE_PLAIN_ONLY");
+      v = fopen(victim, "r");
+      if (v) { if (!fgets(got, sizeof(got), v)) got[0] = '\0'; fclose(v); }
+      CHECK(!strcmp(got, "keep\n"), "the link's target is untouched ('%s')", got);
+      CHECK(strstr(itrace_log, "recording") == NULL
+            && strstr(itrace_log, "not a plain file") != NULL,
+            "the link is refused: %s", itrace_log);
+      remove(link_path);
+      remove(victim);
    }
 
    p_retro_deinit();

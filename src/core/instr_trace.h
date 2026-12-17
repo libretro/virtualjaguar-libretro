@@ -33,7 +33,8 @@
  * written and closed without an error, so a file at PATH is always a
  * whole trace; one that stopped taking data is left at PATH.part.  A
  * PATH that exists and is not a plain file (/dev/null, a FIFO, a
- * symlink) is written in place instead and never removed or renamed.
+ * symlink) is written in place instead and never removed or renamed,
+ * unless instr_trace_set_plain_only() asks for a plain file only.
  *
  * C89-clean.
  */
@@ -102,6 +103,16 @@ int instr_trace_configure(unsigned cpu_mask, const char *path,
                           uint32_t start_frame, uint32_t frames,
                           uint32_t max_rows, instr_trace_log_t log_fn);
 
+/* Plain-file-only mode (vjbench), for the next instr_trace_configure().
+ * With it on, a path that exists and is not a plain file (a link, a
+ * device, a FIFO) is refused instead of written in place, so the path
+ * itself is never opened: the rows go to a new PATH.part (created with
+ * O_EXCL, which no link at that name can redirect) that is renamed over
+ * PATH, and a link swapped in at PATH after the caller checked it is
+ * replaced as a name, never written through.  Off by default; cleared by
+ * instr_trace_shutdown(). */
+void instr_trace_set_plain_only(int on);
+
 /* Frame boundaries, around the emulation of one frame (retro_run). */
 void instr_trace_frame_begin(void);
 void instr_trace_frame_end(void);
@@ -148,7 +159,9 @@ int instr_trace_parse_window(const char *s, uint32_t *start,
  * included; what the row cap counts), rows the file is known to hold
  * (those of every flush that succeeded; none of a failed flush counts,
  * and none after it), and instructions not recorded because the cap was
- * hit.  For tests and tools. */
+ * hit -- a lower bound: only those of the exec slice that hit the cap
+ * reach the hook (the loops stop calling it at their next slice).  For
+ * tests and tools. */
 uint64_t instr_trace_rows(void);
 uint64_t instr_trace_rows_written(void);
 uint64_t instr_trace_dropped(void);

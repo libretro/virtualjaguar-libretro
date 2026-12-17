@@ -19,7 +19,8 @@
  * filled exactly by a frame's last instruction), clock and cycles values
  * past 2^32 printed whole, an idempotent reconfigure, the
  * option/env parsers, an unwritable path, a link planted at path.part
- * (never written through), and a destination that stops
+ * (never written through), plain-only mode refusing a link at the path
+ * itself (instr_trace_set_plain_only, vjbench), and a destination that stops
  * taking data (the trace stops, reports itself incomplete, counts no row
  * of the failed flush as written, and leaves no file at the path, only
  * path.part; a complete trace is renamed to the path).
@@ -378,6 +379,10 @@ int main(void)
          (unsigned long)instr_trace_dropped());
    instr_trace_frame_end();
    CHECK(strstr(logbuf, "row cap 3 reached") != NULL, "cap logged: %s", logbuf);
+   /* The loops stop calling the hook only at their next slice, so the
+    * dropped count is a lower bound and the log says so. */
+   CHECK(strstr(logbuf, "at least 2 more instructions") != NULL,
+         "the dropped count is logged as a lower bound: %s", logbuf);
    CHECK(read_csv(path) && nrows == 3, "3 rows in the file (%d)", nrows);
 
    /* ---- the cap filled by a frame's last instruction ---------------------- */
@@ -469,6 +474,63 @@ int main(void)
       CHECK(lstat(path, &st) == 0 && S_ISREG(st.st_mode) && lstat(part, &st) != 0,
             "the path is a plain file and nothing is left at path.part");
       remove(victim);
+   }
+
+   /* ---- plain-only: a link at the path itself is refused, not followed ---
+    * vjbench checks its path is a plain file, then the core opens it later:
+    * a link swapped in between must not be written through.  With
+    * instr_trace_set_plain_only() the core never opens the path itself
+    * (only a new path.part, then renames), and refuses a path that is not
+    * a plain file. */
+   {
+      const char *victim = "/tmp/vj_test_instr_trace_victim2.txt";
+      char got[32] = "";
+      struct stat st;
+      instr add = { OP(0, 1, 2), 0, 1, 0, 0, 0, 0, 0, 0, 0, 0 };
+      FILE *v;
+
+      remove(path);
+      remove(part);
+      v = fopen(victim, "w");
+      if (v)
+      {
+         fputs("keep\n", v);
+         fclose(v);
+      }
+      CHECK(v && symlink(victim, path) == 0, "plant a link at the path");
+      instr_trace_set_plain_only(1);
+      logbuf[0] = '\0';
+      CHECK(!instr_trace_configure(ITRACE_MASK_GPU, path, 0, 1, 0, log_line),
+            "plain-only refuses a path that is a link");
+      CHECK(instr_trace_status() == ITRACE_STATUS_FAILED
+            && strstr(logbuf, "not a plain file") != NULL,
+            "and says why: %s", logbuf);
+      instr_trace_frame_begin();
+      CHECK(!instrTraceGPU, "nothing armed");
+      instr_trace_frame_end();
+      v = fopen(victim, "r");
+      if (v)
+      {
+         if (!fgets(got, sizeof(got), v))
+            got[0] = '\0';
+         fclose(v);
+      }
+      CHECK(!strcmp(got, "keep\n"), "the link's target is untouched ('%s')", got);
+      CHECK(lstat(path, &st) == 0 && S_ISLNK(st.st_mode) && lstat(part, &st) != 0,
+            "the link is left as it was, and no path.part");
+      remove(path);
+      remove(victim);
+
+      /* A plain path still traces, through path.part and the rename. */
+      CHECK(instr_trace_configure(ITRACE_MASK_GPU, path, 0, 1, 0, log_line),
+            "plain-only takes a new plain path");
+      instr_trace_frame_begin();
+      run_gpu(0xF03000, &add);
+      instr_trace_frame_end();
+      CHECK(instr_trace_status() == ITRACE_STATUS_COMPLETE && read_csv(path)
+            && nrows == 1 && lstat(path, &st) == 0 && S_ISREG(st.st_mode),
+            "and writes it whole (%d rows)", nrows);
+      instr_trace_set_plain_only(0);
    }
 
    /* ---- a destination that fills up mid-trace ---------------------------- */

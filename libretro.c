@@ -3375,7 +3375,11 @@ static int clock_scale_parse_percent(const char *v, uint32_t *out)
  *   VJ_INSTR_TRACE_FRAMES  START:COUNT, frames counted from the first
  *                          retro_run (else the next frame, COUNT from the
  *                          option, else 1)
- *   VJ_INSTR_TRACE_MAX     row cap (else ITRACE_DEFAULT_MAX_ROWS) */
+ *   VJ_INSTR_TRACE_MAX     row cap (else ITRACE_DEFAULT_MAX_ROWS)
+ *   VJ_INSTR_TRACE_PLAIN_ONLY  1: refuse a path that is not a plain file
+ *                          instead of writing it in place (vjbench)
+ * A nonempty VJ_INSTR_TRACE too long to use is refused: the option's
+ * default path never stands in for it. */
 static void instr_trace_log_line(const char *line)
 {
    if (vj_log_cb)
@@ -3385,6 +3389,8 @@ static void instr_trace_log_line(const char *line)
 /* Set while the trace option is on but no output path can be formed, so
  * the warning is logged once, not on every options update. */
 static int instr_trace_no_dir_warned = 0;
+/* The same for a VJ_INSTR_TRACE too long to use. */
+static int instr_trace_env_long_warned = 0;
 
 static void check_instr_trace(void)
 {
@@ -3394,8 +3400,9 @@ static void check_instr_trace(void)
    const char *env = getenv("VJ_INSTR_TRACE");
    const char *e;
    const char *dir = NULL;
+   const char *use;
    char path[ITRACE_PATH_MAX];
-   int no_dir = 0;
+   int no_dir = 0, env_long = 0, plain_only = 0;
 
    path[0] = '\0';
    var.key = "virtualjaguar_instr_trace";
@@ -3410,9 +3417,25 @@ static void check_instr_trace(void)
       if (instr_trace_parse_window(var.value, &s0, &n0))
          frames = n0;
    }
-   if (env && env[0] && strlen(env) < sizeof(path))
+   use = path;
+   if (env && env[0])
    {
-      snprintf(path, sizeof(path), "%s", env);
+      if (strlen(env) < sizeof(path))
+         snprintf(path, sizeof(path), "%s", env);
+      else
+      {
+         /* Refused (instr_trace_configure fails on it), never replaced
+          * by the option's default path below. */
+         use = env;
+         env_long = 1;
+         if (!instr_trace_env_long_warned && vj_log_cb)
+            vj_log_cb(RETRO_LOG_ERROR, "[itrace] VJ_INSTR_TRACE is too "
+                      "long (%lu bytes, at most %d): the instruction "
+                      "trace is not recorded\n", (unsigned long)strlen(env),
+                      ITRACE_PATH_MAX - 1);
+      }
+      e = getenv("VJ_INSTR_TRACE_PLAIN_ONLY");
+      plain_only = e && !strcmp(e, "1");
       e = getenv("VJ_INSTR_TRACE_CPU");
       if (e && instr_trace_parse_cpu(e))
          mask = instr_trace_parse_cpu(e);
@@ -3453,7 +3476,9 @@ static void check_instr_trace(void)
       }
    }
    instr_trace_no_dir_warned = no_dir;
-   instr_trace_configure(mask, path, start, frames, max_rows,
+   instr_trace_env_long_warned = env_long;
+   instr_trace_set_plain_only(plain_only);
+   instr_trace_configure(mask, use, start, frames, max_rows,
                          instr_trace_log_line);
 }
 

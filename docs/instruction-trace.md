@@ -41,10 +41,11 @@ The environment takes precedence over the option, and can pick the window:
 
 | Variable | Meaning |
 |---|---|
-| `VJ_INSTR_TRACE=FILE` | Write the trace to `FILE` (turns tracing on) |
+| `VJ_INSTR_TRACE=FILE` | Write the trace to `FILE` (turns tracing on). A `FILE` of 1024 bytes or more is refused with an error and nothing is recorded; the option's default file is not used instead |
 | `VJ_INSTR_TRACE_CPU` | `gpu`, `dsp` or `both` (default: the option, else `both`) |
 | `VJ_INSTR_TRACE_FRAMES` | `START:COUNT` (frame 1 is the first frame after the game loads) or `COUNT` (from the next frame) |
 | `VJ_INSTR_TRACE_MAX` | Row cap (default 1,000,000) |
+| `VJ_INSTR_TRACE_PLAIN_ONLY=1` | Refuse a `FILE` that exists and is not a plain file instead of writing it in place. `FILE` itself is then never opened: the rows go to a new `FILE.part` that is renamed over it, so a link put at `FILE` after a check is replaced, not written through. `vjbench` sets it |
 
 ### Headless benchmark (`vjbench`)
 
@@ -159,8 +160,10 @@ slices, not cycle by cycle.  Use `clock` and `vc` to line them up.
 - **A GPU or DSP reset during the window** zeroes the counters.  The
   instruction right after the reset may show the wrong reason.
 - **Row cap.**  The trace stops at 1,000,000 rows (about 100 bytes each)
-  unless `VJ_INSTR_TRACE_MAX` says otherwise, and logs how many
-  instructions were left out.  A busy GPU can fill this in 3 frames.
+  unless `VJ_INSTR_TRACE_MAX` says otherwise, and logs a lower bound on
+  how many instructions were left out: only those of the execution slice
+  that hit the cap are counted, since the loops stop calling the trace at
+  their next slice.  A busy GPU can fill this in 3 frames.
 - **Disassembly quirk.**  The shared disassembler shows `moveq #0` as
   `moveq #32`.  The `opcode` column is correct.
 

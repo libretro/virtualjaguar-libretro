@@ -821,7 +821,11 @@ int main(int argc, char **argv)
         }
 
         /* Only a plain file can be replaced, and only a plain file tells
-         * a whole trace from a partial one (by the core's rename). */
+         * a whole trace from a partial one (by the core's rename).  This
+         * check cannot stop the path changing before the core opens it,
+         * so VJ_INSTR_TRACE_PLAIN_ONLY below has the core refuse a path
+         * that is not a plain file by then, and never open the path
+         * itself (only a new FILE.part, renamed over it). */
 #ifdef _WIN32
         if (stat(itrace_path, &st) == 0 && !(st.st_mode & S_IFREG))
 #else
@@ -843,7 +847,8 @@ int main(int argc, char **argv)
                      warmup + 1);
         if (setenv("VJ_INSTR_TRACE", itrace_path, 1) != 0
             || setenv("VJ_INSTR_TRACE_CPU", itrace_cpu, 1) != 0
-            || setenv("VJ_INSTR_TRACE_FRAMES", itrace_frames, 1) != 0)
+            || setenv("VJ_INSTR_TRACE_FRAMES", itrace_frames, 1) != 0
+            || setenv("VJ_INSTR_TRACE_PLAIN_ONLY", "1", 1) != 0)
         {
             fprintf(stderr, "vjbench: cannot pass the instruction trace "
                             "settings to the core\n");
