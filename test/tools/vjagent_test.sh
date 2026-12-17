@@ -76,6 +76,11 @@ VJ_BUS_PROFILE="$WORK/bench_press41x6.jsonl" test/tools/vjbench "$CORE" "$ROM" \
     --warmup 0 --frames 120 --press 41:b:6 > /dev/null 2> "$WORK/bench.err" || {
     echo "FAIL: vjbench --press 41:b:6 exited non-zero" >&2; cat "$WORK/bench.err" >&2; exit 1; }
 
+# A raw retropad id (two digits: 10 = L2), which the harness takes too.
+VJ_BUS_PROFILE="$WORK/bench_raw.jsonl" test/tools/vjbench "$CORE" "$ROM" \
+    --warmup 0 --frames 120 --press 40:10:5 > /dev/null 2> "$WORK/bench.err" || {
+    echo "FAIL: vjbench --press 40:10:5 exited non-zero" >&2; cat "$WORK/bench.err" >&2; exit 1; }
+
 VJ_BUS_PROFILE="$WORK/bench_blit.jsonl" test/tools/vjbench "$CORE" "$ROM" \
     --warmup 0 --frames 120 --option virtualjaguar_dram_timing=enabled \
     --option virtualjaguar_blitter_timing=enabled > /dev/null 2> "$WORK/bench.err" || {
@@ -105,8 +110,9 @@ def expect(cond, what):
 class Session:
     """One vjagent process: send a line, read exactly one JSON line."""
 
-    def __init__(self, profile, *extra):
+    def __init__(self, profile, *extra, env_extra=None):
         env = dict(os.environ, VJ_BUS_PROFILE=profile)
+        env.update(env_extra or {})
         self.p = subprocess.Popen(
             [AGENT, core, rom] + list(extra), stdin=subprocess.PIPE,
             stdout=subprocess.PIPE, stderr=open(profile + ".err", "w"),
@@ -364,6 +370,49 @@ expect(halted_prof == profile(os.path.join(work, "bench_press41.jsonl")),
 expect(halted_prof != profile(os.path.join(work, "bench_press41x6.jsonl")),
        "pad 0 b 5 halted in frame 40 held one frame too many")
 
+# --press takes the raw retropad ids the harness takes, with the same frames.
+prof = os.path.join(work, "press_raw.jsonl")
+s = Session(prof, "--press", "40:10:5")
+s.cmd("run 120")
+s.close()
+expect(profile(prof) == profile(os.path.join(work, "bench_raw.jsonl")),
+       "--press 40:10:5 differs from vjbench --press 40:10:5")
+
+# A breakpoint an `until` reused stays the user's while the until runs,
+# and `break clear` then really disarms it in the core.
+s = Session(os.path.join(work, "shared.jsonl"))
+s.cmd("run 30")
+s.cmd("break gpu f03192")
+d = s.cmd("until gpu f03192")
+expect(d["reached"] is True, "until on a user breakpoint: %r" % d)
+d = s.cmd("break")
+expect(d["breakpoints"] == [{"cpu": "gpu", "addr": "F03192"}],
+       "the until cleared the user's breakpoint: %r" % d)
+s.cmd("break clear gpu f03192")
+d = s.cmd("continue 3")
+expect(d["stop"] != "breakpoint" and not d["halted"],
+       "a cleared breakpoint still halts: %r" % d)
+s.close()
+
+# A core that predates the appended debug-interface members (halt_reason,
+# watch_*, bus_last): halts still work, `watch` and `advise` refuse.
+s = Session(os.path.join(work, "old.jsonl"),
+            env_extra={"VJAGENT_TEST_OLD_IFACE": "1"})
+s.cmd("run 30")
+s.cmd("break gpu f03192")
+d = s.cmd("continue")
+expect(d["stop"] == "breakpoint" and d["target"] == "gpu"
+       and d["pc"]["gpu"] == "F03192", "old core: continue to breakpoint %r" % d)
+s.cmd("regs gpu")
+s.cmd("break clear")
+d = s.cmd("step gpu 1")
+expect(d["cmd"] == "step" and d["halted"], "old core: step %r" % d)
+s.cmd("watch 1400 64 w", ok=False)
+s.cmd("advise", ok=False)
+d = s.cmd("run 5")
+expect(d["stop"] == "frames", "old core: run after a step %r" % d)
+s.close()
+
 # dis follows the 24-bit bus across $FFFFFF: the line after $FFFFFE is at
 # $000000 and its bytes are what mem reads there.
 s = Session(os.path.join(work, "wrap.jsonl"))
@@ -423,7 +472,7 @@ if d.get("ok") is not False or d.get("cmd") != "ready" or not d.get("error"):
 PY
 
 # Usage errors exit 2 without protocol output.
-for BAD in "--budget" "--budget 0" "--budget x" "--press nope:a:1" \
+for BAD in "--budget" "--budget 0" "--budget x" "--press nope:a:1" "--press 1:16:1" \
            "--poke-dangerous" "--frmaes 10" "extra-positional"; do
     # $BAD deliberately unquoted: it is a flag plus an optional value.
     set +e

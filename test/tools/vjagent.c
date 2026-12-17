@@ -63,6 +63,21 @@
 
 static harness_config cfg = HARNESS_CONFIG_DEFAULT;
 static const struct vj_debug_iface *dbg;
+/* How much of *dbg the core built: dbg->size, or less under the test knob
+ * VJAGENT_TEST_OLD_IFACE=1, which makes the session treat the core as one
+ * that predates the appended members (vjagent_test.sh checks that such a
+ * core still halts, steps and refuses `watch` cleanly). */
+static unsigned dbg_size;
+
+/* Members appended after frame_number (vj_debug_iface.h): a core built
+ * before one of them hands over a shorter struct, so read the member only
+ * when the producer's size covers it. */
+#define IFACE_HAS(member) \
+    (dbg && dbg_size >= offsetof(struct vj_debug_iface, member) + sizeof(dbg->member) \
+     && dbg->member)
+/* Everything up to and including frame_number: what every core has. */
+#define IFACE_BASE_SIZE offsetof(struct vj_debug_iface, halt_reason)
+
 static FILE *proto;                    /* the protocol stream (the original stdout) */
 static unsigned budget = DEFAULT_BUDGET;
 static unsigned poke_flags = 0;
@@ -305,8 +320,8 @@ static const struct { const char *name; unsigned id; } button_map[] =
 };
 #define N_BUTTONS (sizeof(button_map) / sizeof(button_map[0]))
 
-/* FRAME:BUTTON[:HOLD] with whole numbers and a known button (vjbench's
- * check: the harness itself reads the numbers with atoi). */
+/* FRAME:BUTTON[:HOLD] with whole numbers and a button the harness knows
+ * (vjbench's check: the harness itself reads the numbers with atoi). */
 static int press_ok(const char *spec)
 {
     char buf[64];
@@ -333,7 +348,10 @@ static int press_ok(const char *spec)
     for (i = 0; i < N_BUTTONS; i++)
         if (!strcmp(btn, button_map[i].name))
             return 1;
-    return 0;
+    /* The harness also takes a raw retropad id written with two or more
+     * digits ("10" = L2 ... "15" = R3; single digits are the numpad names
+     * above).  Only the joypad's 16 ids can be pressed. */
+    return strlen(btn) >= 2 && parse_dec(btn, 0, RETRO_DEVICE_ID_JOYPAD_R3, &v);
 }
 
 /* ---------------------------------------------------------------------- */
@@ -353,8 +371,12 @@ static bool env_hook(unsigned cmd, void *data)
     if (cmd == VJ_ENV_SET_DEBUG_IFACE)
     {
         const struct vj_debug_iface *f = (const struct vj_debug_iface *)data;
-        if (f && f->version == VJ_DEBUG_IFACE_VERSION)
+        if (f && f->version == VJ_DEBUG_IFACE_VERSION && f->size >= IFACE_BASE_SIZE)
+        {
+            const char *old = getenv("VJAGENT_TEST_OLD_IFACE");
             dbg = f;
+            dbg_size = (old && !strcmp(old, "1")) ? (unsigned)IFACE_BASE_SIZE : f->size;
+        }
         return dbg != NULL;
     }
     if (cmd == VJ_ENV_EVENT)
@@ -432,10 +454,6 @@ static int16_t on_input(void *userdata, unsigned port, unsigned device,
 /* ---------------------------------------------------------------------- */
 /* Helpers over the debug interface                                        */
 /* ---------------------------------------------------------------------- */
-
-#define IFACE_HAS(member) \
-    (dbg && dbg->size >= offsetof(struct vj_debug_iface, member) + sizeof(dbg->member) \
-     && dbg->member)
 
 static const char *reason_name(int r)
 {
@@ -679,9 +697,14 @@ static int cmd_break(int argc, char **argv)
                 emit_error("break", "no breakpoint on %s at %06X", cpu_names[cpu], addr);
                 return ACT_STAY;
             }
-            /* An `until` in flight may share it: leave the core's entry. */
-            if (!(plan.active && plan.kind == P_UNTIL && plan.cpu == cpu
-                  && plan.addr == addr))
+            /* An `until` in flight may share it: the core's entry is then
+             * the until's own again, which clears it when it ends.  (Not
+             * reachable today -- every halt ends the plan before a command
+             * is read -- but a later change must not leak the entry.) */
+            if (plan.active && plan.kind == P_UNTIL && plan.cpu == cpu
+                && plan.addr == addr)
+                plan.temp_bp = 1;
+            else
                 dbg->break_clear(cpu, addr);
             ubp[i] = ubp[--n_ubp];
         }
@@ -1023,7 +1046,7 @@ static int cmd_watch(int argc, char **argv)
 {
     unsigned addr, len, kind;
 
-    if (!IFACE_HAS(watch_set))
+    if (!IFACE_HAS(watch_set) || !IFACE_HAS(watch_clear))
     {
         emit_error("watch", "this core has no watchpoint in its debug interface");
         return ACT_STAY;
@@ -1706,7 +1729,7 @@ static int halt_pump(void *user, int target, unsigned pc)
     (void)user;
     if (quit_requested || target < 0 || target >= VJ_DBG_NUM_TARGETS)
         return VJ_DBG_RESUME_DETACH;
-    reason = dbg->halt_reason ? dbg->halt_reason() : VJ_DBG_STOP_BREAKPOINT;
+    reason = IFACE_HAS(halt_reason) ? dbg->halt_reason() : VJ_DBG_STOP_BREAKPOINT;
 
     if (plan.active && plan.kind == P_STEP && target == plan.cpu
         && ((plan.waiting_user && reason == VJ_DBG_STOP_USER)
