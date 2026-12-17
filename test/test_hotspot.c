@@ -1,0 +1,280 @@
+/* test_hotspot.c -- unit test for the hot-spot profiler (src/core/hotspot.c).
+ *
+ * Drives the hooks directly with known PCs and checks: nothing is counted
+ * while off or during skipped frames; local-RAM and outside-RAM PCs land in
+ * the right slots with their stall ticks; the 68K PC is taken as 24 bits; a
+ * full hash spills into "untracked" without losing the total; region names;
+ * the JSON report (window numbering, top-N order with the lower address
+ * first on a tie, shares); the log lines; a repeated request keeps the run;
+ * shutdown reports the partial window as final.
+ *
+ * Links hotspot.c directly (like test_bus_profile).
+ */
+#include <string.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdint.h>
+#include "../src/core/hotspot.h"
+
+static int fails = 0;
+static int log_lines = 0;
+static char last_log[1024];
+
+static void check(int cond, const char *what)
+{
+    printf("%s %s\n", cond ? "PASS" : "FAIL", what);
+    if (!cond) fails++;
+}
+
+static void count_log(const char *line)
+{
+    log_lines++;
+    strncpy(last_log, line, sizeof(last_log) - 1);
+    last_log[sizeof(last_log) - 1] = '\0';
+    if (!strncmp(line, "[hotspot] GPU top:", 18))
+        printf("  log: %s\n", line);
+}
+
+static char *slurp(const char *path)
+{
+    FILE *f = fopen(path, "rb");
+    char *buf;
+    long len;
+
+    if (!f)
+        return NULL;
+    fseek(f, 0, SEEK_END);
+    len = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    buf = (char *)malloc((size_t)len + 1);
+    if (!buf || fread(buf, 1, (size_t)len, f) != (size_t)len)
+    {
+        fclose(f);
+        free(buf);
+        return NULL;
+    }
+    buf[len] = '\0';
+    fclose(f);
+    return buf;
+}
+
+/* The JSON object of one processor ("gpu", ...), as a pointer into doc. */
+static const char *proc_obj(const char *doc, const char *key)
+{
+    char pat[32];
+    sprintf(pat, "\"%s\":{", key);
+    return strstr(doc, pat);
+}
+
+static double num_after(const char *from, const char *key)
+{
+    char pat[64];
+    const char *p;
+    sprintf(pat, "\"%s\":", key);
+    p = from ? strstr(from, pat) : NULL;
+    return p ? strtod(p + strlen(pat), NULL) : -1.0;
+}
+
+static void end_frames(int n)
+{
+    int i;
+    for (i = 0; i < n; i++)
+        HOTSPOT_END_FRAME();
+}
+
+int main(void)
+{
+    const char *path = "test_hotspot.tmp.json";
+    struct HotspotConfig hc;
+    uint64_t stall;
+    char *doc;
+    const char *gpu, *m68k, *top, *p1, *p2;
+    uint32_t pc;
+    int i;
+
+    remove(path);
+
+    /* Off: the macros count nothing. */
+    check(hotspotActive == 0 && hotspotEnabled == 0, "off by default");
+    HOTSPOT_M68K_PC(0x802000);
+    HOTSPOT_RISC_PC(HOTSPOT_GPU, 0xF03000, 1);
+    check(hotspot_count(HOTSPOT_M68K, 0x802000, NULL) == 0
+          && hotspot_count(HOTSPOT_GPU, 0xF03000, NULL) == 0,
+          "nothing counted while off");
+
+    /* Regions. */
+    check(!strcmp(hotspot_region_name(0x000400), "DRAM"), "region DRAM");
+    check(!strcmp(hotspot_region_name(0x3FF000), "DRAM"), "region DRAM mirror");
+    check(!strcmp(hotspot_region_name(0x802000), "cart"), "region cart");
+    check(!strcmp(hotspot_region_name(0xE00100), "boot ROM"), "region boot ROM");
+    check(!strcmp(hotspot_region_name(0xF03FFE), "GPU RAM"), "region GPU RAM");
+    check(!strcmp(hotspot_region_name(0xF1B000), "DSP RAM"), "region DSP RAM");
+    check(!strcmp(hotspot_region_name(0xF1CFFE), "DSP RAM"), "region DSP RAM end");
+    check(!strcmp(hotspot_region_name(0xF00050), "I/O"), "region I/O");
+    check(!strcmp(hotspot_region_name(0xFF0000), "other"), "region other");
+
+    /* Window of 3 frames after 2 skipped ones, JSON and log, top 4. */
+    memset(&hc, 0, sizeof(hc));
+    hc.out_mask  = HOTSPOT_OUT_JSON | HOTSPOT_OUT_LOG;
+    hc.json_path = path;
+    hc.frames    = 3;
+    hc.skip      = 2;
+    hc.top_n     = 4;
+    check(hotspot_configure(&hc, count_log) == 1, "configure");
+    check(hotspotEnabled == 1 && hotspotActive == 0, "skipping first frames");
+
+    HOTSPOT_RISC_PC(HOTSPOT_GPU, 0xF03000, 9);
+    end_frames(1);
+    check(hotspotActive == 0, "still skipping after frame 1");
+    HOTSPOT_M68K_PC(0x802000);
+    end_frames(1);
+    check(hotspotActive == 1, "counting from frame 3");
+    check(hotspot_count(HOTSPOT_GPU, 0xF03000, NULL) == 0
+          && hotspot_count(HOTSPOT_M68K, 0x802000, NULL) == 0,
+          "skipped frames not counted");
+
+    /* GPU: local RAM and outside it.  F03010 and F03020 tie on count. */
+    for (i = 0; i < 10; i++)
+        HOTSPOT_RISC_PC(HOTSPOT_GPU, 0xF03020, 0);
+    for (i = 0; i < 10; i++)
+        HOTSPOT_RISC_PC(HOTSPOT_GPU, 0xF03010, 3);
+    for (i = 0; i < 5; i++)
+        HOTSPOT_RISC_PC(HOTSPOT_GPU, 0xF03000, 0);
+    for (i = 0; i < 7; i++)
+        HOTSPOT_RISC_PC(HOTSPOT_GPU, 0x004000, 50);
+    HOTSPOT_RISC_PC(HOTSPOT_GPU, 0xF03FFE, 0);
+    HOTSPOT_RISC_PC(HOTSPOT_GPU, 0xF03004, 0);
+    /* DSP: both ends of local RAM. */
+    HOTSPOT_RISC_PC(HOTSPOT_DSP, 0xF1B000, 0);
+    HOTSPOT_RISC_PC(HOTSPOT_DSP, 0xF1B000, 0);
+    HOTSPOT_RISC_PC(HOTSPOT_DSP, 0xF1CFFE, 2);
+    /* 68K: the top byte is not part of the address. */
+    for (i = 0; i < 4; i++)
+        HOTSPOT_M68K_PC(0x802000);
+    HOTSPOT_M68K_PC(0xFF802000u);
+
+    check(hotspot_count(HOTSPOT_GPU, 0xF03010, &stall) == 10 && stall == 30,
+          "GPU local count + stall");
+    check(hotspot_count(HOTSPOT_GPU, 0x004000, &stall) == 7 && stall == 350,
+          "GPU outside-RAM count + stall (hash)");
+    check(hotspot_count(HOTSPOT_GPU, 0xF03FFE, NULL) == 1,
+          "GPU last word of local RAM");
+    check(hotspot_count(HOTSPOT_DSP, 0xF1B000, NULL) == 2
+          && hotspot_count(HOTSPOT_DSP, 0xF1CFFE, &stall) == 1 && stall == 2,
+          "DSP local RAM both ends");
+    check(hotspot_count(HOTSPOT_M68K, 0x802000, NULL) == 5,
+          "68K PC taken as 24 bits");
+
+    end_frames(2);
+    doc = slurp(path);
+    check(doc == NULL, "no report before the window is full");
+    free(doc);
+    end_frames(1);                         /* frame 5: window 3..5 closes */
+    doc = slurp(path);
+    check(doc != NULL, "report written at the end of the window");
+    if (doc)
+    {
+        check(strstr(doc, "\"window\":{\"index\":1,\"first_frame\":3,"
+                          "\"last_frame\":5,\"frames\":3,\"final\":false}")
+              != NULL, "window numbering");
+        gpu = proc_obj(doc, "gpu");
+        m68k = proc_obj(doc, "m68k");
+        check(num_after(gpu, "instructions") == 34.0, "GPU instructions");
+        check(num_after(gpu, "stall_ticks") == 380.0, "GPU stall ticks");
+        check(num_after(gpu, "distinct_pcs") == 6.0, "GPU distinct PCs");
+        check(num_after(gpu, "DRAM") == 7.0 && num_after(gpu, "GPU RAM") == 27.0,
+              "GPU regions");
+        top = gpu ? strstr(gpu, "\"top\":[") : NULL;
+        p1 = top ? strstr(top, "0xF03010") : NULL;
+        p2 = top ? strstr(top, "0xF03020") : NULL;
+        check(p1 && p2 && p1 < p2, "tie broken by the lower address");
+        check(top && strstr(top, "\"pc\":\"0xF03010\",\"addr\":15740944,"
+                                 "\"region\":\"GPU RAM\",\"count\":10,"
+                                 "\"pct\":29.412,\"stall_ticks\":30,"
+                                 "\"stall_pct\":7.895}") != NULL,
+              "entry fields and shares");
+        p1 = top ? strstr(top, "0x004000") : NULL;
+        p2 = top ? strstr(top, "\"top_stalls\"") : NULL;
+        check(p1 && p2 && p1 < p2, "outside-RAM PC in GPU top 4");
+        {
+            int n = 0;
+            const char *q = top;
+            while (q && p2 && (q = strstr(q, "\"pc\":")) != NULL && q < p2)
+            {
+                n++;
+                q++;
+            }
+            check(n == 4 && strstr(top, "0xF03000") < p2,
+                  "top lists 4 entries");
+        }
+        check(p2 && strstr(p2, "\"top_stalls\":[{\"pc\":\"0x004000\"") == p2,
+              "worst staller first in top_stalls");
+        check(num_after(m68k, "instructions") == 5.0
+              && strstr(m68k, "\"region\":\"cart\"") != NULL, "68K report");
+        free(doc);
+    }
+    check(log_lines >= 3, "log lines written");
+    check(hotspot_count(HOTSPOT_GPU, 0xF03010, NULL) == 0,
+          "counts reset for the next window");
+
+    /* Same request again: the run (frame numbering) carries on. */
+    HOTSPOT_RISC_PC(HOTSPOT_GPU, 0xF03100, 0);
+    check(hotspot_configure(&hc, count_log) == 1
+          && hotspot_count(HOTSPOT_GPU, 0xF03100, NULL) == 1,
+          "same request keeps the run");
+
+    /* Shutdown reports the partial window, marked final. */
+    end_frames(1);
+    hotspot_shutdown();
+    check(hotspotActive == 0 && hotspotEnabled == 0, "off after shutdown");
+    doc = slurp(path);
+    check(doc && strstr(doc, "\"index\":2,\"first_frame\":6,\"last_frame\":6,"
+                             "\"frames\":1,\"final\":true") != NULL,
+          "partial window reported at shutdown");
+    free(doc);
+    HOTSPOT_RISC_PC(HOTSPOT_GPU, 0xF03100, 0);
+    check(hotspot_count(HOTSPOT_GPU, 0xF03100, NULL) == 0,
+          "nothing counted after shutdown");
+
+    /* A full 68K hash spills into "untracked"; the total stays exact. */
+    remove(path);
+    memset(&hc, 0, sizeof(hc));
+    hc.out_mask  = HOTSPOT_OUT_JSON;
+    hc.json_path = path;
+    hc.frames    = 1;
+    check(hotspot_configure(&hc, NULL) == 1 && hotspotActive,
+          "configure without skip counts at once");
+    for (pc = 0; pc < 40000u * 2u; pc += 2)
+        HOTSPOT_M68K_PC(pc);
+    end_frames(1);
+    doc = slurp(path);
+    m68k = doc ? proc_obj(doc, "m68k") : NULL;
+    if (m68k)
+    {
+        double total = num_after(m68k, "instructions");
+        double distinct = num_after(m68k, "distinct_pcs");
+        double untracked = num_after(m68k, "untracked");
+        printf("  68K: %.0f instr, %.0f tracked PCs, %.0f untracked\n",
+               total, distinct, untracked);
+        check(total == 40000.0, "68K total exact when the hash is full");
+        check(untracked > 0.0 && distinct + untracked == total,
+              "overflow counted as untracked");
+    }
+    else
+        check(0, "overflow report written");
+    free(doc);
+
+    /* Stopping: out_mask 0. */
+    hc.out_mask = 0;
+    check(hotspot_configure(&hc, NULL) == 0 && !hotspotEnabled, "stop");
+
+    /* A JSON request with no path is refused (nothing else to do). */
+    hc.out_mask = HOTSPOT_OUT_JSON;
+    hc.json_path = "";
+    check(hotspot_configure(&hc, NULL) == 0 && !hotspotEnabled,
+          "JSON without a path stays off");
+
+    remove(path);
+    printf("%s: %d failure(s)\n", fails ? "FAIL" : "OK", fails);
+    return fails ? 1 : 0;
+}
