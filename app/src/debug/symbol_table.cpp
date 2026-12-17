@@ -212,6 +212,7 @@ bool parseListLine(std::string line, Symbol& s, bool& skip) {
     skip = false;
     const size_t semi = line.find(';');
     if (semi != std::string::npos) line.resize(semi);
+    const bool assigned = line.find('=') != std::string::npos;   // "name = value"
     for (char& c : line)
         if (c == '=' || c == ',' || c == '\t' || c == '\r' || c == '\f') c = ' ';
     std::vector<std::string> tok;
@@ -228,7 +229,11 @@ bool parseListLine(std::string line, Symbol& s, bool& skip) {
         return true;
     }
     // "name:" and "name equ value" / "name set value"
-    if (tok.size() >= 1 && tok[0].size() > 1 && tok[0].back() == ':') tok[0].pop_back();
+    bool labelled = false;
+    if (tok.size() >= 1 && tok[0].size() > 1 && tok[0].back() == ':') {
+        tok[0].pop_back();
+        labelled = true;
+    }
     bool equate = false;
     if (tok.size() == 3 && (lower(tok[1]) == "equ" || lower(tok[1]) == "set")) {
         tok.erase(tok.begin() + 1);
@@ -236,6 +241,15 @@ bool parseListLine(std::string line, Symbol& s, bool& skip) {
     }
     uint32_t v = 0;
     bool prefixed = false;
+    // equ / set, '=' and a label's ':' say which word is the name: the first, whatever the words look like ("A equ 10",
+    // "FACE equ DEAD").  An equate must have that shape; '=' and ':' fall back to the guess below when it does not fit.
+    if ((equate || assigned || labelled) && tok.size() == 2 && validName(tok[0]) && hexToken(tok[1], v, prefixed)) {
+        s.name = tok[0];
+        s.value = v;
+        s.kind = equate ? SymbolKind::Abs : SymbolKind::Text;
+        return true;
+    }
+    if (equate) return false;
     if (tok.size() == 3 && tok[1].size() == 1 && std::isalpha((unsigned char)tok[1][0]) && hexToken(tok[0], v, prefixed) &&
         validName(tok[2])) {   // nm: "00802000 T main"
         s.name = tok[2];
@@ -248,7 +262,7 @@ bool parseListLine(std::string line, Symbol& s, bool& skip) {
     bool p0 = false, p1 = false;
     const bool h0 = hexToken(tok[0], v0, p0), h1 = hexToken(tok[1], v1, p1);
     const bool n0 = validName(tok[0]), n1 = validName(tok[1]);
-    s.kind = equate ? SymbolKind::Abs : SymbolKind::Text;
+    s.kind = SymbolKind::Text;
     // Which one is the address: the one a $ or 0x marks, else the one that is not also a name, else the first.
     bool addressFirst;
     if (h0 && p0 && n1) addressFirst = true;
@@ -281,6 +295,9 @@ SymbolParse parseSymbols(const uint8_t* data, size_t size, std::vector<Symbol>& 
 
 SymbolParse parseSymbolList(const uint8_t* data, size_t size, std::vector<Symbol>& out) {
     out.clear();
+    // A list can be 4 bytes a symbol ("0 a\n"), so the file cap alone would allow 16 million of them; a Jaguar program
+    // has thousands.
+    constexpr size_t kMaxListSymbols = 1u << 20;
     if (!data || !size) return SymbolParse::NotExecutable;
     for (size_t i = 0; i < size; i++) {   // text only: a binary is never a list
         const uint8_t c = data[i];
@@ -294,7 +311,10 @@ SymbolParse parseSymbolList(const uint8_t* data, size_t size, std::vector<Symbol
         bool skip = false;
         if (!parseListLine(std::string((const char*)data + pos, end - pos), s, skip)) bad++;
         else if (!skip) {
-            good++;
+            if (++good > kMaxListSymbols) {
+                out.clear();
+                return SymbolParse::NotExecutable;
+            }
             out.push_back(s);
         }
         pos = end + 1;

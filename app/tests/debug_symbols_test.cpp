@@ -355,6 +355,25 @@ static void testSymbolList() {
     CHECK(parse(Bytes(text.begin(), text.end()), v) == SymbolParse::NotExecutable);
     const Bytes cof = fixture("globals.cof");
     CHECK(parseSymbolList(cof.data(), cof.size(), v) == SymbolParse::NotExecutable);
+
+    // Codex: equ / set, '=' and ':' put the name first, even when the name is all hex digits
+    CHECK(list("A equ 10\nFACE equ DEAD\nBEEF set $C0DE\nCAFE = 1234\nABCD: DEAD\n", v) == SymbolParse::Ok && v.size() == 5);
+    CHECK(has(v, "A", 0x10, SymbolKind::Abs));
+    CHECK(has(v, "FACE", 0xDEAD, SymbolKind::Abs));
+    CHECK(has(v, "BEEF", 0xC0DE, SymbolKind::Abs));
+    CHECK(has(v, "CAFE", 0x1234, SymbolKind::Text));
+    CHECK(has(v, "ABCD", 0xDEAD, SymbolKind::Text));
+    // an equate the wrong way round is not a symbol
+    CHECK(list("00802000 a\n00802002 b\n$10 equ X\n", v) == SymbolParse::Ok && v.size() == 2);
+    // a label whose value is not a number still goes the other way, as before
+    CHECK(list("00802000: main\n", v) == SymbolParse::Ok && v.size() == 1 && has(v, "main", 0x802000, SymbolKind::Text));
+
+    // Qodo: a huge list of tiny entries is refused, not loaded a symbol at a time
+    std::string many;
+    for (int i = 0; i < (1 << 20) + 1; i++) many += "0 a\n";
+    CHECK(list(many, v) == SymbolParse::NotExecutable && v.empty());
+    many.resize(many.size() - 4);
+    CHECK(list(many, v) == SymbolParse::Ok && v.size() == (1u << 20));
 }
 
 int main() {
