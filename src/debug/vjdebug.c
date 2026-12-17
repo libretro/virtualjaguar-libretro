@@ -32,6 +32,7 @@
 #include "blitter.h"
 #include "texreplace.h"
 #include "settings.h"
+#include "bus_timeline.h"
 
 /* The stock CRY -> XRGB table the renderer uses (tom.c). */
 extern uint32_t CRY16ToRGB32[0x10000];
@@ -606,6 +607,52 @@ static unsigned int VJDbgFrame(void)
    return vjDebugFrame;
 }
 
+/* The interface's master numbers are the timeline's own. */
+typedef char vjdbg_bus_masters_match[(VJ_DBG_BUS_MASTERS == BUSTL_MASTER_COUNT
+                                      && VJ_DBG_BUS_IDLE == BUSTL_IDLE) ? 1 : -1];
+
+static int VJDbgBusEnable(int on, unsigned int first_line, unsigned int last_line)
+{
+   return bus_timeline_debug(on, first_line, last_line);
+}
+
+static int VJDbgBusGet(struct vj_debug_bus_frame *info,
+                       struct vj_debug_bus_span *out, int max)
+{
+   const struct BusTlFrame *f = bus_timeline_last();
+   uint32_t i, n;
+   int m;
+
+   if (!f)
+      return -1;
+   if (info)
+   {
+      memset(info, 0, sizeof(*info));
+      info->frame        = f->frame;
+      info->frame_clks   = f->frame_clks;
+      info->first_line   = f->first_line;
+      info->last_line    = f->last_line;
+      info->window_start = f->window_start;
+      info->window_clks  = f->window_clks;
+      info->nspans       = f->nspans;
+      info->dropped      = f->dropped;
+      for (m = 0; m < VJ_DBG_BUS_MASTERS && m < BUSTL_MASTER_COUNT; m++)
+         info->busy[m] = f->busy[m] > 0xFFFFFFFFu ? 0xFFFFFFFFu : (unsigned)f->busy[m];
+   }
+   if (!out || max <= 0)
+      return 0;
+   n = f->nspans < (uint32_t)max ? f->nspans : (uint32_t)max;
+   for (i = 0; i < n; i++)
+   {
+      out[i].start  = f->spans[i].start;
+      out[i].len    = f->spans[i].len;
+      out[i].busy   = f->spans[i].busy;
+      out[i].line   = f->spans[i].line;
+      out[i].master = f->spans[i].master;
+   }
+   return (int)n;
+}
+
 /* ------------------------------------------------------------------ */
 /* The interface and its lifecycle                                      */
 /* ------------------------------------------------------------------ */
@@ -643,6 +690,8 @@ const struct vj_debug_iface *VJDebugIface(void)
       vjdbg_iface.halt_reason       = VJDbgHaltReason;
       vjdbg_iface.watch_set         = VJDbgWatchSet;
       vjdbg_iface.watch_clear       = VJDbgWatchClear;
+      vjdbg_iface.bus_timeline_enable = VJDbgBusEnable;
+      vjdbg_iface.bus_timeline_get    = VJDbgBusGet;
       vjdbg_iface_ready = 1;
    }
    return &vjdbg_iface;

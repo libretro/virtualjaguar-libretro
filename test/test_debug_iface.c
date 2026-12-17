@@ -27,9 +27,12 @@
  *   H) texreplace_reload: a pack installed AFTER the game loaded is found by the
  *      reload (the base path and the option survive it), removing it again is
  *      seen too, and with the option off the reload never activates anything.
+ *   T) bus timeline: nothing to read until it is on; on, every frame is
+ *      recorded over the asked range, spans sorted and inside the frame;
+ *      off, nothing again.
  *   G) zero effect on the machine: 150 frames with everything on -- host
  *      attached, a halt/step/continue, peeks every frame, the OP snapshot
- *      armed, the blit log on -- end in the same frame hash AND the same
+ *      armed, the blit log and the bus timeline on -- end in the same frame hash AND the same
  *      main-RAM hash as 150 frames with no debug interface at all.
  *
  * Needs a TEST_EXPORTS=1 core (jaguarMainRAM, jaguarMainROM, VJDebug*).
@@ -727,6 +730,61 @@ static void partH(int argc, char **argv)
 /* ---- G: the debug interface does not change the machine -------------------------------------------- */
 static uint32_t g_hash_fb, g_hash_ram;
 
+static struct vj_debug_bus_frame g_bus_info;
+static struct vj_debug_bus_span g_bus_spans[64];
+
+/* T) the bus ownership timeline through the interface. */
+static void partT(int argc, char **argv)
+{
+    harness_config cfg;
+    static struct vj_debug_bus_span spans[200000];
+    struct vj_debug_bus_frame info;
+    unsigned i, prev = 0, sum = 0;
+    int n, ok_sorted = 1, ok_inside = 1;
+
+    CHECK(start(&cfg, argc, argv, VJ_CAP_EVENTS | VJ_CAP_DEBUG));
+    run_frames(&cfg, 20);
+    CHECK(g_if != NULL);
+    CHECK(g_if->size >= offsetof(struct vj_debug_iface, bus_timeline_get) + sizeof(g_if->bus_timeline_get));
+    CHECK(g_if->bus_timeline_enable && g_if->bus_timeline_get);
+    CHECK(g_if->bus_timeline_get(&info, spans, 200000) == -1);     /* off: nothing yet */
+
+    CHECK(g_if->bus_timeline_enable(1, 0, 5000) == 1);
+    CHECK(g_if->bus_timeline_get(&info, spans, 200000) == -1);     /* no frame run yet */
+    run_frames(&cfg, 3);
+    n = g_if->bus_timeline_get(&info, spans, 200000);
+    CHECK(n > 0 && (unsigned)n == info.nspans);
+    CHECK(info.frame == 3);
+    CHECK(info.first_line == 0 && info.last_line == 1023);         /* clamped */
+    CHECK(info.frame_clks > 400000 && info.window_clks == info.frame_clks);
+    for (i = 0; n > 0 && i < (unsigned)n; i++) {
+        if (spans[i].start < prev) ok_sorted = 0;
+        if (spans[i].master >= VJ_DBG_BUS_MASTERS || spans[i].busy > spans[i].len
+            || spans[i].line > 1023)
+            ok_inside = 0;
+        prev = spans[i].start;
+        if (spans[i].master == VJ_DBG_BUS_IDLE) sum += spans[i].busy;
+    }
+    CHECK(ok_sorted);
+    CHECK(ok_inside);
+    CHECK(sum == info.busy[VJ_DBG_BUS_IDLE]);
+    CHECK(g_if->bus_timeline_get(&info, NULL, 0) == 0);            /* header only */
+
+    /* A range: lines 20..29 only. */
+    CHECK(g_if->bus_timeline_enable(1, 20, 29) == 1);
+    run_frames(&cfg, 2);
+    n = g_if->bus_timeline_get(&info, spans, 200000);
+    CHECK(n > 0 && info.first_line == 20 && info.last_line == 29);
+    CHECK(info.window_start > 0 && info.window_clks > 0 && info.window_clks < info.frame_clks / 10);
+    for (i = 0; n > 0 && i < (unsigned)n; i++)
+        if (spans[i].line < 20 || spans[i].line > 29) ok_inside = 0;
+    CHECK(ok_inside);
+
+    CHECK(g_if->bus_timeline_enable(0, 0, 0) == 1);
+    CHECK(g_if->bus_timeline_get(&info, spans, 200000) == -1);     /* off again */
+    harness_shutdown(&cfg);
+}
+
 static void run_digest(int argc, char **argv, int with_debug)
 {
     harness_config cfg;
@@ -746,6 +804,7 @@ static void run_digest(int argc, char **argv, int with_debug)
         CHECK(g_if->attach(&g_host) == 1);
         g_if->blit_log_enable(1);
         g_if->op_snapshot_arm();
+        CHECK(g_if->bus_timeline_enable(1, 0, 1023) == 1);
     }
     for (f = 0; f < 150; f++) {
         harness_step(&cfg);
@@ -759,6 +818,7 @@ static void run_digest(int argc, char **argv, int with_debug)
             if (f == 40) { g_ncalls = 0; g_if->halt_next(VJ_DBG_TARGET_M68K); }
             if (f == 60) g_if->op_snapshot_get(objs, VJ_DBG_OP_MAX_OBJECTS, &halfline);
             if (f == 80) g_if->op_snapshot_arm();
+            g_if->bus_timeline_get(&g_bus_info, g_bus_spans, 64);
         }
     }
     if (with_debug)
@@ -832,6 +892,7 @@ int main(int argc, char **argv)
     partF(argc, argv);
     partH(argc, argv);
     partW(argc, argv);
+    partT(argc, argv);
     partG(argc, argv);
     harness_set_env_hook(NULL);
     printf("debug_iface: %d checks, %d failed\n", g_checks, g_fail);

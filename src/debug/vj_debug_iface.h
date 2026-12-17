@@ -155,6 +155,39 @@ struct vj_debug_blit
    unsigned engine;      /* 0 fast, 1 accurate                                        */
 };
 
+/* ---- bus ownership timeline (docs/bus-timeline.md) ------------------------------ */
+/* Masters, in row order (the same as BusTlMaster in src/core/bus_timeline.h). */
+#define VJ_DBG_BUS_M68K     0
+#define VJ_DBG_BUS_GPU      1
+#define VJ_DBG_BUS_DSP      2
+#define VJ_DBG_BUS_BLITTER  3
+#define VJ_DBG_BUS_OP       4
+#define VJ_DBG_BUS_REFRESH  5
+#define VJ_DBG_BUS_IDLE     6   /* no master's span covers it */
+#define VJ_DBG_BUS_MASTERS  7
+
+struct vj_debug_bus_span
+{
+   unsigned start;       /* system clocks from the start of the frame                 */
+   unsigned len;         /* clocks from its first to its last clock                   */
+   unsigned busy;        /* clocks billed to the master inside it (<= len)            */
+   unsigned line;        /* scanline it starts on (VC >> 1)                           */
+   unsigned master;      /* VJ_DBG_BUS_*                                              */
+};
+
+struct vj_debug_bus_frame
+{
+   unsigned frame;       /* 1 = the first frame after bus_timeline_enable()           */
+   unsigned frame_clks;  /* system clocks the frame lasted                            */
+   unsigned first_line;  /* the scanline range recorded                               */
+   unsigned last_line;
+   unsigned window_start;   /* clocks from frame start to the range's first halfline  */
+   unsigned window_clks;    /* clocks the range lasted                                */
+   unsigned nspans;      /* spans the frame has (idle ones included)                  */
+   unsigned dropped;     /* spans past the core's cap, not kept                       */
+   unsigned busy[VJ_DBG_BUS_MASTERS];   /* clocks billed in the range; [IDLE] uncovered */
+};
+
 /* ---- the host (app) side ------------------------------------------------------- */
 struct vj_debug_host
 {
@@ -246,6 +279,17 @@ struct vj_debug_iface
     * clears it. */
    int      (*watch_set)(unsigned addr, unsigned len, unsigned kind);
    void     (*watch_clear)(void);   /* idempotent; a no-op when this interface did not arm it */
+   /* The bus ownership timeline: while on, the core records every frame over
+    * scanlines [first_line, last_line] (clamped to 0..1023) and keeps the
+    * newest.  Takes precedence over the core option while on; off hands back
+    * to it.  Observation only.  Returns 1, or 0 when the core could not
+    * allocate its buffers (then it is off).  Content unload turns it off. */
+   int      (*bus_timeline_enable)(int on, unsigned first_line, unsigned last_line);
+   /* The newest recorded frame: fills *info and copies up to `max` spans, by
+    * start clock, into out[] (may be NULL with max 0).  Returns the number
+    * copied, or -1 when no frame has been recorded since it was turned on. */
+   int      (*bus_timeline_get)(struct vj_debug_bus_frame *info,
+                                struct vj_debug_bus_span *out, int max);
 };
 
 #ifdef __cplusplus
