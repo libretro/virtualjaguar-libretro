@@ -7,6 +7,11 @@
  *   DSPExecUntimedArmed  per-instruction breakpoint test and hot-spot
  *                        profiler hook (#1314), idle skip off.
  *
+ * The armed copy is built even when a benchmark build compiles the GDB
+ * stub's DSP hook out (DSP_GDB_HOOK 0, see dsp.c): it then carries only
+ * the profiler hook, and DSPExec() picks it only while the profiler
+ * counts.
+ *
  * DSPExec() picks one per slice from gdbArmedDSP (or hotspotActive, for
  * the hot-spot profiler), so a DSP breakpoint
  * set while a plain slice is on the stack (from a watchpoint halt, say)
@@ -20,7 +25,7 @@
 static DSP_NOINLINE void DSP_UNTIMED_NAME(int32_t cycles)
 {
 	int idleSkipActive;
-#if DSP_UNTIMED_GDB
+#if DSP_UNTIMED_GDB && DSP_GDB_HOOK
 	int gdbArmedSlice;
 #endif
 	/* Issue #811 late load write-back, armed for exactly the next
@@ -44,7 +49,7 @@ static DSP_NOINLINE void DSP_UNTIMED_NAME(int32_t cycles)
 
 	dsp_releaseTimeSlice_flag = 0;
 
-#if DSP_UNTIMED_GDB
+#if DSP_UNTIMED_GDB && DSP_GDB_HOOK
 	/* Same shape as GPUExec's cached locals (issue #532): a hot global
 	 * read per emulated instruction with an opaque opcode call in
 	 * between.  Only GDBHalt() can re-arm inside a slice. */
@@ -183,7 +188,7 @@ static DSP_NOINLINE void DSP_UNTIMED_NAME(int32_t cycles)
 
 		pcThis = dsp_pc;
 
-#if DSP_UNTIMED_GDB
+#if DSP_UNTIMED_GDB && DSP_GDB_HOOK
 		/* GDB stub (issue #652): checked after the IRQ dispatch and the
 		 * PC-escape bail, so a breakpoint on an ISR's first instruction
 		 * still fires.  GDBHalt() blocks in place (does not unwind this

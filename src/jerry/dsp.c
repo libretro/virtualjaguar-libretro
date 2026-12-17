@@ -2748,8 +2748,15 @@ static int32_t DSPIdleLoopProbe(int32_t cycles, uint32_t head, uint32_t jrAddr)
 
 static DSP_NOINLINE void DSPExecTimed(int32_t cycles);
 static DSP_NOINLINE void DSPExecUntimed(int32_t cycles);
-#if !defined(VJ_GDB_STUB_DISABLE_HOOKS) && !defined(VJ_GDB_STUB_DISABLE_DSP_HOOK)
 static DSP_NOINLINE void DSPExecUntimedArmed(int32_t cycles);
+
+/* The GDB stub's DSP hook, unless a benchmark build compiles it out (see
+ * the Makefile).  The armed loop is built either way: the hot-spot
+ * profiler needs it too. */
+#if !defined(VJ_GDB_STUB_DISABLE_HOOKS) && !defined(VJ_GDB_STUB_DISABLE_DSP_HOOK)
+#define DSP_GDB_HOOK 1
+#else
+#define DSP_GDB_HOOK 0
 #endif
 
 /* Timing models (pipeline or dram_timing) run a separate loop, picked
@@ -2764,10 +2771,12 @@ void DSPExec(int32_t cycles)
 {
 	if (vjs.gpuPipelineTiming || busArbiter.enabled)
 		DSPExecTimed(cycles);
-#if !defined(VJ_GDB_STUB_DISABLE_HOOKS) && !defined(VJ_GDB_STUB_DISABLE_DSP_HOOK)
+#if DSP_GDB_HOOK
 	else if (gdbArmedDSP || hotspotActive)
-		DSPExecUntimedArmed(cycles);
+#else
+	else if (hotspotActive)
 #endif
+		DSPExecUntimedArmed(cycles);
 	else
 		DSPExecUntimed(cycles);
 }
@@ -2776,11 +2785,9 @@ void DSPExec(int32_t cycles)
 #define DSP_UNTIMED_GDB  0
 #include "dsp_exec_untimed.h"
 
-#if !defined(VJ_GDB_STUB_DISABLE_HOOKS) && !defined(VJ_GDB_STUB_DISABLE_DSP_HOOK)
 #define DSP_UNTIMED_NAME DSPExecUntimedArmed
 #define DSP_UNTIMED_GDB  1
 #include "dsp_exec_untimed.h"
-#endif
 
 INLINE static void dsp_executeOpcode(uint32_t index)
 {

@@ -493,7 +493,10 @@ The hooks are one line each: `M68KInstructionHook()` in
 and the DSP loops in `src/jerry/dsp.c`: `DSPExecTimed()` (the timing-model
 loop) and the instrumented copy of the plain loop, `DSPExecUntimedArmed`
 (`dsp_exec_untimed.h`), which `DSPExec()` picks while the profiler counts,
-as it does for a GDB breakpoint.  Delay slots are counted by the taken
+as it does for a GDB breakpoint.  That copy is built even when a
+benchmark build compiles the GDB stub's DSP hook out
+(`VJ_GDB_STUB_DISABLE_HOOKS` / `VJ_GDB_STUB_DISABLE_DSP_HOOK`), so DSP code
+is counted in those builds too.  Delay slots are counted by the taken
 branch of the GPU and DSP `jump`/`jr` handlers (`HOTSPOT_RISC_SLOT`).  So
 with the profiler off, the plain DSP loop carries nothing for it, the 68K
 and GPU loops carry one never-taken branch each, and a taken `jump`/`jr`
