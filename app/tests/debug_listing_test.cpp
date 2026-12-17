@@ -426,6 +426,63 @@ static void testRows() {
     CHECK(parseCodeHex("", b) && b.empty());
 }
 
+// Qodo: limits on what an untrusted listing can cost.  A source field of tabs is cut where rmac's own line image
+// ends; lines whose first word holds a relocation are looked up by their first known byte, not scanned for every row.
+static void testLimits() {
+    SourceListing l;
+    std::string text = row(1, 0, "4E71", ' ', "\tnop") + row(2, 2, "4E75", ' ', "") ;
+    text.insert(text.size() - 1, std::string(1000000, '\t'));   // line 2's source: a million tabs
+    CHECK(parse(l, text, "t.lst") == ListingParse::Ok && l.lines().size() == 2);
+    CHECK(l.lines()[1].text.size() <= 1024);
+
+    // 20000 dc.b lines (one byte each, so no first word to index), then the code and a jump table of relocated longs
+    std::string big;
+    unsigned n = 1;
+    uint32_t loc = 0;
+    char hex[8];
+    for (int i = 0; i < 20000; i++, loc++) {
+        std::snprintf(hex, sizeof hex, "%02X", (unsigned)(i * 7) & 0xFF);
+        big += row(n++, loc, hex, ' ', "\tdc.b\t1");
+    }
+    loc = (loc + 1) & ~1u;
+    const uint32_t code = loc;
+    big += row(n++, loc, "343C5555", ' ', "\tmove.w\t#$5555,d2"), loc += 4;
+    big += row(n++, loc, "5242", ' ', "\taddq.w\t#1,d2"), loc += 2;
+    big += row(n++, loc, "4E75", ' ', "\trts"), loc += 2;
+    const uint32_t table = loc;
+    for (int i = 0; i < 200; i++, loc += 4) big += row(n++, loc, "xxxxxxxx", ' ', "\tdc.l\tlabel");
+    big += row(n++, loc, "4E714E71", ' ', "\tnop\n\tnop");
+    SourceListing b;
+    CHECK(parse(b, big, "big.lst") == ListingParse::Ok);
+    const Bytes mem = {0x34, 0x3C, 0x55, 0x55, 0x52, 0x42, 0x4E, 0x75, 0x00, 0x80, 0x20, 0x00};
+    SourceHit h = b.match(mem.data(), 0, mem.size(), 0x900000);
+    CHECK(h.found() && b.codes()[(size_t)h.code].location == code);
+    CHECK(h.examined < 300);   // the code's own word and the 200 table entries, not 20000 dc.b lines
+    // a dc.b line is still found by its byte and what follows it (the bytes repeat every 256 lines: the listing's
+    // own address picks one)
+    const Bytes dcb = {0x07, 0x0E, 0x15, 0x1C};
+    h = b.match(dcb.data(), 0, dcb.size(), 0x900001);
+    CHECK(!h.found() && h.candidates > 1 && h.score == 4);
+    h = b.match(dcb.data(), 0, dcb.size(), 1);
+    CHECK(h.found() && b.codes()[(size_t)h.code].location == 1 && h.examined < 300);
+    // and a relocated long by what is before it
+    const Bytes jt = {0x34, 0x3C, 0x55, 0x55, 0x52, 0x42, 0x4E, 0x75, 0x00, 0x80, 0x20, 0x00};
+    h = b.match(jt.data() + 8, 8, 4, 0x900008);
+    CHECK(h.found() && b.codes()[(size_t)h.code].location == table);
+}
+
+// Qodo: the 68000's disassembly wraps from $FFFFFE to 0; the rows on either side are still one run of memory.
+static void testBusWrap() {
+    SourceListing l;
+    const std::string text = row(1, 0, "4E71", ' ', "\tnop") + row(2, 2, "4E75", ' ', "\trts") +
+                             row(3, 4, "5678", ' ', "\tdc.w\t$5678");
+    CHECK(parse(l, text, "w.lst") == ListingParse::Ok);
+    const std::vector<CodeRow> rows = {{0xFFFFFE, "4E71"}, {0x000000, "4E75"}, {0x000002, "5678"}};
+    const std::vector<SourceHit> hits = l.matchRows(rows);
+    CHECK(hits.size() == 3 && hits[0].found() && l.where(hits[0]) == "w.s:1");   // alone, a nop is too little
+    CHECK(hits[1].found() && l.where(hits[1]) == "w.s:2" && hits[1].score == 6);
+}
+
 // ---- the store -------------------------------------------------------------------------------------------------------
 
 static void testStore() {
@@ -486,6 +543,8 @@ int main() {
     testIncludes();
     testMatch();
     testRows();
+    testLimits();
+    testBusWrap();
     testStore();
     std::printf("debug_listing_test: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;

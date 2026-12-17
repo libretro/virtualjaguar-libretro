@@ -73,6 +73,7 @@ struct SourceHit {
     int code = -1;           // index into codes(): the line whose bytes start at the address; -1: none (or ambiguous)
     unsigned candidates = 0; // places that agree as well as the best one (2 or more: the same code is in several places)
     unsigned score = 0;      // known bytes that agree around the address
+    unsigned examined = 0;   // places compared to find it (the cost of the lookup)
     bool found() const { return code >= 0; }
 };
 
@@ -123,7 +124,12 @@ private:
     std::vector<ListingCode> codes_;
     std::vector<ListingRun> runs_;
     std::vector<std::pair<uint16_t, uint32_t>> index_;   // (first two bytes, code), sorted
-    std::vector<uint32_t> loose_;                        // codes whose first two bytes are not both known
+    // Codes whose first two bytes are not both known: by their first known byte, (offset << 8 | byte, code) sorted,
+    // and the offsets that occur.  `wild_`: codes with no known byte of their own (a dc.l of a label), which only what
+    // is around them can place.
+    std::vector<std::pair<uint32_t, uint32_t>> looseIndex_;
+    std::vector<uint32_t> looseOffsets_;
+    std::vector<uint32_t> wild_;
 };
 
 // The listing the session uses, shared by the CPU debugger and the command line.  Where it comes from, in order: a file

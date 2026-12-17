@@ -22,6 +22,12 @@ constexpr size_t kTagCol = 38;
 constexpr size_t kSrcCol = 40;
 
 constexpr uintmax_t kMaxFileBytes = 64ull * 1024 * 1024;
+// rmac builds each listing line in a 1024-byte image (listing.h IMAGESIZ), so no source it lists is wider; a wider one,
+// tabs expanded, is cut there.  All the source text kept is capped too: tab expansion must not turn a listing within
+// the file cap into several times that in memory.
+constexpr size_t kMaxSourceCols = 1024;
+constexpr uint32_t kBusMask = 0xFFFFFF;
+constexpr size_t kMaxTextBytes = (size_t)kMaxFileBytes;
 
 int hexDigit(char c) {
     if (c >= '0' && c <= '9') return c - '0';
@@ -49,14 +55,15 @@ bool allSpaces(const std::string& s, size_t a, size_t b) {
 }
 
 // Tab stops every 8 columns of the listing line; the source starts at column 40, a multiple of 8, so they are the
-// source's own tab stops too.
-std::string expandTabs(const std::string& s) {
+// source's own tab stops too.  At most `max` characters.
+std::string expandTabs(const std::string& s, size_t max) {
     std::string out;
-    out.reserve(s.size());
+    out.reserve(std::min(s.size(), max));
     for (char c : s) {
+        if (out.size() >= max) break;
         if (c == '\t') {
             do out += ' ';
-            while (out.size() % 8);
+            while (out.size() % 8 && out.size() < max);
         } else {
             out += c;
         }
@@ -220,7 +227,9 @@ void SourceListing::clear() {
     codes_.clear();
     runs_.clear();
     index_.clear();
-    loose_.clear();
+    looseIndex_.clear();
+    looseOffsets_.clear();
+    wild_.clear();
 }
 
 size_t SourceListing::codeBytes() const {
@@ -314,6 +323,7 @@ ListingParse SourceListing::parse(const char* text, size_t size, const std::stri
     };
     bool skipSubtitle = false;
     size_t good = 0, bad = 0;
+    size_t textLeft = kMaxTextBytes;
 
     size_t pos = 0;
     while (pos < size) {
@@ -423,8 +433,9 @@ ListingParse SourceListing::parse(const char* text, size_t size, const std::stri
         }
         sl.file = file;
         sl.tag = r.tag;
-        sl.text = expandTabs(r.source);
+        sl.text = expandTabs(r.source, std::min(kMaxSourceCols, textLeft));
         while (!sl.text.empty() && sl.text.back() == ' ') sl.text.pop_back();
+        textLeft -= sl.text.size();
         lines_.push_back(std::move(sl));
 
         if (r.bytes.empty()) continue;
@@ -456,16 +467,30 @@ ListingParse SourceListing::parse(const char* text, size_t size, const std::stri
 
 void SourceListing::buildIndex() {
     index_.clear();
-    loose_.clear();
+    looseIndex_.clear();
+    looseOffsets_.clear();
+    wild_.clear();
     for (size_t i = 0; i < codes_.size(); i++) {
         const ListingCode& c = codes_[i];
         const ListingRun& r = runs_[c.run];
-        if (c.len >= 2 && r.known[c.pos] && r.known[c.pos + 1])
+        if (c.len >= 2 && r.known[c.pos] && r.known[c.pos + 1]) {
             index_.emplace_back((uint16_t)((r.bytes[c.pos] << 8) | r.bytes[c.pos + 1]), (uint32_t)i);
-        else
-            loose_.push_back((uint32_t)i);
+            continue;
+        }
+        // Every known byte of a code must agree, so its first one picks the memory it can match.
+        uint32_t k = 0;
+        while (k < c.len && !r.known[c.pos + k]) k++;
+        if (k == c.len) {
+            wild_.push_back((uint32_t)i);
+            continue;
+        }
+        looseIndex_.emplace_back((k << 8) | r.bytes[c.pos + k], (uint32_t)i);
+        looseOffsets_.push_back(k);
     }
     std::sort(index_.begin(), index_.end());
+    std::sort(looseIndex_.begin(), looseIndex_.end());
+    std::sort(looseOffsets_.begin(), looseOffsets_.end());
+    looseOffsets_.erase(std::unique(looseOffsets_.begin(), looseOffsets_.end()), looseOffsets_.end());
 }
 
 SourceHit SourceListing::match(const uint8_t* mem, size_t before, size_t after, uint32_t addr) const {
@@ -474,6 +499,7 @@ SourceHit SourceListing::match(const uint8_t* mem, size_t before, size_t after, 
     unsigned best = 0;
     std::vector<uint32_t> tied;
     auto consider = [&](uint32_t ci) {
+        h.examined++;
         const ListingCode& c = codes_[ci];
         const ListingRun& r = runs_[c.run];
         if (c.len > after) return;   // the memory we have does not hold the whole instruction
@@ -506,7 +532,13 @@ SourceHit SourceListing::match(const uint8_t* mem, size_t before, size_t after, 
         auto lo = std::lower_bound(index_.begin(), index_.end(), std::make_pair(key, (uint32_t)0));
         for (auto it = lo; it != index_.end() && it->first == key; ++it) consider(it->second);
     }
-    for (uint32_t ci : loose_) consider(ci);
+    for (uint32_t k : looseOffsets_) {
+        if (k >= after) break;
+        const uint32_t key = (k << 8) | mem[k];
+        auto lo = std::lower_bound(looseIndex_.begin(), looseIndex_.end(), std::make_pair(key, (uint32_t)0));
+        for (auto it = lo; it != looseIndex_.end() && it->first == key; ++it) consider(it->second);
+    }
+    for (uint32_t ci : wild_) consider(ci);
     if (best < kMinScore || tied.empty()) return h;
     h.score = best;
     h.candidates = (unsigned)tied.size();
@@ -543,7 +575,8 @@ std::vector<SourceHit> SourceListing::matchRows(const std::vector<CodeRow>& rows
             open = false;
             continue;
         }
-        if (!open || rows[i].addr != next) segs.push_back({buf.size(), buf.size()});
+        // The 68000's bus is 24 bits: the disassembly wraps from $FFFFFE to 0 (cpu_view's disasmForward).
+        if (!open || ((rows[i].addr ^ next) & kBusMask) != 0) segs.push_back({buf.size(), buf.size()});
         off[i] = buf.size();
         buf.insert(buf.end(), b.begin(), b.end());
         segs.back().end = buf.size();
