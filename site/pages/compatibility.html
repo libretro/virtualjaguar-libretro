@@ -1,22 +1,22 @@
 <!-- title: Compatibility | Virtual Jaguar libretro -->
 <!-- nav: Compatibility -->
-<!-- description: Atari Jaguar and Jaguar CD compatibility for Virtual Jaguar libretro v3.15.0: every commercial cartridge boots in the matrices, the known problems, and the data behind it. -->
+<!-- description: Atari Jaguar and Jaguar CD compatibility for Virtual Jaguar libretro v3.16.0: every commercial cartridge boots in the matrices, the known problems, and the data behind it. -->
 
 <h1>Compatibility</h1>
 <p class="lede">
-  In the boot matrices below (last regenerated for v3.15.0), every
+  In the boot matrices below (last regenerated for v3.16.0), every
   commercial cartridge and every disc in the Jaguar CD matrix boots and
   reaches game code with the default HLE boot. The only images that do not
   are public-domain demos and utilities, and two alternate dumps
   (Kasumi Ninja [a1], Fight For Your Life [a2]) whose verified dumps boot.
   A short list of titles still has accuracy problems, below. This page also
   lists what was fixed recently and how much to trust the test data. The
-  known-problems list is also current as of v3.15.0. No BIOS files are required
+  known-problems list is also current as of v3.16.0. No BIOS files are required
   (<a href="{{REPO}}#bios">README: BIOS</a>).
 </p>
 
 <section class="win">
-  <h2>Known problems <span class="badge warn">v3.15.0</span></h2>
+  <h2>Known problems <span class="badge warn">v3.16.0</span></h2>
   <div class="win-body">
     <div class="table-wrap"><table>
       <tr><th>Title</th><th>Problem</th><th>Tracking</th></tr>
@@ -60,6 +60,9 @@
   <div class="win-body">
     <div class="table-wrap"><table>
       <tr><th>Title</th><th>What was fixed</th><th>Release</th></tr>
+      <tr><td>Super Burnout</td>
+          <td>Played in the left channel only. The right channel&rsquo;s 16-bit writes now reach the sound output.</td>
+          <td><a href="{{REPO}}/blob/develop/docs/RELEASE_NOTES_v3.16.0.md">v3.16.0</a></td></tr>
       <tr><td>Xenowings</td>
           <td>Shot and explosion sound effects were missing. A RISC store right after a divide now waits for the quotient in the one case the chip netlists show it does.</td>
           <td><a href="{{REPO}}/blob/develop/docs/RELEASE_NOTES_v3.9.1.md">v3.9.1</a></td></tr>
@@ -169,7 +172,7 @@
           through the boot ROM, so both columns run the same way.</li>
       <li>The matrices record a stage plus coarse video and audio flags, so
           they cannot see most rendering or audio changes. Both were last
-          regenerated for v3.15.0.</li>
+          regenerated for v3.16.0.</li>
       <li>Further down <code>docs/cd-boot-matrix.md</code>, the dated
           &ldquo;Re-run notes&rdquo; sections are a history of fix runs on
           older builds, including PASS/FAIL verdicts from a stricter

@@ -203,6 +203,8 @@ int main()
     CHECK(!serverProblem("srt://h:9000?streamid=abc").empty());
     CHECK(!serverProblem("srt://h:9000?mode=caller&passphrase=abc").empty());
     CHECK(!serverProblem("https://h/whip?token=abc").empty());
+    CHECK(!serverProblem("rtmp://h/app?KEY").empty() && !serverProblem("rtmps://h/app?x=1&KEY").empty());   // a bare word is a key
+    CHECK(serverProblem("rtmp://h/app?x=1").empty() && serverProblem("srt://h:9000?mode=caller&flag").empty());
     CHECK(!serverProblem("rtmp://h/app with space").empty());
     CHECK(!serverProblem("rtmp:///app").empty());
     // every query name the redactor knows is refused (one list), in any case, anywhere in the query, and the others are kept
