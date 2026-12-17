@@ -43,6 +43,8 @@ static void count_log(const char *line)
 
 /* Cumulative counters the synthetic "core" keeps. */
 static struct PerfAdvFrame st;
+/* Also load the DSP enough to fire its three rules (every rule fires). */
+static int dsp_busy = 0;
 static uint64_t gpu_raw_by_op[64], gpu_score_by_op[64];
 static uint64_t dsp_raw_by_op[64], dsp_score_by_op[64];
 
@@ -81,7 +83,8 @@ static void run_field(int busy, int pipe)
         st.bus.x100[BUSPROF_REFRESH_HOLD] = (uint64_t)(f * 0.01 * 100.0);
         st.bus.x100[BUSPROF_GPU_BUS] = (uint64_t)(f * 0.15 * 100.0);
         st.bus.count[BUSPROF_GPU_BUS] = 3000;
-        st.bus.x100[BUSPROF_DSP_BUS] = (uint64_t)(f * 0.02 * 100.0);
+        st.bus.x100[BUSPROF_DSP_BUS] =
+            (uint64_t)(f * (dsp_busy ? 0.11 : 0.02) * 100.0);
         st.bus.count[BUSPROF_DSP_BUS] = 200;
         st.bus.x100[BUSPROF_BLIT_GPU_WAIT] = (uint64_t)(f * 0.12 * 100.0);
     }
@@ -141,6 +144,14 @@ static void run_field(int busy, int pipe)
         st.dsp.ticks += 40000;
         st.dsp.stall_port += 1000;
         st.dsp.stall_total += 1000;
+        if (dsp_busy)
+        {
+            /* RAW 15% and flags 10% of the DSP's ticks. */
+            st.dsp.stall_raw += 6000;
+            st.dsp.stall_flags += 4000;
+            st.dsp.stall_total += 10000;
+            dsp_raw_by_op[41] += 6000;
+        }
     }
     perf_advisor_frame(&st);
 }
@@ -312,6 +323,50 @@ int main(void)
     r = perf_advisor_last();
     check(perfAdvisorActive == 0, "shutdown stops it");
     check(r && r->partial && r->frames == 3, "partial report of 3 fields");
+
+    /* ---- every rule at once: all ten hints fit, ranked ---- */
+    {
+        /* In the expected order, by cost per field: 68K wait 50% and OP
+         * 40% of the field, GPU external 15%, GPU blit wait 12%, DSP
+         * external 11%, GPU hazards 40000 and flags 12000 ticks, DSP
+         * hazards 6000 and flags 4000 ticks, blit setup 1400 clocks. */
+        static const char *const all_ids[] =
+        {
+            "m68k_bus_wait", "op_bus", "gpu_external_loads",
+            "gpu_blit_wait", "dsp_external_loads", "gpu_data_hazards",
+            "gpu_flags_interlock", "dsp_data_hazards",
+            "dsp_flags_interlock", "blit_batch"
+        };
+        int n = (int)(sizeof(all_ids) / sizeof(all_ids[0]));
+
+        check(PERFADV_MAX_HINTS >= n, "a hint slot for every rule");
+        perf_advisor_configure(PERFADV_OUT_LOG, NULL, 4, 0, NULL);
+        dsp_busy = 1;
+        for (i = 0; i < 5; i++)
+            run_field(1, 1);
+        dsp_busy = 0;
+        r = perf_advisor_last();
+        check(r && r->nhints == n, "every rule fires: ten hints, none dropped");
+        ok = r != NULL;
+        for (i = 0; ok && i < n; i++)
+            if (!find_hint(r, all_ids[i], NULL))
+                ok = 0;
+        check(ok, "each of the ten rules is in the report");
+        for (i = 1; ok && i < r->nhints; i++)
+            if (r->hints[i].cost_clks > r->hints[i - 1].cost_clks)
+                ok = 0;
+        check(ok, "all ten ranked by cost, highest first");
+        ok = r != NULL && r->nhints == n;
+        for (i = 0; ok && i < n; i++)
+            if (strcmp(r->hints[i].id, all_ids[i]) != 0)
+            {
+                printf("  rank %d: %s, expected %s\n", i + 1,
+                       r->hints[i].id, all_ids[i]);
+                ok = 0;
+            }
+        check(ok, "the full ranked list, in order");
+        perf_advisor_shutdown();
+    }
 
     /* ---- the file: one JSON object per line ---- */
     fp = fopen(path, "r");

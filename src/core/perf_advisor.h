@@ -105,7 +105,10 @@ struct PerfAdvFrame
    struct RiscPipeCounters dsp;
 };
 
-#define PERFADV_MAX_HINTS 8
+/* One slot per rule that can fire: m68k_bus_wait, blit_batch, gpu_ and
+ * dsp_ data_hazards, flags_interlock and external_loads (6), gpu_blit_wait
+ * and op_bus.  Add a slot with every new rule (docs/perf-advisor.md). */
+#define PERFADV_MAX_HINTS 10
 
 struct PerfAdvHint
 {
