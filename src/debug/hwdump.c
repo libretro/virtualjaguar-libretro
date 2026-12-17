@@ -96,21 +96,43 @@ static void HWIndent(HWOut *o) {
 		HWPut(o, "  ");
 }
 
+/* The innermost open level, or -1 at the top level.  Levels past
+ * HW_MAX_DEPTH are still counted in depth (so HWEnd pairs up) but have
+ * no slot: they read as plain objects and their member counts are not
+ * kept. */
+static int HWTop(const HWOut *o) {
+	if (o->depth <= 0 || o->depth > HW_MAX_DEPTH)
+		return -1;
+	return o->depth - 1;
+}
+
+static int HWTopKind(const HWOut *o) {
+	int t = HWTop(o);
+	return t >= 0 ? o->kind[t] : HW_KIND_OBJ;
+}
+
+static void HWCountMember(HWOut *o) {
+	int t = HWTop(o);
+	if (t >= 0)
+		o->count[t]++;
+}
+
 static int HWInline(const HWOut *o) {
-	return o->depth > 0 && o->kind[o->depth - 1] == HW_KIND_INLINE;
+	return o->depth > 0 && HWTopKind(o) == HW_KIND_INLINE;
 }
 
 /* Starts a member: JSON comma + key, text indent + key. */
 static void HWKey(HWOut *o, const char *key) {
 	int d = o->depth;
+	int t = HWTop(o);
 
 	if (o->json) {
-		if (d > 0 && o->count[d - 1] > 0)
+		if (t >= 0 && o->count[t] > 0)
 			HWPut(o, ",");
 		/* One line per section, sub-object and list element. */
 		if (d == 1 || (o->opening && d <= 3))
 			HWPut(o, "\n");
-		if (key && (d == 0 || o->kind[d - 1] != HW_KIND_ARR))
+		if (key && (d == 0 || HWTopKind(o) != HW_KIND_ARR))
 			HWPrintf(o, "\"%s\":", key);
 	} else if (HWInline(o))
 		HWPrintf(o, " %s=", key ? key : "");
@@ -118,8 +140,7 @@ static void HWKey(HWOut *o, const char *key) {
 		HWIndent(o);
 		HWPrintf(o, "%-16s ", key ? key : "");
 	}
-	if (d > 0)
-		o->count[d - 1]++;
+	HWCountMember(o);
 }
 
 static void HWValue(HWOut *o, const char *text) {
@@ -150,8 +171,7 @@ static void HWObj(HWOut *o, const char *key) {
 			HWIndent(o);
 			HWPrintf(o, "%s:\n", key);
 		}
-		if (o->depth > 0)
-			o->count[o->depth - 1]++;
+		HWCountMember(o);
 	}
 	HWOpen(o, HW_KIND_OBJ);
 }
@@ -166,8 +186,7 @@ static void HWArr(HWOut *o, const char *key) {
 	} else {
 		HWIndent(o);
 		HWPrintf(o, "%s:\n", key);
-		if (o->depth > 0)
-			o->count[o->depth - 1]++;
+		HWCountMember(o);
 	}
 	HWOpen(o, HW_KIND_ARR);
 }
@@ -183,8 +202,7 @@ static void HWItem(HWOut *o, const char *label) {
 	} else {
 		HWIndent(o);
 		HWPut(o, label);
-		if (o->depth > 0)
-			o->count[o->depth - 1]++;
+		HWCountMember(o);
 	}
 	HWOpen(o, HW_KIND_INLINE);
 }
@@ -336,8 +354,7 @@ static void HWRegs(HWOut *o, const char *key, const uint32_t *v, int n) {
 		if ((i & 3) == 3 || i == n - 1)
 			HWPut(o, "\n");
 	}
-	if (o->depth > 0)
-		o->count[o->depth - 1]++;
+	HWCountMember(o);
 }
 
 /* ------------------------------------------------------------------ */
