@@ -413,6 +413,9 @@ static const char *const hwVideoModeNames[4] =
  * renders nothing for 6 and 7 (no depth path, phraseWidthToPixels 0), so they
  * report 0.  Not a power of two: 1 << 5 would say 32. */
 static const unsigned hwOpDepthBpp[8] = {1, 2, 4, 8, 16, 24, 0, 0};
+/* MEMCON1 ROMSPEED -> ROM cycle in system clocks, as the emulator charges it
+ * (src/core/bus_arbiter.c rom_speed_table; FASTROM overrides to 2). */
+static const unsigned hwRomClocks[4] = {10, 8, 6, 5};
 
 /* ------------------------------------------------------------------ */
 /* Sections                                                             */
@@ -427,6 +430,8 @@ static void HWDumpMeta(HWOut *o, unsigned frame) {
 	HWEnd(o);
 }
 
+static void HWOpLatched(HWOut *o, unsigned hi, unsigned lo);
+
 static void HWDumpTom(HWOut *o) {
 	unsigned vmode = HWTom16(0x28);
 	unsigned mode = (vmode >> 1) & 3u;
@@ -440,6 +445,11 @@ static void HWDumpTom(HWOut *o) {
 	unsigned bord1 = HWTom16(0x2A);
 	unsigned bord2 = HWTom16(0x2C);
 	unsigned olp = HWTom16(0x20) | (HWTom16(0x22) << 16);
+	unsigned obf = HWTom16(0x26);
+	unsigned obhi = (HWTom16(0x16) << 16) | HWTom16(0x14);
+	unsigned oblo = (HWTom16(0x12) << 16) | HWTom16(0x10);
+	unsigned mc1 = HWTom16(0x00);
+	unsigned mc2 = HWTom16(0x02);
 	unsigned pre = tomTimerPrescaler & 0xFFFFu;
 	unsigned div = tomTimerDivider & 0xFFFFu;
 	double clk = HWSysClock();
@@ -512,16 +522,40 @@ static void HWDumpTom(HWOut *o) {
 
 	HWObj(o, "object_processor");
 	HWX(o, "olp", olp, 6);
-	HWX(o, "obf", HWTom16(0x26), 4);
+	HWX(o, "obf", obf, 4);
+	/* Only bit 0 is defined: the flag BRANCH CC=3 tests (op.c). */
+	HWB(o, "obf_flag", obf & 1u);
 	/* OB0-3 ($F00010-16): the phrase of the object the OP latched last,
     * least significant word at the lowest address. */
-	HWX64(o, "current_object", (HWTom16(0x16) << 16) | HWTom16(0x14),
-	      (HWTom16(0x12) << 16) | HWTom16(0x10));
+	HWX64(o, "current_object", obhi, oblo);
+	HWOpLatched(o, obhi, oblo);
 	HWEnd(o);
 
+	/* MEMCON1/2 fields: docs/jtrm-register-map.md (JTRM Rev 8 pp.10-11),
+    * the bit map in src/tom/tom.c, codes for widths and column counts. */
 	HWObj(o, "memory");
-	HWX(o, "memcon1", HWTom16(0x00), 4);
-	HWX(o, "memcon2", HWTom16(0x02), 4);
+	HWX(o, "memcon1", mc1, 4);
+	HWB(o, "romhi", mc1 & 1u);
+	HWU(o, "romwidth", (mc1 >> 1) & 3u);
+	HWU(o, "rom_width_bits", 8u << ((mc1 >> 1) & 3u));
+	HWU(o, "romspeed", (mc1 >> 3) & 3u);
+	HWU(o, "dramspeed", (mc1 >> 5) & 3u);
+	HWB(o, "fastrom", mc1 & 0x80u);
+	HWU(o, "rom_clocks", (mc1 & 0x80u) ? 2u : hwRomClocks[(mc1 >> 3) & 3u]);
+	HWU(o, "iospeed", (mc1 >> 11) & 3u);
+	HWB(o, "cpu32", mc1 & 0x4000u);
+	HWX(o, "memcon2", mc2, 4);
+	HWU(o, "cols0", mc2 & 3u);
+	HWU(o, "dram0_columns", 256u << (mc2 & 3u));
+	HWU(o, "dwidth0", (mc2 >> 2) & 3u);
+	HWU(o, "dram0_width_bits", 8u << ((mc2 >> 2) & 3u));
+	HWU(o, "cols1", (mc2 >> 4) & 3u);
+	HWU(o, "dram1_columns", 256u << ((mc2 >> 4) & 3u));
+	HWU(o, "dwidth1", (mc2 >> 6) & 3u);
+	HWU(o, "dram1_width_bits", 8u << ((mc2 >> 6) & 3u));
+	HWU(o, "refrate", (mc2 >> 8) & 0xFu);
+	HWB(o, "bigend", mc2 & 0x1000u);
+	HWB(o, "hilo", mc2 & 0x2000u);
 	HWEnd(o);
 
 	HWObj(o, "pit");
@@ -785,6 +819,28 @@ static int HWOpReaches(const HWOpNode *n, int count, int from, int to,
 	return 0;
 }
 
+/* Phrase-0 decodes shared by the list walk and the latched OB phrase. */
+
+/* Bitmap / scaled LINK: the OP's own decode, mirror kludge included (op.c). */
+static uint32_t HWOpBitmapLink(unsigned hi, unsigned lo) {
+	uint32_t link = (((lo >> 24) & 0xFFu) | ((hi & 0x7FFu) << 8)) << 3;
+
+	if (link > 0x1FFFFFu && link < 0x800000u)
+		link &= 0xFF1FFFFFu;
+	return link & 0xFFFFF8u;
+}
+
+/* Branch LINK (taken arm). */
+static uint32_t HWOpBranchLink(unsigned hi, unsigned lo) {
+	return ((((lo >> 24) & 0xFFu) | ((hi & 0x7FFu) << 8)) << 3) & 0x3FFFF8u;
+}
+
+/* GPU object DATA: phrase bits 14-63 shifted down (what OB0-3 expose). */
+static void HWOpGpuData(HWOut *o, const char *key, unsigned hi, unsigned lo) {
+	HWX64(o, key, (hi >> 14) & 0x3FFFFu,
+	      ((lo >> 14) & 0x3FFFFu) | ((hi & 0x3FFFu) << 18));
+}
+
 static const char *HWOpTypeName(int type) {
 	switch (type) {
 	case -1:
@@ -826,6 +882,41 @@ static void HWOpEdge(HWOut *o, const char *key, const char *idxkey,
 	HWX(o, key, n->succ[k], 6);
 	HWI(o, idxkey, n->succ_idx[k]);
 	HWB(o, loopkey, n->succ_loop[k]);
+}
+
+/* The OB0-3 phrase, decoded.  OB latches only the FIRST phrase of an object
+ * (OB.NET; op.c latches it for GPU and stop objects), so a bitmap's phrase-1
+ * fields (xpos, depth, ...) are not available here. */
+static void HWOpLatched(HWOut *o, unsigned hi, unsigned lo) {
+	unsigned type = lo & 7u;
+
+	HWObj(o, "current_object_decoded");
+	HWS(o, "type", HWOpTypeName((int)type));
+	/* YPOS for every defined type but stop (bit 3 is its interrupt flag). */
+	if (type < 4)
+		HWU(o, "ypos", (lo >> 3) & 0x7FFu);
+	switch (type) {
+	case 0:
+	case 1:
+		HWU(o, "height", (lo >> 14) & 0x3FFu);
+		HWX(o, "data", (hi >> 11) << 3, 6);
+		HWX(o, "link", HWOpBitmapLink(hi, lo), 6);
+		break;
+	case 2:
+		HWOpGpuData(o, "data", hi, lo);
+		break;
+	case 3:
+		HWU(o, "cc", (lo >> 14) & 7u);
+		HWS(o, "condition", HWBranchCond((lo >> 14) & 7u));
+		HWX(o, "link", HWOpBranchLink(hi, lo), 6);
+		break;
+	case 4:
+		HWB(o, "interrupt", (lo >> 3) & 1u);
+		break;
+	default:
+		break;
+	}
+	HWEnd(o);
 }
 
 static void HWOpObject(HWOut *o, const HWOpNode *n, int idx) {
@@ -872,9 +963,7 @@ static void HWOpObject(HWOut *o, const HWOpNode *n, int idx) {
 		HWOpEdge(o, "link", "link_obj", "link_loop", n, 0);
 		break;
 	case 2:
-		/* DATA is bits 14-63, shown shifted down (what OB0-3 expose). */
-		HWX64(o, "data", (n->p0h >> 14) & 0x3FFFFu,
-		      ((n->p0l >> 14) & 0x3FFFFu) | ((n->p0h & 0x3FFFu) << 18));
+		HWOpGpuData(o, "data", n->p0h, n->p0l);
 		HWOpEdge(o, "next", "next_obj", "next_loop", n, 0);
 		break;
 	case 3:
@@ -953,11 +1042,7 @@ static void HWDumpOp(HWOut *o) {
 		switch (n->type) {
 		case 0:
 		case 1:
-			/* The OP's own link decode, mirror kludge included (op.c). */
-			n->succ[0] = (((n->p0l >> 24) & 0xFFu) | ((n->p0h & 0x7FFu) << 8)) << 3;
-			if (n->succ[0] > 0x1FFFFFu && n->succ[0] < 0x800000u)
-				n->succ[0] &= 0xFF1FFFFFu;
-			n->succ[0] &= 0xFFFFF8u;
+			n->succ[0] = HWOpBitmapLink(n->p0h, n->p0l);
 			n->nsucc = 1;
 			break;
 		case 2:
@@ -966,7 +1051,7 @@ static void HWDumpOp(HWOut *o) {
 			break;
 		case 3:
 			n->succ[0] = (addr + 8u) & 0xFFFFF8u;
-			n->succ[1] = ((((n->p0l >> 24) & 0xFFu) | ((n->p0h & 0x7FFu) << 8)) << 3) & 0x3FFFF8u;
+			n->succ[1] = HWOpBranchLink(n->p0h, n->p0l);
 			n->nsucc = 2;
 			break;
 		default:

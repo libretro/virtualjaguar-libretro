@@ -108,10 +108,27 @@ uses it).
   (`clock / (halfline_clocks * field_halflines)`); then the raw blank, sync
   and display window registers `HBB` .. `VI`.
 * `border` -- `BORD1`, `BORD2`, the 8-bit `red` / `green` / `blue`, and `BG`.
-* `object_processor` -- `OLP` (as the OP reads it, word-swapped), `OBF`, and
-  `current_object`: the phrase latched in `OB0`-`OB3` (the last object the OP
-  handed the GPU).
-* `memory` -- `MEMCON1`, `MEMCON2`.
+* `object_processor` -- `OLP` (as the OP reads it, word-swapped), `OBF` and
+  `obf_flag` (its bit 0, the flag a branch with `cc` 3 tests; no other bit is
+  defined), and `current_object`: the raw phrase latched in `OB0`-`OB3` (the
+  last GPU or stop object the OP reached).  `current_object_decoded` decodes
+  it the way the `op_list` walk decodes an object's first phrase: `type`,
+  then `ypos` (all but stop), and by type `height`, `data`, `link` (bitmap,
+  scaled), `data` (gpu, bits 14-63 shifted down), `cc`, `condition`, `link`
+  (branch), `interrupt` (stop).  OB holds only the first phrase, so a
+  bitmap's second-phrase fields (`xpos`, `depth`, ...) are not there.
+* `memory` -- the raw `MEMCON1` and `MEMCON2` words, each followed by its
+  fields (docs/jtrm-register-map.md, JTRM Rev 8 pp.10-11):
+  * `MEMCON1`: `romhi` (bit 0), `romwidth` (bits 1-2) and `rom_width_bits`
+    (8, 16, 32, 64), `romspeed` (bits 3-4), `dramspeed` (bits 5-6),
+    `fastrom` (bit 7), `rom_clocks` (the ROM cycle the emulator charges:
+    10/8/6/5 by `romspeed`, 2 with `fastrom`; `src/core/bus_arbiter.c`),
+    `iospeed` (bits 11-12), `cpu32` (bit 14).
+  * `MEMCON2`: `cols0` (bits 0-1) and `dram0_columns` (256, 512, 1024,
+    2048), `dwidth0` (bits 2-3) and `dram0_width_bits` (8, 16, 32, 64), the
+    same four for bank 1 (`cols1`, `dram1_columns`, `dwidth1`,
+    `dram1_width_bits`, bits 4-7), `refrate` (bits 8-11), `bigend`
+    (bit 12), `hilo` (bit 13).
 * `pit` -- TOM's timer: `prescaler`, `divider`, `enabled` (prescaler != 0),
   `rate_hz` (`clock / ((prescaler + 1) * (divider + 1))`).
 

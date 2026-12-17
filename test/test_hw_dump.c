@@ -19,6 +19,8 @@
  *      GPU objects stops at the 512-object limit (truncated), and an OLP
  *      that points at no memory is reported unreadable, not followed.
  *      Bitmap DEPTH 5 and 6 report 24 and 0 bits per pixel.
+ *   G) MEMCON1/2, OBF and the OB0-OB3 phrase poked through the debug
+ *      interface come back decoded into named fields, raw values kept.
  *   E) read-only: a save state taken before a dump is byte-identical to one
  *      taken after it (text and JSON).
  *   F) zero effect on the emulation: 120 frames with a text AND a JSON dump
@@ -445,6 +447,95 @@ static void partD(harness_config *cfg)
     free(j);
 }
 
+/* ---- G: MEMCON1/2, OBF and the OB0-3 phrase decoded ------------------------- */
+static void poke16(unsigned addr, unsigned v)
+{
+    unsigned char b[2];
+    b[0] = (unsigned char)(v >> 8);
+    b[1] = (unsigned char)v;
+    CHECK(g_if->poke(addr, b, 2, VJ_DBG_POKE_REGS | VJ_DBG_POKE_DANGEROUS) == 2);
+}
+
+/* OB0 $F00010 = phrase[15:0] .. OB3 $F00016 = phrase[63:48] (op.c,
+ * OPSetCurrentObject). */
+static void set_ob(unsigned hi, unsigned lo)
+{
+    poke16(0xF00010, lo & 0xFFFF);
+    poke16(0xF00012, lo >> 16);
+    poke16(0xF00014, hi & 0xFFFF);
+    poke16(0xF00016, hi >> 16);
+}
+
+static void partG(harness_config *cfg)
+{
+    char *j, *t;
+    char want[160];
+    unsigned hi, lo;
+    unsigned long long data;
+
+    /* MEMCON1 $48CD: ROMHI, ROMWIDTH 2, ROMSPEED 1, DRAMSPEED 2, FASTROM,
+     * IOSPEED 1, CPU32.  MEMCON2 $152D: COLS0 1, DWIDTH0 3, COLS1 2,
+     * DWIDTH1 0, REFRATE 5, BIGEND, not HILO. */
+    poke16(0xF00000, 0x48CD);
+    poke16(0xF00002, 0x152D);
+    poke16(0xF00026, 0x0001);
+    /* A GPU object: YPOS 77, DATA = phrase bits 14-63. */
+    hi = 0x12345678u;
+    lo = 0x9ABC0000u | (77u << 3) | 2u;
+    set_ob(hi, lo);
+    j = dump(VJ_DBG_HWDUMP_JSON);
+    t = dump(0);
+    CHECK(j && t);
+    if (j && t) {
+        CHECK(json_balanced(j));
+        CHECK(strstr(j, "\"memory\":{\"memcon1\":18637,\"romhi\":true,\"romwidth\":2,"
+                        "\"rom_width_bits\":32,\"romspeed\":1,\"dramspeed\":2,"
+                        "\"fastrom\":true,\"rom_clocks\":2,\"iospeed\":1,\"cpu32\":true,"
+                        "\"memcon2\":5421,\"cols0\":1,\"dram0_columns\":512,\"dwidth0\":3,"
+                        "\"dram0_width_bits\":64,\"cols1\":2,\"dram1_columns\":1024,"
+                        "\"dwidth1\":0,\"dram1_width_bits\":8,\"refrate\":5,"
+                        "\"bigend\":true,\"hilo\":false}") != NULL);
+        CHECK(strstr(j, "\"obf\":1,\"obf_flag\":true") != NULL);
+        data = ((((unsigned long long)hi) << 32) | lo) >> 14;
+        snprintf(want, sizeof want,
+                 "\"current_object\":\"0x%08X%08X\",\n\"current_object_decoded\":{"
+                 "\"type\":\"gpu\",\"ypos\":77,\"data\":\"0x%016llX\"}",
+                 hi, lo, data);
+        CHECK(strstr(j, want) != NULL);
+        CHECK(strstr(t, "memcon1          $48CD") != NULL);
+        CHECK(strstr(t, "rom_clocks       2") != NULL);
+        CHECK(strstr(t, "current_object_decoded:") != NULL);
+        CHECK(strstr(t, "obf_flag         yes") != NULL);
+    }
+    free(j);
+    free(t);
+
+    /* FASTROM off: ROMSPEED 1 costs 8 clocks.  OBF clear.  A bitmap phrase
+     * 0: HEIGHT 20, YPOS 40, DATA $123450, LINK $100110. */
+    poke16(0xF00000, 0x484D);
+    poke16(0xF00026, 0x0000);
+    hi = link_hi(0x100110) | ((0x123450u >> 3) << 11);
+    lo = link_lo(0x100110) | (20u << 14) | (40u << 3) | 0u;
+    set_ob(hi, lo);
+    j = dump(VJ_DBG_HWDUMP_JSON);
+    CHECK(j != NULL);
+    if (j) {
+        CHECK(strstr(j, "\"fastrom\":false,\"rom_clocks\":8,") != NULL);
+        CHECK(strstr(j, "\"obf\":0,\"obf_flag\":false") != NULL);
+        CHECK(strstr(j, "\"current_object_decoded\":{\"type\":\"bitmap\",\"ypos\":40,"
+                        "\"height\":20,\"data\":1193040,\"link\":1048848}") != NULL);
+    }
+    free(j);
+
+    /* A stop object with its interrupt flag: no YPOS. */
+    set_ob(0, 8u | 4u);
+    j = dump(VJ_DBG_HWDUMP_JSON);
+    CHECK(j != NULL);
+    if (j)
+        CHECK(strstr(j, "\"current_object_decoded\":{\"type\":\"stop\",\"interrupt\":true}") != NULL);
+    free(j);
+}
+
 /* ---- E: a dump leaves the save state alone ---------------------------------- */
 static void partE(harness_config *cfg)
 {
@@ -530,6 +621,7 @@ int main(int argc, char **argv)
     partE(&cfg);
     partC(&cfg);
     partD(&cfg);
+    partG(&cfg);
     harness_shutdown(&cfg);
 
     partF(argc, argv);
