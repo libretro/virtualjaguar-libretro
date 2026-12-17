@@ -1,0 +1,501 @@
+/*
+ * instr_trace.c -- per-instruction GPU/DSP trace with the stall "gap"
+ * (issue #1323).  See instr_trace.h for the design and
+ * docs/instruction-trace.md for the columns.
+ *
+ * C89-clean.
+ */
+#include "instr_trace.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "../debug/gdbdisasm.h"
+
+/* The pipeline model's stall counters (gpu.c, dsp.c).  Monotonic since
+ * the processor's last reset; the trace reads their change across each
+ * instruction, so it reuses the model's classification rather than
+ * repeating it. */
+extern uint64_t gpu_pipe_stall_score;
+extern uint64_t gpu_pipe_stall_score_ext;
+extern uint64_t gpu_pipe_stall_raw;
+extern uint64_t gpu_pipe_stall_port;
+extern uint64_t gpu_pipe_stall_flags;
+extern uint64_t gpu_pipe_stall_extra;
+extern uint64_t dsp_pipe_stall_score;
+extern uint64_t dsp_pipe_stall_score_ext;
+extern uint64_t dsp_pipe_stall_raw;
+extern uint64_t dsp_pipe_stall_port;
+extern uint64_t dsp_pipe_stall_flags;
+extern uint64_t dsp_pipe_stall_extra;
+
+/* TOM's register file: VC (the halfline counter) is at $F00006. */
+extern uint8_t tomRam8[];
+
+int instrTraceGPU = 0;
+int instrTraceDSP = 0;
+
+/* Counter order, and the order of the reason parts after them. */
+enum
+{
+   K_SCORE = 0, K_SCORE_EXT, K_RAW, K_PORT, K_FLAGS, K_EXTRA, K__N
+};
+
+enum
+{
+   P_SCORE = 0, P_RAW, P_PORT, P_FLAGS, P_EXTRA, P_MEM, P_BRANCH, P_OTHER,
+   P__N
+};
+
+static const char *const part_names[P__N] =
+{
+   "score", "raw", "port", "flags", "extra", "mem", "branch", "other"
+};
+
+static uint64_t *const it_ctr[ITRACE_CPU_COUNT][K__N] =
+{
+   { &gpu_pipe_stall_score, &gpu_pipe_stall_score_ext, &gpu_pipe_stall_raw,
+     &gpu_pipe_stall_port, &gpu_pipe_stall_flags, &gpu_pipe_stall_extra },
+   { &dsp_pipe_stall_score, &dsp_pipe_stall_score_ext, &dsp_pipe_stall_raw,
+     &dsp_pipe_stall_port, &dsp_pipe_stall_flags, &dsp_pipe_stall_extra }
+};
+
+typedef struct
+{
+   uint64_t clock;          /* processor cycles before this instruction */
+   uint32_t frame;
+   uint32_t pc;
+   uint32_t next_pc;
+   uint32_t rn;
+   uint32_t base;
+   uint32_t wait;
+   uint32_t part[P__N];
+   uint16_t vc;
+   uint16_t opcode;
+   uint8_t  cpu;
+} itrace_rec;
+
+/* Records held before they are formatted and written: bounds memory
+ * whatever the window. */
+#define ITRACE_BUF_RECORDS 4096u
+
+static itrace_rec        *it_buf;
+static unsigned           it_n;
+static FILE              *it_file;
+static instr_trace_log_t  it_log;
+static int                it_configured;   /* a configuration is held  */
+static int                it_done;         /* its window is over       */
+static int                it_cap_logged;
+static unsigned           it_mask;
+static char               it_path[1024];
+static uint32_t           it_start_arg;    /* as given (0 = next)      */
+static uint32_t           it_start;        /* resolved first frame     */
+static uint32_t           it_count;
+static uint32_t           it_max;
+static uint32_t           it_frame;
+static uint64_t           it_rows;
+static uint64_t           it_dropped;
+static uint64_t           it_cpu_rows[ITRACE_CPU_COUNT];
+static uint64_t           it_clock[ITRACE_CPU_COUNT];
+static uint64_t           it_last[ITRACE_CPU_COUNT][K__N];
+static int                it_cpu_armed[ITRACE_CPU_COUNT];
+
+/* Log lines are built in this buffer by each caller (no varargs). */
+static char it_line[1280];
+
+static void it_emit(void)
+{
+   if (it_log)
+      it_log(it_line);
+}
+
+static const char *mask_name(unsigned mask)
+{
+   if (mask == (ITRACE_MASK_GPU | ITRACE_MASK_DSP))
+      return "GPU+DSP";
+   return (mask & ITRACE_MASK_GPU) ? "GPU" : "DSP";
+}
+
+/* Disassembly without the "$addr: word  " prefix the shared
+ * disassembler puts in front, with runs of spaces folded to one. */
+static void disasm(const itrace_rec *r, char *out, size_t max)
+{
+   char tmp[96];
+   const char *s;
+   size_t n = 0;
+   int prev_space = 0;
+
+   GDBDisasmOne(r->cpu == ITRACE_CPU_GPU ? GDBDisasmGPUMnemonics
+                                         : GDBDisasmDSPMnemonics,
+                 (unsigned)(r->pc & 0xFFFFFF), r->opcode,
+                 (unsigned short)(r->rn & 0xFFFF),
+                 (unsigned short)(r->rn >> 16), tmp, (int)sizeof(tmp) - 1);
+   tmp[sizeof(tmp) - 1] = '\0';
+   s = strstr(tmp, ": ");
+   s = s ? s + 2 : tmp;
+   while (*s && *s != ' ')          /* the instruction word */
+      s++;
+   while (*s == ' ')
+      s++;
+   for (; *s && n + 1 < max; s++)
+   {
+      if (*s == ' ' && prev_space)
+         continue;
+      prev_space = (*s == ' ');
+      out[n++] = *s;
+   }
+   while (n > 0 && out[n - 1] == ' ')
+      n--;
+   out[n] = '\0';
+}
+
+static void it_flush(void)
+{
+   unsigned i, k;
+   char text[96], reason[64];
+
+   if (it_file)
+   {
+      for (i = 0; i < it_n; i++)
+      {
+         const itrace_rec *r = &it_buf[i];
+         size_t rl = 0;
+
+         disasm(r, text, sizeof(text));
+         reason[0] = '\0';
+         for (k = 0; k < P__N; k++)
+         {
+            if (!r->part[k])
+               continue;
+            rl += (size_t)snprintf(reason + rl, sizeof(reason) - rl, "%s%s",
+                                   rl ? "+" : "", part_names[k]);
+            if (rl >= sizeof(reason))
+               rl = sizeof(reason) - 1;
+         }
+         fprintf(it_file,
+                 "%s,%lu,%u,%lu,%06lX,%04X,\"%s\",%06lX,%08lX,%lu,%lu,%lu,%s",
+                 r->cpu == ITRACE_CPU_GPU ? "gpu" : "dsp",
+                 (unsigned long)r->frame, (unsigned)r->vc,
+                 (unsigned long)r->clock, (unsigned long)r->pc,
+                 (unsigned)r->opcode, text, (unsigned long)r->next_pc,
+                 (unsigned long)r->rn,
+                 (unsigned long)(r->base + r->wait),
+                 (unsigned long)r->base, (unsigned long)r->wait,
+                 reason[0] ? reason : "-");
+         for (k = 0; k < P__N; k++)
+            fprintf(it_file, ",%lu", (unsigned long)r->part[k]);
+         fputc('\n', it_file);
+      }
+      fflush(it_file);
+   }
+   it_rows += it_n;
+   it_n = 0;
+}
+
+static void it_disarm(void)
+{
+   instrTraceGPU = 0;
+   instrTraceDSP = 0;
+   it_cpu_armed[ITRACE_CPU_GPU] = 0;
+   it_cpu_armed[ITRACE_CPU_DSP] = 0;
+}
+
+/* Close the file and report.  The configuration is kept, so an
+ * unchanged option does not restart a finished window. */
+static void it_finish(void)
+{
+   it_disarm();
+   if (!it_file)
+      return;
+   it_flush();
+   fclose(it_file);
+   it_file = NULL;
+   snprintf(it_line, sizeof(it_line),
+            "[itrace] wrote %lu instructions (GPU %lu, DSP %lu) to %s",
+            (unsigned long)it_rows,
+            (unsigned long)it_cpu_rows[ITRACE_CPU_GPU],
+            (unsigned long)it_cpu_rows[ITRACE_CPU_DSP], it_path);
+   it_emit();
+   if (it_dropped)
+   {
+      snprintf(it_line, sizeof(it_line),
+               "[itrace] row cap %lu reached: %lu more instructions in "
+               "the window were not recorded", (unsigned long)it_max,
+               (unsigned long)it_dropped);
+      it_emit();
+   }
+}
+
+static void it_stop(void)
+{
+   it_finish();
+   free(it_buf);
+   it_buf = NULL;
+   it_n = 0;
+   it_configured = 0;
+   it_done = 0;
+}
+
+int instr_trace_configure(unsigned cpu_mask, const char *path,
+                          uint32_t start_frame, uint32_t frames,
+                          uint32_t max_rows, instr_trace_log_t log_fn)
+{
+   it_log = log_fn;
+   if (!path)
+      path = "";
+   cpu_mask &= ITRACE_MASK_GPU | ITRACE_MASK_DSP;
+   if (frames == 0)
+      frames = 1;
+   if (max_rows == 0)
+      max_rows = ITRACE_DEFAULT_MAX_ROWS;
+   if (!cpu_mask || !path[0] || strlen(path) >= sizeof(it_path))
+   {
+      it_stop();
+      return path[0] == '\0' || cpu_mask == 0;
+   }
+   if (it_configured && cpu_mask == it_mask && !strcmp(path, it_path)
+       && start_frame == it_start_arg && frames == it_count
+       && max_rows == it_max)
+      return 1;
+
+   it_stop();
+   it_buf = (itrace_rec *)malloc(ITRACE_BUF_RECORDS * sizeof(itrace_rec));
+   it_file = it_buf ? fopen(path, "w") : NULL;
+   if (!it_file)
+   {
+      free(it_buf);
+      it_buf = NULL;
+      snprintf(it_line, sizeof(it_line),
+               "[itrace] cannot write the instruction trace to %s", path);
+      it_emit();
+      return 0;
+   }
+   strcpy(it_path, path);
+   it_mask      = cpu_mask;
+   it_start_arg = start_frame;
+   it_start     = start_frame ? start_frame : it_frame + 1;
+   it_count     = frames;
+   it_max       = max_rows;
+   it_rows      = 0;
+   it_dropped   = 0;
+   it_cap_logged = 0;
+   it_cpu_rows[ITRACE_CPU_GPU] = 0;
+   it_cpu_rows[ITRACE_CPU_DSP] = 0;
+   it_configured = 1;
+   it_done       = 0;
+   fputs("cpu,frame,vc,clock,pc,opcode,disasm,next_pc,rn,cycles,base,"
+         "wait,reason,score,raw,port,flags,extra,mem,branch,other\n", it_file);
+   fflush(it_file);
+   snprintf(it_line, sizeof(it_line),
+            "[itrace] recording %s instructions, frames %lu-%lu, to %s",
+            mask_name(cpu_mask), (unsigned long)it_start,
+            (unsigned long)(it_start + frames - 1), it_path);
+   it_emit();
+   return 1;
+}
+
+static void it_arm(unsigned cpu)
+{
+   unsigned k;
+
+   if (it_cpu_armed[cpu])
+      return;
+   for (k = 0; k < K__N; k++)
+      it_last[cpu][k] = *it_ctr[cpu][k];
+   it_clock[cpu] = 0;
+   it_cpu_armed[cpu] = 1;
+}
+
+void instr_trace_frame_begin(void)
+{
+   it_frame++;
+   if (!it_configured || it_done)
+      return;
+   if (it_frame < it_start)
+      return;
+   if (it_frame - it_start >= it_count)
+   {
+      it_finish();
+      it_done = 1;
+      return;
+   }
+   if (it_rows + it_n >= it_max)
+      return;
+   if (it_mask & ITRACE_MASK_GPU)
+   {
+      it_arm(ITRACE_CPU_GPU);
+      instrTraceGPU = 1;
+   }
+   if (it_mask & ITRACE_MASK_DSP)
+   {
+      it_arm(ITRACE_CPU_DSP);
+      instrTraceDSP = 1;
+   }
+}
+
+void instr_trace_frame_end(void)
+{
+   if (!it_configured || it_done)
+      return;
+   if (it_n)
+      it_flush();
+   if (it_frame >= it_start && it_frame - it_start + 1 >= it_count)
+   {
+      it_finish();
+      it_done = 1;
+   }
+}
+
+uint32_t instr_trace_frame(void)
+{
+   return it_frame;
+}
+
+void instr_trace_shutdown(void)
+{
+   it_stop();
+   it_frame = 0;
+}
+
+void instr_trace_record(unsigned cpu, uint32_t pc, uint32_t next_pc,
+                        uint16_t opcode, uint32_t rn, uint32_t base,
+                        uint32_t bus, uint32_t core)
+{
+   itrace_rec *r;
+   uint32_t d[K__N], wait, known;
+   unsigned k;
+
+   if (cpu >= ITRACE_CPU_COUNT || !it_cpu_armed[cpu] || !it_buf)
+      return;
+   if (it_rows + it_n >= it_max)
+   {
+      it_dropped++;
+      if (!it_cap_logged)
+      {
+         it_cap_logged = 1;
+         snprintf(it_line, sizeof(it_line),
+                  "[itrace] row cap %lu reached in frame %lu; the rest of "
+                  "the window is not recorded", (unsigned long)it_max,
+                  (unsigned long)it_frame);
+         it_emit();
+      }
+      /* Nothing more fits: stop the exec loops calling at the next
+       * slice.  it_dropped then counts only this slice's remainder. */
+      instrTraceGPU = 0;
+      instrTraceDSP = 0;
+      return;
+   }
+   if (it_n >= ITRACE_BUF_RECORDS)
+      it_flush();
+
+   /* What the pipeline model's counters moved by across this
+    * instruction.  A processor reset zeroes them: count from zero. */
+   for (k = 0; k < K__N; k++)
+   {
+      uint64_t now = *it_ctr[cpu][k];
+      uint64_t was = it_last[cpu][k];
+      d[k] = (uint32_t)(now >= was ? now - was : now);
+      it_last[cpu][k] = now;
+   }
+
+   r = &it_buf[it_n++];
+   r->clock   = it_clock[cpu];
+   r->frame   = it_frame;
+   r->pc      = pc;
+   r->next_pc = next_pc;
+   r->rn      = rn;
+   r->opcode  = opcode;
+   r->cpu     = (uint8_t)cpu;
+   r->vc      = (uint16_t)(((unsigned)tomRam8[0x06] << 8) | tomRam8[0x07]);
+   r->base    = base;
+   wait       = bus + core;
+   r->wait    = wait;
+   r->part[P_SCORE] = d[K_SCORE];
+   r->part[P_RAW]   = d[K_RAW];
+   r->part[P_PORT]  = d[K_PORT];
+   r->part[P_FLAGS] = d[K_FLAGS];
+   r->part[P_EXTRA] = d[K_EXTRA];
+   /* The wall-time stall is external bus/memory, less a score-board
+    * wait on an external load's data, which the model charges there
+    * too and which is already in `score`. */
+   r->part[P_MEM]   = bus > d[K_SCORE_EXT] ? bus - d[K_SCORE_EXT] : 0;
+   known = d[K_SCORE] + d[K_RAW] + d[K_PORT] + d[K_FLAGS] + d[K_EXTRA]
+         + r->part[P_MEM];
+   /* Everything else the model charged.  On a jump/jr that is the
+    * taken branch's delay-slot instruction and pipeline refill (the
+    * delay slot runs inside the branch, so it has no row of its own);
+    * elsewhere the local-RAM load engine being busy, and the like. */
+   r->part[P_BRANCH] = 0;
+   r->part[P_OTHER]  = wait > known ? wait - known : 0;
+   if ((opcode >> 10) == 52 || (opcode >> 10) == 53)
+   {
+      r->part[P_BRANCH] = r->part[P_OTHER];
+      r->part[P_OTHER]  = 0;
+   }
+   it_clock[cpu] += (uint64_t)base + wait;
+   it_cpu_rows[cpu]++;
+}
+
+unsigned instr_trace_parse_cpu(const char *s)
+{
+   if (!s)
+      return 0;
+   if (!strcmp(s, "gpu"))
+      return ITRACE_MASK_GPU;
+   if (!strcmp(s, "dsp"))
+      return ITRACE_MASK_DSP;
+   if (!strcmp(s, "both"))
+      return ITRACE_MASK_GPU | ITRACE_MASK_DSP;
+   return 0;
+}
+
+static int parse_u32(const char *s, size_t len, uint32_t *out)
+{
+   uint32_t v = 0;
+   size_t i;
+
+   if (len == 0 || len > 9)
+      return 0;
+   for (i = 0; i < len; i++)
+   {
+      if (s[i] < '0' || s[i] > '9')
+         return 0;
+      v = v * 10u + (uint32_t)(s[i] - '0');
+   }
+   *out = v;
+   return 1;
+}
+
+int instr_trace_parse_window(const char *s, uint32_t *start, uint32_t *count)
+{
+   const char *colon;
+   uint32_t a = 0, b = 0;
+
+   if (!s)
+      return 0;
+   colon = strchr(s, ':');
+   if (colon)
+   {
+      if (!parse_u32(s, (size_t)(colon - s), &a)
+          || !parse_u32(colon + 1, strlen(colon + 1), &b))
+         return 0;
+   }
+   else if (!parse_u32(s, strlen(s), &b))
+      return 0;
+   if (b == 0)
+      return 0;
+   *start = a;
+   *count = b;
+   return 1;
+}
+
+uint64_t instr_trace_rows(void)
+{
+   return it_rows + it_n;
+}
+
+uint64_t instr_trace_dropped(void)
+{
+   return it_dropped;
+}

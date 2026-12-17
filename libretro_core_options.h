@@ -275,6 +275,40 @@ struct retro_core_option_v2_definition option_defs_us[] = {
       },
       "disabled"
    },
+   {
+      "virtualjaguar_instr_trace",
+      "Instruction Trace (Developers)",
+      NULL,
+      "For homebrew developers: write every GPU and/or DSP instruction to virtualjaguar-instr-trace.csv in the save directory, one row each, with its frame, scanline, cycle count, address, disassembly and the cycles it took. A 'gap' breakdown says how many cycles it waited and why: a register still loading or dividing (score-board), the result of the instruction just before it (RAW), the register write-back port, the flags, the MOVEI/indexed extra cycles, or the external bus and memory. The reasons come from the timing model, so turn on GPU/DSP Pipeline Timing (and DRAM Timing for memory) to see them; with those off every instruction shows its plain cycle count. Recording starts at the next frame and lasts for Instruction Trace Length; turn it Off and on again for another window. Files get large (about 100 bytes an instruction, up to a million rows). Changes nothing about emulation. Leave Off for playing games.",
+      NULL,
+      "diagnostics",
+      {
+         { "disabled", "Off" },
+         { "gpu",      "GPU" },
+         { "dsp",      "DSP" },
+         { "both",     "GPU + DSP" },
+         { NULL, NULL },
+      },
+      "disabled"
+   },
+   {
+      "virtualjaguar_instr_trace_frames",
+      "Instruction Trace Length (Developers)",
+      NULL,
+      "How many frames Instruction Trace records, starting at the frame after it is turned on.",
+      NULL,
+      "diagnostics",
+      {
+         { "1",  "1 frame" },
+         { "2",  "2 frames" },
+         { "5",  "5 frames" },
+         { "10", "10 frames" },
+         { "30", "30 frames" },
+         { "60", "60 frames" },
+         { NULL, NULL },
+      },
+      "1"
+   },
    /* Speed category, ordered by what a user should try first: the two
     * free fast-forwards (identical output, less work), then the two
     * overclocks, which change what the game computes and can break it.

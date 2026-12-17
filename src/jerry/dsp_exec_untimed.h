@@ -257,6 +257,15 @@ static DSP_NOINLINE void DSP_UNTIMED_NAME(int32_t cycles)
 			ldxArmed = DSPLoadOverwritePeek(&ldxVal, &ldxPc);
 			dsp_ldx_slot = NULL;
 		}
+#if DSP_UNTIMED_GDB
+		/* Instruction trace (instr_trace.h): DSPExec sends a traced
+		 * untimed slice here, so the plain instance carries no hook.
+		 * Untimed: every instruction costs its table cycles, no stall. */
+		if (instrTraceDSP)
+			instr_trace_record(ITRACE_CPU_DSP, pcThis, dsp_pc, opcode,
+			                   dsp_reg[opcode & 0x1F],
+			                   (uint32_t)dsp_opcode_cycles[index], 0, 0);
+#endif
 
 		/* Idle-loop fast-forward (issue #569).  A taken `jr` that landed
 		 * on or behind its own address, up to its full reach of 15 words

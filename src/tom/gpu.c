@@ -38,6 +38,7 @@
 #include "settings.h"
 #include "blit_memo.h"
 #include "../core/vjtrace.h"
+#include "../core/instr_trace.h"
 #include "../core/crash_detect.h"
 #include "perf_iface.h"
 #include "gdbstub.h"
@@ -222,6 +223,10 @@ uint64_t gpu_pipe_stall_raw   = 0;
 uint64_t gpu_pipe_stall_port  = 0;
 uint64_t gpu_pipe_stall_flags = 0;
 uint64_t gpu_pipe_stall_extra = 0;   /* MOVEI/indexed issue extras (R16/R6/R7) */
+/* The part of `score` that waited on an EXTERNAL load's data, which is
+ * charged as wall time (gpu_bus_stall).  Lets the instruction trace
+ * (instr_trace.c) tell it apart from the external bus/memory stall. */
+uint64_t gpu_pipe_stall_score_ext = 0;
 uint64_t gpu_pipe_issue_total = 0;
 uint64_t gpu_pipe_ticks_total = 0;
 
@@ -402,7 +407,10 @@ static void GPUPipeCheckUse(uint32_t index)
    if (wait)
    {
       if (wait_is_ext)
+      {
          gpu_bus_stall += wait;
+         gpu_pipe_stall_score_ext += wait;
+      }
       else
          gpu_pipe_core_stall += wait;
       gpu_pipe_stall_total += wait;
@@ -1834,6 +1842,7 @@ void GPUReset(void)
    gpu_pipe_stall_port  = 0;
    gpu_pipe_stall_flags = 0;
    gpu_pipe_stall_extra = 0;
+   gpu_pipe_stall_score_ext = 0;
    gpu_pipe_issue_total = 0;
    gpu_pipe_ticks_total = 0;
    {
@@ -2881,6 +2890,9 @@ void GPUExec(int32_t cycles)
     * instruction (see gpu_ldx_slot). */
    uint32_t *ldxArmed = NULL;
    uint32_t ldxVal = 0, ldxPc = 0;
+   /* Instruction trace (instr_trace.h), cached like gdbArmedSlice: it
+    * only changes at frame boundaries. */
+   int      traceSlice;
 
    if (!GPU_RUNNING)
       return;
@@ -2941,6 +2953,11 @@ void GPUExec(int32_t cycles)
    if (vjtrace_armed || vjtrace_nwatch)
       idleSkipActive = 0;
 #endif
+   /* The instruction trace records every instruction; the fast-forward
+    * skips them (bit-exact, so turning it off changes nothing else). */
+   traceSlice = instrTraceGPU;
+   if (traceSlice)
+      idleSkipActive = 0;
 #if !defined(VJ_GDB_STUB_DISABLE_HOOKS) && !defined(VJ_GDB_STUB_DISABLE_IDLE_GATE)
    /* GDB stub (issue #652): a GPU breakpoint or pending step inside the
     * loop would be stepped clean over -- same reasoning as DSPExec. */
@@ -3084,6 +3101,13 @@ void GPUExec(int32_t cycles)
             gpu_reg_ready_ext[gpu_opcode_second_parameter] = 0;
          }
       }
+
+      /* Instruction trace: one never-taken branch when off. */
+      if (traceSlice)
+         instr_trace_record(ITRACE_CPU_GPU, pcThis, gpu_pc, opcode,
+                            gpu_reg[opcode & 0x1F],
+                            (uint32_t)gpu_opcode_cycles[index],
+                            gpu_bus_stall, gpu_pipe_core_stall);
 
       /* Bus stalls are wall time (sysclks); the slice budget is in the
        * GPU's scaled cycle domain.  Convert so a DRAM wait costs the

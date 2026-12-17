@@ -83,6 +83,7 @@ SOURCES_C :=  \
 	$(CORE_DIR)/src/core/event.c \
 	$(CORE_DIR)/src/jerry/eeprom.c \
 	$(CORE_DIR)/src/core/filedb.c \
+	$(CORE_DIR)/src/core/instr_trace.c \
 	$(CORE_DIR)/src/core/titledb.c \
 	$(CORE_DIR)/src/core/titlehook.c \
 	$(CORE_DIR)/src/core/hookfile.c \

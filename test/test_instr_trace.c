@@ -1,0 +1,309 @@
+/* test_instr_trace.c -- unit test for the instruction trace module
+ * (src/core/instr_trace.c, issue #1323), without the core.
+ *
+ * Build (make test does this):
+ *   cc -O2 -Wall -std=c99 -I. -Isrc -Isrc/core -Ilibretro-common/include \
+ *      -o test/test_instr_trace test/test_instr_trace.c src/core/instr_trace.c
+ *
+ * The module reads the GPU/DSP pipeline model's stall counters and TOM's
+ * VC register, so this file defines them and plays the exec loop: it
+ * moves the counters the way gpu.c/dsp.c do for an instruction, calls
+ * instr_trace_record(), and checks the CSV row that comes out.
+ *
+ * Covers: the window (start frame, length, nothing before or after),
+ * each reason column (score, raw, port, flags, extra, mem, branch,
+ * other) and that the parts add up to the wait, the external-load split
+ * between score and mem, a counter reset mid-window, the disassembly
+ * (movei immediate from Rn), the row cap, an idempotent reconfigure, the
+ * option/env parsers, and an unwritable path.
+ *
+ * The real hooks in gpu.c/dsp.c are covered by test_instr_trace_core.c.
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+
+#include "../src/core/instr_trace.h"
+
+/* What instr_trace.c expects from gpu.c, dsp.c and tom.c. */
+uint64_t gpu_pipe_stall_score, gpu_pipe_stall_score_ext, gpu_pipe_stall_raw,
+         gpu_pipe_stall_port, gpu_pipe_stall_flags, gpu_pipe_stall_extra;
+uint64_t dsp_pipe_stall_score, dsp_pipe_stall_score_ext, dsp_pipe_stall_raw,
+         dsp_pipe_stall_port, dsp_pipe_stall_flags, dsp_pipe_stall_extra;
+uint8_t tomRam8[0x4000];
+
+static int passes, fails;
+#define CHECK(cond, ...) do { if (cond) passes++; else { fails++; \
+   printf("  FAIL (line %d): ", __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
+
+static char logbuf[8192];
+static void log_line(const char *line)
+{
+   strncat(logbuf, line, sizeof(logbuf) - strlen(logbuf) - 2);
+   strcat(logbuf, "\n");
+}
+
+#define OP(opc, r1, r2) ((uint16_t)(((opc) << 10) | ((r1) << 5) | (r2)))
+
+/* ---- reading the CSV back ------------------------------------------- */
+#define MAX_ROWS 64
+#define NCOL 21
+static char rows[MAX_ROWS][NCOL][64];
+static int  nrows;
+static char header[1024];
+
+static const char *const COLS[NCOL] = {
+   "cpu", "frame", "vc", "clock", "pc", "opcode", "disasm", "next_pc", "rn",
+   "cycles", "base", "wait", "reason", "score", "raw", "port", "flags",
+   "extra", "mem", "branch", "other"
+};
+
+static int col(const char *name)
+{
+   int i;
+   for (i = 0; i < NCOL; i++)
+      if (!strcmp(COLS[i], name))
+         return i;
+   return -1;
+}
+
+static const char *cell(int row, const char *name) { return rows[row][col(name)]; }
+static long num(int row, const char *name) { return strtol(cell(row, name), NULL, 10); }
+
+static int read_csv(const char *path)
+{
+   FILE *f = fopen(path, "r");
+   char line[1024];
+   nrows = 0;
+   header[0] = '\0';
+   if (!f)
+      return 0;
+   if (fgets(line, sizeof(line), f))
+      snprintf(header, sizeof(header), "%s", line);
+   while (nrows < MAX_ROWS && fgets(line, sizeof(line), f))
+   {
+      const char *p = line;
+      int c = 0, inq = 0;
+      size_t n = 0;
+      for (; *p && *p != '\n' && c < NCOL; p++)
+      {
+         if (*p == '"') { inq = !inq; continue; }
+         if (*p == ',' && !inq) { rows[nrows][c][n] = '\0'; c++; n = 0; continue; }
+         if (n + 1 < sizeof(rows[0][0]))
+            rows[nrows][c][n++] = *p;
+      }
+      if (c < NCOL)
+         rows[nrows][c][n] = '\0';
+      CHECK(c == NCOL - 1, "row %d has %d columns", nrows, c + 1);
+      nrows++;
+   }
+   fclose(f);
+   return 1;
+}
+
+/* One instruction as the exec loop reports it, after moving the
+ * counters the way the pipeline model would. */
+typedef struct
+{
+   uint16_t op;
+   uint32_t rn;
+   uint32_t base, bus, core;
+   uint32_t score, score_ext, raw, port, flags, extra;
+} instr;
+
+static void run_gpu(uint32_t pc, const instr *in)
+{
+   gpu_pipe_stall_score     += in->score;
+   gpu_pipe_stall_score_ext += in->score_ext;
+   gpu_pipe_stall_raw       += in->raw;
+   gpu_pipe_stall_port      += in->port;
+   gpu_pipe_stall_flags     += in->flags;
+   gpu_pipe_stall_extra     += in->extra;
+   instr_trace_record(ITRACE_CPU_GPU, pc, pc + 2, in->op, in->rn,
+                      in->base, in->bus, in->core);
+}
+
+static void check_sums(void)
+{
+   int r;
+   for (r = 0; r < nrows; r++)
+   {
+      long parts = num(r, "score") + num(r, "raw") + num(r, "port")
+                 + num(r, "flags") + num(r, "extra") + num(r, "mem")
+                 + num(r, "branch") + num(r, "other");
+      CHECK(num(r, "cycles") == num(r, "base") + num(r, "wait"),
+            "row %d: cycles = base + wait", r);
+      CHECK(parts == num(r, "wait"), "row %d: parts %ld add up to wait %ld",
+            r, parts, num(r, "wait"));
+   }
+}
+
+int main(void)
+{
+   const char *path = "/tmp/vj_test_instr_trace.csv";
+   uint32_t s, c;
+   int r;
+
+   printf("=== instruction trace module (issue #1323) ===\n");
+
+   /* ---- parsers ------------------------------------------------------ */
+   CHECK(instr_trace_parse_cpu("gpu") == ITRACE_MASK_GPU, "parse gpu");
+   CHECK(instr_trace_parse_cpu("dsp") == ITRACE_MASK_DSP, "parse dsp");
+   CHECK(instr_trace_parse_cpu("both") == (ITRACE_MASK_GPU | ITRACE_MASK_DSP), "parse both");
+   CHECK(instr_trace_parse_cpu("disabled") == 0 && instr_trace_parse_cpu(NULL) == 0,
+         "parse off");
+   CHECK(instr_trace_parse_window("12:3", &s, &c) && s == 12 && c == 3, "window 12:3");
+   CHECK(instr_trace_parse_window("5", &s, &c) && s == 0 && c == 5, "window 5");
+   CHECK(!instr_trace_parse_window("5:0", &s, &c), "window count 0 refused");
+   CHECK(!instr_trace_parse_window("x:3", &s, &c) && !instr_trace_parse_window("3:", &s, &c)
+         && !instr_trace_parse_window("", &s, &c), "window junk refused");
+
+   /* ---- a two-frame window starting at frame 3 ------------------------ */
+   instr_trace_shutdown();
+   CHECK(instr_trace_configure(ITRACE_MASK_GPU, path, 3, 2, 0, log_line),
+         "configure");
+   CHECK(strstr(logbuf, "recording GPU instructions, frames 3-4") != NULL,
+         "start line logged: %s", logbuf);
+   instr_trace_frame_begin();                       /* frame 1 */
+   CHECK(!instrTraceGPU, "frame 1 is before the window");
+   {
+      instr add = { OP(0, 1, 2), 0, 1, 0, 0, 0,0,0,0,0,0 };
+      run_gpu(0xF03000, &add);                      /* must be ignored */
+   }
+   instr_trace_frame_end();
+   instr_trace_frame_begin();                       /* frame 2 */
+   instr_trace_frame_end();
+   instr_trace_frame_begin();                       /* frame 3 */
+   CHECK(instrTraceGPU && !instrTraceDSP, "frame 3: GPU armed, DSP not");
+   tomRam8[6] = 0x00; tomRam8[7] = 0x2A;            /* VC = 42 */
+   {
+      /*                op                rn          base bus core  sc sce raw port fl ex */
+      instr add   = { OP(0, 1, 2),        5,          1,   0,  0,    0, 0,  0,  0,  0, 0 };
+      instr raw   = { OP(0, 2, 3),        7,          1,   0,  2,    0, 0,  2,  0,  0, 0 };
+      instr port  = { OP(4, 5, 6),        0,          1,   0,  1,    0, 0,  0,  1,  0, 0 };
+      instr flags = { OP(1, 7, 8),        0,          1,   0,  1,    0, 0,  0,  0,  1, 0 };
+      /* load-use on an EXTERNAL load: 5 ticks of score charged as wall
+       * time, plus 3 of gateway wait = mem */
+      instr sext  = { OP(41, 9, 10),      0,          1,   8,  0,    5, 5,  0,  0,  0, 0 };
+      /* DIV quotient (core-time score) on an indexed load (+2 extra) */
+      instr score = { OP(43, 1, 11),      0,          1,   0,  6,    4, 0,  0,  0,  0, 2 };
+      instr movei = { OP(38, 0, 5),       0x00F03000, 3,   0,  2,    0, 0,  0,  0,  0, 2 };
+      /* taken jr: delay slot + refill, unclassified -> branch */
+      instr jr    = { OP(53, 0x1F, 0),    0,          1,   0,  4,    0, 0,  0,  0,  0, 0 };
+      /* local-RAM engine busy: unclassified, not a branch -> other */
+      instr local = { OP(41, 12, 13),     0,          1,   0,  1,    0, 0,  0,  0,  0, 0 };
+      run_gpu(0xF03100, &add);
+      run_gpu(0xF03102, &raw);
+      run_gpu(0xF03104, &port);
+      run_gpu(0xF03106, &flags);
+      run_gpu(0xF03108, &sext);
+      run_gpu(0xF0310A, &score);
+      run_gpu(0xF0310C, &movei);
+      run_gpu(0xF03112, &jr);
+      run_gpu(0xF03114, &local);
+      /* A DSP instruction while only the GPU is traced: no row. */
+      instr_trace_record(ITRACE_CPU_DSP, 0xF1B000, 0xF1B002, OP(0, 1, 2), 0, 1, 0, 0);
+   }
+   instr_trace_frame_end();
+   CHECK(instrTraceGPU, "still armed between the window's frames");
+   instr_trace_frame_begin();                       /* frame 4 */
+   /* A GPU reset zeroes the counters mid-window: a counter that went
+    * down counts from zero instead of wrapping. */
+   gpu_pipe_stall_raw = 0;
+   {
+      instr raw = { OP(0, 2, 3), 0, 1, 0, 1, 0, 0, 1, 0, 0, 0 };
+      run_gpu(0xF03200, &raw);
+   }
+   instr_trace_frame_end();                          /* window over */
+   CHECK(!instrTraceGPU, "disarmed after the last frame");
+   CHECK(strstr(logbuf, "wrote 10 instructions (GPU 10, DSP 0)") != NULL,
+         "summary logged: %s", logbuf);
+   instr_trace_frame_begin();                       /* frame 5 */
+   CHECK(!instrTraceGPU, "frame 5 is after the window");
+   instr_trace_frame_end();
+
+   CHECK(read_csv(path), "trace file readable");
+   CHECK(!strcmp(header, "cpu,frame,vc,clock,pc,opcode,disasm,next_pc,rn,cycles,"
+                         "base,wait,reason,score,raw,port,flags,extra,mem,branch,other\n"),
+         "header: %s", header);
+   CHECK(nrows == 10, "10 rows (got %d)", nrows);
+   check_sums();
+   if (nrows == 10)
+   {
+      CHECK(!strcmp(cell(0, "cpu"), "gpu") && num(0, "frame") == 3
+            && num(0, "vc") == 42, "row 0: gpu, frame 3, vc 42");
+      CHECK(!strcmp(cell(0, "pc"), "F03100") && !strcmp(cell(0, "opcode"), "0022")
+            && !strcmp(cell(0, "next_pc"), "F03102") && !strcmp(cell(0, "rn"), "00000005"),
+            "row 0: pc/opcode/next_pc/rn");
+      CHECK(!strcmp(cell(0, "disasm"), "add r1, r2"), "row 0 disasm '%s'", cell(0, "disasm"));
+      CHECK(!strcmp(cell(0, "reason"), "-") && num(0, "wait") == 0, "row 0: no wait");
+      CHECK(num(0, "clock") == 0 && num(1, "clock") == 1 && num(2, "clock") == 4,
+            "clock accumulates cycles");
+      CHECK(!strcmp(cell(1, "reason"), "raw") && num(1, "raw") == 2, "row 1: raw");
+      CHECK(!strcmp(cell(2, "reason"), "port") && num(2, "port") == 1, "row 2: port");
+      CHECK(!strcmp(cell(3, "reason"), "flags") && num(3, "flags") == 1, "row 3: flags");
+      CHECK(!strcmp(cell(4, "reason"), "score+mem") && num(4, "score") == 5
+            && num(4, "mem") == 3 && num(4, "wait") == 8,
+            "row 4: external load-use splits into score 5 + mem 3 (%s %ld %ld)",
+            cell(4, "reason"), num(4, "score"), num(4, "mem"));
+      CHECK(!strcmp(cell(5, "reason"), "score+extra") && num(5, "score") == 4
+            && num(5, "extra") == 2 && num(5, "mem") == 0, "row 5: core score + extra");
+      CHECK(!strcmp(cell(6, "disasm"), "movei #$00F03000, r5"),
+            "row 6 movei disasm '%s'", cell(6, "disasm"));
+      CHECK(!strcmp(cell(6, "reason"), "extra") && num(6, "cycles") == 5, "row 6: movei");
+      CHECK(!strcmp(cell(7, "reason"), "branch") && num(7, "branch") == 4
+            && num(7, "other") == 0, "row 7: taken jr -> branch");
+      CHECK(!strncmp(cell(7, "disasm"), "jr ", 3), "row 7 disasm '%s'", cell(7, "disasm"));
+      CHECK(!strcmp(cell(8, "reason"), "other") && num(8, "other") == 1, "row 8: other");
+      CHECK(num(9, "frame") == 4 && num(9, "raw") == 1,
+            "row 9: frame 4, raw counted from a reset counter (%ld)", num(9, "raw"));
+   }
+
+   /* ---- the same settings again change nothing -------------------------- */
+   CHECK(instr_trace_configure(ITRACE_MASK_GPU, path, 3, 2, 0, log_line), "reconfigure");
+   CHECK(read_csv(path) && nrows == 10, "an unchanged reconfigure keeps the file (%d)", nrows);
+   instr_trace_frame_begin();
+   CHECK(!instrTraceGPU, "and does not restart a finished window");
+   instr_trace_frame_end();
+
+   /* ---- start 0 = the next frame; the row cap ----------------------------- */
+   logbuf[0] = '\0';
+   CHECK(instr_trace_configure(ITRACE_MASK_GPU | ITRACE_MASK_DSP, path, 0, 1, 3, log_line),
+         "configure next frame, cap 3");
+   CHECK(strstr(logbuf, "frames 7-7") != NULL, "start 0 resolves to the next frame: %s", logbuf);
+   instr_trace_frame_begin();                       /* frame 7 */
+   CHECK(instrTraceGPU && instrTraceDSP, "both armed");
+   for (r = 0; r < 5; r++)
+   {
+      instr add = { OP(0, 1, 2), 0, 1, 0, 0, 0, 0, 0, 0, 0, 0 };
+      run_gpu(0xF03000 + 2 * (uint32_t)r, &add);
+   }
+   CHECK(!instrTraceGPU && !instrTraceDSP, "the cap disarms both");
+   CHECK(instr_trace_rows() == 3 && instr_trace_dropped() == 2,
+         "3 rows, 2 dropped (%lu, %lu)", (unsigned long)instr_trace_rows(),
+         (unsigned long)instr_trace_dropped());
+   instr_trace_frame_end();
+   CHECK(strstr(logbuf, "row cap 3 reached") != NULL, "cap logged: %s", logbuf);
+   CHECK(read_csv(path) && nrows == 3, "3 rows in the file (%d)", nrows);
+
+   /* ---- off, and a path that cannot be written ---------------------------- */
+   CHECK(instr_trace_configure(0, path, 0, 1, 0, log_line), "off is fine");
+   CHECK(!instr_trace_configure(ITRACE_MASK_GPU, "/nonexistent-dir/x.csv", 0, 1, 0, log_line),
+         "unwritable path refused");
+   instr_trace_frame_begin();
+   CHECK(!instrTraceGPU, "nothing armed after a refused configure");
+   instr_trace_frame_end();
+
+   /* ---- shutdown restarts the frame count --------------------------------- */
+   instr_trace_shutdown();
+   CHECK(instr_trace_frame() == 0, "frame count reset by shutdown");
+   instr_trace_frame_begin();
+   CHECK(instr_trace_frame() == 1, "first frame after shutdown is 1");
+   instr_trace_frame_end();
+   instr_trace_shutdown();
+
+   remove(path);
+   printf("=== %d passed, %d failed ===\n", passes, fails);
+   return fails ? 1 : 0;
+}

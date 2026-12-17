@@ -34,6 +34,7 @@
 #include "blit_memo.h"
 #include "bus_arbiter.h"
 #include "../core/vjtrace.h"
+#include "../core/instr_trace.h"
 #include "perf_iface.h"
 #include "gdbstub.h"
 
@@ -567,6 +568,10 @@ uint64_t dsp_pipe_stall_raw   = 0;
 uint64_t dsp_pipe_stall_port  = 0;
 uint64_t dsp_pipe_stall_flags = 0;
 uint64_t dsp_pipe_stall_extra = 0;
+/* The part of `score` that waited on an EXTERNAL load's data (charged
+ * as wall time, dsp_bus_stall) -- for the instruction trace, which
+ * reports the external bus/memory stall separately. */
+uint64_t dsp_pipe_stall_score_ext = 0;
 /* The same breakdown per opcode (test ABI), so a schedule author can
  * see WHICH instruction paid the stall -- mirrors gpu_pipe_*_by_op. */
 uint64_t dsp_pipe_raw_by_op[64];
@@ -712,7 +717,10 @@ static void DSPPipeCheckUse(uint32_t index)
 	if (wait)
 	{
 		if (wait_is_ext)
+		{
 			dsp_bus_stall += wait;
+			dsp_pipe_stall_score_ext += wait;
+		}
 		else
 			dsp_pipe_core_stall += wait;
 		dsp_pipe_stall_total += wait;
@@ -1676,6 +1684,7 @@ void DSPReset(void)
 	dsp_pipe_stall_port   = 0;
 	dsp_pipe_stall_flags  = 0;
 	dsp_pipe_stall_extra  = 0;
+	dsp_pipe_stall_score_ext = 0;
 	dsp_pipe_issue_total  = 0;
 	dsp_pipe_ticks_total  = 0;
 	{
@@ -2760,6 +2769,17 @@ static DSP_NOINLINE void DSPExecUntimedArmed(int32_t cycles);
  * re-allocate, another. */
 void DSPExec(int32_t cycles)
 {
+#if !defined(VJ_GDB_STUB_DISABLE_HOOKS) && !defined(VJ_GDB_STUB_DISABLE_DSP_HOOK)
+	/* Instruction trace (instr_trace.h): an untimed slice runs the armed
+	 * loop, which carries the trace hook, so the default loop has none.
+	 * Only frame boundaries change instrTraceDSP. */
+	if (instrTraceDSP && !(vjs.gpuPipelineTiming || busArbiter.enabled))
+	{
+		DSPExecUntimedArmed(cycles);
+		return;
+	}
+#endif
+
 	if (vjs.gpuPipelineTiming || busArbiter.enabled)
 		DSPExecTimed(cycles);
 #if !defined(VJ_GDB_STUB_DISABLE_HOOKS) && !defined(VJ_GDB_STUB_DISABLE_DSP_HOOK)
@@ -5038,6 +5058,7 @@ static DSP_NOINLINE void DSPExecTimed(int32_t cycles)
 	uint32_t ldxVal = 0, ldxPc = 0;
 	uint32_t *divArmed = NULL;
 	uint32_t divOld = 0, divPc = 0;
+	int traceSlice;   /* instruction trace, cached per slice */
 
 #ifdef DSP_SINGLE_STEPPING
 	if (dsp_control & 0x18)
@@ -5066,6 +5087,7 @@ static DSP_NOINLINE void DSPExecTimed(int32_t cycles)
 	idleMemoCount  = 0;
 	idleMemoNext   = 0;
 	dsp_ldx_slot   = NULL;
+	traceSlice     = instrTraceDSP;
 
 	while ((cycles > 0 || ldxArmed || divArmed) && DSP_RUNNING)
 	{
@@ -5148,6 +5170,11 @@ static DSP_NOINLINE void DSPExecTimed(int32_t cycles)
 			divArmed = NULL;
 		}
 		/* Model hook: timed slice deduction. */
+		if (traceSlice)   /* instruction trace, before the charge clears the stalls */
+			instr_trace_record(ITRACE_CPU_DSP, pcThis, dsp_pc, opcode,
+			                   dsp_reg[opcode & 0x1F],
+			                   pipeTiming ? 1u : (uint32_t)dsp_opcode_cycles[index],
+			                   dsp_bus_stall, dsp_pipe_core_stall);
 		cycles -= DSPTimedCharge(index, riscScale);
 
 		/* Issue #811 late load write-back -- see DSPExec. */
