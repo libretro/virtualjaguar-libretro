@@ -285,6 +285,24 @@ d = s.cmd("shot " + ppm)
 head = open(ppm, "rb").read(32)
 expect(head.startswith(b"P6\n%d %d\n255\n" % (w, hgt)), "PPM header")
 
+# A file name is bytes: one that is not UTF-8 still gets a JSON reply (the
+# byte as U+FFFD), on success and in an error.  Sent raw, past the text layer.
+def raw_cmd(raw):
+    s.p.stdin.buffer.write(raw + b"\n")
+    s.p.stdin.buffer.flush()
+    return s.read(raw)
+d = raw_cmd(b"shot " + os.fsencode(work) + b"/bad\xff\xc3(.ppm")
+expect(d["ok"] and d["file"] == work + "/bad\ufffd\ufffd(.ppm",
+       "shot to a non-UTF-8 name: %r" % d)
+expect(os.path.exists(os.fsencode(work) + b"/bad\xff\xc3(.ppm"),
+       "shot to a non-UTF-8 name wrote no file")
+d = raw_cmd(b"shot " + os.fsencode(work) + b"/no\xffdir/x.ppm")
+expect(d["ok"] is False and "no\ufffddir" in d["error"],
+       "shot error with a non-UTF-8 name: %r" % d)
+d = raw_cmd("shot ".encode() + os.fsencode(work) + "/\u00e9t\u00e9.ppm".encode("utf-8"))
+expect(d["ok"] and d["file"] == work + "/\u00e9t\u00e9.ppm",
+       "shot to a UTF-8 name: %r" % d)
+
 d = s.cmd("pad 0 a+up 3")
 expect(d["buttons"] == ["up", "a"] or sorted(d["buttons"]) == ["a", "up"],
        "pad buttons %r" % d)
@@ -394,6 +412,33 @@ expect(d["stop"] != "breakpoint" and not d["halted"],
        "a cleared breakpoint still halts: %r" % d)
 s.close()
 
+# A step abandoned on another processor leaves a halt armed in the core for
+# the 68000's next instruction.  That halt takes the instruction's halt check,
+# so an until / a breakpoint at the same address must stop there and then
+# (frame 30), not on the next pass a frame later.  yarc: halted on the GPU's
+# idle loop at frame 30, the 68000's next instruction is $803374 (an rte).
+for iface in ({}, {"VJAGENT_TEST_OLD_IFACE": "1"}):
+    for how in ("until", "break"):
+        s = Session(os.path.join(work, "stale.jsonl"), env_extra=iface)
+        s.cmd("run 30")
+        s.cmd("break gpu f03192")
+        s.cmd("continue")
+        d = s.cmd("step m68k")
+        expect(d["stop"] == "breakpoint" and d["target"] == "gpu"
+               and d["steps"] == 0 and d["pc"]["m68k"] == "803374",
+               "a step the GPU's breakpoint interrupts: %r" % d)
+        s.cmd("break clear")
+        if how == "until":
+            d = s.cmd("until m68k 803374 3")
+            expect(d["reached"] is True, "%r until after an abandoned step: %r" % (iface, d))
+        else:
+            s.cmd("break m68k 803374")
+            d = s.cmd("continue 3")
+        expect(d["stop"] == "breakpoint" and d["target"] == "m68k"
+               and d["frame"] == 30 and d["frames_run"] == 0,
+               "%r %s at the abandoned step's address ran past it: %r" % (iface, how, d))
+        s.close()
+
 # A core that predates the appended debug-interface members (halt_reason,
 # watch_*, bus_last): halts still work, `watch` and `advise` refuse.
 s = Session(os.path.join(work, "old.jsonl"),
@@ -407,6 +452,14 @@ s.cmd("regs gpu")
 s.cmd("break clear")
 d = s.cmd("step gpu 1")
 expect(d["cmd"] == "step" and d["halted"], "old core: step %r" % d)
+# Without halt_reason the session still tells its own step halts from
+# breakpoints, so a step counts every instruction it ran.
+d = s.cmd("step gpu 3")
+expect(d["stop"] == "step" and d["steps"] == 3 and d["target"] == "gpu",
+       "old core: step gpu 3 %r" % d)
+d = s.cmd("step m68k 2")
+expect(d["stop"] == "step" and d["steps"] == 2 and d["target"] == "m68k",
+       "old core: step m68k 2 from a GPU halt %r" % d)
 s.cmd("watch 1400 64 w", ok=False)
 s.cmd("advise", ok=False)
 d = s.cmd("run 5")
@@ -469,6 +522,28 @@ if len(lines) != 1:
 d = json.loads(lines[0])
 if d.get("ok") is not False or d.get("cmd") != "ready" or not d.get("error"):
     sys.exit("FAIL: rejected ROM reply %r" % d)
+PY
+
+# A state that does not restore: the ROM is loaded by then, so the core is
+# still unloaded and deinitialised (its bus profile gets the summary line).
+head -c 100 /dev/zero > "$WORK/bad.state"
+if echo quit | VJ_BUS_PROFILE="$WORK/badstate.jsonl" test/tools/vjagent "$CORE" "$ROM" \
+        --load-state "$WORK/bad.state" > "$WORK/badstate.out" 2> "$WORK/badstate.err"; then
+    echo "FAIL: vjagent exited 0 for a state that does not restore" >&2
+    exit 1
+fi
+python3 - "$WORK/badstate.out" "$WORK/badstate.jsonl" <<'PY'
+import json, sys
+lines = open(sys.argv[1]).read().splitlines()
+if len(lines) != 1:
+    sys.exit("FAIL: bad state printed %d lines" % len(lines))
+d = json.loads(lines[0])
+if d.get("ok") is not False or d.get("cmd") != "ready" or "state" not in d.get("error", ""):
+    sys.exit("FAIL: bad state reply %r" % d)
+prof = open(sys.argv[2]).read().splitlines()
+if not prof or not json.loads(prof[-1]).get("summary"):
+    sys.exit("FAIL: a failed state restore skipped the core's unload "
+             "(bus profile has no summary): %r" % prof[-1:])
 PY
 
 # Usage errors exit 2 without protocol output.

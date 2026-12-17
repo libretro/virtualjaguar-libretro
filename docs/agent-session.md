@@ -123,7 +123,7 @@ command:
 | `watch` / `watch clear` | Show / clear it | `watch` (`null` when none) |
 | `hw` | A few decoded Tom, Jerry, GPU, DSP and blitter registers | `tom`, `gpu`, `dsp`, `blitter`, `jerry` ([below](#hw)) |
 | `advise` | Bus profiler numbers for the last finished frame | [below](#advise) |
-| `shot FILE` | Save the last presented frame: `.png` gives PNG, anything else PPM (P6) | `file`, `format`, `width`, `height`, `fb_hash` |
+| `shot FILE` | Save the last presented frame: `.png` gives PNG, anything else PPM (P6). A byte of FILE that is not UTF-8 shows as U+FFFD in replies | `file`, `format`, `width`, `height`, `fb_hash` |
 | `pad PORT BUTTONS [FRAMES]` | Hold buttons on pad 0 or 1 from the next frame on | `port`, `buttons`, and `frames`, `from_frame`, `through_frame` when FRAMES is given |
 | `help` | List commands | `commands`, `cpus`, `numbers`, `doc` |
 | `quit` (`exit`) | End the session (also at end of input) | `frame` |
@@ -146,7 +146,9 @@ resuming commands (`continue`, `run`, `step`, `until`) let it go on.
   never gets there: the step ends with `stop: "budget"`.
 - If a breakpoint on another CPU fires before the step finishes, the step is
   abandoned: the reply says `stop: "breakpoint"` with the `steps` done so far.
-  The stop the step had armed is then dropped silently when it comes.
+  The stop the step had armed is then dropped silently when it comes, unless
+  it comes at one of your breakpoints or at the address an `until` waits for:
+  then it is that stop.
 - `until` uses a temporary breakpoint (unless you already have one there) and
   removes it when it stops, whatever the reason; `reached` says whether it got
   there.

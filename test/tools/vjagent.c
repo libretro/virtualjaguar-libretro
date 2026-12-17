@@ -32,6 +32,7 @@
 #endif
 
 #include <ctype.h>
+#include <dlfcn.h>
 #include <errno.h>
 #include <stdarg.h>
 #include <stddef.h>
@@ -97,6 +98,9 @@ static unsigned pad_until[2];
 /* Breakpoints this session set (the core keeps its own table too). */
 static struct { int cpu; unsigned addr; } ubp[MAX_USER_BP];
 static int n_ubp = 0;
+
+/* retro_init ran (its VJ_ENV_HELLO arrived): a failed start must deinit. */
+static int core_inited = 0;
 
 static int watch_on = 0;
 static unsigned watch_addr, watch_len, watch_kind;
@@ -167,18 +171,69 @@ static void jb_printf(const char *fmt, ...)
     jb_len += (size_t)n;
 }
 
+/* Length of the well-formed UTF-8 sequence at s (s[0] >= 0x80), else 0:
+ * no overlong forms, surrogates or code points past U+10FFFF (RFC 3629). */
+static int utf8_seq_len(const unsigned char *s)
+{
+    unsigned c = s[0], cp;
+    int n, i;
+
+    if (c >= 0xC2 && c <= 0xDF)
+    {
+        n = 2;
+        cp = c & 0x1Fu;
+    }
+    else if (c >= 0xE0 && c <= 0xEF)
+    {
+        n = 3;
+        cp = c & 0x0Fu;
+    }
+    else if (c >= 0xF0 && c <= 0xF4)
+    {
+        n = 4;
+        cp = c & 0x07u;
+    }
+    else
+        return 0;
+    for (i = 1; i < n; i++)
+    {
+        if ((s[i] & 0xC0u) != 0x80u)   /* also stops at the terminating NUL */
+            return 0;
+        cp = (cp << 6) | (s[i] & 0x3Fu);
+    }
+    if ((n == 3 && cp < 0x800u) || (n == 4 && (cp < 0x10000u || cp > 0x10FFFFu))
+        || (cp >= 0xD800u && cp <= 0xDFFFu))
+        return 0;
+    return n;
+}
+
+/* A JSON string.  Valid UTF-8 passes through; any other byte (a file name
+ * is just bytes) becomes U+FFFD, so the reply stays valid JSON. */
 static void jb_str(const char *s)
 {
+    const unsigned char *p = (const unsigned char *)s;
+
     jb_printf("\"");
-    for (; s && *s; s++)
+    while (p && *p)
     {
-        unsigned char c = (unsigned char)*s;
+        unsigned char c = *p;
+        int n;
+
         if (c == '"' || c == '\\')
             jb_printf("\\%c", c);
         else if (c < 0x20 || c == 0x7F)
             jb_printf("\\u%04x", c);
-        else
+        else if (c < 0x80)
             jb_printf("%c", c);
+        else if ((n = utf8_seq_len(p)) > 0)
+        {
+            jb_printf("%.*s", n, (const char *)p);
+            p += n;
+            continue;
+        }
+        else
+            jb_printf("\\ufffd");
+        p++;
     }
     jb_printf("\"");
 }
@@ -363,6 +418,7 @@ static bool env_hook(unsigned cmd, void *data)
     if (cmd == VJ_ENV_HELLO)
     {
         struct vj_env_hello *h = (struct vj_env_hello *)data;
+        core_inited = 1;
         if (!h || h->abi != VJ_FRONTEND_EXT_ABI)
             return false;
         h->caps_out = VJ_CAP_EVENTS | VJ_CAP_DEBUG;
@@ -1718,9 +1774,50 @@ static char *read_line(void)
     return line;
 }
 
+/* harness_load_rom() failed.  retro_init may have run but no game is
+ * loaded, so there is nothing for retro_unload_game; retro_deinit still has
+ * to run (it closes the bus profile and drops a half-loaded game itself). */
+static void abort_core_start(void)
+{
+    void (*deinit)(void) = NULL;
+
+    if (core_inited)
+        *(void **)&deinit = harness_dlsym(&cfg, "retro_deinit");
+    if (deinit)
+        deinit();
+    if (cfg.core_handle)
+    {
+        dlclose(cfg.core_handle);
+        cfg.core_handle = NULL;
+    }
+}
+
 /* ---------------------------------------------------------------------- */
 /* The halt pump: the core is parked inside retro_run()                    */
 /* ---------------------------------------------------------------------- */
+
+/* Why the core halted, on a core whose interface predates halt_reason.  The
+ * core consumes a target's one-shot (halt_next or a step) on that target's
+ * very next instruction, before it looks at its breakpoint table
+ * (GDBCheckPC), so while one is armed the next halt there IS that one-shot;
+ * anything else is a breakpoint (such a core has no watchpoint either). */
+static int guess_reason(int target)
+{
+    if (plan.active && plan.kind == P_STEP && target == plan.cpu)
+        return plan.waiting_user ? VJ_DBG_STOP_USER : VJ_DBG_STOP_STEP;
+    if (stale_oneshot[target])
+        return VJ_DBG_STOP_USER;
+    return VJ_DBG_STOP_BREAKPOINT;
+}
+
+/* Does the session want a stop on `target` at `pc`: a breakpoint it set,
+ * or the address the running `until` waits for? */
+static int wants_stop_at(int target, unsigned pc)
+{
+    if (ubp_find(target, pc) >= 0)
+        return 1;
+    return plan.active && plan.kind == P_UNTIL && target == plan.cpu && pc == plan.addr;
+}
 
 static int halt_pump(void *user, int target, unsigned pc)
 {
@@ -1729,7 +1826,8 @@ static int halt_pump(void *user, int target, unsigned pc)
     (void)user;
     if (quit_requested || target < 0 || target >= VJ_DBG_NUM_TARGETS)
         return VJ_DBG_RESUME_DETACH;
-    reason = IFACE_HAS(halt_reason) ? dbg->halt_reason() : VJ_DBG_STOP_BREAKPOINT;
+    pc &= BUS_ADDR_MASK;
+    reason = IFACE_HAS(halt_reason) ? dbg->halt_reason() : guess_reason(target);
 
     if (plan.active && plan.kind == P_STEP && target == plan.cpu
         && ((plan.waiting_user && reason == VJ_DBG_STOP_USER)
@@ -1746,13 +1844,18 @@ static int halt_pump(void *user, int target, unsigned pc)
              && stale_oneshot[target])
     {
         stale_oneshot[target] = 0;          /* left over from an abandoned step */
-        return VJ_DBG_RESUME_CONTINUE;
+        /* The one-shot took this instruction's halt check, so the core will
+         * not test its breakpoints here again: if the session stops at this
+         * address, this halt is that stop. */
+        if (!wants_stop_at(target, pc))
+            return VJ_DBG_RESUME_CONTINUE;
+        reason = VJ_DBG_STOP_BREAKPOINT;
     }
 
     halted = 1;
     halt_target = target;
     halt_reason = reason;
-    halt_pc = pc & BUS_ADDR_MASK;
+    halt_pc = pc;
     if (plan.active)
         plan_finish(plan.kind == P_STEP && plan.cpu == target
                     && (reason == VJ_DBG_STOP_STEP || reason == VJ_DBG_STOP_USER)
@@ -1820,7 +1923,7 @@ int main(int argc, char **argv)
     static struct vj_debug_host host;
     struct retro_system_info sysinfo;
     void (*get_sysinfo)(struct retro_system_info *);
-    const char *env_profile, *dram_timing = NULL, *tmpdir;
+    const char *env_profile, *dram_timing = NULL, *tmpdir, *state_path;
     char profile_path[1024];
     char **hargv;
     int hargc = 0, positionals = 0, own_profile = 0, a, fd, rc;
@@ -1970,10 +2073,26 @@ int main(int argc, char **argv)
     cfg.video_callback = on_video;
     cfg.input_callback = on_input;
 
+    /* The state is restored here, not by harness_load_rom(), so a failed
+     * restore (game loaded) and a failed load (no game) clean up apart. */
+    state_path = cfg.load_state_path;
+    cfg.load_state_path = NULL;
     if (!harness_load_rom(&cfg))   /* retro_init: the HELLO hands over the interface */
     {
         emit_error("ready", "the core failed to load ROM '%s'", cfg.rom_path ? cfg.rom_path : "");
+        abort_core_start();
         goto fail;
+    }
+    if (state_path)
+    {
+        cfg.load_state_path = state_path;
+        if (!harness_load_state(&cfg, state_path))
+        {
+            emit_error("ready", "could not restore the state '%s'", state_path);
+            harness_shutdown(&cfg);
+            goto fail;
+        }
+        harness_reset_audio(&cfg);
     }
     if (!dbg)
     {
@@ -1987,6 +2106,7 @@ int main(int argc, char **argv)
     if (!dbg->attach(&host))
     {
         emit_error("ready", "the core refused the debug host");
+        harness_shutdown(&cfg);
         goto fail;
     }
     /* The blit log is host-side bookkeeping (no emulated effect); `hw`
