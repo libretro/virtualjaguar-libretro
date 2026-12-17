@@ -14,7 +14,10 @@
 #   (e) --hotspots adds a "hotspots" report whose window is exactly the
 #       measured frames, deterministic, and changes nothing else;
 #   (f) a failed run leaves an earlier VJ_HOTSPOT_PROFILE report as it
-#       was, and a run that succeeds replaces it, with no temp files left.
+#       was, and a run that succeeds replaces it, with no temp files left;
+#   (g) the earlier report also survives a run whose --out cannot be
+#       written, a directory given as VJ_HOTSPOT_PROFILE is refused and
+#       left in place, and --out naming the same file is refused.
 #
 # Works with a plain `make` core and with a TEST_EXPORTS=1 core.
 #
@@ -333,5 +336,56 @@ if "earlier" in report:
 if bench.get("hotspots") != report:
     sys.exit("FAIL: VJ_HOTSPOT_PROFILE file and \"hotspots\" disagree")
 PY
+
+# (g) The earlier report survives a run that measured fine but whose --out
+# cannot be written: the report is installed only after the output.
+printf '{"earlier":true}\n' > "$WORK/hs/report.json"
+if VJ_HOTSPOT_PROFILE="$WORK/hs/report.json" "$BENCH" "$CORE" "$ROM" \
+        "${ARGS[@]}" --out "$WORK/no-such-dir/out.json" \
+        > "$WORK/hsg.json" 2> "$WORK/hsg.err"; then
+    echo "FAIL: vjbench exited 0 with an unwritable --out" >&2
+    exit 1
+fi
+if ! cmp -s "$WORK/hs/report.json" "$WORK/hs-earlier.json"; then
+    echo "FAIL: a run whose --out failed replaced the earlier hot-spot report" >&2
+    exit 1
+fi
+if [ "$(ls -A "$WORK/hs")" != "report.json" ]; then
+    echo "FAIL: temp files left beside VJ_HOTSPOT_PROFILE: $(ls -A "$WORK/hs")" >&2
+    exit 1
+fi
+# A directory as VJ_HOTSPOT_PROFILE is a usage error, and the directory
+# (empty, which remove() would delete) is still there afterwards.
+mkdir "$WORK/hsdir"
+rc=0
+VJ_HOTSPOT_PROFILE="$WORK/hsdir" "$BENCH" "$CORE" "$ROM" "${ARGS[@]}" \
+    > "$WORK/hsd.json" 2> "$WORK/hsd.err" || rc=$?
+if [ "$rc" -ne 2 ] || [ ! -d "$WORK/hsdir" ] || [ -n "$(ls -A "$WORK/hsdir")" ]; then
+    echo "FAIL: VJ_HOTSPOT_PROFILE as a directory: exit $rc, or the directory changed" >&2
+    exit 1
+fi
+if [ "$(ls -A "$WORK" | grep -c '^hsdir')" -ne 1 ]; then
+    echo "FAIL: temp files left beside a directory VJ_HOTSPOT_PROFILE" >&2
+    exit 1
+fi
+# --out and VJ_HOTSPOT_PROFILE naming one file, spelled the same or not,
+# is a usage error that leaves the earlier report alone.
+for OUT in "$WORK/hs/report.json" "$WORK/hs/./report.json" \
+           "$WORK/hs/new.json"; do
+    HSP="$WORK/hs/report.json"
+    [ "$OUT" = "$WORK/hs/new.json" ] && HSP="$WORK/hs/../hs/new.json"
+    rc=0
+    VJ_HOTSPOT_PROFILE="$HSP" "$BENCH" "$CORE" "$ROM" "${ARGS[@]}" \
+        --out "$OUT" > "$WORK/hso.json" 2> "$WORK/hso.err" || rc=$?
+    if [ "$rc" -ne 2 ]; then
+        echo "FAIL: --out '$OUT' with VJ_HOTSPOT_PROFILE '$HSP': exit $rc, want 2" >&2
+        exit 1
+    fi
+done
+if ! cmp -s "$WORK/hs/report.json" "$WORK/hs-earlier.json" \
+        || [ "$(ls -A "$WORK/hs")" != "report.json" ]; then
+    echo "FAIL: a refused shared --out path changed the hot-spot report" >&2
+    exit 1
+fi
 
 echo "vjbench_test: PASS"

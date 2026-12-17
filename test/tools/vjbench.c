@@ -25,7 +25,8 @@
  * temp file with one window that is exactly the measured frames
  * (VJ_HOTSPOT_SKIP = warmup, VJ_HOTSPOT_FRAMES = frames), and copies that
  * report into the output as "hotspots".  A VJ_HOTSPOT_PROFILE path the
- * caller set gets the file once the run succeeds.
+ * caller set gets the file once the run succeeds and its output is
+ * written; it must not be a directory or the --out path.
  *
  * Needs only the retro_* ABI: works with a plain `make` core and with a
  * TEST_EXPORTS=1 core alike.
@@ -56,6 +57,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <sys/stat.h>
 #include "../harness/harness.h"
 #include "../../libretro-common/include/libretro.h"
 #include "../../src/core/crc32.h"
@@ -381,15 +383,71 @@ static int read_bus_profile(const char *path, unsigned warmup,
 }
 
 /* Move this run's file `from` over `to`.  rename() does not replace an
- * existing file on every platform: retry once after removing it.  1 on
+ * existing file on every platform: retry once after removing it, but only
+ * when `to` is not a directory (remove() would delete an empty one).  1 on
  * success. */
 static int replace_file(const char *from, const char *to)
 {
+    struct stat st;
+
     if (rename(from, to) == 0)
         return 1;
+    if (stat(to, &st) == 0 && S_ISDIR(st.st_mode))
+        return 0;
     if (remove(to) != 0 && errno != ENOENT)
         return 0;
     return rename(from, to) == 0;
+}
+
+/* The directory part of `path` ("." when it has none) into `dir`.  0 when
+ * it does not fit. */
+static int parent_dir(const char *path, char *dir, size_t size)
+{
+    const char *slash = strrchr(path, '/');
+    size_t len;
+
+    if (!slash)
+    {
+        snprintf(dir, size, ".");
+        return 1;
+    }
+    len = slash == path ? 1 : (size_t)(slash - path);
+    if (len >= size)
+        return 0;
+    memcpy(dir, path, len);
+    dir[len] = '\0';
+    return 1;
+}
+
+/* 1 when paths `a` and `b` name the same file: the same text, the same
+ * existing file (device and inode, so "./x" and "x" and links match), or,
+ * when neither exists yet, the same name in the same directory. */
+static int same_destination(const char *a, const char *b)
+{
+    struct stat sa, sb;
+    char da[1024], db[1024];
+    const char *ba, *bb;
+    int ea, eb;
+
+    if (!strcmp(a, b))
+        return 1;
+    ea = stat(a, &sa) == 0;
+    eb = stat(b, &sb) == 0;
+    if (ea && eb)
+        return sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino;
+    if (ea || eb)
+        return 0;
+    ba = strrchr(a, '/');
+    bb = strrchr(b, '/');
+    ba = ba ? ba + 1 : a;
+    bb = bb ? bb + 1 : b;
+    if (strcmp(ba, bb))
+        return 0;
+    if (!parent_dir(a, da, sizeof(da)) || !parent_dir(b, db, sizeof(db)))
+        return 0;
+    if (stat(da, &sa) != 0 || stat(db, &sb) != 0)
+        return 0;
+    return sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino;
 }
 
 /* Read the hot-spot report back: one JSON object whose window must be the
@@ -691,8 +749,30 @@ int main(int argc, char **argv)
     hs_dest[0] = '\0';
     if (env_hs && env_hs[0] && strlen(env_hs) + 16 < sizeof(hs_dest))
     {
+        struct stat st;
+
         want_hs = 1;
         snprintf(hs_dest, sizeof(hs_dest), "%s", env_hs);
+        /* The report is a file: a directory here is the caller's, and
+         * must neither be replaced nor removed. */
+        if (stat(hs_dest, &st) == 0 && S_ISDIR(st.st_mode))
+        {
+            fprintf(stderr, "vjbench: VJ_HOTSPOT_PROFILE '%s' is a "
+                            "directory, not a file\n", hs_dest);
+            if (own_profile)
+                remove(profile_path);
+            return 2;
+        }
+        /* --out would truncate the report it names: keep them apart. */
+        if (out_path && same_destination(out_path, hs_dest))
+        {
+            fprintf(stderr, "vjbench: --out and VJ_HOTSPOT_PROFILE name "
+                            "the same file ('%s'): give them different "
+                            "paths\n", out_path);
+            if (own_profile)
+                remove(profile_path);
+            return 2;
+        }
     }
     if (want_hs)
     {
@@ -874,18 +954,13 @@ int main(int argc, char **argv)
         hotspots = read_hotspots(hs_path, warmup, cfg.frames);
         if (!hotspots)
             goto fail;
-        if (hs_dest[0])
+        /* A report for the caller stays in the temp file until the
+         * benchmark output below has been written. */
+        if (!hs_dest[0])
         {
-            if (!replace_file(hs_path, hs_dest))
-            {
-                fprintf(stderr, "vjbench: cannot replace the hot-spot "
-                                "report at '%s'\n", hs_dest);
-                goto fail;
-            }
-        }
-        else
             remove(hs_path);
-        own_hs = 0;
+            own_hs = 0;
+        }
     }
 
     for (i = 0; i < cfg.frames; i++)
@@ -901,7 +976,7 @@ int main(int argc, char **argv)
     if (!out)
     {
         fprintf(stderr, "vjbench: cannot write '%s'\n", out_path);
-        return 1;
+        goto fail;
     }
     game_seconds = (double)cfg.frames / refresh_hz;
     fprintf(out, "{\"schema_version\":%d,\n", VJBENCH_SCHEMA_VERSION);
@@ -965,7 +1040,21 @@ int main(int argc, char **argv)
     if (out_path && fclose(out) != 0)
     {
         fprintf(stderr, "vjbench: error writing '%s'\n", out_path);
-        return 1;
+        goto fail;
+    }
+    /* Only now, with the output written, does the caller's earlier
+     * report give way to this run's. */
+    if (own_hs)
+    {
+        if (!replace_file(hs_path, hs_dest))
+        {
+            fprintf(stderr, "vjbench: cannot replace the hot-spot "
+                            "report at '%s'\n", hs_dest);
+            if (out_path)
+                remove(out_path);
+            goto fail;
+        }
+        own_hs = 0;
     }
     free(ms);
     free(sorted);

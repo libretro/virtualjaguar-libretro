@@ -446,10 +446,16 @@ were charged.
 | `count`, `pct` | Times it ran, and its share of the processor's `instructions` |
 | `stall_ticks`, `stall_pct` | Stall ticks charged to it, and its share of the processor's `stall_ticks` |
 
-Symbols are left to you: map `addr` through your linker map or the
-`.cof`/`.abs` symbol table.  GPU and DSP code is usually copied into local
-RAM before it runs, so a local-RAM address is an offset into whatever the
-program loaded there at that moment.
+Function names are out of scope for this report: it lists addresses, and
+grouping them by function is left to you (map `addr` through your linker
+map or the `.cof`/`.abs` symbol table, or type it into the desktop app's
+CPU debugger "Go to", which labels it from the Symbols window).  The
+reasons: the core has no symbol table of its own (the `.cof`/`.abs`
+reader is the desktop app's, `app/src/debug/symbol_store.*`, in C++),
+the report is written by the core and by `vjbench`, which never see that
+table; and GPU and DSP code is usually copied into local RAM before it
+runs, so a local-RAM address is an offset into whatever the program
+loaded there at that moment, and no single symbol table names it.
 
 ### What the numbers are
 
