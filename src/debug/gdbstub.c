@@ -408,9 +408,14 @@ static int GDBMonitorTarget(struct GDBSession *s, const char *args,
       return 0;
    which[0] = '\0';
    if (sscanf(args, "%7s", which) < 1)
+   {
+      /* Thread 1 is the selected target; this also keeps the index in
+       * range if selTarget were ever out of bounds. */
+      int cur = GDBThreadToTarget(s, 1);
       return sprintf(out,
          "target is %s (monitor target <68k|gpu|dsp> to change)\n",
-         gdbTargetNames[s->selTarget]);
+         gdbTargetNames[cur]);
+   }
 
    for (i = 0; i < GDB_NUM_TARGETS; i++)
    {
