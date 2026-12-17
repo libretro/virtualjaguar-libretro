@@ -24,9 +24,12 @@ static void check(int cond, const char *what)
     if (!cond) fails++;
 }
 
+static char last_log[640];
+
 static void count_log(const char *line)
 {
-    (void)line;
+    strncpy(last_log, line, sizeof(last_log) - 1);
+    last_log[sizeof(last_log) - 1] = '\0';
     log_lines++;
 }
 
@@ -163,6 +166,9 @@ int main(void)
     bus_profile_shutdown();
     check(busProfileActive == 0, "shutdown stops profiling");
     check(log_lines == 1, "shutdown logs the partial window once");
+    check(strstr(last_log, ", DRAM row hits 0, page misses 0.0% of 0, "
+                           "refresh 20, 68K handovers ") != NULL,
+          "the log line names all four event counters (#1311)");
 
     fp = fopen(path, "r");
     check(fp != NULL, "JSON Lines file was written");
@@ -276,6 +282,28 @@ int main(void)
     check(f != NULL && f->x100[BUSPROF_M68K_WAIT_DRAM] == 300u
           && f->count[BUSPROF_M68K_WAIT_DRAM] == 3,
           "measured: accesses that waited are counted");
+
+    /* A busy halfline: op_take bills at most risc_cap of RISC traffic, so
+     * GPU/DSP accesses past the cap are not handovers (#1311). */
+    BUSPROF_END_FRAME();
+    {
+        uint32_t want_gpu = ((uint32_t)busArbiter.risc_cap * 100u
+                             + busArbiter.risc_x100 - 1u) / busArbiter.risc_x100;
+        uint32_t want_dsp = ((uint32_t)busArbiter.risc_cap * 100u
+                             + busArbiter.risc_dsp_x100 - 1u) / busArbiter.risc_dsp_x100;
+        for (i = 0; i < (int)want_gpu + 40; i++)
+            (void)bus_arbiter_charge_access(BM_GPU, 0x00080000);
+        op = bus_arbiter_op_take();
+        for (i = 0; i < (int)want_dsp + 40; i++)
+            (void)bus_arbiter_dsp_access(0x00080000, 0);
+        cyc = bus_arbiter_op_take();
+        BUSPROF_END_FRAME();
+        f = bus_profile_last();
+        check(op == busArbiter.risc_cap && cyc == busArbiter.risc_cap,
+              "busy halflines: the RISC hold is capped");
+        check(f != NULL && f->ev[BUSPROF_EV_M68K_HANDOVER] == want_gpu + want_dsp,
+              "busy halflines: only accesses under the cap are handovers (#1311)");
+    }
     bus_arbiter_set_measured(0);
     bus_profile_shutdown();
 

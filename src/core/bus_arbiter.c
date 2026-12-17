@@ -222,6 +222,15 @@ static uint32_t bus_arbiter_dram_cost(uint32_t addr)
     return DRAM_PAGE_CYCLE + busArbiter.dram_row_miss;
 }
 
+/* A measured-mode GPU/DSP access is billed to the 68K (a handover) only
+ * while the halfline's RISC hold is under risc_cap: bus_arbiter_op_take()
+ * caps what it bills, so an access past the cap takes nothing from it.
+ * Read only; it changes no timing. */
+static int bus_arbiter_risc_billable(void)
+{
+    return busArbiter.risc_accum_x100 < (uint32_t)busArbiter.risc_cap * 100u;
+}
+
 uint32_t bus_arbiter_charge_access(int master, uint32_t addr)
 {
     uint32_t cost;
@@ -241,9 +250,10 @@ uint32_t bus_arbiter_charge_access(int master, uint32_t addr)
     if (busArbiter.measured && master != BM_CPU && (addr & 0xFFFFFF) < 0xE40000
         && ((addr & 0xFFFFFF) < 0x200000 || (addr & 0xFFFFFF) >= 0x800000))
     {
+        /* billed to the 68K below (op_take): the bus left it, unless the
+         * halfline's capped RISC hold is already full */
+        BUSPROF_EVENT(BUSPROF_EV_M68K_HANDOVER, bus_arbiter_risc_billable());
         busArbiter.risc_accum_x100 += busArbiter.risc_x100;
-        /* billed to the 68K below (op_take): the bus left it */
-        BUSPROF_EVENT(BUSPROF_EV_M68K_HANDOVER, 1);
     }
     if (master == BM_GPU)
     {
@@ -392,8 +402,8 @@ uint32_t bus_arbiter_dsp_access(uint32_t addr, int is_long)
     if (busArbiter.measured && addr < 0xE40000
         && (addr < 0x200000 || addr >= 0x800000))
     {
+        BUSPROF_EVENT(BUSPROF_EV_M68K_HANDOVER, bus_arbiter_risc_billable());
         busArbiter.risc_accum_x100 += busArbiter.risc_dsp_x100 * (is_long ? 2u : 1u);
-        BUSPROF_EVENT(BUSPROF_EV_M68K_HANDOVER, 1);
     }
     cost = first;
     if (is_long)

@@ -3,7 +3,7 @@
  */
 
 #include "bus_profile.h"
-#include "bus_trace.h"   /* bus_trace_observer_reset */
+#include "bus_trace.h"   /* bus_trace_observer_reset, bus_trace_owns_file */
 #include <stdio.h>
 #include <string.h>
 
@@ -281,7 +281,9 @@ static double busprof_miss_pct(const double *ev)
 
 static void busprof_log_window(void)
 {
-   char buf[480];
+   /* About 300 characters of text, 4 + 10 + 3 numbers and a name: room
+    * for every number at its widest. */
+   char buf[640];
    int top;
 
    if (!out_log || win_frames == 0)
@@ -291,8 +293,8 @@ static void busprof_log_window(void)
            "[bus] %lu frames: 68K held off %.1f%% (blitter %.1f%% OP %.1f%% "
            "RISC %.1f%% refresh %.1f%%), 68K waits ROM %.1f%% DRAM %.1f%%, "
            "GPU bus %.1f%%, DSP bus %.1f%%, top holder %s, worst line %lu "
-           "(%lu clks), DRAM page misses %.1f%% of %.0f, refresh %.0f, "
-           "68K handovers %.0f",
+           "(%lu clks), DRAM row hits %.0f, page misses %.1f%% of %.0f, "
+           "refresh %.0f, 68K handovers %.0f",
            (unsigned long)win_frames,
            busprof_pct(win_x100[BUSPROF_M68K_STALLED], win_frame_clks),
            busprof_pct(win_x100[BUSPROF_BLIT_HOLD], win_frame_clks),
@@ -306,6 +308,7 @@ static void busprof_log_window(void)
            top >= 0 ? busprof_holder_names[top] : "none",
            (unsigned long)win_worst_line,
            (unsigned long)win_worst_line_clks,
+           win_ev[BUSPROF_EV_DRAM_ROW_HIT],
            busprof_miss_pct(win_ev),
            win_ev[BUSPROF_EV_DRAM_ROW_HIT] + win_ev[BUSPROF_EV_DRAM_PAGE_MISS],
            win_ev[BUSPROF_EV_REFRESH],
@@ -445,6 +448,11 @@ void bus_profile_shutdown(void)
    out_log = NULL;
 }
 
+const char *bus_profile_json_path(void)
+{
+   return out_file ? req_path : NULL;
+}
+
 void bus_profile_configure(int mask, const char *json_path,
                            bus_profile_log_t log_fn)
 {
@@ -481,6 +489,14 @@ void bus_profile_configure(int mask, const char *json_path,
    if (mask & BUSPROF_OUT_JSON)
       snprintf(req_path, sizeof(req_path), "%s", json_path);
    out_log = log_fn;
+   if ((mask & BUSPROF_OUT_JSON) && bus_trace_owns_file(json_path))
+   {
+      /* Opening it would truncate the bus trace. */
+      mask &= ~BUSPROF_OUT_JSON;
+      if (log_fn)
+         log_fn("[bus] Bus Profiler: the JSON path is the bus trace's "
+                "file, so the JSON file is not written");
+   }
    if (mask & BUSPROF_OUT_JSON)
    {
       out_file = fopen(json_path, "w");

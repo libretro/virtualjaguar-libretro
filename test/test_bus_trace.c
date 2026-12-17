@@ -12,6 +12,7 @@
  * Links bus_arbiter.c, bus_profile.c and bus_trace.c (like
  * test_bus_profile).
  */
+#define _POSIX_C_SOURCE 200112L   /* symlink */
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -38,8 +39,12 @@ static uint64_t fake_clock(int master)
     return master == BT_GPU ? now + gpu_ahead : now;
 }
 
+static char last_said[512];
+
 static void count_errors(const char *line)
 {
+    strncpy(last_said, line, sizeof(last_said) - 1);
+    last_said[sizeof(last_said) - 1] = '\0';
     if (strstr(line, "could not open") || strstr(line, "failed")
         || strstr(line, "not N["))
         trace_errors++;
@@ -501,6 +506,10 @@ int main(void)
                               count_errors) == 0
           && busTraceArmed == 0 && trace_errors == 2,
           "a file that will not open: no trace, said once");
+    check(strstr(last_said, "'no-such-dir-for-test/trace.txt'") != NULL
+          && strstr(last_said, "for writing: ") != NULL
+          && strlen(strstr(last_said, "for writing: ")) > 13,
+          "the open error names the path and the cause (#1319 review)");
     check(bus_trace_configure("5", "no-such-dir-for-test/trace.txt",
                               count_errors) == 0
           && busTraceArmed == 0 && trace_errors == 2,
@@ -555,6 +564,65 @@ int main(void)
         }
         else
             printf("SKIP no /dev/full here: write failures not exercised\n");
+    }
+
+    /* The trace and the profiler's JSON file never share a file: the
+     * second to ask is refused and the first is left as it was (#1319
+     * review). */
+    {
+        const char *prof = "test_bus_trace.tmp.prof.jsonl";
+        const char *alias = "test_bus_trace.tmp.alias";
+        char before[4096];
+        size_t n;
+
+        remove(prof);
+        remove(alias);
+        bus_trace_shutdown();
+        bus_profile_configure(BUSPROF_OUT_JSON, prof, count_errors);
+        check(bus_profile_json_path() != NULL
+              && strcmp(bus_profile_json_path(), prof) == 0,
+              "the profiler reports its open JSON file");
+        BUSPROF_END_FRAME();
+        fflush(NULL);
+        n = slurp(prof, before, sizeof(before));
+        trace_errors = 0;
+        last_said[0] = '\0';
+        check(bus_trace_configure("5", prof, count_errors) == 0
+              && busTraceArmed == 0
+              && strstr(last_said, "bus profile's JSON file") != NULL,
+              "a trace on the profile's file is refused, said");
+        fflush(NULL);
+        check(n > 0 && slurp(prof, buf, sizeof(buf)) == n
+              && strcmp(buf, before) == 0 && busProfileActive == 1
+              && bus_profile_json_path() != NULL,
+              "the running profile and its file are left as they were");
+        if (symlink(prof, alias) == 0)
+        {
+            check(bus_trace_configure("5", alias, count_errors) == 0
+                  && busTraceArmed == 0,
+                  "a link to the profile's file is refused too");
+            remove(alias);
+        }
+        else
+            printf("SKIP cannot make a symlink: alias not exercised\n");
+        bus_profile_shutdown();
+        remove(prof);
+
+        /* The other way round: a trace in force keeps its file. */
+        check(bus_trace_configure("5", path, count_errors) == 1
+              && busTraceArmed == 1, "a trace starts");
+        last_said[0] = '\0';
+        bus_profile_configure(BUSPROF_OUT_LOG | BUSPROF_OUT_JSON, path,
+                              count_errors);
+        check(bus_profile_json_path() == NULL && busProfileActive == 1
+              && strstr(last_said, "bus trace's file") != NULL,
+              "a profile on the trace's file runs log-only, said");
+        fflush(NULL);
+        check(slurp(path, buf, sizeof(buf)) > 0
+              && strncmp(buf, "# Virtual Jaguar bus trace", 26) == 0,
+              "the trace file is not truncated");
+        bus_profile_configure(0, "", NULL);
+        bus_trace_shutdown();
     }
 
     remove(path);

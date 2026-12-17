@@ -43,12 +43,13 @@ tail -1 /tmp/yarc.jsonl     # the summary object
 ## Log line
 
 ```
-[bus] 60 frames: 68K held off 23.4% (blitter 8.1% OP 14.2% RISC 0.3% refresh 0.8%), 68K waits ROM 1.2% DRAM 0.3%, GPU bus 2.9%, DSP bus 0.0%, top holder op, worst line 55 (595 clks), DRAM page misses 2.0% of 2297336, refresh 69184, 68K handovers 96764
+[bus] 60 frames: 68K held off 23.4% (blitter 8.1% OP 14.2% RISC 0.3% refresh 0.8%), 68K waits ROM 1.2% DRAM 0.3%, GPU bus 2.9%, DSP bus 0.0%, top holder op, worst line 55 (595 clks), DRAM row hits 2251389, page misses 2.0% of 2297336, refresh 69184, 68K handovers 96764
 ```
 
 Percentages are of the frame's system clocks, except the page-miss share,
-which is of the DRAM accesses counted (the number after "of").  The last
-three counts are totals over the window; see [Event counters](#event-counters).
+which is of the DRAM accesses counted (the number after "of": row hits
+plus page misses).  The row hits and the last two counts are totals over the
+window; see [Event counters](#event-counters).
 
 ## JSON Lines file
 
@@ -106,7 +107,7 @@ clocks, and like the rest they read 0 with DRAM Timing `disabled`.
 | `dram_row_hits` | DRAM accesses in the row the previous DRAM access left open |
 | `dram_page_misses` | DRAM accesses that opened another row (a page miss: precharge plus a new row address) |
 | `refresh_cycles` | DRAM refresh cycles the arbiter charged (the same number as `count.refresh_hold`) |
-| `m68k_handovers` | Times the model takes the bus from the 68000: each refresh cycle, each halfline in which the object processor held the bus, each GPU or DSP access billed to the 68000 (`measured` only), each blit that billed a hold |
+| `m68k_handovers` | Times the model takes the bus from the 68000: each refresh cycle, each halfline in which the object processor held the bus, each GPU or DSP access billed to the 68000 (`measured` only, and only while the halfline's capped RISC hold is not yet full), each blit that billed a hold |
 
 How the row counters are kept, and what that leaves out:
 
@@ -192,7 +193,11 @@ file.  Asking again for the same trace (any other option change does) keeps
 the run going, or the finished file as it is.  If the file cannot be opened
 or a write fails, the frontend log says so once and the trace stops.  A
 trace whose file would not open is tried again at the next option change
-(for example once its directory exists), without saying so again.
+(for example once its directory exists), without saying so again.  The
+trace and the profile's JSON file never share a file: a trace path that is
+the open JSON file (or, where the host can tell, a link to it) is refused,
+and a JSON path that is the trace's file leaves the profile log-only; the
+file already in use is left as it is.
 
 ### The file
 
@@ -255,7 +260,11 @@ What the times can and cannot tell you:
   can step back a few clocks between pipelined accesses.  A 64-bit phrase
   access is two lines, and its charge is on the first.
 - **The object processor** is traced at the halfline it is run on, all
-  of that halfline's fetches at the same `ready`.
+  of that halfline's fetches at the same `ready`.  A bitmap object's
+  row-miss penalty is on its first pixel fetch; when no pixels are fetched
+  (the object is off the line buffer, or the frame is not drawn) it is on
+  that object's own write-back, which always follows, as the model charges
+  it either way.
 - **A blit** is one line when it starts, with its destination base address
   (A1, or A2 when it writes through A2); its `charge` and `done` are the
   bus time the model gives the whole blit (its duration, 0 unless Blitter

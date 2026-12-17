@@ -110,6 +110,17 @@ int bus_trace_configure(const char *spec, const char *path,
 /* Stop: close the file, marking it incomplete if it is. */
 void bus_trace_shutdown(void);
 
+/* 1 when paths `a` and `b` name the same file: the same text, or (on
+ * hosts with POSIX stat) two names, links included, of one existing
+ * file. */
+int bus_trace_same_file(const char *a, const char *b);
+
+/* 1 when `path` is the file the trace is writing or has written (the
+ * request in force).  The profiler checks it before it truncates its own
+ * file, and the trace checks the profiler's file the same way, so the two
+ * never share one file. */
+int bus_trace_owns_file(const char *path);
+
 /* Out-of-line bodies behind the macros below. */
 void bus_trace_begin_frame(void);
 void bus_trace_access(int master, int rw, uint32_t addr, uint32_t data,

@@ -115,6 +115,9 @@ void bus_profile_configure(int out_mask, const char *json_path,
 /* Stop, write the closing summary and close the file. */
 void bus_profile_shutdown(void);
 
+/* The JSON file's path while it is open, else NULL. */
+const char *bus_profile_json_path(void);
+
 /* Out-of-line bodies behind the macros below. */
 void bus_profile_add(int cat, uint32_t x100, uint32_t n);
 void bus_profile_event(int ev, uint32_t n);

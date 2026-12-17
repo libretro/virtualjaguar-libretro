@@ -5,9 +5,16 @@
 
 #include "bus_trace.h"
 #include "bus_arbiter.h"
+#include "bus_profile.h"   /* bus_profile_json_path */
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(__unix__) || defined(__APPLE__)
+#include <sys/types.h>
+#include <sys/stat.h>
+#define BT_HAVE_POSIX_STAT 1
+#endif
 
 int busTraceActive = 0;
 int busTraceArmed = 0;
@@ -597,10 +604,33 @@ void bus_trace_shutdown(void)
    bt_fail_valid = 0;   /* the next load says a failure again */
 }
 
+int bus_trace_same_file(const char *a, const char *b)
+{
+#ifdef BT_HAVE_POSIX_STAT
+   struct stat sa, sb;
+#endif
+
+   if (!a || !b || !a[0] || !b[0])
+      return 0;
+   if (strcmp(a, b) == 0)
+      return 1;
+#ifdef BT_HAVE_POSIX_STAT
+   if (stat(a, &sa) == 0 && stat(b, &sb) == 0)
+      return sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino;
+#endif
+   return 0;
+}
+
+int bus_trace_owns_file(const char *path)
+{
+   return bt_req_valid && bus_trace_same_file(path, bt_req_path);
+}
+
 /* Start the trace bus_trace_configure asked for: 1 when it runs. */
 static int bt_start(const char *spec, const char *path)
 {
    struct BusTraceSpec sp;
+   const char *prof = bus_profile_json_path();
 
    if (strlen(spec) >= BT_SPEC_MAX || strlen(path) >= BT_PATH_MAX)
    {
@@ -613,10 +643,22 @@ static int bt_start(const char *spec, const char *path)
              "no trace");
       return 0;
    }
+   if (prof && bus_trace_same_file(path, prof))
+   {
+      /* Opening it would truncate the running profile. */
+      bt_say("[bus] Bus Trace: the trace path is the bus profile's JSON "
+             "file: no trace");
+      return 0;
+   }
    bt_file = fopen(path, "w");
    if (!bt_file)
    {
-      bt_say("[bus] could not open the bus trace file for writing");
+      char msg[400];
+      const char *why = strerror(errno);
+      snprintf(msg, sizeof(msg), "[bus] could not open the bus trace file "
+               "'%.240s%s' for writing: %.80s", path,
+               strlen(path) > 240 ? "..." : "", why ? why : "?");
+      bt_say(msg);
       return 0;
    }
    bt_spec = sp;
