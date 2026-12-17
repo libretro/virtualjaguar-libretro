@@ -368,6 +368,8 @@ void perf_advisor_frame(const struct PerfAdvFrame *in)
       if (in->picture_changed)
          w_pictures++;
    }
+   else if (in->picture_repeated)
+      w_picture_fields++;   /* on screen, the picture before: no change */
    w_blits += fr_blits;
    w_blit_clks += (double)fr_blit_clks;
    for (i = 0; i < PERFADV_MASTER_COUNT; i++)
@@ -770,7 +772,8 @@ static void build_report(struct PerfAdvReport *r, int partial)
                                              : 0.0;
 
    /* Game terms: new pictures per second of emulated time, over the
-    * fields whose picture is known (docs/perf-advisor.md). */
+    * fields whose on-screen picture is known: rendered ones and frameskip
+    * repeats (docs/perf-advisor.md). */
    r->fields_per_second = r->field_ms > 0.0 ? 1000.0 / r->field_ms : 0.0;
    r->new_pictures = w_pictures;
    r->picture_fields = w_picture_fields;

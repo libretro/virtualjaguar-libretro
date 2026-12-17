@@ -87,7 +87,7 @@ Every number is an average per field over the report's window.
 | Blit setup | Writes to blitter registers per blit, by master, times an estimated cost per write (below) |
 | OP objects per line | Objects the Object Processor fetched from its list (every type: bitmap, scaled, GPU, branch, stop) divided by the lines it walked the list on (one list pass per line, blanking-line passes included), counted in `OPProcessList()` while the adviser runs |
 | Fields per second | `1000 / field_ms`, from the average field length |
-| fps while the picture changes | New pictures per second: the fields whose picture differs from the one before, over the fields that had a picture, times fields per second.  The picture-changed signal is a 32-bit FNV-1a hash of the picture the core hands the frontend (`videoBuffer`, presented width x height), taken in `retro_run` just before `video_cb` while the adviser runs.  A field whose video was not rendered (frameskip, or a frontend that discards the video, as run-ahead does) has no picture and is left out.  With no picture in the whole window, `fps` is the field rate and `fps_source` says `field_rate`.  Same definition as `vjbench`'s `game_fps` (a game that draws at 30 fps on a 60 Hz console reads about 30) |
+| fps while the picture changes | New pictures per second: the fields whose picture differs from the one before, over the fields whose on-screen picture is known, times fields per second.  The picture-changed signal is a 32-bit FNV-1a hash of the picture the core hands the frontend (`videoBuffer`, presented width x height), taken in `retro_run` just before `video_cb` while the adviser runs.  A field that frameskip did not render is on screen with the picture before it (the frontend repeats it), so it counts as a field with no new picture: a game that draws every other field reads half the field rate with or without frameskip.  A field whose video the frontend discards (run-ahead, fast-forward) is not on screen and is left out.  With no picture in the whole window, `fps` is the field rate and `fps_source` says `field_rate`.  Same definition as `vjbench`'s `game_fps` (a game that draws at 30 fps on a 60 Hz console reads about 30) |
 | ms per field per processor | Run time = running share x field time; bus time and stall time from the clocks above |
 
 ### Setup cost estimates
@@ -163,7 +163,7 @@ that was not measured is `null`.
 | `bus_measured` | DRAM Timing was on for every field |
 | `blit_hold_measured` | DRAM Timing was `measured` for every field, so `bus_share_pct.blitter` is the billed blitter hold (otherwise it is 0) |
 | `field_clks`, `field_ms` | Average system clocks and milliseconds per field |
-| `game` | `fps` (new pictures per second), `fps_source` (`picture`, or `field_rate` when no field had a picture), `fields_per_second`, `new_pictures` (fields whose picture changed), `picture_fields` (fields with a picture) |
+| `game` | `fps` (new pictures per second), `fps_source` (`picture`, or `field_rate` when no field had a picture), `fields_per_second`, `new_pictures` (fields whose picture changed), `picture_fields` (fields whose on-screen picture is known: rendered, or repeated by frameskip) |
 | `bus_share_pct` | `op`, `blitter`, `gpu`, `dsp`, `m68k`, `refresh`, `idle`, % of the field |
 | `oversubscribed` | The shares added up to more than 100 |
 | `m68k` | `insns_per_field`, `bus_wait_pct`, `stopped_pct`, `bus_clks_per_field` |

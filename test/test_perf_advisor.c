@@ -48,6 +48,9 @@ static struct PerfAdvFrame st;
 static int dsp_busy = 0;
 /* DRAM Timing "measured" (blits billed as they run) or just "enabled". */
 static int dram_measured = 1;
+/* Frameskip: odd busy fields are not rendered and the frontend shows the
+ * picture before again (picture_repeated). */
+static int frameskip_odd = 0;
 static unsigned field_no = 0;
 static uint64_t gpu_raw_by_op[64], gpu_score_by_op[64];
 static uint64_t dsp_raw_by_op[64], dsp_score_by_op[64];
@@ -139,6 +142,12 @@ static void run_field(int busy, int pipe)
     st.op_objects += busy ? 2400 : 480;
     st.picture_valid = busy;
     st.picture_changed = busy && (field_no & 1) == 0;
+    st.picture_repeated = 0;
+    if (frameskip_odd && busy && (field_no & 1))
+    {
+        st.picture_valid = 0;
+        st.picture_repeated = 1;
+    }
     field_no++;
 
     st.gpu.opcodes += 100000;
@@ -514,6 +523,45 @@ int main(void)
                            count_log);
     check(perfAdvisorActive == 0, "the same request again: still off");
     perf_advisor_configure(0, NULL, 10, 0, NULL);
+
+    /* ---- frameskip: a skipped field is on screen with the picture
+     * before, so it counts as a field with no new picture.  A game that
+     * draws a new picture every other field reads half the field rate
+     * whether or not the frontend skips the fields in between (the
+     * rendered fields alone would all read "changed": the full rate). */
+    perf_advisor_configure(PERFADV_OUT_LOG, NULL, 4, 0, NULL);
+    frameskip_odd = 1;
+    for (i = 0; i < 5; i++)
+        run_field(1, 1);
+    frameskip_odd = 0;
+    r = perf_advisor_last();
+    check(r && r->fps_from_picture && r->picture_fields == 4
+          && r->new_pictures == 2
+          && near(r->fps, r->fields_per_second / 2.0, 0.0001),
+          "frameskip: repeated fields count, fps = half the field rate");
+    perf_advisor_configure(0, NULL, 10, 0, NULL);
+
+    /* ---- VJ_ADVISOR_EVERY=0 (every field): the core passes 0 on every
+     * option read; the same request again must not restart the run or
+     * truncate its file. ---- */
+    remove(path);
+    perf_advisor_configure(PERFADV_OUT_JSON, path, 0, 0, NULL);
+    check(perfAdvisorActive == 1, "every 0: starts (every field)");
+    perf_advisor_baseline(&st);
+    run_field(1, 1);
+    check(perf_advisor_last() != NULL, "every 0: a report after one field");
+    perf_advisor_configure(PERFADV_OUT_JSON, path, 0, 0, NULL);
+    check(perf_advisor_need_baseline() == 0,
+          "every 0 again: the run is kept");
+    perf_advisor_configure(0, NULL, 10, 0, NULL);
+    nlines = 0;
+    fp = fopen(path, "r");
+    while (fp && fgets(line, sizeof(line), fp))
+        nlines++;
+    if (fp)
+        fclose(fp);
+    check(nlines >= 1, "every 0 again: the file keeps its report");
+    remove(path);
 
     printf("%s: %d failure(s)\n", fails ? "FAIL" : "PASS", fails);
     return fails ? 1 : 0;

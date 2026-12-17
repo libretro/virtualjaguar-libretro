@@ -3436,15 +3436,26 @@ static uint32_t perf_advisor_picture_hash(void)
 }
 
 /* Hash this field's picture into `f` (picture_valid / picture_changed)
- * when `valid`; with f == NULL only remember it (the baseline). */
-static void perf_advisor_picture(struct PerfAdvFrame *f, int valid)
+ * when `valid`; with f == NULL only remember it (the baseline).
+ * `repeated`: frameskip did not render it and the frontend shows the last
+ * picture again (video_cb(NULL)), so the field is on screen with no new
+ * picture.  A field the frontend discards (run-ahead, fast-forward) is
+ * neither: it is not on screen at all. */
+static void perf_advisor_picture(struct PerfAdvFrame *f, int valid,
+                                 int repeated)
 {
    uint32_t h;
    int changed;
 
    if (f)
-      f->picture_valid = f->picture_changed = 0;
-   if (!valid || !videoBuffer || game_width <= 0 || game_height <= 0)
+      f->picture_valid = f->picture_changed = f->picture_repeated = 0;
+   if (!valid)
+   {
+      if (f && repeated && perfAdvHavePic)
+         f->picture_repeated = 1;
+      return;
+   }
+   if (!videoBuffer || game_width <= 0 || game_height <= 0)
       return;
    h = perf_advisor_picture_hash();
    changed = !perfAdvHavePic || h != perfAdvPicHash
@@ -8746,7 +8757,7 @@ void retro_run(void)
       perf_advisor_baseline(&paf);
       /* The picture on screen: the first field compares with it. */
       perfAdvHavePic = 0;
-      perf_advisor_picture(NULL, 1);
+      perf_advisor_picture(NULL, 1, 0);
    }
    JaguarExecuteNew();
    BUSPROF_END_FRAME();
@@ -8875,13 +8886,15 @@ void retro_run(void)
    /* Performance adviser: close the field here, once videoBuffer holds
     * the picture this field presents (its picture-changed signal).  The
     * counters it reads stopped with JaguarExecuteNew() above.  A field
-    * whose video was not rendered (frameskip, presentation skip) has no
-    * picture. */
+    * whose video was not rendered has no new picture: under frameskip
+    * the frontend shows the last one again (a field with no change);
+    * one the frontend discards is not on screen and is left out. */
    if (perfAdvisorActive)
    {
       struct PerfAdvFrame paf;
       perf_advisor_gather(&paf);
-      perf_advisor_picture(&paf, !tomSkipVideoPresent);
+      perf_advisor_picture(&paf, !tomSkipVideoPresent,
+                           frameskip_this_frame);
       perf_advisor_frame(&paf);
    }
 

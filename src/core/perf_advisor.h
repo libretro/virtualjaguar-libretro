@@ -112,6 +112,9 @@ struct PerfAdvFrame
    /* Per field, not cumulative: the picture this field presented. */
    int      picture_valid;       /* rendered and hashed (0: skipped / unknown) */
    int      picture_changed;     /* differs from the picture before it         */
+   int      picture_repeated;    /* not rendered, but the frontend shows the
+                                  * last picture again (frameskip): a field
+                                  * on screen whose picture did not change  */
 };
 
 /* One slot per rule that can fire: m68k_bus_wait, blit_batch, gpu_ and
