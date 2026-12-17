@@ -4,9 +4,11 @@
  * and once with 1, to make two separate out-of-line functions:
  *
  *   DSPExecUntimed       no GDB code at all -- the path every user runs;
- *   DSPExecUntimedArmed  per-instruction breakpoint test, idle skip off.
+ *   DSPExecUntimedArmed  per-instruction breakpoint test and hot-spot
+ *                        profiler hook (#1314), idle skip off.
  *
- * DSPExec() picks one per slice from gdbArmedDSP, so a DSP breakpoint
+ * DSPExec() picks one per slice from gdbArmedDSP (or hotspotActive, for
+ * the hot-spot profiler), so a DSP breakpoint
  * set while a plain slice is on the stack (from a watchpoint halt, say)
  * takes effect at the next slice.  That is the same once-per-slice
  * sampling the single loop already had: it cached gdbArmedDSP in a local
@@ -239,6 +241,12 @@ static DSP_NOINLINE void DSP_UNTIMED_NAME(int32_t cycles)
 			divArmed = NULL;
 		}
 		cycles -= dsp_opcode_cycles[index];
+#if DSP_UNTIMED_GDB
+		/* Hot-spot profiler (hotspot.h).  DSPExec() also picks this
+		 * instance while the profiler counts, so the plain loop pays
+		 * nothing for it. */
+		HOTSPOT_RISC_PC(HOTSPOT_DSP, pcThis, 0);
+#endif
 
 		/* Issue #811: the previous instruction was an external load and
 		 * this one overwrote its target -- the load data lands last. */

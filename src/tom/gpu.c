@@ -39,6 +39,7 @@
 #include "blit_memo.h"
 #include "../core/vjtrace.h"
 #include "../core/crash_detect.h"
+#include "../core/hotspot.h"
 #include "perf_iface.h"
 #include "gdbstub.h"
 
@@ -3107,6 +3108,8 @@ void GPUExec(int32_t cycles)
       else
          cycles -= gpu_opcode_cycles[index] + (int32_t)gpu_bus_stall
                  + (int32_t)gpu_pipe_core_stall;
+      /* Hot-spot profiler (hotspot.h): one never-taken branch when off. */
+      HOTSPOT_RISC_PC(HOTSPOT_GPU, pcThis, gpu_bus_stall + gpu_pipe_core_stall);
 
 #ifdef VJ_TRACE
       if (busyArmedSlice)

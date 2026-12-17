@@ -275,6 +275,22 @@ struct retro_core_option_v2_definition option_defs_us[] = {
       },
       "disabled"
    },
+   {
+      "virtualjaguar_hotspot_profile",
+      "Hot-Spot Profiler (Developers)",
+      NULL,
+      "For homebrew developers: count which instruction addresses the 68000, GPU and DSP spend their time on. Every 300 frames (about 5 seconds) it reports the busiest addresses per processor, with their share of that processor's instructions and the memory region they are in (DRAM, cart, GPU RAM, DSP RAM). With GPU/DSP Pipeline Timing or DRAM Timing on, it also reports which addresses the GPU and DSP stall on. 'Log' writes the top addresses to the frontend log. 'JSON File' writes the latest report to virtualjaguar-hotspots.json in the save directory, for scripts and symbol lookup. RISC Idle-Loop Fast-Forward is switched off while it runs so wait loops are counted in full; that changes speed, not emulation. Leave Off for playing games.",
+      NULL,
+      "diagnostics",
+      {
+         { "disabled", "Off" },
+         { "log",      "Log" },
+         { "json",     "JSON File" },
+         { "both",     "Log + JSON File" },
+         { NULL, NULL },
+      },
+      "disabled"
+   },
    /* Speed category, ordered by what a user should try first: the two
     * free fast-forwards (identical output, less work), then the two
     * overclocks, which change what the game computes and can break it.

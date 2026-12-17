@@ -75,6 +75,7 @@ SOURCES_C :=  \
 	$(CORE_DIR)/src/core/biosdb.c \
 	$(CORE_DIR)/src/core/bus_arbiter.c \
 	$(CORE_DIR)/src/core/bus_profile.c \
+	$(CORE_DIR)/src/core/hotspot.c \
 	$(CORE_DIR)/src/core/cheat.c \
 	$(CORE_DIR)/src/core/crc32.c \
 	$(CORE_DIR)/src/core/perf_counters.c \

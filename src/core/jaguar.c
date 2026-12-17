@@ -38,6 +38,7 @@
 #include "m68000/cpudefs.h"   /* regs.remainingCycles — 68K DRAM self-cost */
 #include "bus_arbiter.h"
 #include "bus_profile.h"
+#include "hotspot.h"
 #include "memtrack.h"
 #include "jaggd.h"
 #include "nvmbios.h"
@@ -400,6 +401,8 @@ void M68KInstructionHook(void)
    pcQPtr++;
    pcQPtr &= 0x3FF;
    VJT_BUS_M68K_INSN(m68kPC, regs.remainingCycles);
+   /* Hot-spot profiler (hotspot.h): one never-taken branch when off. */
+   HOTSPOT_M68K_PC(m68kPC);
 
 #if !defined(VJ_GDB_STUB_DISABLE_HOOKS) && !defined(VJ_GDB_STUB_DISABLE_68K_HOOK)
    /* GDB stub (issue #652): one load of a hot global, one never-taken

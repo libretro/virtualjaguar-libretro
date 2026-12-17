@@ -35,6 +35,7 @@
 #include "bus_arbiter.h"
 #include "../core/vjtrace.h"
 #include "perf_iface.h"
+#include "hotspot.h"
 #include "gdbstub.h"
 
 // Seems alignment in loads & stores was off...
@@ -2756,14 +2757,15 @@ static DSP_NOINLINE void DSPExecUntimedArmed(int32_t cycles);
  * dispatches are exactly develop's (issue #313 / #892).  The untimed loop
  * is itself built twice, with and without the GDB breakpoint test (issue
  * #1054, see dsp_exec_untimed.h), so the default path carries no debugger
- * code.  All loops are out of line so none can merge into, or
+ * code; the hot-spot profiler (#1314) uses the instrumented copy too.  All
+ * loops are out of line so none can merge into, or
  * re-allocate, another. */
 void DSPExec(int32_t cycles)
 {
 	if (vjs.gpuPipelineTiming || busArbiter.enabled)
 		DSPExecTimed(cycles);
 #if !defined(VJ_GDB_STUB_DISABLE_HOOKS) && !defined(VJ_GDB_STUB_DISABLE_DSP_HOOK)
-	else if (gdbArmedDSP)
+	else if (gdbArmedDSP || hotspotActive)
 		DSPExecUntimedArmed(cycles);
 #endif
 	else
@@ -5147,6 +5149,9 @@ static DSP_NOINLINE void DSPExecTimed(int32_t cycles)
 			dsp_executeOpcodeT(index);
 			divArmed = NULL;
 		}
+		/* Hot-spot profiler (hotspot.h), before DSPTimedCharge() clears
+		 * the stall ticks this instruction was charged. */
+		HOTSPOT_RISC_PC(HOTSPOT_DSP, pcThis, dsp_bus_stall + dsp_pipe_core_stall);
 		/* Model hook: timed slice deduction. */
 		cycles -= DSPTimedCharge(index, riscScale);
 
