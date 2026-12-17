@@ -289,8 +289,8 @@ window is open.  *Freeze* stops the list updating; launches that scroll out of t
 
 Who owned the main bus when, in the newest frame: one row per master (68000, GPU, DSP, blitter, OP, DRAM refresh,
 idle) over a scanline range, a colored bar per span with its start, length, billed clocks and scanline on hover, and
-each master's share of the range below.  The core records only while the window is open (`bus_timeline_enable`, ahead
-of the core option); *Freeze* holds the picture and *Zoom* widens the rows.  Every span is a charge of the DRAM Timing
+each master's share of the range below.  The core records only while the window is open and not collapsed
+(`bus_timeline_enable`, ahead of the core option); *Freeze* holds the picture and *Zoom* widens the rows.  Every span is a charge of the DRAM Timing
 model, so set DRAM Timing to `measured` or the rows read idle.  What a span means and the same data as CSV / JSON:
 [`bus-timeline.md`](bus-timeline.md).
 

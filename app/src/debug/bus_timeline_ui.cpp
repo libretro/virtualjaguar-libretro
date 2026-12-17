@@ -206,10 +206,8 @@ void busTimelineToolInit(DebugSession& session) {
 void busTimelineToolDraw() {
     if (!g.session) return;
     DebugSession& session = *g.session;
-    // The core records only while the window is open and usable.
-    const bool want = g.open && session.enabled();
-    g.feed.setRecording(session, want, (unsigned)g.firstLine, (unsigned)g.lastLine);
     if (!g.open) {
+        g.feed.setRecording(session, false, 0, 0);
         g.feed.release(session);
         return;
     }
@@ -217,6 +215,8 @@ void busTimelineToolDraw() {
     ui::nextWindow(90.0f, 36.0f, 44.0f, 20.0f);
     const bool shown = ui::beginWindow("Bus timeline", &g.open);
     ui::keepOnScreen();
+    // The core records only while the window is open, shown (not collapsed) and usable.
+    g.feed.setRecording(session, shown && session.enabled(), (unsigned)g.firstLine, (unsigned)g.lastLine);
     if (shown) {
         ui::hint("Who owned the main bus when, in the newest frame: one row per master. Every span is a charge the "
                  "DRAM Timing model makes, so set DRAM Timing to measured (or enabled) or the rows read idle. Rows "
