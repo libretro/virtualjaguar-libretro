@@ -363,6 +363,20 @@ std::string sourceLabel(const SourceListing& l, const SourceHit& h) {
     return l.where(*line) + "  " + (first == std::string::npos ? std::string() : line->text.substr(first));
 }
 
+// Where a row's source label goes: drawn when it fits whole or at least twelve characters of it do (the rest is cut at
+// the edge), and `clipped` whenever any of it is cut or left out, so the row's tooltip shows the whole line.
+struct SourceFit {
+    bool drawn = false;
+    bool clipped = false;
+};
+SourceFit fitSource(float x, float labelW, float charW, float width) {
+    SourceFit f;
+    if (labelW <= 0.0f) return f;
+    f.drawn = x + std::min(labelW, charW * 12.0f) < width;
+    f.clipped = x + labelW > width;
+    return f;
+}
+
 float sourceContextHeight() { return ImGui::GetTextLineHeightWithSpacing() * 8.0f + ImGui::GetStyle().WindowPadding.y * 2.0f; }
 
 // The source around the selected row (else the program counter): the line that emitted it and three either side, from
@@ -543,8 +557,8 @@ void drawDisasm(DebugSession& s, int target, TabState& t, float height) {
         const std::string source = hit && hit->found() ? sourceLabel(listing, *hit) : std::string();
         const float textW = ImGui::CalcTextSize(text.c_str()).x;
         const float xSource = std::max(xText + cw * 32.0f, xText + textW + cw * 2.0f);
-        const bool sourceFits = !source.empty() && xSource + cw * 12.0f < width;
-        if (ImGui::IsItemHovered() && (label || xText + textW > width || (!source.empty() && !sourceFits) ||
+        const SourceFit fit = fitSource(xSource, source.empty() ? 0.0f : ImGui::CalcTextSize(source.c_str()).x, cw, width);
+        if (ImGui::IsItemHovered() && (label || xText + textW > width || fit.clipped ||
                                        (hit && hit->candidates > 1))) {
             ui::beginWrappedTooltip();
             if (label) ImGui::TextColored(kGreen, "%s:", label->name.c_str());
@@ -581,7 +595,7 @@ void drawDisasm(DebugSession& s, int target, TabState& t, float height) {
             dl->AddText(ImVec2(p.x + xBytes, p.y), colDim, bytes.c_str());
         }
         dl->AddText(ImVec2(p.x + xText, p.y), L.len != 0 ? colText : colDim, text.c_str());
-        if (sourceFits) dl->AddText(ImVec2(p.x + xSource, p.y), colSource, source.c_str());
+        if (fit.drawn) dl->AddText(ImVec2(p.x + xSource, p.y), colSource, source.c_str());
     }
     ImGui::EndChild();
 }
@@ -913,6 +927,11 @@ bool gotoText(DebugSession& s, const std::string& text) {
     return true;
 }
 unsigned listingTop() { return g.t[g.tab].top; }
+void sourceFit(float x, float labelW, float charW, float width, bool& drawn, bool& tooltip) {
+    const SourceFit f = fitSource(x, labelW, charW, width);
+    drawn = f.drawn;
+    tooltip = f.clipped;
+}
 std::string sourceAt(const DebugSession& s, unsigned addr) {
     const SourceHit* h = hitAt(g.t[g.tab], addr);
     return h && h->found() ? sourceLabel(s.listing().listing(), *h) : std::string();

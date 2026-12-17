@@ -76,29 +76,36 @@ std::string lowerCopy(std::string s) {
     return s;
 }
 
-// The file an `include` / `.include` line names, "" for any other line.  The comment (after ';') is ignored.
-std::string includedName(const std::string& text) {
-    std::string code = text;
-    const size_t semi = code.find(';');
-    if (semi != std::string::npos) code.resize(semi);
-    std::vector<std::string> tok;
+// The file an `include` / `.include` line names, "" for any other line.  The directive is the first word, or the second
+// after a label; its operand is read whole, so a quoted name keeps its spaces (and a ';' inside the quotes).  The
+// comment (after ';') is ignored.
+std::string includedName(const std::string& code) {
+    const size_t n = code.size();
+    auto space = [&code](size_t i) { return std::isspace((unsigned char)code[i]) != 0; };
     size_t i = 0;
-    while (i < code.size()) {
-        while (i < code.size() && std::isspace((unsigned char)code[i])) i++;
+    for (int k = 0; k < 2; k++) {
+        while (i < n && space(i)) i++;
+        if (i >= n || code[i] == ';') return std::string();
         size_t j = i;
-        while (j < code.size() && !std::isspace((unsigned char)code[j])) j++;
-        if (j > i) tok.push_back(code.substr(i, j - i));
+        while (j < n && !space(j) && code[j] != ';') j++;
+        const std::string word = lowerCopy(code.substr(i, j - i));
         i = j;
-    }
-    for (size_t k = 0; k + 1 < tok.size() && k < 2; k++) {
-        const std::string t = lowerCopy(tok[k]);
-        if (t != "include" && t != ".include") continue;
-        std::string name = tok[k + 1];
-        if (name.size() >= 2 && (name[0] == '"' || name[0] == '\'')) {
-            const size_t close = name.find(name[0], 1);
-            name = name.substr(1, close == std::string::npos ? std::string::npos : close - 1);
+        if (word != "include" && word != ".include") continue;
+        while (i < n && space(i)) i++;
+        if (i >= n || code[i] == ';') return std::string();
+        const char q = code[i];
+        if (q == '"' || q == '\'') {
+            const size_t close = code.find(q, i + 1);
+            if (close != std::string::npos) return code.substr(i + 1, close - i - 1);
+            // No closing quote: the rest of the line up to a comment, without trailing blanks.
+            size_t e = code.find(';', i + 1);
+            if (e == std::string::npos) e = n;
+            while (e > i + 1 && space(e - 1)) e--;
+            return code.substr(i + 1, e - i - 1);
         }
-        return name;
+        size_t e = i;
+        while (e < n && !space(e) && code[e] != ';') e++;
+        return code.substr(i, e - i);
     }
     return std::string();
 }
@@ -186,14 +193,23 @@ bool parseRow(std::string line, Row& r) {
     return true;
 }
 
-// The page header: "<title><file>  Page N  <time> <date>  RMAC x.y.z (platform)".  The file is the last word before
-// " Page ".  False for any other line.
-bool parseHeader(const std::string& line, std::string& file) {
+// The page header: "<title><file>  Page N  <time> <date>  RMAC x.y.z (platform)", the title padded to 40 columns.  `field`
+// is everything before " Page " (title and file), `file` the file as far as the columns say: from column 40 when the
+// title fits its column (a name with spaces stays whole), else the last word.  False for any other line.
+bool parseHeader(const std::string& line, std::string& field, std::string& file) {
     const size_t page = line.find(" Page ");
     if (page == std::string::npos) return false;
     if (line.find("RMAC ", page) == std::string::npos && line.find("Macro Assembler", page) == std::string::npos) return false;
     size_t end = page;
     while (end > 0 && line[end - 1] == ' ') end--;
+    size_t first = 0;
+    while (first < end && line[first] == ' ') first++;
+    field = line.substr(first, end - first);
+    constexpr size_t kTitleCols = 40;
+    if (end > kTitleCols && line[kTitleCols - 1] == ' ' && line[kTitleCols] != ' ') {
+        file = line.substr(kTitleCols, end - kTitleCols);
+        return true;
+    }
     size_t start = end;
     while (start > 0 && line[start - 1] != ' ') start--;
     file = line.substr(start, end - start);
@@ -291,7 +307,25 @@ ListingParse SourceListing::parse(const char* text, size_t size, const std::stri
     // header was just read, skip the next row; 2: the next row that starts a source line is in `headerName`.
     int headerState = 0;
     std::string headerName;
+    // The header's title and file.  When the columns' guess names no file yet, the longest known file the header ends
+    // with (after a space) wins: a title past its 40 columns moves the name, so the guess holds part of the title or
+    // only the name's last word.
+    std::string headerField;
+    auto resolveHeader = [&]() {
+        if (findFile(headerName) >= 0) return;
+        const std::string tail = baseName(headerField);
+        size_t best = 0;
+        for (const std::string& known : files_) {
+            if (known.size() <= best || known.size() > tail.size()) continue;
+            const size_t at = tail.size() - known.size();
+            if (tail.compare(at, known.size(), known) == 0 && (at == 0 || tail[at - 1] == ' ')) {
+                headerName = known;
+                best = known.size();
+            }
+        }
+    };
     auto applyHeader = [&](uint32_t& file) {
+        resolveHeader();
         const int f = findFile(headerName);
         const int g = guessed;   // only the first header can rename the file named after the listing
         guessed = -1;
@@ -350,10 +384,11 @@ ListingParse SourceListing::parse(const char* text, size_t size, const std::stri
         const bool row = !binary && parseRow(line, r);
         // A header with an empty title has the row's columns too (all blank), so a row only counts as one when it
         // carries a number, a location or bytes.
-        std::string named;
-        if (!binary && (!row || (!r.numbered && !r.located && !r.equate)) && parseHeader(line, named)) {
+        std::string named, field;
+        if (!binary && (!row || (!r.numbered && !r.located && !r.equate)) && parseHeader(line, field, named)) {
             if (!named.empty()) {
                 headerName = baseName(named);
+                headerField = field;
                 headerState = 1;
             }
             skipSubtitle = true;

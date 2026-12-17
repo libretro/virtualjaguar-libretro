@@ -133,11 +133,11 @@ int main() {
     CHECK(contains(symbols_test::status(), "12 symbols from locals.cof"));
 
     // 7. A picked file wins until the content changes; a bad one says so.
-    symbolsToolFilePicked(dir + "/symbols.abs");
+    symbolsToolFilePicked(dir + "/symbols.abs", symbolsToolTicket());
     frame(s);
     CHECK(symbols_test::rowCount() == 10);
     CHECK(contains(symbols_test::status(), "10 symbols from symbols.abs"));
-    symbolsToolFilePicked(dir + "/symbols.s");
+    symbolsToolFilePicked(dir + "/symbols.s", symbolsToolTicket());
     frame(s);
     CHECK(symbols_test::rowCount() == 0);
     CHECK(symbols_test::statusIsError());
@@ -150,6 +150,38 @@ int main() {
     CHECK(!(tool->isOpen && tool->isOpen()));
     frame(s);
     CHECK(symbols_test::rowCount() == 0);
+
+    // 9. Qodo: a file picked for that game is not loaded for the next one.  Picked but not drawn yet when the tools
+    //    were switched off, or picked in a dialog opened before that: either is dropped.
+    {
+        const std::string prn = std::string(VJ_LISTING_FIXTURES) + "/game.prn";
+        const std::string abs = dir + "/symbols.abs";
+        content = dir + "/globals.cof";
+        tool->toggle();
+        frame(s);
+        CHECK(symbols_test::rowCount() == 11 && s.listing().pickedPath().empty());
+        const uintptr_t before = symbolsToolTicket();
+        symbolsToolListingPicked(prn, before);   // waiting for the next draw...
+        symbolsToolFilePicked(abs, before);
+        s.closeAllTools("hardcore");             // ...when another game comes in
+        content = dir + "/locals.j64";
+        tool->toggle();
+        frame(s);
+        CHECK(s.listing().pickedPath().empty() && !contains(symbols_test::listingStatus(), "game.prn"));
+        CHECK(symbols_test::rowCount() == 12 && contains(symbols_test::status(), "locals.cof"));
+        symbolsToolListingPicked(prn, before);   // a dialog opened for the old game answers late
+        symbolsToolFilePicked(abs, before);
+        frame(s);
+        CHECK(s.listing().pickedPath().empty() && !contains(symbols_test::listingStatus(), "game.prn"));
+        CHECK(symbols_test::rowCount() == 12);
+        symbolsToolListingPicked(prn, symbolsToolTicket());   // one opened for this game loads
+        symbolsToolFilePicked(abs, symbolsToolTicket());
+        frame(s);
+        CHECK(s.listing().pickedPath() == prn && contains(symbols_test::listingStatus(), "game.prn"));
+        CHECK(symbols_test::rowCount() == 10);
+        s.closeAllTools("hardcore");
+        frame(s);
+    }
 
     ImGui::DestroyContext();
     std::printf("debug_symbols_ui_smoke: %d checks, %d failed\n", g_checks, g_fail);

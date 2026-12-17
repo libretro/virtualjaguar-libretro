@@ -49,7 +49,8 @@ set_tests_properties(debug_listing_unit PROPERTIES TIMEOUT 60 FAIL_REGULAR_EXPRE
 #                        search, a row's breakpoint on the right processor, the forced close.
 vj_add_debug_ui_smoke(vj_debug_symbols_ui_smoke debug_symbols_ui_smoke tests/debug_symbols_ui_smoke.cpp
     src/debug/symbols_ui.cpp)
-target_compile_definitions(vj_debug_symbols_ui_smoke PRIVATE VJ_SYMBOL_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/symbols")
+target_compile_definitions(vj_debug_symbols_ui_smoke PRIVATE VJ_SYMBOL_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/symbols"
+    VJ_LISTING_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/listing")
 
 #   debug_session_unit   DebugSession (app/src/debug) against the mock core interface
 #                        (app/tests/debug_mock.h): when the tools are available, attach / halt /

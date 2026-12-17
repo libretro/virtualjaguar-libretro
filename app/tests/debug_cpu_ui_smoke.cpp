@@ -178,6 +178,21 @@ int main() {
         settle(s, 4);
         CHECK(cpu_test::sourceAt(s, 0x2012).empty() && cpu_test::sourceAt(s, 0x2010) == "game.s:12  .copy:  move.l  (a0)+,(a1)+");
         ram[0x2013] ^= 0xFF;
+        // Qodo: a label wider than the row is drawn cut at the edge and the tooltip has it whole; one that fits whole
+        // has no tooltip; one with no room for twelve characters is left out, tooltip too.
+        {
+            bool drawn = false, tip = false;
+            cpu_test::sourceFit(100.0f, 50.0f, 7.0f, 400.0f, drawn, tip);
+            CHECK(drawn && !tip);
+            cpu_test::sourceFit(100.0f, 500.0f, 7.0f, 400.0f, drawn, tip);   // 12 chars fit, the rest does not
+            CHECK(drawn && tip);
+            cpu_test::sourceFit(350.0f, 500.0f, 7.0f, 400.0f, drawn, tip);   // not even 12 chars
+            CHECK(!drawn && tip);
+            cpu_test::sourceFit(350.0f, 35.0f, 7.0f, 400.0f, drawn, tip);    // short: fits whole though 12 chars would not
+            CHECK(drawn && !tip);
+            cpu_test::sourceFit(100.0f, 0.0f, 7.0f, 400.0f, drawn, tip);     // no source line
+            CHECK(!drawn && !tip);
+        }
         // no listing: no source lines
         s.listing().setPicked("");
         settle(s, 3);

@@ -52,12 +52,19 @@ struct State {
     std::mutex pendingLock;        // the dialog's answer can arrive on another thread
     std::string pendingPath;
     std::string pendingListing;
+    uintptr_t epoch = 1;           // under pendingLock: bumped by forget(); a dialog opened before it answers for nothing
 };
 State g;
 
 const std::vector<Symbol>& symbols() {
     static const std::vector<Symbol> none;
     return g.store && g.shown ? g.store->symbols() : none;   // (a window closed by force lists nothing)
+}
+
+// What a dialog opened now carries back with its answer.
+uintptr_t currentTicket() {
+    std::lock_guard<std::mutex> lk(g.pendingLock);
+    return g.epoch;
 }
 
 void setStatus(const std::string& m, bool err) {
@@ -264,12 +271,12 @@ void drawWindow(DebugSession& s) {
         if (ImGui::InputTextWithHint("##symbol_search", "Search names or hex values", g.search, sizeof g.search)) g.viewDirty = true;
         ImGui::SameLine();
         ImGui::BeginDisabled(!g.ctx.pickFile);
-        if (ImGui::Button("Load...")) g.ctx.pickFile();
+        if (ImGui::Button("Load...")) g.ctx.pickFile(currentTicket());
         ImGui::EndDisabled();
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Names from a .cof, .abs or .sym list");
         ImGui::SameLine();
         ImGui::BeginDisabled(!g.ctx.pickListing);
-        if (ImGui::Button("Load listing...")) g.ctx.pickListing();
+        if (ImGui::Button("Load listing...")) g.ctx.pickListing(currentTicket());
         ImGui::EndDisabled();
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
             ImGui::SetTooltip("Source lines for the CPU debugger from an rmac listing (rmac -l writes a .prn)");
@@ -290,6 +297,13 @@ void drawWindow(DebugSession& s) {
 // The tools were switched off: the window closes and a file picked by hand is dropped (it belonged to that game).  The
 // table itself is the session's and stays for the CPU debugger; the next load points it at the new content.
 void forget() {
+    {
+        // A file picked for that game, waiting for the next draw or still in an open dialog, is not for the next one.
+        std::lock_guard<std::mutex> lk(g.pendingLock);
+        g.pendingPath.clear();
+        g.pendingListing.clear();
+        g.epoch++;
+    }
     g.open = false;
     g.view.clear();
     g.viewDirty = true;
@@ -335,15 +349,17 @@ void drawSymbolsTool(DebugSession& s) {
     drawWindow(s);
 }
 
-void symbolsToolFilePicked(const std::string& path) {
+void symbolsToolFilePicked(const std::string& path, uintptr_t ticket) {
     std::lock_guard<std::mutex> lk(g.pendingLock);
-    g.pendingPath = path;
+    if (ticket == g.epoch) g.pendingPath = path;
 }
 
-void symbolsToolListingPicked(const std::string& path) {
+void symbolsToolListingPicked(const std::string& path, uintptr_t ticket) {
     std::lock_guard<std::mutex> lk(g.pendingLock);
-    g.pendingListing = path;
+    if (ticket == g.epoch) g.pendingListing = path;
 }
+
+uintptr_t symbolsToolTicket() { return currentTicket(); }
 
 namespace symbols_test {
 size_t rowCount() {

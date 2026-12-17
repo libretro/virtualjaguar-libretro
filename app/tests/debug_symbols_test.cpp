@@ -368,6 +368,19 @@ static void testSymbolList() {
     // a label whose value is not a number still goes the other way, as before
     CHECK(list("00802000: main\n", v) == SymbolParse::Ok && v.size() == 1 && has(v, "main", 0x802000, SymbolKind::Text));
 
+    // Qodo: nm's undefined (U, weak w / v) and common (C: a size, not an address) entries are no symbols, so a name
+    // that only one of them gives never resolves (to zero or anything else); an unknown type letter is not nm at all.
+    CHECK(list("00802000 T main\n00000000 U missing\n         U alsomissing\n00000000 w weakref\n"
+               "00000004 C common\n00802010 t local\n00802020 W weakdef\n",
+               v) == SymbolParse::Ok && v.size() == 3);
+    CHECK(has(v, "main", 0x802000, SymbolKind::Text) && has(v, "local", 0x802010, SymbolKind::Text));
+    CHECK(has(v, "weakdef", 0x802020, SymbolKind::Abs));
+    for (const Symbol& sym : v) CHECK(sym.name != "missing" && sym.name != "alsomissing" && sym.name != "weakref" && sym.name != "common");
+    CHECK(list("00000000 U missing\n         U other\n", v) == SymbolParse::NotExecutable && v.empty());
+    CHECK(list("00802000 T main\n00802002 T loop\n00802004 Q odd\n", v) == SymbolParse::Ok && v.size() == 2);
+    // "U" with a hex word is still an ordinary two-word entry (a symbol named U), as before
+    CHECK(list("U $802000\n", v) == SymbolParse::Ok && has(v, "U", 0x802000, SymbolKind::Text));
+
     // Qodo: a huge list of tiny entries is refused, not loaded a symbol at a time
     std::string many;
     for (int i = 0; i < (1 << 20) + 1; i++) many += "0 a\n";

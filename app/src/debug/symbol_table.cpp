@@ -198,14 +198,23 @@ bool allHex(const std::string& t) {
     return !t.empty();
 }
 
-SymbolKind nmKind(char c) {
-    switch (std::tolower((unsigned char)c)) {
-        case 't': return SymbolKind::Text;
-        case 'd': return SymbolKind::Data;
-        case 'b': return SymbolKind::Bss;
-        default: return SymbolKind::Abs;
+// An nm type letter.  Defined: the kind it is (true).  Not a defined address: U (undefined), w / v (weak, undefined), C / c
+// (common: the value is a size), N / n (debugging): `skip` is set and the line is no symbol.  Any other letter: false.
+bool nmKind(char c, SymbolKind& kind, bool& skip) {
+    skip = false;
+    switch (c) {
+        case 'T': case 't': kind = SymbolKind::Text; return true;
+        case 'D': case 'd': kind = SymbolKind::Data; return true;
+        case 'B': case 'b': kind = SymbolKind::Bss; return true;
+        case 'A': case 'a': case 'R': case 'r': case 'G': case 'g': case 'S': case 's':
+        case 'W': case 'V': case 'u': kind = SymbolKind::Abs; return true;
+        case 'U': case 'w': case 'v': case 'C': case 'c': case 'N': case 'n': skip = true; return true;
+        default: return false;
     }
 }
+
+// The letters nm prints, with no address, for a name that is not defined here.
+bool nmUndefined(const std::string& t) { return t == "U" || t == "w" || t == "v"; }
 
 // One line of a list; false when it is neither a symbol nor a comment.  `skip` is set for blank and comment lines.
 bool parseListLine(std::string line, Symbol& s, bool& skip) {
@@ -252,12 +261,18 @@ bool parseListLine(std::string line, Symbol& s, bool& skip) {
     if (equate) return false;
     if (tok.size() == 3 && tok[1].size() == 1 && std::isalpha((unsigned char)tok[1][0]) && hexToken(tok[0], v, prefixed) &&
         validName(tok[2])) {   // nm: "00802000 T main"
+        if (!nmKind(tok[1][0], s.kind, skip)) return false;
+        if (skip) return true;   // "00000000 U missing": no address, so never a name to resolve
         s.name = tok[2];
         s.value = v;
-        s.kind = nmKind(tok[1][0]);
         return true;
     }
     if (tok.size() != 2) return false;
+    bool hexName = false;
+    if (nmUndefined(tok[0]) && validName(tok[1]) && !hexToken(tok[1], v, hexName)) {   // nm: "         U missing"
+        skip = true;
+        return true;
+    }
     uint32_t v0 = 0, v1 = 0;
     bool p0 = false, p1 = false;
     const bool h0 = hexToken(tok[0], v0, p0), h1 = hexToken(tok[1], v1, p1);

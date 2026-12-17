@@ -273,6 +273,47 @@ static void testIncludes() {
                                             "jaguar.inc:2", "jaguar.inc:3", "main.s:2",     "main.s:3"};
         for (size_t i = 0; i < 8 && i < l.lines().size(); i++) CHECK(l.where(l.lines()[i]) == want[i]);
     }
+    // Qodo: a quoted include name with spaces is one name, through the include and the page header that names it
+    // (the header's name from column 40, or a known file its last words end with when the title runs past its column).
+    {
+        const std::string text = page("x.s", 1) +
+                                 row(1, -1, "", ' ', "; x") +
+                                 row(2, -1, "", ' ', "\t.include\t\"my regs.inc\"\t; with a space") +
+                                 row(1, -1, "", ' ', "; regs 1") +
+                                 row(2, 0x00, "4E71", ' ', "\tnop") +
+                                 page("my regs.inc", 2) +
+                                 row(3, 0x02, "4E71", ' ', "\tnop") +
+                                 row(4, 0x04, "4E71", ' ', "\tnop") +
+                                 row(3, 0x06, "4E75", ' ', "\trts") +
+                                 row(0, -1, "", ' ', "; the end");
+        SourceListing l;
+        CHECK(parse(l, text, "x.prn") == ListingParse::Ok && l.files().size() == 2);
+        CHECK(l.files().size() == 2 && l.files()[1] == "my regs.inc");
+        CHECK(whereLoc(l, 0x00) == "my regs.inc:2" && whereLoc(l, 0x02) == "my regs.inc:3");
+        CHECK(whereLoc(l, 0x04) == "my regs.inc:4" && whereLoc(l, 0x06) == "x.s:3");
+        // a title wider than its 40 columns: the header's last word alone ("regs.inc") is not the file
+        std::string longTitle = text;
+        const std::string want = page("my regs.inc", 2);
+        char b[200];
+        std::snprintf(b, sizeof b, "\f\n%s my regs.inc Page 2       7:42:10 pm 17-Dec-2026        RMAC 2.2.25 (Unix)\n\n\n",
+                      "A title that is longer than forty columns of the header");
+        longTitle.replace(longTitle.find(want), want.size(), b);
+        SourceListing t;
+        CHECK(parse(t, longTitle, "x.prn") == ListingParse::Ok && t.files().size() == 2);
+        CHECK(whereLoc(t, 0x02) == "my regs.inc:3" && whereLoc(t, 0x06) == "x.s:3");
+        // the operand forms: single quotes, a ';' inside the quotes, a label first, no quotes, no closing quote
+        const char* const forms[5][2] = {{"\t.include\t'a b.inc'", "a b.inc"},
+                                         {"\tinclude \"c;d.inc\" ; comment", "c;d.inc"},
+                                         {"lbl:\t.include\t\"e f.inc\"", "e f.inc"},
+                                         {"\t.INCLUDE\tplain.inc ; comment", "plain.inc"},
+                                         {"\t.include \"open name.inc  ; comment", "open name.inc"}};
+        for (const auto& f : forms) {
+            const std::string one = row(1, -1, "", ' ', "; x") + row(2, -1, "", ' ', f[0]) + row(1, -1, "", ' ', "; in 1") +
+                                    row(2, 0x00, "4E71", ' ', "\tnop") + row(3, 0x02, "4E75", ' ', "\trts");
+            SourceListing o;
+            CHECK(parse(o, one, "x.lst") == ListingParse::Ok && o.files().size() == 2 && whereLoc(o, 0x00) == std::string(f[1]) + ":2");
+        }
+    }
     // rmac -lNAME: the first header names the source, whatever the listing is called
     {
         const std::string text = page("game.s", 1) + row(1, -1, "", ' ', "; one") + row(2, 0x00, "4E71", ' ', "\tnop") +

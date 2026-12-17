@@ -12,6 +12,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <string>
 
@@ -21,8 +22,9 @@ class DebugSession;
 
 struct SymbolsUiContext {
     std::function<std::string()> contentPath;                  // "" with no content
-    std::function<void()> pickFile;                            // opens a dialog; answers via symbolsToolFilePicked
-    std::function<void()> pickListing;                         // opens a dialog; answers via symbolsToolListingPicked
+    // Open a dialog; it answers via symbolsToolFilePicked / symbolsToolListingPicked with the ticket it was given.
+    std::function<void(uintptr_t ticket)> pickFile;
+    std::function<void(uintptr_t ticket)> pickListing;
     std::function<void(int target, unsigned addr)> showCpu;    // "show in the CPU debugger"
     std::function<void(unsigned addr)> showMemory;             // "show in the memory viewer"
 };
@@ -30,10 +32,14 @@ struct SymbolsUiContext {
 void registerSymbolsTool(DebugSession& s, const SymbolsUiContext& ctx);
 void drawSymbolsTool(DebugSession& s);
 
-// The pickFile dialog's answer.  Any thread (SDL may call back off the UI thread); the next draw loads it.
-void symbolsToolFilePicked(const std::string& path);
+// The pickFile dialog's answer, with the ticket the dialog was opened with.  Any thread (SDL may call back off the UI
+// thread); the next draw loads it.  An answer to a dialog opened before the tools were last switched off (another game)
+// is dropped, and so is one picked but not yet loaded when they were.
+void symbolsToolFilePicked(const std::string& path, uintptr_t ticket);
 // The pickListing dialog's answer, likewise.
-void symbolsToolListingPicked(const std::string& path);
+void symbolsToolListingPicked(const std::string& path, uintptr_t ticket);
+// The ticket a dialog opened now would carry.
+uintptr_t symbolsToolTicket();
 
 // Test hooks: the actions behind the window's controls, and what it would show.
 namespace symbols_test {
