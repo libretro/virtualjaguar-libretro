@@ -19,7 +19,8 @@
 #       written, a directory given as VJ_HOTSPOT_PROFILE is refused and
 #       left in place, and --out naming the same file is refused;
 #   (h) without --out, a run whose report cannot be installed prints
-#       nothing, exits non-zero and keeps the earlier report;
+#       nothing, exits non-zero and keeps the earlier report; with --out
+#       it also keeps the earlier --out file;
 #   (i) an overlong VJ_HOTSPOT_PROFILE is a usage error (exit 2).
 #
 # Works with a plain `make` core and with a TEST_EXPORTS=1 core.
@@ -377,6 +378,30 @@ if ! cmp -s "$WORK/hs/report.json" "$WORK/hs-earlier.json"; then
 fi
 if [ "$(ls -A "$WORK/hs")" != "report.json" ]; then
     echo "FAIL: temp files left beside VJ_HOTSPOT_PROFILE: $(ls -A "$WORK/hs")" >&2
+    exit 1
+fi
+# With --out, the same failed install also leaves an earlier --out file as
+# it was, with no temp files beside it.
+mkdir "$WORK/outh"
+printf '{"earlier_out":true}\n' > "$WORK/outh/out.json"
+cp "$WORK/outh/out.json" "$WORK/outh-earlier.json"
+if VJBENCH_TEST_FAIL_PUBLISH=1 VJ_HOTSPOT_PROFILE="$WORK/hs/report.json" \
+        "$BENCH" "$CORE" "$ROM" "${ARGS[@]}" --out "$WORK/outh/out.json" \
+        > "$WORK/hsh2.json" 2> "$WORK/hsh2.err"; then
+    echo "FAIL: vjbench --out exited 0 when the hot-spot report could not be installed" >&2
+    exit 1
+fi
+if ! cmp -s "$WORK/outh/out.json" "$WORK/outh-earlier.json"; then
+    echo "FAIL: a failed install removed or changed the earlier --out file" >&2
+    exit 1
+fi
+if [ "$(ls -A "$WORK/outh")" != "out.json" ]; then
+    echo "FAIL: temp files left beside --out: $(ls -A "$WORK/outh")" >&2
+    exit 1
+fi
+if ! cmp -s "$WORK/hs/report.json" "$WORK/hs-earlier.json" \
+        || [ "$(ls -A "$WORK/hs")" != "report.json" ]; then
+    echo "FAIL: a failed install with --out changed the hot-spot report" >&2
     exit 1
 fi
 # (i) A VJ_HOTSPOT_PROFILE path too long to use is a usage error, not a

@@ -401,8 +401,6 @@ void M68KInstructionHook(void)
    pcQPtr++;
    pcQPtr &= 0x3FF;
    VJT_BUS_M68K_INSN(m68kPC, regs.remainingCycles);
-   /* Hot-spot profiler (hotspot.h): one never-taken branch when off. */
-   HOTSPOT_M68K_PC(m68kPC);
 
 #if !defined(VJ_GDB_STUB_DISABLE_HOOKS) && !defined(VJ_GDB_STUB_DISABLE_68K_HOOK)
    /* GDB stub (issue #652): one load of a hot global, one never-taken
@@ -425,7 +423,7 @@ void M68KInstructionHook(void)
 #endif
 
    if (m68kPC & 0x01)		// Oops! We're fetching an odd address!
-      return;
+      goto sample;
 
    /* The three hooks below each do a cheap internal check and return
     * false for the overwhelming majority of titles (plain cart games:
@@ -445,21 +443,28 @@ void M68KInstructionHook(void)
        * Returns true if the hook handled the call (PC/registers
        * updated). */
       if (JaguarCDHLEHook(m68kPC))
-         return;
+         goto sample;
 
       /* Memory Track NVM BIOS dispatcher ($2404) — active for CD content
        * in BOTH boot modes; the module is RAM-resident on hardware,
        * independent of which CD BIOS variant booted the disc. */
       if (NVMBiosHook(m68kPC))
-         return;
+         goto sample;
 
       /* CD boot strategy hook (cart strategy has no instruction_hook;
        * HLE/BIOS strategies trap specific PCs to inject boot stubs,
        * patch auth checks, etc.). */
       if (bootConfig.strategy && bootConfig.strategy->instruction_hook
             && bootConfig.strategy->instruction_hook(m68kPC))
-         return;
+         goto sample;
    }
+
+sample:
+   /* Hot-spot profiler (hotspot.h): one never-taken branch when off.
+    * Taken last, from regs.pc: a hook above may have moved the PC (a
+    * trap, the CD boot handoff), and the instruction about to be
+    * dispatched is fetched from where it now points. */
+   HOTSPOT_M68K_PC(regs.pc);
 }
 
 /* Custom UAE 68000 read/write/IRQ functions */

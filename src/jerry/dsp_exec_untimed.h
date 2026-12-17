@@ -117,9 +117,12 @@ static DSP_NOINLINE void DSP_UNTIMED_NAME(int32_t cycles)
 	 * exactly the class of per-instruction side effect the #569 idle-skip
 	 * gate list above already disables for (blit memo, busArbiter,
 	 * vjtrace watch). A DSP breakpoint or pending step would be stepped
-	 * clean over.  DSPExec() only enters this instance with gdbArmedDSP
-	 * set, so the gate is unconditional here and absent from the plain
-	 * instance. */
+	 * clean over.  DSPExec() enters this instance only with gdbArmedDSP
+	 * set or while the hot-spot profiler counts (hotspotActive, #1314;
+	 * also in builds without the GDB hook).  Both need the gate: idle
+	 * skip would also hide the skipped loop iterations from the
+	 * profiler's counts.  So it is unconditional here and absent from
+	 * the plain instance. */
 	idleSkipActive = 0;
 #endif
 	/* Probe + reject memo are re-derived from scratch every call, so

@@ -608,11 +608,11 @@ int main(int argc, char **argv)
     const char *out_path = NULL, *env_profile, *dram_timing = NULL;
     const char *tmpdir;
     char profile_path[1024];
-    char hs_path[1024], hs_dest[1024], num[32];
+    char hs_path[1024], hs_dest[1024], num[32], out_tmp[1100];
     char *hotspots = NULL;
     const char *env_hs;
     unsigned hs_top = 0;
-    int want_hs = 0, own_hs = 0;
+    int want_hs = 0, own_hs = 0, own_out = 0;
     char core_name[128], core_version[128];
     char **hargv;
     double *ms = NULL, *sorted = NULL;
@@ -1017,10 +1017,35 @@ int main(int argc, char **argv)
     }
     qsort(sorted, cfg.frames, sizeof(double), cmp_double);
 
-    /* Without --out the JSON is staged in a temp file and copied to
-     * stdout only once every step that can fail has succeeded, so a run
-     * that exits 1 prints no result. */
-    out = out_path ? fopen(out_path, "w") : tmpfile();
+    /* The JSON is staged in a temp file and reaches stdout, or replaces
+     * --out, only once every step that can fail has succeeded, so a run
+     * that exits 1 prints no result and leaves an earlier --out file as
+     * it was. */
+    if (out_path)
+    {
+        struct stat st;
+        mode_t mask;
+
+        out = NULL;
+        if (!(stat(out_path, &st) == 0 && S_ISDIR(st.st_mode))
+                && (size_t)snprintf(out_tmp, sizeof(out_tmp),
+                                    "%s.vjbench-XXXXXX", out_path)
+                       < sizeof(out_tmp)
+                && (fd = mkstemp(out_tmp)) >= 0)
+        {
+            own_out = 1;
+            /* mkstemp() makes the file 0600: give it the mode fopen()
+             * would have. */
+            mask = umask(0);
+            umask(mask);
+            fchmod(fd, 0666 & ~mask);
+            out = fdopen(fd, "w");
+            if (!out)
+                close(fd);
+        }
+    }
+    else
+        out = tmpfile();
     if (!out)
     {
         fprintf(stderr, "vjbench: cannot write '%s'\n",
@@ -1108,11 +1133,19 @@ int main(int argc, char **argv)
         {
             fprintf(stderr, "vjbench: cannot replace the hot-spot "
                             "report at '%s'\n", hs_dest);
-            if (out_path)
-                remove(out_path);
             goto fail;
         }
         own_hs = 0;
+    }
+    /* The output last: a failure here keeps the earlier --out file. */
+    if (own_out)
+    {
+        if (!replace_file(out_tmp, out_path))
+        {
+            fprintf(stderr, "vjbench: cannot write '%s'\n", out_path);
+            goto fail;
+        }
+        own_out = 0;
     }
     if (!out_path)
     {
@@ -1139,6 +1172,8 @@ fail:
         remove(profile_path);
     if (own_hs)
         remove(hs_path);
+    if (own_out)
+        remove(out_tmp);
     rc = 1;
 done:
     /* Every exit frees what main allocated, so a leak checker run on an

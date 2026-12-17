@@ -765,6 +765,8 @@ int hotspot_configure(const struct HotspotConfig *cfg, hotspot_log_t log_fn)
 
    if (!hs_alloc_tables())
    {
+      /* Not remembered: the same request may find the memory later. */
+      req_valid = 0;
       if (log_fn)
          log_fn("[hotspot] out of memory: hot-spot profiler is off");
       return 0;

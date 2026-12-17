@@ -268,6 +268,78 @@ TEST(strategy_names)
     ASSERT(strcmp(p_strategy_cart->name, "cart") == 0);
 }
 
+/* The hot-spot profiler credits a 68K instruction to the PC it is
+ * fetched from: when a boot-strategy hook redirects the PC (a trap such
+ * as the CD boot handoff), the instruction runs at the destination, so
+ * that is the PC counted, and the trap PC is not. */
+struct HotspotConfigMirror {     /* must match struct HotspotConfig */
+    int         out_mask;
+    const char *json_path;
+    uint32_t    frames;
+    uint32_t    skip;
+    uint32_t    top_n;
+};
+
+#define HS_TRAP_PC 0x00802000u
+#define HS_DEST_PC 0x00004000u
+#define HS_REG_PC  16            /* M68K_REG_PC */
+
+static void (*p_m68k_set_reg)(int, unsigned int);
+static bool redirect_hook_calls;
+
+static bool redirect_hook(uint32_t pc)
+{
+    if (pc != HS_TRAP_PC)
+        return false;
+    redirect_hook_calls = true;
+    p_m68k_set_reg(HS_REG_PC, HS_DEST_PC);
+    return true;
+}
+
+TEST(hotspot_68k_pc_after_hook_redirect)
+{
+    int (*p_hotspot_configure)(const struct HotspotConfigMirror *, void *);
+    void (*p_hotspot_shutdown)(void);
+    uint64_t (*p_hotspot_count)(int, uint32_t, uint64_t *);
+    void (*p_M68KInstructionHook)(void);
+    const CDBootStrategy *saved;
+    CDBootStrategy fake;
+    struct HotspotConfigMirror hc;
+    uint64_t at_trap, at_dest;
+
+    p_hotspot_configure = (int (*)(const struct HotspotConfigMirror *, void *))
+        dlsym(g_handle, "hotspot_configure");
+    p_hotspot_shutdown = (void (*)(void))dlsym(g_handle, "hotspot_shutdown");
+    p_hotspot_count = (uint64_t (*)(int, uint32_t, uint64_t *))
+        dlsym(g_handle, "hotspot_count");
+    p_M68KInstructionHook = (void (*)(void))dlsym(g_handle, "M68KInstructionHook");
+    p_m68k_set_reg = (void (*)(int, unsigned int))dlsym(g_handle, "m68k_set_reg");
+    if (!p_hotspot_configure || !p_hotspot_shutdown || !p_hotspot_count
+        || !p_M68KInstructionHook || !p_m68k_set_reg)
+        FAIL("core lacks the hot-spot / 68K hook symbols (TEST_EXPORTS=1 build?)");
+
+    memset(&hc, 0, sizeof(hc));
+    hc.out_mask = 1;             /* HOTSPOT_OUT_LOG, no log function */
+    ASSERT(p_hotspot_configure(&hc, NULL) == 1);
+
+    memset(&fake, 0, sizeof(fake));
+    fake.name = "test-redirect";
+    fake.instruction_hook = (void *)redirect_hook;
+    saved = p_bootConfig->strategy;
+    p_bootConfig->strategy = &fake;
+    redirect_hook_calls = false;
+    p_m68k_set_reg(HS_REG_PC, HS_TRAP_PC);
+    p_M68KInstructionHook();
+    p_bootConfig->strategy = saved;
+
+    at_trap = p_hotspot_count(0, HS_TRAP_PC, NULL);
+    at_dest = p_hotspot_count(0, HS_DEST_PC, NULL);
+    p_hotspot_shutdown();
+    ASSERT(redirect_hook_calls);
+    ASSERT_EQ(at_dest, 1);
+    ASSERT_EQ(at_trap, 0);
+}
+
 /* ------------------------------------------------------------------ */
 /* Part 2: Integration tests through retro_load_game()                 */
 /* ------------------------------------------------------------------ */
@@ -688,6 +760,7 @@ int main(int argc, char *argv[])
     RUN(cd_auto_no_bios_user_bios_off);
     RUN(cd_bios_mode_user_bios_off);
     RUN(strategy_names);
+    RUN(hotspot_68k_pc_after_hook_redirect);
     total_fail += REPORT();
 
     /* ---- Part 2: Integration tests (need a disc image) ---- */

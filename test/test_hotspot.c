@@ -13,7 +13,8 @@
  * stall ticks come off the branch's, nested slots included; on POSIX, the
  * report's temporary file never writes through a symlink planted under its
  * name, leaves no temporary file behind, and a report that cannot be put
- * in place leaves what was at the path alone.
+ * in place leaves what was at the path alone; with glibc or on macOS, a
+ * request whose tables could not be allocated can be retried.
  *
  * Links hotspot.c directly (like test_bus_profile).
  */
@@ -35,6 +36,25 @@
 
 static int fails = 0;
 static int log_lines = 0;
+
+#if defined(__GLIBC__) || defined(__APPLE__)
+/* calloc() taken over so the test can make the profiler's table
+ * allocation fail.  Built on malloc(), so libc's free() releases it. */
+#define HS_TEST_CALLOC_FAIL 1
+static int calloc_fails = 0;
+
+void *calloc(size_t n, size_t size)
+{
+    void *p;
+
+    if (calloc_fails || (size && n > (size_t)-1 / size))
+        return NULL;
+    p = malloc(n * size != 0 ? n * size : 1);
+    if (p)
+        memset(p, 0, n * size);
+    return p;
+}
+#endif
 static char last_log[1024];
 
 static void check(int cond, const char *what)
@@ -383,6 +403,22 @@ int main(void)
     }
     free(doc);
     hotspot_shutdown();
+
+#ifdef HS_TEST_CALLOC_FAIL
+    /* A request whose tables cannot be allocated is not remembered: the
+     * same request, once memory is there, starts the profiler. */
+    hotspot_shutdown();
+    memset(&hc, 0, sizeof(hc));
+    hc.out_mask = HOTSPOT_OUT_LOG;
+    hc.frames   = 1;
+    calloc_fails = 1;
+    i = hotspot_configure(&hc, count_log);
+    calloc_fails = 0;
+    check(i == 0 && !hotspotEnabled, "configure fails when tables cannot be allocated");
+    check(hotspot_configure(&hc, count_log) == 1 && hotspotEnabled,
+          "same request retried after a failed allocation starts the profiler");
+    hotspot_shutdown();
+#endif
 
 #ifdef HS_TEST_POSIX
     {

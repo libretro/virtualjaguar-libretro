@@ -31,6 +31,7 @@ _m68kPCSampleIdx
 _pcQueue
 _pcQPtr
 _startM68KTracing
+_M68KInstructionHook
 _a6Queue
 _d0Queue
 _GPU*
