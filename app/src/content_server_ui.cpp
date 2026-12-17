@@ -7,202 +7,105 @@
 
 namespace vj {
 
+const char* serverStatusText(const ContentServerTab& tab) {
+    switch (tab.status) {
+    case ContentServerTab::Status::Unchecked: return "not checked yet";
+    case ContentServerTab::Status::Refreshing: return "refreshing";
+    case ContentServerTab::Status::Online: return "online";
+    case ContentServerTab::Status::Offline: return "offline";
+    case ContentServerTab::Status::AuthFailed: return "sign-in failed";
+    }
+    return "";
+}
+
 namespace {
 
-void drawServerTab(App& app, ContentServerBrowser& manager, ContentServerTab& browser) {
-    ImGui::TextUnformatted(browser.origin.c_str());
-    ImGui::BeginDisabled(browser.busy);
+void drawServer(App& app, ContentServerBrowser& manager, ContentServerTab& tab, size_t index, int& remove) {
+    ImGui::TextDisabled("%s, %s", tab.protocol == ecs::Protocol::RomM ? "RomM" : "Emulation Server", tab.origin.c_str());
+    ImGui::Text("Status: %s, %zu games", serverStatusText(tab), tab.games.size());
+    ImGui::BeginDisabled(tab.refreshing());
     ImGui::SetNextItemWidth(ui::fitWidth(0.7f, 14, 42));
-    ImGui::InputText("Access token", browser.token, sizeof browser.token, ImGuiInputTextFlags_Password);
-    ImGui::Checkbox("Remember token in credential store", &browser.rememberToken);
-    if (!browser.credentialNotice.empty()) ImGui::TextWrapped("%s", browser.credentialNotice.c_str());
-    if (browser.protocol == ecs::Protocol::RomM)
+    ImGui::InputText("Access token", tab.token, sizeof tab.token, ImGuiInputTextFlags_Password);
+    ImGui::Checkbox("Remember token in credential store", &tab.rememberToken);
+    if (!tab.credentialNotice.empty()) ImGui::TextWrapped("%s", tab.credentialNotice.c_str());
+    if (tab.protocol == ecs::Protocol::RomM)
         ui::hint("Use a RomM client API token with platforms.read and roms.read.");
     else
         ui::hint("Use an Emulation Server device or guest token. Admitted LAN clients can leave it empty.");
-    if (ImGui::Button("Connect / refresh server")) {
-        manager.saveToken(browser);
-        browser.connect();
+    ui::Flow flow;
+    if (ImGui::Button("Save and refresh")) {
+        manager.saveToken(tab);
+        tab.refresh();
     }
+    flow.next(ui::Flow::buttonW("Show in library"));
+    if (ImGui::Button("Show in library")) {
+        manager.select(int(index));
+        app.library.show = true;
+    }
+    flow.next(ui::Flow::buttonW("Forget server"));
+    ImGui::BeginDisabled(tab.busy);   // not while a download writes into its cache
+    if (ImGui::Button("Forget server")) remove = int(index);
     ImGui::EndDisabled();
-    ImGui::Separator();
-
-    ImGui::BeginDisabled(browser.busy || browser.libraries.empty());
-    const char* selected = browser.selectedLibrary >= 0 && size_t(browser.selectedLibrary) < browser.libraries.size()
-        ? browser.libraries[size_t(browser.selectedLibrary)].name.c_str() : "Choose a library";
-    if (browser.protocol == ecs::Protocol::Ecs && ImGui::BeginCombo("Library", selected)) {
-        for (size_t i = 0; i < browser.libraries.size(); ++i) {
-            ImGui::PushID(int(i));
-            if (ImGui::Selectable(browser.libraries[i].name.c_str(), int(i) == browser.selectedLibrary)) {
-                browser.browse(int(i));
-                manager.save();
-            }
-            ImGui::PopID();
-        }
-        ImGui::EndCombo();
-    }
-    const char* systems[] = {"Jaguar cartridges", "Jaguar CD"};
-    if (ImGui::Combo("System", &browser.system, systems, 2)) {
-        browser.browse(browser.selectedLibrary);
-        manager.save();
-    }
-    ImGui::SetNextItemWidth(ui::fitWidth(0.7f, 12, 40));
-    const bool enter = ImGui::InputText("Search games", browser.search, sizeof browser.search, ImGuiInputTextFlags_EnterReturnsTrue);
-    if (ImGui::Button("Search / refresh") || enter) {
-        browser.browse(browser.selectedLibrary);
-        manager.save();
-    }
     ImGui::EndDisabled();
-    if (!browser.message.empty()) ImGui::TextWrapped("%s", browser.message.c_str());
-    if (browser.busy) {
-        if (browser.downloading) {
-            const uint64_t total = browser.total(), received = browser.received();
-            const float fraction = total ? float(double(received) / double(total)) : 0.0f;
-            ImGui::ProgressBar(fraction, ImVec2(-1, 0));
-            ImGui::Text("Downloading %.1f / %.1f MiB", double(received) / 1048576, double(total) / 1048576);
-        } else ImGui::TextUnformatted("Loading server library...");
-        if (ImGui::Button("Cancel")) browser.cancel();
-    }
-    ImGui::BeginDisabled(browser.busy);
-    ImGui::BeginChild("##server-games", ImVec2(0, -ui::em(browser.selectedGame >= 0 ? 12 : 3)), ImGuiChildFlags_Borders);
-    const float rowHeight = ui::em(3);
-    ImGuiListClipper clipper;
-    clipper.Begin(int(browser.games.size()), rowHeight + ImGui::GetStyle().ItemSpacing.y);
-    while (clipper.Step()) {
-        for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i) {
-            const auto& game = browser.games[size_t(i)];
-            ImGui::PushID(i);
-            const ImVec2 pos = ImGui::GetCursorScreenPos();
-            if (ImGui::Selectable("##game", browser.selectedGame == i, 0, ImVec2(0, rowHeight)) &&
-                    browser.selectedGame != i && !browser.busy) {
-                browser.selectGame(i);
-                browser.loadAddons();
-            }
-            auto* draw = ImGui::GetWindowDrawList();
-            const ArtView cover = browser.cover(game, app.library);
-            if (cover.tex) {
-                const float scale = rowHeight / float(std::max(cover.w, cover.h));
-                const float w = scale * cover.w, h = scale * cover.h;
-                const ImVec2 topLeft(pos.x + (rowHeight - w) / 2, pos.y + (rowHeight - h) / 2);
-                draw->AddImage(ImTextureRef((ImTextureID)(intptr_t)cover.tex), topLeft,
-                               ImVec2(topLeft.x + w, topLeft.y + h));
-            }
-            draw->AddText(ImVec2(pos.x + rowHeight + ImGui::GetStyle().ItemSpacing.x,
-                                pos.y + (rowHeight - ImGui::GetTextLineHeight()) / 2),
-                          ImGui::GetColorU32(ImGuiCol_Text), game.name.c_str());
-            ImGui::PopID();
-        }
-    }
-    ImGui::EndChild();
-    ui::Flow actions;
-    const bool launchPending = std::any_of(manager.tabs.begin(), manager.tabs.end(),
-        [](const auto& tab) { return tab->downloading; });
-    ImGui::BeginDisabled(browser.selectedGame < 0 || launchPending);
-    if (ImGui::Button("Download and play")) browser.download(browser.selectedGame);
-    ImGui::EndDisabled();
-    if (!browser.nextCursor.empty()) {
-        actions.next(ui::Flow::buttonW("Load more"));
-        if (ImGui::Button("Load more")) browser.browse(browser.selectedLibrary, true);
-    }
-    if (!browser.readyPath.empty()) {
-        actions.next(ui::Flow::buttonW("Play downloaded game"));
-        ImGui::BeginDisabled(launchPending);
-        if (ImGui::Button("Play downloaded game")) {
-            if (app.openContent(browser.readyPath)) manager.show = false;
-        }
-        ImGui::EndDisabled();
-    }
-    if (browser.selectedGame >= 0 && size_t(browser.selectedGame) < browser.games.size()) {
-        ImGui::Separator();
-        ImGui::TextUnformatted("Add-ons");
-        if (!browser.addonsLoaded && !browser.busy) {
-            ImGui::SameLine();
-            if (ImGui::Button("Load add-ons")) browser.loadAddons();
-        }
-        if (browser.addonsLoaded && browser.addons.empty())
-            ImGui::TextUnformatted("No add-ons available.");
-        if (!browser.addons.empty()) {
-            const auto& game = browser.games[size_t(browser.selectedGame)];
-            ImGui::BeginChild("##server-addons", ImVec2(0, 0), ImGuiChildFlags_Borders);
-            for (const auto& addon : browser.addons) {
-                ImGui::PushID(addon.id.c_str());
-                const char* kind = addon.kind == "patch" ? "Patch" : addon.kind == "mod" ? "Mod" :
-                                   addon.kind == "texture_pack" ? "Texture pack" : "Add-on";
-                const bool boot = addon.canBoot(game);
-                ImGui::TextWrapped("%s · %s · %llu bytes%s", addon.filename.c_str(), kind,
-                                   static_cast<unsigned long long>(addon.size),
-                                   boot ? "" : " · Download only");
-                if (ImGui::IsItemHovered()) {
-                    if (!addon.hash.empty()) ImGui::SetTooltip("SHA-256: %s", addon.hash.c_str());
-                    else if (!addon.rommSha1.empty()) ImGui::SetTooltip("RomM SHA-1: %s", addon.rommSha1.c_str());
-                }
-                ImGui::BeginDisabled(launchPending || browser.busy);
-                if (ImGui::Button("Download")) browser.downloadAddon(addon, false);
-                if (boot) {
-                    ImGui::SameLine();
-                    if (ImGui::Button("Download and boot patched")) browser.downloadAddon(addon, true);
-                }
-                ImGui::EndDisabled();
-                ImGui::PopID();
-            }
-            ImGui::EndChild();
-        }
-    }
-    ImGui::EndDisabled();
+    if (tab.refreshing() && ImGui::Button("Cancel refresh")) tab.cancelRefresh();
+    if (!tab.message.empty()) ImGui::TextWrapped("%s", tab.message.c_str());
 }
 
 } // namespace
 
 void drawContentServers(App& app) {
     ContentServerBrowser& manager = app.contentServers;
+    if (!manager.startupRefreshed) {   // once per run: every server's status (and fresh list) without opening its tab
+        manager.startupRefreshed = true;
+        for (auto& tab : manager.tabs) tab->refresh();
+    }
     for (auto& tab : manager.tabs) {
         tab->pump();
         if (tab->patchReady) {
             std::string error;
-            if (app.bootServerPatch(*tab->patchReady, error)) manager.show = false;
-            else tab->message = std::move(error);
+            if (app.bootServerPatch(*tab->patchReady, error)) {
+                if (app.library.hideOnLaunch) app.library.show = false;
+            } else tab->message = std::move(error);
             tab->patchReady.reset();
         }
         if (tab->launchReady) {
             tab->launchReady = false;
-            if (app.openContent(tab->readyPath)) manager.show = false;
+            if (tab->copiedToLibrary) app.library.rescan();
+            if (app.openContent(tab->readyPath) && app.library.hideOnLaunch) app.library.show = false;
         }
     }
     if (!manager.show) return;
-    ui::nextWindow(68.0f, 38.0f, 26.0f, 20.0f);
-    const bool expanded = ui::beginWindow("Server library", &manager.show);
+    ui::nextWindow(40.0f, 34.0f, 26.0f, 20.0f);
+    const bool expanded = ui::beginWindow("Servers", &manager.show);
     ui::keepOnScreen();
     int remove = -1;
     bool add = false;
-    if (expanded && ImGui::BeginTabBar("##server-tabs", ImGuiTabBarFlags_FittingPolicyScroll | ImGuiTabBarFlags_AutoSelectNewTabs)) {
+    if (expanded) {
+        ui::hint("Each server is a tab in the game library. Its game list is saved, so it shows even when the "
+                 "server is offline.");
         for (size_t i = 0; i < manager.tabs.size(); ++i) {
             auto& tab = *manager.tabs[i];
-            std::string label = tab.name;
-            std::replace(label.begin(), label.end(), '#', ' ');
-            label += "###" + tab.credentialKey();
-            if (!ImGui::BeginTabItem(label.c_str())) continue;
-            if (!tab.opened) tab.connect();
-            ImGui::BeginDisabled(tab.busy);
-            const bool forget = ImGui::Button("Forget server");
-            ImGui::EndDisabled();
-            if (forget) remove = int(i);
-            else drawServerTab(app, manager, tab);
-            ImGui::EndTabItem();
+            ImGui::PushID(tab.credentialKey().c_str());
+            std::string header = tab.name + " (" + serverStatusText(tab) + ")###server";
+            if (ImGui::CollapsingHeader(header.c_str(), tab.status == ContentServerTab::Status::AuthFailed ||
+                                                            tab.token[0] == 0 ? ImGuiTreeNodeFlags_DefaultOpen : 0))
+                drawServer(app, manager, tab, i, remove);
+            ImGui::PopID();
         }
-        if (ImGui::BeginTabItem("Add server")) {
-            const char* protocols[] = {"Emulation Server", "RomM"};
-            ImGui::Combo("Server type", &manager.protocol, protocols, 2);
-            ImGui::InputText("Name", manager.name, sizeof manager.name);
-            ImGui::InputText("Server address", manager.address, sizeof manager.address);
-            if (!manager.message.empty()) ImGui::TextWrapped("%s", manager.message.c_str());
-            add = ImGui::Button("Add server");
-            ImGui::EndTabItem();
-        }
-        ImGui::EndTabBar();
+        ImGui::SeparatorText("Add a server");
+        const char* protocols[] = {"Emulation Server", "RomM"};
+        ImGui::Combo("Server type", &manager.protocol, protocols, 2);
+        ImGui::InputText("Name", manager.name, sizeof manager.name);
+        ImGui::InputText("Server address", manager.address, sizeof manager.address);
+        if (!manager.message.empty()) ImGui::TextWrapped("%s", manager.message.c_str());
+        add = ImGui::Button("Add server");
     }
     ImGui::End();
     if (remove >= 0) manager.forget(size_t(remove));
-    if (add) manager.add();
+    if (add && manager.add()) {
+        // A new server opens with its token field; the list loads once the token is saved (or now, for an open server).
+        manager.tabs.back()->refresh();
+    }
 }
 
 } // namespace vj

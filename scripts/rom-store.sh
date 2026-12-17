@@ -105,6 +105,11 @@ fi
 
 filesize() { wc -c < "$1" | tr -d ' '; }
 
+# The hash the manifest records for one path-under-DEST; empty if unlisted.
+manifest_hash() {
+  awk -v r="$1" '$0 ~ /  /{ i=index($0,"  "); h=substr($0,1,i-1); rest=substr($0,i+2); j=index(rest,"  "); p=substr(rest,j+2); if (p==r) print h }' "$MANIFEST"
+}
+
 # ------------------------------------------------------------------ store ---
 store_configured() {
   case "$BACKEND" in
@@ -123,16 +128,26 @@ gh_cli() {
 # be nine round trips and nine chances to end up half-updated, and at 22 MB
 # there is nothing to gain from partial transfers.
 gh_publish() {
-  local staging zip src rel n=0
+  local staging zip src rel want resolved n=0
+  # Resolve before anything is packed.  `done < <(resolve_patterns) || die`
+  # never fired: the shell discards a process substitution's exit status, so
+  # a file missing from the corpus went out as a short archive, exit 0.
+  resolved=$(resolve_patterns) || die "local corpus is incomplete; cannot publish"
   staging=$(mktemp -d "${TMPDIR:-/tmp}/vjroms.XXXXXX")
   zip="$staging/$GH_ASSET"
   mkdir -p "$staging/pack"
   while IFS=$'\t' read -r src rel; do
     [ -n "${rel:-}" ] || continue
+    # Same cross-check as the S3 path, before anything is packed: a file the
+    # manifest does not name, or names with another hash, would reach every
+    # later fetch as content nothing ever verified.
+    want=$(manifest_hash "$rel")
+    [ -n "$want" ] || { command rm -rf "$staging"; die "$rel is not in the manifest -- run: $0 manifest"; }
+    [ "$(sha256 "$src")" = "$want" ] || { command rm -rf "$staging"; die "$rel: local copy does not match the manifest (regenerate it)"; }
     mkdir -p "$staging/pack/$(dirname "$rel")"
     cp "$src" "$staging/pack/$rel"
     n=$((n + 1))
-  done < <(resolve_patterns) || { command rm -rf "$staging"; die "local corpus is incomplete; cannot publish"; }
+  done <<< "$resolved"
   ( cd "$staging/pack" && zip -q -r -X "$zip" . ) || { command rm -rf "$staging"; die "zip failed"; }
   note "packed $n file(s) -> $GH_ASSET ($(filesize "$zip") bytes)"
   # Create the release on first publish; --clobber replaces the asset after.
@@ -150,7 +165,7 @@ gh_publish() {
 }
 
 gh_fetch() {
-  local staging
+  local staging hash size rel f left rejected=0
   staging=$(mktemp -d "${TMPDIR:-/tmp}/vjroms.XXXXXX")
   note "get $GH_REPO release $GH_TAG :: $GH_ASSET"
   gh_cli release download "$GH_TAG" --repo "$GH_REPO" --pattern "$GH_ASSET" \
@@ -162,11 +177,30 @@ gh_fetch() {
   # archive must never be able to masquerade as a verified corpus.
   unzip -qo "$staging/$GH_ASSET" -d "$staging/pack" \
     || { command rm -rf "$staging"; die "unzip failed"; }
+  # unzip restores symlinks, and a manifest path that ran through one would
+  # make the move below take a file from outside the staging tree.  publish
+  # packs regular files only, so a symlink means the archive is not ours.
+  if [ -n "$(find "$staging/pack" -type l | head -n 1)" ]; then
+    command rm -rf "$staging"; die "archive contains a symlink; nothing installed"
+  fi
   mkdir -p "$DEST"
-  ( cd "$staging/pack" && find . -type f -print0 | while IFS= read -r -d '' f; do
-      mkdir -p "$DEST/$(dirname "${f#./}")"
-      mv -f "$f" "$DEST/${f#./}"
-    done )
+  # Install only the files the manifest names, and only once size and hash
+  # match.  cmd_verify hashes manifest entries and nothing else, so anything
+  # more in the archive would land in DEST unchecked and find-rom.sh would
+  # hand it to a test as a good dump.
+  while read -r hash size rel; do
+    [ -n "${rel:-}" ] || continue
+    f="$staging/pack/$rel"
+    [ -f "$f" ] || continue
+    if [ "$(filesize "$f")" != "$size" ] || [ "$(sha256 "$f")" != "$hash" ]; then
+      note "rejected $rel: the archive's copy does not match the manifest"
+      rejected=$((rejected + 1)); continue
+    fi
+    mkdir -p "$DEST/$(dirname "$rel")"
+    mv -f "$f" "$DEST/$rel"
+  done < "$MANIFEST"
+  left=$(find "$staging/pack" -type f | wc -l | tr -d ' ')
+  [ "$left" -eq "$rejected" ] || note "ignored $((left - rejected)) file(s) in the archive that the manifest does not name"
   command rm -rf "$staging"
 }
 
@@ -190,6 +224,8 @@ aws_s3() {
 # size column is what lets fetch detect a truncated download before hashing.
 # Resolve every pattern line against the local corpus, emitting
 #   "<local-abs-path><TAB><path-under-DEST>"
+# ROM lines land in ROMS/; "states/<file>" lines keep their path, which is
+# where the Makefile looks for them under ROMS_PRIVATE_ROOT.
 # Both `manifest` and `publish` go through this, so they cannot disagree
 # about which local file an entry means.  Re-deriving the source by globbing
 # the manifest's basename is what the first version did, and it broke on
@@ -200,6 +236,20 @@ resolve_patterns() {  # -> lines on stdout; returns 1 if anything is missing
   local line pats f missing=0
   while IFS= read -r line; do
     case "$line" in ''|'#'*) continue ;; esac
+    # A savestate fixture is named by its exact path under the corpus root,
+    # never by pattern: find-rom.sh rejects anything that is not loadable
+    # media on purpose, and a state belongs to one ROM dump, so a glob that
+    # picked up a different file would hand the test a state it cannot load.
+    case "$line" in states/*)
+      f="${ROMS_PRIVATE_ROOT:-test/roms/private}/$line"
+      case "$f" in /*) ;; *) f="$REPO/$f" ;; esac
+      if [ ! -f "$f" ]; then
+        echo "rom-store: MISSING from local corpus: $line" >&2
+        missing=$((missing + 1)); continue
+      fi
+      printf '%s\t%s\n' "$f" "$line"
+      continue ;;
+    esac
     IFS='|' read -r -a pats <<< "$line"
     f=$( cd "$REPO" && bash scripts/find-rom.sh "${pats[@]}" 2>/dev/null ) || f=""
     if [ -z "$f" ]; then
@@ -214,17 +264,28 @@ resolve_patterns() {  # -> lines on stdout; returns 1 if anything is missing
 
 cmd_manifest() {
   [ -f "$PATTERNS" ] || die "no pattern list at $PATTERNS"
-  local src rel n=0 complete=1
+  local src rel n=0 complete=1 resolved
+  # Resolve into a file first. `done < <(resolve_patterns) || complete=0`
+  # looks equivalent and is not: the shell discards a process substitution's
+  # exit status, so a missing file printed its MISSING line and the manifest
+  # was still written, short, with exit 0 -- and the test that wanted the
+  # file then skipped in CI as if nothing had been asked for.
+  resolved=$(mktemp "${TMPDIR:-/tmp}/vjroms.XXXXXX") || die "mktemp failed"
+  resolve_patterns > "$resolved" || complete=0
+  if [ "$complete" -ne 1 ]; then
+    command rm -f "$resolved"
+    die "entries above are missing from the local corpus; manifest left unchanged"
+  fi
   : > "$MANIFEST.tmp"
   while IFS=$'\t' read -r src rel; do
     [ -n "${rel:-}" ] || continue
     printf '%s  %s  %s\n' "$(sha256 "$src")" "$(filesize "$src")" "$rel" >> "$MANIFEST.tmp"
     n=$((n + 1))
-  done < <(resolve_patterns) || complete=0
+  done < "$resolved"
+  command rm -f "$resolved"
   LC_ALL=C sort -k3 "$MANIFEST.tmp" > "$MANIFEST"
   command rm -f "$MANIFEST.tmp"
   note "manifest: $n entries -> $MANIFEST"
-  [ "$complete" -eq 1 ] || die "pattern(s) matched nothing; manifest is INCOMPLETE"
 }
 
 # ---------------------------------------------------------------- publish ---
@@ -232,19 +293,20 @@ cmd_publish() {
   [ -f "$MANIFEST" ] || die "no manifest -- run: $0 manifest"
   store_configured || { note "SKIP: store not configured (see ENV in $0)"; exit 77; }
   if [ "$BACKEND" = github ]; then gh_publish; return; fi
-  local src rel n=0 want
+  local src rel n=0 want resolved
+  resolved=$(resolve_patterns) || die "local corpus is incomplete; cannot publish"
   while IFS=$'\t' read -r src rel; do
     [ -n "${rel:-}" ] || continue
     # Cross-check against the manifest before uploading: publishing a file
     # whose hash the manifest does not name would give every later fetch a
     # mismatch that looks like a corrupt transfer.
-    want=$(awk -v r="$rel" '$0 ~ /  /{ i=index($0,"  "); h=substr($0,1,i-1); rest=substr($0,i+2); j=index(rest,"  "); p=substr(rest,j+2); if (p==r) print h }' "$MANIFEST")
+    want=$(manifest_hash "$rel")
     [ -n "$want" ] || die "$rel is not in the manifest -- run: $0 manifest"
     [ "$(sha256 "$src")" = "$want" ] || die "$rel: local copy does not match the manifest (regenerate it)"
     note "put $rel"
     aws_s3 cp "$src" "s3://$VJ_ROM_BUCKET/$PREFIX/$rel" >/dev/null || die "upload failed: $rel"
     n=$((n + 1))
-  done < <(resolve_patterns) || die "local corpus is incomplete; cannot publish"
+  done <<< "$resolved"
   note "published $n file(s) to s3://$VJ_ROM_BUCKET/$PREFIX/"
 }
 

@@ -280,6 +280,27 @@ run_suite() {
   check_has "release offered over a nightly of the same project version" "$OUT" "update:"
   check_lacks "... and not called up to date" "$OUT" "already up to date"
 
+  # release candidates: every candidate's files carry the same 'prerelease' label, so a
+  # newer candidate is told apart by its hash, never by that label (#1263 review)
+  RC1="$T/rc1"; RC2="$T/rc2"; command rm -rf "$RC1" "$RC2"
+  command cp -R "$NEW" "$RC1"; build_release "$RC1/download/release-candidate" prerelease rc-one
+  command cp -R "$NEW" "$RC2"; build_release "$RC2/download/release-candidate" prerelease rc-two
+  H3="$T/h-rc-$$"; AD3="$T/apps-rc-$$"
+  vj "$SH" "$RC1" "$H3" --app --channel release-candidate --yes --app-dest "$AD3"
+  check_rc "candidate install exit 0" "$RC" 0 "$OUT"
+  vj "$SH" "$RC1" "$H3" --app --channel release-candidate --yes --app-dest "$AD3"
+  check_has "same candidate again: already up to date" "$OUT" "already up to date"
+  vj "$SH" "$RC2" "$H3" --app --channel release-candidate --yes --app-dest "$AD3"
+  check_has "next candidate (same label, new hash) is an update" "$OUT" "update: prerelease -> prerelease"
+  check_lacks "... and not called up to date" "$OUT" "already up to date"
+  case "$OS" in
+    Darwin) check_true "... and the new candidate is in place" /usr/bin/grep -q rc-two "$AD3/Virtual Jaguar.app/Contents/MacOS/virtualjaguar" ;;
+    *)      check_true "... and the new candidate is in place" /usr/bin/grep -q rc-two "$AD3/VirtualJaguar.AppImage" ;;
+  esac
+  vj "$SH" "$RC2" "$H3" --app --channel v4.0.0 --dry-run --app-dest "$AD3"
+  check_has "release offered over a candidate of the same project version" "$OUT" "update:"
+  check_lacks "... and not called up to date" "$OUT" "already up to date"
+
   # --list reports the install
   vj "$SH" "$NEW" "$H" --list --dest "$CD" --app-dest "$AD"
   check_has "--list shows the installed app" "$OUT" "installed: "

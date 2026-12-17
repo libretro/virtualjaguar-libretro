@@ -39,16 +39,20 @@ class FakeResponse(io.BytesIO):
 
 def fake_api(nightly_status):
     """urlopen for fetch_releases: the fixture's releases, and for the nightly
-    the release (200) or an HTTP error with that status."""
+    the release (200) or an HTTP error with that status.  A list of statuses
+    is answered one per request, the last one repeated."""
     data = fixture()
+    answers = list(nightly_status) if isinstance(nightly_status, list) \
+        else [nightly_status]
 
     def urlopen(req, timeout=None):
         url = req.full_url
         if url.endswith("/releases/latest"):
             body = data["latest"]
         elif url.endswith("/releases/tags/" + bs.NIGHTLY_TAG):
-            if nightly_status != 200:
-                raise urllib.error.HTTPError(url, nightly_status, "status",
+            status = answers.pop(0) if len(answers) > 1 else answers[0]
+            if status != 200:
+                raise urllib.error.HTTPError(url, status, "status",
                                              None, None)
             body = data["nightly"]
         elif "/releases?per_page=" in url:
@@ -61,12 +65,18 @@ def fake_api(nightly_status):
 
 class FetchReleases(unittest.TestCase):
     def fetch(self, nightly_status):
-        with mock.patch("urllib.request.urlopen", fake_api(nightly_status)):
+        # No real waiting: record the retry delays instead.
+        self.slept = []
+        with mock.patch("urllib.request.urlopen", fake_api(nightly_status)), \
+                mock.patch("time.sleep", self.slept.append), \
+                mock.patch("sys.stderr", io.StringIO()):
             return bs.fetch_releases()
 
     def test_nightly_404_is_absent_and_stable_stays(self):
         out = self.fetch(404)
         self.assertIsNone(out["nightly"])
+        # ... but only after asking again through every retry delay.
+        self.assertEqual(self.slept, list(bs.NIGHTLY_404_RETRY_DELAYS))
         self.assertEqual(out["latest"]["tag_name"],
                          fixture()["latest"]["tag_name"])
         self.assertTrue(out["latest"]["assets"])
@@ -77,15 +87,29 @@ class FetchReleases(unittest.TestCase):
         out = self.fetch(200)
         self.assertEqual(out["nightly"]["tag_name"], bs.NIGHTLY_TAG)
         self.assertFalse(bs.nightly_absent(out))
+        self.assertEqual(self.slept, [])
+
+    def test_nightly_404_during_a_publish_is_asked_again(self):
+        # A nightly publish makes the release a draft for one round-trip,
+        # which a read-only token sees as 404: that moment must not publish a
+        # site without the nightly.
+        out = self.fetch([404, 200])
+        self.assertEqual(out["nightly"]["tag_name"], bs.NIGHTLY_TAG)
+        self.assertFalse(bs.nightly_absent(out))
+        self.assertEqual(self.slept, list(bs.NIGHTLY_404_RETRY_DELAYS[:1]))
+
+    def test_other_failure_after_a_404_is_fatal(self):
+        with self.assertRaises(SystemExit):
+            self.fetch([404, 502])
 
     def test_any_other_nightly_failure_is_fatal(self):
         # Only "does not exist" may publish a page without the nightly: a
         # server error or a rate limit must keep the previous deployment.
         for status in (403, 500, 502):
-            with self.subTest(status=status), mock.patch("sys.stderr",
-                                                         io.StringIO()):
+            with self.subTest(status=status):
                 with self.assertRaises(SystemExit):
                     self.fetch(status)
+                self.assertEqual(self.slept, [], "only a 404 is asked again")
 
     def test_missing_latest_is_fatal(self):
         def urlopen(req, timeout=None):
@@ -156,21 +180,35 @@ class RenderDownloads(unittest.TestCase):
 class FullBuild(unittest.TestCase):
     """The whole site, as pages.yml builds it from the fixture."""
 
+    def run_script(self, *args):
+        """Run a site script quietly; on failure, fail the test with what the
+        script printed (the layout, link or asset diagnostic), not only its
+        exit status."""
+        cmd = [sys.executable] + [str(a) for a in args]
+        p = subprocess.run(cmd, capture_output=True, text=True)
+        if p.returncode != 0:
+            self.fail("%s exited %d\n--- stdout ---\n%s\n--- stderr ---\n%s"
+                      % (" ".join(cmd), p.returncode, p.stdout, p.stderr))
+
     def build(self, releases):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         out = Path(tmp.name) / "site"
         rel = Path(tmp.name) / "releases.json"
         rel.write_text(json.dumps(releases), encoding="utf-8")
-        subprocess.run([sys.executable, str(HERE / "build_site.py"),
-                        "--out", str(out), "--releases", str(rel)],
-                       check=True, capture_output=True)
-        subprocess.run([sys.executable, str(HERE / "check_site.py"), str(out)],
-                       check=True, capture_output=True)
-        subprocess.run([sys.executable, str(HERE / "check_downloads.py"),
-                        str(out), str(rel)], check=True, capture_output=True)
+        self.run_script(HERE / "build_site.py", "--out", out, "--releases", rel)
+        self.run_script(HERE / "check_site.py", out)
+        self.run_script(HERE / "check_downloads.py", out, rel)
         return dict((p.name, p.read_text(encoding="utf-8"))
                     for p in out.glob("*.html"))
+
+    def test_a_failing_script_reports_its_output(self):
+        with self.assertRaises(AssertionError) as cm:
+            self.run_script("-c", "import sys; print('to stdout'); "
+                                  "sys.exit('to stderr')")
+        self.assertIn("exited 1", str(cm.exception))
+        self.assertIn("to stdout", str(cm.exception))
+        self.assertIn("to stderr", str(cm.exception))
 
     def test_without_a_nightly(self):
         data = fixture()

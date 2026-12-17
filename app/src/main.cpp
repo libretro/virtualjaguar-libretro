@@ -4,11 +4,17 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 
 #include "app.h"
 #include "software_gl.h"
 #include "platform/commands.h"
 #include "platform/platform.h"
+#ifndef VJ_MAC_APP_STORE
+#include "record/export_cli.h"
+#endif
+#include "record/record_presets.h"
+#include "record/stream_config.h"
 
 static void usage(const char* argv0) {
     std::printf(
@@ -62,7 +68,7 @@ static void usage(const char* argv0) {
         "dev: --screenshot PNG [--screenshot-frame N] [--screenshot-emu-frames M] [--ui-scale X] [--low-dpi] [--pixel-density N]\n"
         "     (the capture waits for N UI frames and, with M, for the core to have shown M frames: a picture, not the boot)\n"
         "     [--font retro|system|mono[:SIZE]|custom:FILE] [--font-then SPEC]   (this run only; --font-then switches live after 60 frames)\n"
-        "     [--show-window settings[-video|-input|-audio|-bios|-storage|-interface]|states|about|cheats|library|login|achievements|keypad|netplay|controls|theme-editor]\n"
+        "     [--show-window settings[-video|-input|-audio|-bios|-storage|-interface|-recording]|states|about|cheats|library|login|achievements|keypad|netplay|controls|theme-editor]\n"
         "     [--show-window memory|bitmap|palette|scanner|cpu|objects|blitter|textures|scope|tools]   (Tools windows; needs a game; tools = all)\n"
         "\n"
         "headless (no window, no GL, SDL dummy audio/video drivers):\n"
@@ -78,6 +84,22 @@ static void usage(const char* argv0) {
         "  --print-controls      print Player 1's controls cheat sheet (the active bindings) after the load\n"
         "  --expect-controls-overlay shown|hidden   fail unless the controls overlay is (not) showing after the load\n"
         "  --dump-frame PATH     save each game's final frame as PATH.N.png\n"
+        "  --record FILE         record the game's video and audio to FILE (each game of a headless run in turn; windowed: starts once the game shows a picture)\n"
+        "  --record-preset NAME  the built-in encoder preset (default: Share (H.264 MP4))\n"
+        "  --record-backend auto|ffmpeg|os|null   who writes the file (default: the record.backend setting, auto: ffmpeg if found, else the macOS encoder); null counts and hashes and writes nothing\n"
+        "  --export FILE         re-encode an existing recording with --export-preset, no game and no visible window (repeatable; see docs/app-recording.md).\n"
+        "                        Reads your data folder (your presets, the ffmpeg setting) and writes nothing in it; --data-dir names another folder to read\n"
+        "  --export-preset NAME  an encoder preset to export with, built-in or your own (repeatable; default: Share (H.264 MP4))\n"
+        "  --export-dir DIR      where the exports go (default: beside each input); one line per job, exit 1 if any failed\n"
+        "  --export-shader NAME  instead of the plain re-encode, run each --export FILE through this shader preset (repeatable): one file per input\n"
+        "                        and shader, named \"<input> <shader>\", made with the one --export-preset.  It needs a graphics context (a hidden\n"
+        "                        window is made; not with --headless).  Like --export it reads your data folder (presets, ffmpeg setting)\n"
+        "  --export-shader-size N   the shaded picture's size: a multiple of the input such as 4x (default), or a height such as 1080\n"
+        "  --record-ui-test DIR  dev, headless: drive the window's start / pause / stop code into DIR, then check it (use with --record-backend)\n"
+        "  --stream URL          stream the game (video + audio, H.264 + AAC) to an ingest address: rtmp://, rtmps://, srt:// or https:// (WHIP; windowed: starts once the game shows a picture).\n"
+        "                        No key in the address: put it in Settings > Recording > Streaming, or in the VJ_STREAM_KEY environment variable\n"
+        "  --record-source game|shader   record the core's picture or the shader chain's output (shader needs a window)\n"
+        "  --record-overlay NAME|none   draw the overlay set NAME (text, stats, images from <data folder>/recording-overlays.ini) on the recording or the stream\n"
         "  --tv-test-script FILE replay FILE's key / pad / focus events against the TV menu (format: tests/tv_menu_headless.txt.in).\n"
         "                        --headless: instead of running content, --frames N = settle for N frame times at the end.\n"
         "                        Windowed: the lines run between frames, `expect` only prints a mismatch (for a --screenshot of the menu)\n"
@@ -305,6 +327,53 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(s, "--expect-discs")) a.expectDiscs = (unsigned)std::strtoul(need(s), nullptr, 10);
         else if (!std::strcmp(s, "--allow-blank")) a.allowBlank = true;
         else if (!std::strcmp(s, "--dump-frame")) a.dumpFrame = need(s);
+#ifdef VJ_MAC_APP_STORE
+        // The Store edition records with the macOS encoder; batch export runs ffmpeg, which its sandbox cannot.
+        else if (!std::strcmp(s, "--stream")) {
+            std::fprintf(stderr, "streaming is not available in the Mac App Store build\n");
+            return 2;
+        }
+        else if (!std::strncmp(s, "--export", 8)) {
+            std::fprintf(stderr, "exporting recordings is not available in the Mac App Store build\n");
+            return 2;
+        }
+        else if (!std::strcmp(s, "--record-ui-test")) {
+            std::fprintf(stderr, "--record-ui-test is not available in the Mac App Store build\n");
+            return 2;
+        }
+#else
+        else if (!std::strcmp(s, "--stream")) a.stream = need(s);   // the ingest address WITHOUT a key: the key is VJ_STREAM_KEY or the stored one
+        else if (!std::strcmp(s, "--export")) a.exportFiles.emplace_back(need(s));
+        else if (!std::strcmp(s, "--export-preset")) a.exportPresets.emplace_back(need(s));
+        else if (!std::strcmp(s, "--export-dir")) a.exportDir = need(s);
+        else if (!std::strcmp(s, "--export-shader")) a.exportShaders.emplace_back(need(s));
+        else if (!std::strcmp(s, "--export-shader-size")) a.exportShaderSize = need(s);
+        else if (!std::strcmp(s, "--record-ui-test")) a.recordUiTest = need(s);
+#endif
+        else if (!std::strcmp(s, "--record")) a.record = need(s);
+        else if (!std::strcmp(s, "--record-preset")) { a.recordPreset = need(s); a.recordPresetGiven = true; }
+        else if (!std::strcmp(s, "--record-backend")) {
+            a.recordBackend = need(s);
+#ifdef VJ_MAC_APP_STORE
+            if (a.recordBackend == "ffmpeg") {
+                std::fprintf(stderr, "--record-backend ffmpeg is not available in the Mac App Store build (it records with the macOS encoder)\n");
+                return 2;
+            }
+#endif
+            if (a.recordBackend != "auto" && a.recordBackend != "ffmpeg" && a.recordBackend != "os" && a.recordBackend != "null") {
+                std::fprintf(stderr, "--record-backend wants auto, ffmpeg, os or null, got '%s'\n", a.recordBackend.c_str());
+                return 2;
+            }
+        }
+        else if (!std::strcmp(s, "--record-overlay")) { a.recordOverlay = need(s); a.recordOverlayGiven = true; }
+        else if (!std::strcmp(s, "--record-source")) {
+            a.recordSource = need(s);
+            a.recordSourceGiven = true;
+            if (a.recordSource != "game" && a.recordSource != "shader") {
+                std::fprintf(stderr, "--record-source wants game or shader, got '%s'\n", a.recordSource.c_str());
+                return 2;
+            }
+        }
         else if (!std::strcmp(s, "--data-dir")) a.dataDir = need(s);
         else if (!std::strcmp(s, "--cheats-dir")) a.cheatsDir = need(s);
         else if (!std::strcmp(s, "--cheat-set")) a.cheatSet = need(s);
@@ -342,6 +411,97 @@ int main(int argc, char** argv) {
             a.content.emplace_back(s);
         }
     }
+    if (!a.record.empty() || a.recordPresetGiven) {
+        // The name of the file is checked against the preset the run will use.  A window uses --record-preset or else the preset
+        // saved in Settings, which is not known here: it checks when the recording starts (record_ui.cpp).
+        const bool checkName = a.headless || a.recordPresetGiven;
+        bool known = false;
+        for (const vj::rec::Preset& p : vj::rec::builtinPresets()) {
+            if (p.name != a.recordPreset) continue;
+            known = true;
+            std::string err;   // the null backend writes nothing: any name will do
+            if (checkName && !a.record.empty() && a.recordBackend != "null" && !vj::rec::applyContainerExtension(a.record, p, err)) {
+                std::fprintf(stderr, "%s\n", err.c_str());
+                return 2;
+            }
+        }
+        if (!known) {
+            std::fprintf(stderr, "unknown --record-preset '%s'\n", a.recordPreset.c_str());
+            return 2;
+        }
+    }
+#ifndef VJ_MAC_APP_STORE
+    if (!a.stream.empty()) {
+        // The address is checked here, and the message never repeats it (it may have been pasted with a key in it).
+        const std::string why = vj::rec::serverProblem(a.stream);
+        if (!why.empty()) {
+            std::fprintf(stderr, "--stream: %s\n", why.c_str());
+            return 2;
+        }
+        const std::string warn = vj::rec::serverWarning(a.stream);
+        if (!warn.empty()) std::fprintf(stderr, "warning: --stream: %s\n", warn.c_str());   // (never repeats the address)
+        if (!a.record.empty()) {
+            std::fprintf(stderr, "--stream does not go with --record: one session at a time\n");
+            return 2;
+        }
+    }
+    if (a.exportFiles.empty() && (!a.exportPresets.empty() || !a.exportDir.empty())) {
+        std::fprintf(stderr, "--export-preset and --export-dir need --export FILE\n");
+        return 2;
+    }
+    if (a.exportFiles.empty() && (!a.exportShaders.empty() || !a.exportShaderSize.empty())) {
+        std::fprintf(stderr, "--export-shader and --export-shader-size need --export FILE\n");
+        return 2;
+    }
+    for (const std::string& f : a.exportFiles) {
+        if (f.empty()) {
+            std::fprintf(stderr, "--export wants a file name, and the one given is empty\n");
+            return 2;
+        }
+    }
+    if (!a.exportShaderSize.empty()) {
+        vj::rec::ShaderOutputSize size;
+        std::string serr;
+        if (!vj::rec::parseShaderSizeText(a.exportShaderSize, size, serr)) {
+            std::fprintf(stderr, "--export-shader-size: %s\n", serr.c_str());
+            return 2;
+        }
+    }
+    if (!a.exportShaders.empty() && a.headless) {
+        std::fprintf(stderr, "--export-shader needs a window\n");
+        return 2;
+    }
+    if (!a.exportFiles.empty()) {
+        if (!a.record.empty() || !a.stream.empty() || a.recordPresetGiven || a.recordSourceGiven || a.recordOverlayGiven || !a.recordUiTest.empty() || !a.content.empty() || a.noContent) {
+            std::fprintf(stderr, "--export runs on its own: give it no game and no --record or --stream flags\n");
+            return 2;
+        }
+        // The flags of a game run would be dropped without a word: say so instead.
+        if (!a.screenshot.empty() || !a.dumpFrame.empty() || a.stateRoundtrip || !a.discSwap.empty() || !a.discInsert.empty() ||
+            !a.expectHash.empty() || !a.expectBios.empty() || !a.tvTestScript.empty() || a.printControls || a.perfFrames || !a.cheatSet.empty() ||
+            !a.cheatOn.empty() || !a.cheatCodes.empty() || !a.cheatOnceCodes.empty() || !a.showWindow.empty() || !a.breaks.empty() || a.dumpNativeMenu) {
+            std::fprintf(stderr, "--export runs on its own: the flags of a game run (--screenshot, --dump-frame, --expect-*, --tv-test-script, --cheat*, --break, ...) do nothing with it\n");
+            return 2;
+        }
+        if (a.exportShaders.empty()) a.headless = true;   // no window: exporting needs none (a shader needs a graphics context: runExport makes a hidden one)
+    }
+#endif
+    if (!a.recordUiTest.empty() && (!a.headless || !a.record.empty())) {
+        std::fprintf(stderr, "--record-ui-test is a headless check and does not go with --record\n");
+        return 2;
+    }
+    if (a.recordOverlayGiven && a.recordOverlay.empty()) {
+        std::fprintf(stderr, "--record-overlay needs the name of an overlay set, or none\n");
+        return 2;
+    }
+    if (a.recordOverlayGiven && a.record.empty() && a.stream.empty()) {
+        std::fprintf(stderr, "--record-overlay goes with --record or --stream\n");
+        return 2;
+    }
+    if (a.recordSource == "shader" && a.headless) {
+        std::fprintf(stderr, "--record-source shader needs a window\n");
+        return 2;
+    }
     if (a.showHelp) {
         usage(argv[0]);
         return 0;
@@ -360,8 +520,11 @@ int main(int argc, char** argv) {
         dataDir = app.paths.root;
     } // Release workers, streams and the instance lock before the software retry.
     if (!graphicsError.empty()) {
-        if (vj::retrySoftwareOpenGL(argc, argv, dataDir, result)) return result;
-        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Virtual Jaguar graphics initialization", graphicsError.c_str(), nullptr);
+        const bool exportRun = !a.exportFiles.empty();
+        const bool retried = vj::retrySoftwareOpenGL(argc, argv, dataDir, result);
+        if (retried) return result;
+        // A command line job reports on stderr (already done) and exits; a dialog would wait for a person who is not there.
+        if (!exportRun) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Virtual Jaguar graphics initialization", graphicsError.c_str(), nullptr);
     }
     return result;
 }

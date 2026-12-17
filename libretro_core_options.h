@@ -259,6 +259,22 @@ struct retro_core_option_v2_definition option_defs_us[] = {
       },
       "disabled"
    },
+   {
+      "virtualjaguar_bus_profile",
+      "Bus Profiler (Developers)",
+      NULL,
+      "For homebrew developers: report where the bus went each frame. Shows how long the 68000 was held off the bus and by whom (blitter, Object Processor, GPU/DSP traffic, DRAM refresh), the 68000's own wait states on ROM and DRAM, what the GPU and DSP paid for loads and stores outside their local RAM, and the scanline that cost most. 'Log' writes one summary line a second to the frontend log. 'JSON File' writes one JSON object per frame, and a closing summary, to virtualjaguar-bus-profile.jsonl in the save directory, for scripts and CI. It only counts what the timing model charges, so turn DRAM Timing to Enabled or Measured for the whole picture (Measured is the one fitted to a real console); with it off, only GPU/DSP Pipeline Timing and Blitter Bus Timing charges show. Changes nothing about emulation. Leave Off for playing games.",
+      NULL,
+      "diagnostics",
+      {
+         { "disabled", "Off" },
+         { "log",      "Log" },
+         { "json",     "JSON File" },
+         { "both",     "Log + JSON File" },
+         { NULL, NULL },
+      },
+      "disabled"
+   },
    /* Speed category, ordered by what a user should try first: the two
     * free fast-forwards (identical output, less work), then the two
     * overclocks, which change what the game computes and can break it.
@@ -633,13 +649,14 @@ struct retro_core_option_v2_definition option_defs_us[] = {
       "virtualjaguar_bios_type",
       "Cart BIOS Type (Restart)",
       NULL,
-      "Restart required: applied when content is loaded. Which console boot ROM a CARTRIDGE uses when 'BIOS (Cartridges)' is Real, or when a GPU-only/jagcrypt cart turns the boot ROM on. 'Series K' is the original Jaguar; 'Model M' is the later revision (patch address $4804) most size-coded BootIntros are built for. Both are built into the core. 'Custom' loads a 128 KB image from the system directory (jagboot.rom, boot.rom, boot0.rom, or a named '[BIOS] Atari Jaguar...' file), identified by checksum and logged, falling back to Series K if none is found. A jagboot_m.rom in the system directory replaces the built-in Model M image. Ignored for CD content.",
+      "Restart required: applied when content is loaded. Which console boot ROM a CARTRIDGE uses when 'BIOS (Cartridges)' is Real, or when a GPU-only/jagcrypt cart turns the boot ROM on. 'Series K' is the original Jaguar; 'Model M' is the later revision (patch address $4804) most size-coded BootIntros are built for. Both are built into the core. 'Custom' loads a 128 KB image from the system directory (jagboot.rom, boot.rom, boot0.rom, or a named '[BIOS] Atari Jaguar...' file), identified by checksum and logged, falling back to Series K if none is found. A jagboot_m.rom in the system directory replaces the built-in Model M image. 'Open (budboot)' is a free replacement boot ROM by Budfolk (MIT licence) that contains no Atari code: it shows its own short start screen and then starts the cartridge. It leaves no Atari sound or interrupt code behind, so a game that relies on those may misbehave, and it cannot start GPU-only/jagcrypt carts (Series K is used for those) or carts with no start address in their header (HLE is used for those). Ignored for CD content.",
       NULL,
       "bios_boot",
       {
          { "k", "Series K" },
          { "m", "Model M" },
          { "custom", "Custom (external file)" },
+         { "open", "Open (budboot)" },
          { NULL, NULL },
       },
       "k"

@@ -198,6 +198,61 @@ TEST(dac_rtxd_write)
     ASSERT_TRUE(1);
 }
 
+/* #1259: a 16-bit write at the register's own (long) address reaches that
+ * channel's holding register.  The registers are read back through the
+ * core's exported ltxd / rtxd pointers, so a write that lands in the
+ * wrong channel, or stores the wrong value, fails. */
+static uint16_t **dac_reg(const char *name)
+{
+    return (uint16_t **)dlsym(core.handle, name);
+}
+
+#define DAC_REGS_OR_SKIP(test)                                          \
+    uint16_t **l = dac_reg("ltxd"), **r = dac_reg("rtxd");              \
+    if (!l || !r || !*l || !*r)                                          \
+    {                                                                    \
+        SKIP_TEST(test, "ltxd/rtxd not exported");                       \
+        return;                                                          \
+    }
+
+TEST(dac_rtxd_word_write_at_base)
+{
+    DAC_REGS_OR_SKIP(dac_rtxd_word_write_at_base)
+    jerry_write(DAC_LTXD + 2, 0x1111);
+    jerry_write(DAC_RTXD + 2, 0x2222);
+    /* Super Burnout's DSP: storew to $F1A14C */
+    jerry_write(DAC_RTXD, 0x1234);
+    ASSERT_EQ_U16(**r, 0x1234);
+    ASSERT_EQ_U16(**l, 0x1111);   /* left untouched */
+}
+
+TEST(dac_ltxd_word_write_at_base)
+{
+    DAC_REGS_OR_SKIP(dac_ltxd_word_write_at_base)
+    jerry_write(DAC_LTXD + 2, 0x1111);
+    jerry_write(DAC_RTXD + 2, 0x2222);
+    jerry_write(DAC_LTXD, 0x5678);
+    ASSERT_EQ_U16(**l, 0x5678);
+    ASSERT_EQ_U16(**r, 0x2222);   /* right untouched */
+}
+
+TEST(dac_txd_long_write_low_word_wins)
+{
+    /* A real 32-bit store through the memory dispatch reaches the DAC as
+     * two word writes, high then low, so the low word (the sample) must
+     * end up in the register -- for each channel, and only that one. */
+    DAC_REGS_OR_SKIP(dac_txd_long_write_low_word_wins)
+    if (!core.JaguarWriteLong)
+    {
+        SKIP_TEST(dac_txd_long_write_low_word_wins, "JaguarWriteLong not exported");
+        return;
+    }
+    core.JaguarWriteLong(DAC_LTXD, 0xFFFF1234u, 0);
+    core.JaguarWriteLong(DAC_RTXD, 0xEEEE5678u, 0);
+    ASSERT_EQ_U16(**l, 0x1234);
+    ASSERT_EQ_U16(**r, 0x5678);
+}
+
 TEST(dac_lrxd_read)
 {
     /* LRXD at same address as LTXD, read-only */
@@ -577,6 +632,9 @@ int main(int argc, char *argv[])
     RUN_TEST(dac_smode_write);
     RUN_TEST(dac_ltxd_write);
     RUN_TEST(dac_rtxd_write);
+    RUN_TEST(dac_rtxd_word_write_at_base);
+    RUN_TEST(dac_ltxd_word_write_at_base);
+    RUN_TEST(dac_txd_long_write_low_word_wins);
     RUN_TEST(dac_lrxd_read);
     RUN_TEST(dac_i2s_rate_from_sclk);
     RUN_TEST(dac_i2s_rate_pal);

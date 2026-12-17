@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "bus_arbiter.h"
+#include "../core/bus_profile.h"
 #include "../m68000/cpudefs.h"   /* regs.remainingCycles: measured-mode blit stall */
 extern uint32_t m68kClockScalePct;   /* jaguar.c: the 68K clock scale */
 extern int JaguarM68KSliceActive(void);   /* jaguar.c: inside m68k_execute() */
@@ -211,9 +212,14 @@ static void BlitterTimingChargeAccess(uint32_t who)
       return;   /* nor does a DSP touch close the window on the GPU */
    remaining = BlitterTimingConsumeWait();
    if (who == GPU)
+   {
+      BUSPROF_ADD(BUSPROF_BLIT_GPU_WAIT, remaining * 100u, remaining ? 1 : 0);
       GPUChargeBusStall(remaining);
+   }
    else if (who != DSP)
    {
+      uint32_t owed = busArbiter.m68k_pending_stall;
+      uint32_t billed;
       /* Cap the total owed at one field.  On hardware nothing
        * accumulates across fields -- a blit finishes inside its
        * field and the bus frees -- so unbounded debt is an artifact
@@ -225,6 +231,12 @@ static void BlitterTimingChargeAccess(uint32_t who)
       busArbiter.m68k_pending_stall += remaining;
       if (busArbiter.m68k_pending_stall > 442780u)
          busArbiter.m68k_pending_stall = 442780u;
+      /* Only what the cap let through was billed.  The halfline charge
+       * is not capped, so the debt can already sit above the cap and the
+       * clamp then lowers it: nothing was billed in that case. */
+      billed = busArbiter.m68k_pending_stall > owed
+             ? busArbiter.m68k_pending_stall - owed : 0u;
+      BUSPROF_ADD(BUSPROF_BLIT_HOLD, billed * 100u, billed ? 1 : 0);
    }
 }
 
@@ -762,6 +774,11 @@ void BlitterWriteWord(uint32_t offset, uint16_t data, uint32_t who/*=UNKNOWN*/)
        * blit is owed afterwards. */
       if (busArbiter.measured && busClks)
       {
+         /* Profiler: what the 68K paid on the spot, plus what the cap
+          * below lets it go on owing. */
+         uint32_t owed = busArbiter.m68k_pending_stall;
+         uint32_t paidClks = 0;
+         uint32_t billed;
          if ((who == M68K || JaguarM68KSliceActive())
              && !busArbiter.m68k_irq_prio)
          {
@@ -778,6 +795,8 @@ void BlitterWriteWord(uint32_t offset, uint16_t data, uint32_t who/*=UNKNOWN*/)
             regs.remainingCycles -= take;
             paid = (take == cycScaled) ? cyc
                  : (int32_t)(((int64_t)take * 100) / (int64_t)m68kClockScalePct);
+            paidClks = (uint32_t)paid << 1;
+            BUSPROF_ADD(BUSPROF_M68K_STALLED, paidClks * 100u, 1);
             busArbiter.m68k_pending_stall += (uint32_t)(cyc - paid) << 1;
             /* blitterBusyClks stays set: a GPU touching the blitter
              * still waits the blit out.  The 68K does not pay it again
@@ -787,6 +806,11 @@ void BlitterWriteWord(uint32_t offset, uint16_t data, uint32_t who/*=UNKNOWN*/)
             busArbiter.m68k_pending_stall += busClks;
          if (busArbiter.m68k_pending_stall > 442780u)
             busArbiter.m68k_pending_stall = 442780u;
+         /* Same clamp as above: a debt already over the cap bills
+          * nothing more than what the 68000 paid here. */
+         billed = paidClks + (busArbiter.m68k_pending_stall > owed
+                ? busArbiter.m68k_pending_stall - owed : 0u);
+         BUSPROF_ADD(BUSPROF_BLIT_HOLD, billed * 100u, billed ? 1 : 0);
       }
    }
 }

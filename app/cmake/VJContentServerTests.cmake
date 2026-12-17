@@ -2,7 +2,7 @@
 add_executable(vj_content_server_test tests/content_server_test.cpp
     src/content_server.cpp src/content_server_browser.cpp src/neuro/neuro_json.cpp
     src/sha256.cpp src/secret_store.cpp src/config.cpp src/paths.cpp)
-target_include_directories(vj_content_server_test PRIVATE src)
+target_include_directories(vj_content_server_test PRIVATE src "${VJ_ROOT}/deps/libchdr/deps/miniz-3.1.1")
 target_link_libraries(vj_content_server_test PRIVATE vj_library ${VJ_SECRET_LIBS})
 if(MSVC)
     target_compile_options(vj_content_server_test PRIVATE /W3 /utf-8)

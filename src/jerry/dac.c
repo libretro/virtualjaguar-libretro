@@ -437,14 +437,20 @@ void DACWriteByte(uint32_t offset, uint8_t data, uint32_t who)
 
 void DACWriteWord(uint32_t offset, uint16_t data, uint32_t who)
 {
-   if (offset == LTXD + 2)
+   /* LTXD and RTXD are sixteen-bit registers on long addresses (JTRM v8
+    * p.92), and a word write to either half lands in them.  Super Burnout
+    * stores RTXD with a 16-bit write at $F1A14C itself (and LTXD with a
+    * 32-bit one); its right channel plays on a real console, and here it
+    * was dropped (#1259).  A 32-bit store arrives as high word then low
+    * word, so the low word still wins. */
+   if (offset == LTXD || offset == LTXD + 2)
    {
       /* Holding register only.  The pair is latched into the resample
        * ring by DACWordStrobe() when the I2S word clock ticks, not here
        * -- see the comment on DACWordStrobe(). */
       *ltxd = data;
    }
-   else if (offset == RTXD + 2)
+   else if (offset == RTXD || offset == RTXD + 2)
    {
       *rtxd = data;
    }

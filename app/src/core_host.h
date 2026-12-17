@@ -54,6 +54,10 @@ public:
     std::function<void(int level, const char* text)> onLog;
     // Called for every audio batch the core emits (interleaved L/R int16).
     std::function<void(const int16_t*, size_t frames)> onAudio;
+    // Called at the end of every runFrame() that ran retro_run(), on the thread that runs the core, once the core has shown
+    // a frame of non-zero size.  `repeat`: the core passed no new pixels during that run (a duplicated frame), so `f` is
+    // the previous picture.  Set before the first load.
+    std::function<void(const Frame& f, bool repeat)> onVideo;
     // Per-frame input.  Port/device/index/id exactly as retro_input_state_t.
     std::function<int16_t(unsigned, unsigned, unsigned, unsigned)> inputState;
     std::function<void()> inputPoll;
@@ -303,6 +307,10 @@ public:
         return o == std::thread::id() || o == std::this_thread::get_id();
     }
     std::function<void(std::function<void()>)> post;   // the emulation thread's queue (App: EmuThread::post)
+    // A load or unload names its steps and, while it reads the game file, asks whether to stop (App: BusyStatus).
+    // Both are called on the thread doing the load; set them before the emulation thread starts.
+    std::function<void(const char* step, bool cancellable)> onLoadStep;
+    std::function<bool()> loadCancelled;
     void publishSnapshot();   // emulation thread: after each frame and each command batch
     void pinSnapshot();       // UI thread, once per UI iteration; what the readers return stays valid until the next pin
     unsigned ownerViolations() const { return ownerViolations_.load(); }
@@ -323,6 +331,7 @@ private:
     static int16_t inputStateCb(unsigned port, unsigned device, unsigned index, unsigned id);
 
     bool env(unsigned cmd, void* data);
+    void loadStep(const char* step, bool cancellable = false);
     void traceOption(const std::string& key, const char* value, const char* why);
     void captureOptions(const retro_core_options_v2* o);
     static std::string lockedValue(const OptionDef& d, const std::string& v);
@@ -358,6 +367,7 @@ private:
     Frame frame_;
     std::atomic<uint64_t> frameCount_{0};
     uint64_t serial_ = 0;
+    bool sawFrame_ = false;   // videoCb got new pixels since runFrame() cleared it (owner thread)
 
     // options
     std::vector<OptionCategory> categories_;

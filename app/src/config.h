@@ -3,6 +3,7 @@
 // plain keys (video.integer), core option overrides use the prefix "opt."
 // followed by the libretro option key, recents use "recent.N".
 #pragma once
+#include <cstddef>
 #include <map>
 #include <string>
 #include <utility>
@@ -14,6 +15,7 @@ class Config {
 public:
     bool load(const std::string& path);   // missing file is not an error
     bool save();                          // no-op unless dirty
+    size_t serializedBytes() const;       // the size of the file save() would write (all keys, or the saved prefixes)
     void setPath(const std::string& p) { path_ = p; }
     // Merges the keys of another file over what is loaded (no dirty flag; a missing file is fine).
     void overlay(const std::string& path);

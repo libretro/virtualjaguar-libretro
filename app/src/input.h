@@ -59,6 +59,9 @@ public:
     // Map an SDL scancode to a RETROK_* code (0 if none).
     static unsigned retroKey(SDL_Scancode sc);
 
+    // Scancodes the gameplay keyboard snapshot leaves out: a held key that a recording action consumed (the app's key, not the game's).
+    void setSuppressedKeys(const std::vector<uint32_t>& scancodes) { suppressedKeys_ = scancodes; }
+
     bool stickAsDpad = true;
     std::vector<std::string> gamepadNames() const;
     size_t gamepadCount() const { return pads_.size(); }
@@ -131,6 +134,11 @@ public:
     // mode on or off from wantRelativeMouse().  `uiOpen` = a menu, popup or window is open.
     void syncMouseCapture(SDL_Window* w, bool gameRunning, bool uiOpen, bool uiWantsMouse);
     bool mouseCaptured() const { return relative_; }
+    // The busy frame needs the pointer for its buttons: relative mode off now; syncMouseCapture() takes it back on
+    // the next UI frame if the game still wants it.  UI thread.
+    void releaseMouseForBusy(SDL_Window* w) {
+        if (relative_ && w && SDL_SetWindowRelativeMouseMode(w, false)) relative_ = false;
+    }
     bool mouseWanted() const { return devWantsRelativeMouse(mousePortKind()); }
     std::function<void(const std::string&)> notify;   // OSD toast
 
@@ -244,6 +252,7 @@ private:
     bool tvMenu_ = false;
     bool menuOwns_ = false;
     HoldArbiter holds_;
+    std::vector<uint32_t> suppressedKeys_;   // see setSuppressedKeys
     ReleaseGuard guard_;
     bool swallowPointer_ = false;  // the click / tap that hid the controls overlay: not the game's until released
 

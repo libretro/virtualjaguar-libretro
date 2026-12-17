@@ -214,13 +214,17 @@ setting off afterwards does **not** unfreeze releases already stamped (`"immutab
 `gh api repos/libretro/virtualjaguar-libretro/releases/tags/<tag>`).
 
 - A frozen rolling release still accepts a new title, body and target and lets its tag move, then
-  rejects the upload (`Cannot delete asset from an immutable release`). The job's first step,
-  **Refuse a frozen rolling release**, stops before any of that; its last step goes red if the
-  release it just published came back immutable.
+  rejects the upload (`Cannot delete asset from an immutable release`). The job's first step after
+  the checkout, **Refuse a frozen rolling release** (`scripts/release/check-rolling-release.sh`),
+  stops before any of that, and also stops the job when the release cannot be looked up for any
+  reason but a 404; its last step goes red if the release it just published came back immutable.
 - **Deleting the frozen release burns the tag name.** GitHub then refuses every release on it
   (`tag_name was used by an immutable release`), and once the git tag is deleted too it cannot be
   created again (`Cannot create ref due to creations being restricted`, with no ruleset listed).
-  That is what happened to both `prerelease` and `nightly` on 2026-12-07.
+  That is what happened to both `prerelease` and `nightly` on 2026-12-07. An ordinary tag ruleset
+  gives the same refusal text, so `scripts/release/move-rolling-tag.sh` advises a new tag name only
+  when no active ruleset targets tags (`gh api 'repos/<repo>/rulesets?targets=tag'` lists none), and
+  names the rulesets otherwise.
 - The ways out are GitHub Support lifting immutability on that release, or a new tag name for the
   lane (`TAG` in the `nightly` job). For the nightly lane a new name touches every place listed
   under "The nightly's tag is `nightly-build`" above, and links to the old release page in apps

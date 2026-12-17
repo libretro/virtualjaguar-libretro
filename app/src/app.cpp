@@ -202,6 +202,9 @@ struct App::EmuClient : EmuThread::Client {
 App::App() : host(CoreHost::instance()) {
     tvHost_ = std::make_unique<tv::AppHost>(*this);   // headless runs have them too: opening the menu needs no ImGui
     tvShell_ = std::make_unique<tv::Shell>(*tvHost_);
+    // The core host names the steps of a load / unload and asks whether to stop one (set once, before any thread).
+    host.onLoadStep = [this](const char* step, bool cancellable) { busy.stage(step, cancellable); };
+    host.loadCancelled = [this] { return busy.cancelRequested(); };
 }
 App::~App() { shutdown(); }
 
@@ -291,6 +294,7 @@ void App::applySettingsFromConfig() {
     if (cfg.has("ui.tv_mode")) tv::settingFromKey(cfg.get("ui.tv_mode"), tvSetting);
     configureTvMode();
     if (tvSetting == tv::TvSetting::Manual && cfg.getBool("ui.tv_manual_on", false)) tvMode.setOn(true);
+    loadRecordingSettings();
 }
 
 void App::configureTvMode() {
@@ -432,7 +436,9 @@ bool App::initSdl(const CliArgs& a) {
     platform::initNetworking();   // Windows: Winsock for the core's sockets (the GDB stub), headless runs included
     // Headless: a signal is a quit request.  Installed AFTER SDL_Init, so these replace whatever SDL did with the signals
     // (SDL turns them into SDL_EVENT_QUIT, which nothing pumps in a headless run).  Windowed runs keep SDL's own.
-    if (headless_) {
+    // An --export run (#1273, #1274) is a command line job whether or not it makes a hidden window for a shader: it never pumps SDL
+    // events either, so a signal must reach quitRequested() the same way.
+    if (headless_ || !a.exportFiles.empty()) {
         std::signal(SIGINT, onSignalQuit);
         std::signal(SIGTERM, onSignalQuit);
     }
@@ -548,6 +554,8 @@ bool App::initImGui() {
         return false;
     }
     imguiUp_ = true;
+    if (!busyOverlay_.init(glsl, uiScale_))   // not fatal: the busy frame keeps its ring, without words
+        std::fprintf(stderr, "[busy] no overlay renderer: slow operations show the ring only\n");
     // Compile the plain UI program now: a context alone does not qualify a driver.
     if (!ImGui_ImplOpenGL3_CreateDeviceObjects()) {
         SDL_SetError("Could not create the interface renderer.");
@@ -620,6 +628,11 @@ void App::shutdown() {
         const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(1500);
         autoSave([this, end] { return debug.core().halt().halted || std::chrono::steady_clock::now() >= end; });
     }
+    stopRecording();                   // while the core and its thread still exist, and never inside the 3 s unload call below
+    recordingShutdown();               // the ffmpeg check, should one still run
+#if VJ_RECORD_FFMPEG
+    exportShutdown();                  // batch exports: cancelled (their partial files removed) and joined
+#endif
     discordShutdown(*this);            // take the Discord status down (bounded: never waits long on Discord)
 #ifdef VJ_HAVE_NEURO
     neuroShutdown(*this);
@@ -642,6 +655,7 @@ void App::shutdown() {
     shutdownDebugTools();    // the Textures / Object list windows hold GL textures
     video.shutdown();
     if (imguiUp_) {
+        busyOverlay_.shutdown();
         ImGui_ImplOpenGL3_Shutdown();
         ImGui_ImplSDL3_Shutdown();
         ImGui::DestroyContext();
@@ -673,10 +687,20 @@ void App::shutdown() {
 void App::wireHost() {
     host.onAudio = [this](const int16_t* d, size_t n) {
         audioFramesSeen_ += n;
+        if (recorder.active()) recorder.onAudio(d, n);   // before the fast-forward / mute test: the file gets what the core made
         // Threaded: the copies syncEmuFlags() hands over.  Inline: the real flags (the inline TV-script path never syncs).
         const bool ff = host.threaded() ? emuFastForward_.load(std::memory_order_relaxed) : fastForward;
         const bool mu = host.threaded() ? emuMute_.load(std::memory_order_relaxed) : mute;
         if (!ff && !mu) audio.push(d, n);
+    };
+    // Recording (#1261): on the thread that runs the core, after each frame it ran.  Idle cost: recorder.active().
+    host.onVideo = [this](const Frame& f, bool repeat) {
+        if (recorder.active()) {
+            emuRecFrame_ = recorder.onFrameEnd(f, repeat);
+            if (emuRecFrame_) recNumbered_.store(emuRecFrame_, std::memory_order_relaxed);   // the shader source's first capture
+        } else {
+            emuRecFrame_ = 0;
+        }
     };
     host.inputPoll = [this]() {
         if (host.threaded()) {   // the emulation thread: the newest input the UI thread published (input_snapshot.h)
@@ -880,7 +904,22 @@ void App::startEmuThread() {
     testSlowCallMs_ = 0;
     if (const char* slow = SDL_getenv("VJ_TEST_SLOW_CALL_MS")) {
         const long ms = std::strtol(slow, nullptr, 10);
-        testSlowCallMs_ = ms < 0 ? 0u : ms > 5000 ? 5000u : (unsigned)ms;
+        testSlowCallMs_ = ms < 0 ? 0u : ms > 20000 ? 20000u : (unsigned)ms;
+    }
+    testCancelAfterMs_ = 0;
+    if (const char* cancel = SDL_getenv("VJ_TEST_BUSY_CANCEL_MS")) {
+        const long ms = std::strtol(cancel, nullptr, 10);
+        testCancelAfterMs_ = ms < 0 ? 0u : ms > 20000 ? 20000u : (unsigned)ms;
+    }
+    if (const char* shot = SDL_getenv("VJ_TEST_BUSY_SHOT")) testBusyShot_ = shot;
+    if (const char* press = SDL_getenv("VJ_TEST_BUSY_PRESS")) {   // "cancel@1500", "esc@1500", "quit@11500"
+        const std::string p = press;
+        const size_t at = p.find('@');
+        if (at != std::string::npos) {
+            testPress_ = p.substr(0, at);
+            const long ms = std::strtol(p.c_str() + at + 1, nullptr, 10);
+            testPressAtMs_ = ms < 0 ? 0u : ms > 20000 ? 20000u : (unsigned)ms;
+        }
     }
     // Before the thread exists: a std::function assigned while the thread runs is a data race with the pump reading it.
     debug.core().waitVerdict = [this] { haltWait(); };   // the halt pump's wait (emulation thread)
@@ -901,7 +940,24 @@ void App::startEmuThread() {
 // dispatch (SDL_PumpEvents only queues them), no read of a field only a call() writes (CoreHost counts those).
 // Startup is the exception: no ImGui frame is open yet and startupFrame only handles window close, never core input.
 void App::busyFrame(double waited, unsigned tick) {
-    if (tick == 0) std::fprintf(stderr, "[emu] busy: a call has taken over 250 ms\n");
+    const BusyStatus::View view = busy.view();   // (its own lock: never a field a call() writes)
+    if (tick == 0) {
+        std::fprintf(stderr, "[emu] busy: a call has taken over 250 ms\n");
+        if (view.active) std::fprintf(stderr, "[busy] %s: %s\n", view.what.c_str(), view.stage.c_str());
+        busyOverlay_.reset();
+        testPresses_ = 0;
+        busyLogAt_ = 5.0;
+    }
+    if (waited >= busyLogAt_) {   // 5 s, 10 s, 20 s...: the log says what a hang was waiting on
+        if (view.active)
+            std::fprintf(stderr, "[busy] still waiting after %.0f s: %s: %s (%.0f s in this step)%s\n", waited,
+                         view.what.c_str(), view.stage.c_str(), view.stageSeconds,
+                         view.cancelRequested ? ", cancel requested" : "");
+        else std::fprintf(stderr, "[busy] still waiting after %.0f s for the emulation thread\n", waited);
+        busyLogAt_ *= 2;
+    }
+    if (testCancelAfterMs_ && waited * 1000.0 >= (double)testCancelAfterMs_ && !view.cancelRequested && busy.requestCancel())
+        std::fprintf(stderr, "[busy] cancel requested (VJ_TEST_BUSY_CANCEL_MS)\n");
     if (!window_ || !imguiUp_) return;
     struct UiWaiting {   // cleared again on any exit
         CoreHost& h;
@@ -909,16 +965,81 @@ void App::busyFrame(double waited, unsigned tick) {
         ~UiWaiting() { h.setUiWaiting(false); }
     } waiting(host);
     if (startupStatus_) {
-        if (!startupFrame(startupStatus_)) quit = true;
+        if (!startupFrame(startupStatus_)) {   // closed at the startup screen: the load stops at its next safe point too
+            quit = true;
+            busy.requestCancel();
+        }
         return;
     }
     SDL_PumpEvents();
+    // Closing the window or quitting during the wait asks the operation to stop; the event itself stays queued for the loop.
+    // Only the main window's close: a detached tool window's belongs to ImGui.
+    bool closing = SDL_HasEvent(SDL_EVENT_QUIT);
+    if (!closing) {
+        SDL_Event ce[8];
+        const int n = SDL_PeepEvents(ce, 8, SDL_PEEKEVENT, SDL_EVENT_WINDOW_CLOSE_REQUESTED, SDL_EVENT_WINDOW_CLOSE_REQUESTED);
+        for (int i = 0; i < n; i++) closing = closing || ce[i].window.windowID == SDL_GetWindowID(window_);
+    }
+    if (closing) busy.requestCancel();
+    input.releaseMouseForBusy(window_);   // a captured mouse could not reach Cancel or Quit
     int w = 0, h = 0;
     SDL_GetWindowSizeInPixels(window_, &w, &h);
     if (w > 0 && h > 0) {
-        video.drawBusy(w, h, waited);
+        BusyOverlay::Action action = BusyOverlay::Action::None;
+        video.drawBusy(w, h, waited, [&] { action = busyOverlay_.frame(window_, view, waited); });
+        // VJ_TEST_BUSY_PRESS: the click or key is queued as SDL would queue it, so the overlay finds and hit-tests it
+        // as it does a real one.  Quit takes two clicks (0.7 s apart).
+        if (!testPress_.empty() && testPresses_ < (testPress_ == "quit" ? 2 : 1) &&
+            waited * 1000.0 >= (double)testPressAtMs_ + 700.0 * testPresses_ &&
+            busyOverlay_.testPress(window_, testPress_.c_str())) {
+            testPresses_++;
+            std::fprintf(stderr, "[busy] test press %d: %s\n", testPresses_, testPress_.c_str());
+        }
+        if (!testBusyShot_.empty()) {   // VJ_TEST_BUSY_SHOT: the busy frame after 1 s, and again (.late.png) once it offers Quit
+            const int want = waited >= BusyOverlay::kQuitAfter + 1.0 ? 2 : waited >= 1.0 ? 1 : 0;
+            if (want > testBusyShots_) {
+                testBusyShots_ = want;
+                saveWindowScreenshot(want == 1 ? testBusyShot_ : testBusyShot_ + ".late.png");
+            }
+        }
         swapWindow();
+        if (action == BusyOverlay::Action::Cancel) {
+            busyAteInput_ = true;
+            if (busy.requestCancel()) std::fprintf(stderr, "[busy] cancel requested: %s\n", view.what.c_str());
+        } else if (action == BusyOverlay::Action::Quit) {
+            // The last resort, offered only once a step has stopped answering: that step still holds the core, so
+            // nothing here may unload it or run destructors over it (as stopEmuThread, for a wedged quit).
+            std::fprintf(stderr, "[busy] quit chosen after %.0f s: %s: %s; exiting without unloading\n", waited,
+                         view.what.c_str(), view.stage.c_str());
+            std::fflush(stderr);
+            std::_Exit(3);
+        }
     }
+}
+
+// An operation the busy frame could have shown has ended.  Anything over 250 ms is in the log with its steps; one that
+// took seconds says so on screen, naming the slow step, so a slow drive or server is not a mystery.
+void App::dropBusyInput() {
+    if (!busyAteInput_) return;
+    busyAteInput_ = false;
+    SDL_PumpEvents();
+    SDL_FlushEvent(SDL_EVENT_MOUSE_BUTTON_DOWN);
+    SDL_FlushEvent(SDL_EVENT_KEY_DOWN);
+}
+
+void App::busyDone(const BusyStatus::Report& r) {
+    // Here, not only at the top of the main loop: an operation started from inside handleEvent (a dropped file, a
+    // menu command) returns into the SDL_PollEvent loop that is already running, which would hand the Cancel click
+    // or Esc to the UI under the busy frame (Esc would also leave fullscreen).
+    dropBusyInput();
+    if (r.seconds < 0.25) return;
+    const std::string line = r.line();
+    std::fprintf(stderr, "[busy] %s\n", line.c_str());
+    if (r.seconds >= 3.0 && !headless_ && !r.cancelled) toast(line, 6.0, 2);
+}
+
+std::function<bool()> App::orCancelled(std::function<bool()> giveUp) {
+    return [this, giveUp = std::move(giveUp)] { return (giveUp && giveUp()) || busy.cancelRequested(); };
 }
 
 void App::stopEmuThread() {
@@ -970,6 +1091,7 @@ void App::emuRunOneFrame() {
         s.aspect = host.aspect();
         s.inputSeq = emuInputSeq_;
         s.tick = tick;
+        s.recFrame = emuRecFrame_;
         frames.publish();
         lastSentSerial_ = f.serial;
     }
@@ -1614,11 +1736,17 @@ bool App::openContentImpl(const std::string& pathIn, const std::shared_ptr<const
 #ifdef VJ_WINDOWS_DIRECT_UPDATES
     if (!windows_updates::setCanInstall(false)) return false;
 #endif
-    syncHardcoreLock();   // the load below settles which options are locked
     const std::string path = absolutePath(pathIn);
+    // From here to the return the busy frame can say what this is doing, and the log keeps how long each step took.
+    BusyStatus::Scope busyScope(busy, (reloading_ ? "Restarting " : host.isLoaded() ? "Switching to " : "Opening ") + pathStem(path),
+                                true, [this](const BusyStatus::Report& r) { busyDone(r); });
+    busy.stage("stopping the recording");
+    stopRecording();   // a recording ends with its game
+    syncHardcoreLock();   // the load below settles which options are locked
+    // (The patched-copy check reads the game file: it runs inside the call below, where a slow drive shows as a step.)
     ips::Bytes replaced;
-    const std::string identity = transient ? ips::identity(transient->outputHash) : ips::replacedIdentity(path, replaced);
-    const ips::Bytes* cartridge = transient ? &transient->output : replaced.empty() ? nullptr : &replaced;
+    std::string identity = transient ? ips::identity(transient->outputHash) : std::string();
+    const ips::Bytes* cartridge = transient ? &transient->output : nullptr;
     if (tvShell().menuOpen()) tvShell().closeMenu();   // the menu belongs to the game it was opened on
     input.clearHolds();                   // a hold or tap pulse in flight belongs to the previous game
     pendingStateSlot_ = kNoPendingSlot;   // a state load queued for the previous game does not follow to this one
@@ -1628,6 +1756,7 @@ bool App::openContentImpl(const std::string& pathIn, const std::shared_ptr<const
     // out the resume instead of being skipped.
     const std::function<bool()> giveUp = releaseForCall();
     if (!reloading_) autoSave(giveUp);    // leaving a running game for another: keep where it was
+    busy.stage("waiting for the emulation thread", true);
     for (std::string& f : biosOnce_) f.clear();   // a game is not a BIOS boot
     bootTarget_ = 0;
     std::string err;
@@ -1639,21 +1768,34 @@ bool App::openContentImpl(const std::string& pathIn, const std::shared_ptr<const
     DebugBoot boot = planDebugBoot(path);
     const bool ok = emu.call(
         [&] {
+            if (!transient) {
+                busy.stage("checking for a patched copy");
+                identity = ips::replacedIdentity(path, replaced);
+                if (!replaced.empty()) cartridge = &replaced;
+                if (busy.cancelRequested()) {   // before anything below touches the game that is still running
+                    err = "cancelled";
+                    return false;
+                }
+            }
             if (!openContentOnCore(path, err, overrideErrors, cartridge, identity)) return false;
             armDebugBootOnCore(boot);   // after the new core is up, before its first frame
             return true;
         },
-        giveUp);
+        orCancelled(giveUp));
+    busy.stage("finishing");
+    if (ok) busy.completed();
+    const bool cancelled = !ok && busy.cancelRequested() && (err.empty() || err == "cancelled");   // not a real failure that a cancel happened to follow
     debug.rearmBreakpoints();   // the list is per game (a no-op after the swap); back in the core if the old game stayed
     finishDebugBoot(boot, ok, path);
-    if (!ok && err.empty()) err = "the debugger halted the game again";
+    if (!ok && err.empty()) err = cancelled ? "cancelled" : "the debugger halted the game again";
     if (!ok && !host.isLoaded()) transientCart_.reset();
     host.pinSnapshot();
     seenDiscSwaps_ = host.discSwaps();
     if (threaded()) adoptFrameEpoch();
     if (!ok) {
-        toast("Could not open " + pathStem(path) + ": " + err, 5.0, 3);
-        std::fprintf(stderr, "open failed: %s\n", err.c_str());
+        if (cancelled) toast("Cancelled opening " + pathStem(path), 3.0);
+        else toast("Could not open " + pathStem(path) + ": " + err, 5.0, 3);
+        std::fprintf(stderr, "open %s: %s\n", cancelled ? "cancelled" : "failed", err.c_str());
         return false;
     }
     for (const std::string& p : overrideErrors) toast("--option: " + p, 8.0, 3);
@@ -1681,7 +1823,10 @@ bool App::openContentImpl(const std::string& pathIn, const std::shared_ptr<const
 // The part of openContent that touches the core, and what feeds it (#967: the emulation thread runs it).
 bool App::openContentOnCore(const std::string& path, std::string& err, std::vector<std::string>& overrideErrors,
                             const ips::Bytes* cartridge, const std::string& identity) {
-    if (testSlowCallMs_) SDL_Delay(testSlowCallMs_);   // VJ_TEST_SLOW_CALL_MS (smoke_busy_threaded)
+    if (testSlowCallMs_) {   // VJ_TEST_SLOW_CALL_MS (smoke_busy_threaded)
+        busy.stage("test delay");
+        SDL_Delay(testSlowCallMs_);
+    }
     host.setDirectories(paths.system, paths.saves);
     applyBios();
     frames.clear();   // no frame of the previous game is shown after this
@@ -1704,13 +1849,16 @@ bool App::openContentOnCore(const std::string& path, std::string& err, std::vect
     }
     for (const std::string& p : host.checkOverrides(false))
         std::fprintf(stderr, "option warning (saved setting ignored): %s\n", p.c_str());
+    busy.stage("opening the audio device");
     audio.open(host.sampleRate());   // (re)opens, re-formatted for this game's region
     applyAudioSettings();
     audio.clear();
     audio.setPaused(false);
     input.setContent(identity.empty() ? contentIdentity(path) : identity);   // selects the per-game control overrides
     applyPortDevices(*this);                   // before the first frame: the controller types chosen in Settings
+    busy.stage("identifying the game for achievements");
     ach.onContentLoaded();                     // identify the game, look up its achievements
+    busy.stage("loading cheats");
     cheatsAfterLoad(*this);                    // the core drops its cheat list on every unload
     host.publishSnapshot();
     // optionValueFor ignores locks, so the lock is checked separately.
@@ -1728,6 +1876,9 @@ bool App::openNoContent() {
 #ifdef VJ_WINDOWS_DIRECT_UPDATES
     if (!windows_updates::setCanInstall(false)) return false;
 #endif
+    BusyStatus::Scope busyScope(busy, "Booting the BIOS", true, [this](const BusyStatus::Report& r) { busyDone(r); });
+    busy.stage("stopping the recording");
+    stopRecording();   // a BIOS boot replaces the running game: its recording ends with it
     syncHardcoreLock();   // the load below settles which options are locked
     if (tvShell().menuOpen()) tvShell().closeMenu();   // the menu belongs to the game it was opened on
     input.clearHolds();                   // a hold or tap pulse in flight belongs to the previous game
@@ -1737,16 +1888,20 @@ bool App::openNoContent() {
     autoSave(giveUp);
     std::string err;
     DebugBoot boot = planDebugBoot(std::string());   // Break at start applies to a BIOS boot too
+    busy.stage("waiting for the emulation thread", true);
     const bool ok = emu.call(
         [&] {
+            busy.stage("starting the BIOS");
             if (!openNoContentOnCore(err)) return false;
             armDebugBootOnCore(boot);
             return true;
         },
-        giveUp);
+        orCancelled(giveUp));
+    busy.stage("finishing");
     debug.rearmBreakpoints();   // see openContent
     finishDebugBoot(boot, ok, std::string());
-    if (!ok && err.empty()) err = "the debugger halted the game again";
+    if (ok) busy.completed();
+    if (!ok && err.empty()) err = busy.cancelRequested() ? "cancelled" : "the debugger halted the game again";
     if (ok || !host.isLoaded()) transientCart_.reset();
     host.pinSnapshot();
     seenDiscSwaps_ = host.discSwaps();
@@ -1859,16 +2014,21 @@ void App::closeContent() {
         return;
     }
     if (tvShell().menuOpen()) tvShell().closeMenu();   // gives the pause back before the game goes
+    BusyStatus::Scope busyScope(busy, "Closing " + (host.contentName().empty() ? std::string("the game") : host.contentName()), true, [this](const BusyStatus::Report& r) { busyDone(r); });
+    busy.stage("stopping the recording");
+    stopRecording();   // the recording belongs to this game (it may block up to the Recorder's stop timeout)
     input.clearHolds();
     pendingStateSlot_ = kNoPendingSlot;
     resumeOffer.active = false;
     const std::function<bool()> giveUp = releaseForCall();
     autoSave(giveUp);
+    busy.stage("waiting for the emulation thread", true);
     bool ran = false;
     emu.call(
         [this, &ran] {
             ran = true;
             host.unloadContent();
+            busy.stage("finishing");
             gdbStubOn_.store(false);
             ach.onContentClosed();
             cheatsOnClose(*this);
@@ -1877,12 +2037,14 @@ void App::closeContent() {
             frames.clear();
             host.publishSnapshot();
         },
-        giveUp);
-    if (!ran) {   // the debugger halted the game again before the call could run: still loaded
+        orCancelled(giveUp));
+    if (!ran) {   // cancelled, or the debugger halted the game again, before the call could run: still loaded
         debug.rearmBreakpoints();   // the list was disarmed for the release: back in the core
-        toast(kHaltedToast, 2.5, 2);
+        if (busy.cancelRequested()) toast("Close cancelled: the game is still running", 3.0);
+        else toast(kHaltedToast, 2.5, 2);
         return;
     }
+    busy.completed();
     transientCart_.reset();
     host.pinSnapshot();
     if (threaded()) adoptFrameEpoch();
@@ -2238,12 +2400,15 @@ bool App::saveState(int slot, bool quiet, const std::function<bool()>& giveUpIn)
     }
     if (slot == lib::kAutoSlot) SDL_CreateDirectory(lib::autoStatesDir(paths.states, paths.instance).c_str());
     const std::string path = statePath(slot);
+    BusyStatus::Scope busyScope(busy, "Saving the state", false, [this](const BusyStatus::Report& r) { busyDone(r); });
+    busy.stage(slot == lib::kAutoSlot ? "saving where the game was" : "waiting for the emulation thread");
     std::string err;
     Frame thumb;
     // On the emulation thread: the state and the frame it was taken on.  Right after a load that frame is empty, so
     // there is no thumbnail -- never the previous game's picture.
     const bool ok = emu.call(
         [&] {
+            busy.stage(slot == lib::kAutoSlot ? "saving where the game was" : "writing the state file");
             if (!host.saveStateToFile(path, err)) return false;   // written atomically (temp file + rename)
             thumb = host.frame();
             ach.onStateSaved(path);
@@ -2424,7 +2589,21 @@ bool App::fromExtraWindow(const SDL_Event& e) const {
 void App::handleEvent(const SDL_Event& e, bool headless) {
     if (LatchWaker::isWake(e)) return;   // a late latch wake that arrived after its wait ended
     if (!headless && imguiUp_) ImGui_ImplSDL3_ProcessEvent(&e);
-    if (fromExtraWindow(e)) return;   // ImGui has it; the game and the app's own window handling are about the main window
+    if (fromExtraWindow(e)) {   // ImGui has it; the game and the app's own window handling are about the main window
+#ifndef VJ_MAC_APP_STORE
+        // ...except a recording dropped on the Export recordings window when that one is torn off into an OS window of its own: it takes
+        // files wherever it is, and only it (the coordinates are relative to that window, which exportAcceptDrop places on the desktop).
+        if (e.type == SDL_EVENT_DROP_POSITION) {
+            dropX_ = e.drop.x;
+            dropY_ = e.drop.y;
+            dropWin_ = e.drop.windowID;
+        } else if (e.type == SDL_EVENT_DROP_FILE && e.drop.data) {
+            const bool have = e.drop.x != 0.0f || e.drop.y != 0.0f;
+            if (exportAcceptDrop(e.drop.data, have ? e.drop.x : dropX_, have ? e.drop.y : dropY_, e.drop.windowID)) files::remember(e.drop.data);
+        }
+#endif
+        return;
+    }
     if (isInputEvent(e.type) && !pendingEventNs_) pendingEventNs_ = e.common.timestamp;
     // F10 steps while a processor is halted (it releases a captured mouse otherwise, which input.cpp owns).
     if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && e.key.scancode == SDL_SCANCODE_F10 && debug.halted() &&
@@ -2435,6 +2614,9 @@ void App::handleEvent(const SDL_Event& e, bool headless) {
     input.feedHoldEdges(e);   // before anything can consume the event, so a release is never lost
     tvHost_->noteInput(e);    // which device the hints should name (the shell consumes events InputManager never sees)
     if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && tvAutoPadPress(e)) return;   // Auto: this press turned TV mode on, and is only that
+    // Settings > Recording waiting for a new key: the press is the capture's, ahead of the "More settings" window (which would take
+    // Escape and close instead of cancelling), unless another binding editor is capturing.
+    if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && rec::captureRoutesFirst(recordingKeyWaiting(), input.capturing()) && recordingKeyCaptured(e.key)) return;
     if (tvMoreSettingsHandleEvent(*this, e, SDL_GetTicks())) return;   // "More settings" is up: its window has the pads and keys, even over the in-game menu (tv_more_settings.h)
     if (tvShell().ownsInput() && !input.capturing() && tvShell().handleEvent(e, SDL_GetTicks())) return;   // the TV UI has the pads and keys (not while a binding is being captured)
     // The Auto triggers (#991): the mouse and the keyboard hand a controller-started TV mode back (the pad's half, tvAutoPadPress, runs
@@ -2455,6 +2637,7 @@ void App::handleEvent(const SDL_Event& e, bool headless) {
     case SDL_EVENT_DROP_POSITION:
         dropX_ = e.drop.x;
         dropY_ = e.drop.y;
+        dropWin_ = 0;
         break;
     case SDL_EVENT_DROP_FILE:
         if (!e.drop.data) break;
@@ -2485,6 +2668,13 @@ void App::handleEvent(const SDL_Event& e, bool headless) {
                     break;
                 }
             }
+#if VJ_RECORD_FFMPEG
+            {
+                const float dx = (e.drop.x != 0.0f || e.drop.y != 0.0f) ? e.drop.x : dropX_;
+                const float dy = (e.drop.x != 0.0f || e.drop.y != 0.0f) ? e.drop.y : dropY_;
+                if (exportAcceptDrop(path, dx, dy)) break;   // dropped on the Export recordings window: an input, not a game
+            }
+#endif
             handleDrop(path);
         }
         break;
@@ -2541,10 +2731,21 @@ void App::handleEvent(const SDL_Event& e, bool headless) {
     case SDL_EVENT_KEY_DOWN:
     case SDL_EVENT_KEY_UP: {
         bool captured = imguiUp_ && ImGui::GetIO().WantCaptureKeyboard;
-        if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && !captured) handleHotkey(e.key);
+        // A recording key (F12 / Shift+F12 unless rebound) that acts is the app's, from its press to its release: the game gets neither
+        // the press, its repeats, its release, nor the key in the keyboard snapshot.  (Settings > Recording's key capture is served earlier,
+        // before the "More settings" window can take the key: see the top of handleEvent.)
+        bool recordingKey = false, consumedNow = false;
+        if (e.type == SDL_EVENT_KEY_DOWN) {
+            consumedNow = !e.key.repeat && !captured && recordingKeyHandled(e.key);
+            recordingKey = recConsumed_.onDown((uint32_t)e.key.scancode, e.key.repeat, consumedNow);
+        } else {
+            recordingKey = recConsumed_.onUp((uint32_t)e.key.scancode);
+        }
+        input.setSuppressedKeys(recConsumed_.held());
+        if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && !captured && !consumedNow) handleHotkey(e.key);
         // (a key-down under the TV menu is the menu's, not the game's; a key-up always goes through, or a key pressed
         // before the menu opened would stay down in the core)
-        if (!captured && host.isLoaded() && (e.type == SDL_EVENT_KEY_UP || !tvShell().menuOpen())) {
+        if (!captured && !(recordingKey) && host.isLoaded() && (e.type == SDL_EVENT_KEY_UP || !tvShell().menuOpen())) {
             unsigned rk = InputManager::retroKey(e.key.scancode);
             if (rk && !(e.type == SDL_EVENT_KEY_DOWN && input.withholdsKey((int)e.key.scancode)))
                 host.sendKeyEvent(e.type == SDL_EVENT_KEY_DOWN, rk, 0, 0);
@@ -2557,6 +2758,8 @@ void App::handleEvent(const SDL_Event& e, bool headless) {
         break;
     case SDL_EVENT_WINDOW_FOCUS_LOST:
         fastForward = false;
+        recConsumed_.clear();   // the releases of held recording keys never come
+        input.setSuppressedKeys(recConsumed_.held());
         break;
     case SDL_EVENT_PINCH_UPDATE:
         // Trackpad pinch (macOS; SDL sends the change since the last update): zooms the library's tiles, and only
@@ -2596,6 +2799,9 @@ void App::stepEmulation() {
     PerfTrace::Emu teLast{};   // the last frame's row waits for the view copy below (its fill_ns)
     for (int i = 0; i < frames; i++) {
         host.wantVideo = (i == frames - 1);
+        // A game recording takes a picture from every frame: the core hands back the previous one for a frame it was told
+        // not to render.  (Shader recordings, and runs with no recording, keep the presentation skip.)
+        if (recorder.wantsEveryPicture()) host.wantVideo = true;
         if (!fastForward) audio.update();
         uint64_t r0 = perf.on ? perf.tick() : 0;
         PerfTrace::Emu te{};
@@ -2682,9 +2888,11 @@ int App::run(const CliArgs& a) {
     if (!initSdl(a)) return 1;
     std::string err;
     std::string dataDir = a.dataDir;
-    if (a.headless && dataDir.empty()) {
+    const bool exporting = !a.exportFiles.empty();
+    if (a.headless && !exporting && dataDir.empty()) {
         // A clean, private data root: a previous run's SRAM must never leak into
-        // a smoke test (it would make "same ROM, same hash" meaningless).
+        // a smoke test (it would make "same ROM, same hash" meaningless).  (An --export run does not take one: it READS the user's real
+        // data folder, for their presets, ffmpeg and shader presets, and writes nothing there: see below.)
         std::error_code ec;
         std::filesystem::path tmp = std::filesystem::temp_directory_path(ec);
         if (ec) tmp = ".";
@@ -2692,14 +2900,28 @@ int App::run(const CliArgs& a) {
         headlessTmp_ = tmp.string();
         dataDir = headlessTmp_;
     }
-    if (!paths.resolve(dataDir, err)) {
+    // The private data root goes on every way out of this function (an early `return 2` for a bad flag included), after the instance lock in
+    // it is let go.  (The bundled-Mesa exit of an export run cannot come back here: it removes the folder itself first.)
+    struct PrivateRoot {
+        App& app;
+        ~PrivateRoot() {
+            if (app.headlessTmp_.empty()) return;
+            app.instanceLock_.release();
+            std::error_code ec;
+            std::filesystem::remove_all(app.headlessTmp_, ec);   // our own temp dir only
+            app.headlessTmp_.clear();
+        }
+    } privateRoot{*this};
+    if (!paths.resolve(dataDir, err, /*create=*/!exporting)) {   // an export makes none of the data folder's subfolders
         std::fprintf(stderr, "%s\n", err.c_str());
         return 1;
     }
     dataDirArg_ = a.dataDir.empty() ? "" : absolutePath(a.dataDir);
     // Which copy is this?  The first on a data folder is instance 1 and behaves exactly as it always
     // did; later ones get their own save folder and never write the shared settings (instance.h).
-    const int inst = instanceLock_.acquire(paths.root);
+    // An --export run is a reader of the folder: no slot of the instance lock (a window of the app on the same folder keeps its own number),
+    // no saveConfig, and the folder is the user's real one unless --data-dir names another.
+    const int inst = exporting ? 1 : instanceLock_.acquire(paths.root);
     if (inst == 0) {
         std::fprintf(stderr, "%d copies of Virtual Jaguar are already running on %s\n", kMaxInstances, paths.root.c_str());
         return 1;
@@ -2757,8 +2979,10 @@ int App::run(const CliArgs& a) {
         host.setSaveFallbackDir(paths.savesShared);
         std::fprintf(stderr, "[app] instance %d (saves in %s)\n", paths.instance, paths.saves.c_str());
     }
+    configureRecording(a);
     wireHost();
-    ach.init(*this, a);   // with the emulation thread on, rc_client_do_frame runs there (Achievements::emuFrame)
+    if (!exporting) ach.init(*this, a);   // (an export has no game to unlock anything in, and its hidden window must not start the picture cache in the data folder)
+    // with the emulation thread on, rc_client_do_frame runs there (Achievements::emuFrame)
     cheatsInit(*this, a);
     host.setLogVerbose(a.verbose);
     for (const auto& kv : a.options) host.overrideOption(kv.first, kv.second);
@@ -2775,6 +2999,17 @@ int App::run(const CliArgs& a) {
     // wireHost (the lock) and the --option overrides, so the display rules read what the first game will.
     host.probeOptions();
 
+#if VJ_RECORD_FFMPEG
+    if (!a.exportFiles.empty()) {   // --export: no game, no visible window (headless, or with --export-shader a hidden GL context); the queue runs to completion
+        const int xrc = runExport(a);
+        // No saveConfig(): an export changes no setting, and with --data-dir the folder is the caller's, not ours to rewrite.
+        exitCode_ = xrc;
+        // An export makes no private data root (it reads the user's folder and writes nothing there), so there is none to remove here.
+        // shutdown() ends this process without returning when the hidden window runs on the bundled Mesa (#1167).
+        shutdown();
+        return xrc;
+    }
+#endif
     int rc = a.headless ? (a.tvTestScript.empty() ? runHeadless(a) : runTvScript(a)) : runInteractive(a);
 
     saveConfig();
@@ -2841,6 +3076,7 @@ int App::runInteractive(const CliArgs& a) {
         else if (a.showWindow.rfind("settings-storage", 0) == 0) devSelectTab = "Storage";
         else if (a.showWindow.rfind("settings-interface", 0) == 0) devSelectTab = "Interface";
         else if (a.showWindow.rfind("settings-discord", 0) == 0) devSelectTab = "Discord";
+        else if (a.showWindow.rfind("settings-recording", 0) == 0) devSelectTab = "Recording";
 #ifdef VJ_HAVE_NEURO
         else if (a.showWindow.rfind("settings-neuro", 0) == 0) devSelectTab = "Neuro";
 #endif
@@ -2872,6 +3108,17 @@ int App::runInteractive(const CliArgs& a) {
     else if (!a.content.empty() && pathExt(a.content[0]) == "ips") openIpsPatch(a.content[0]);
     else if (!a.content.empty()) openContent(a.content[0]);
     if (startupFailed_) return 1;
+    if (!a.record.empty() && host.isLoaded()) {   // --record in a window: starts when the game shows its first picture (recordingFrame)
+        recAutoStart_ = true;
+        recordTick_ = true;
+    }
+#if VJ_RECORD_FFMPEG
+    if (!a.stream.empty()) {   // --stream in a window: the same (#1275); with no game yet it waits for the first one that shows a picture
+        recAutoStream_ = true;
+        recordTick_ = true;
+        if (!host.isLoaded()) toast("Streaming starts when a game shows a picture.", 6.0);
+    }
+#endif
     if (quit) return 0;
     library.createTexture = &VideoOut::createTextureRGBA;
     library.destroyTexture = &VideoOut::destroyTexture;
@@ -2963,6 +3210,8 @@ int App::runInteractive(const CliArgs& a) {
                 std::fprintf(stderr, "[perf] resumed=%d\n", was ? 1 : 0);
             }
         }
+        dropBusyInput();   // the click or Esc that answered the busy frame is not also for the UI under it
+        const Uint64 uiIter0 = SDL_GetTicksNS();
         SDL_Event e;
         while (SDL_PollEvent(&e)) handleEvent(e, false);
         if (quit) break;
@@ -2979,6 +3228,7 @@ int App::runInteractive(const CliArgs& a) {
         neuroTick(*this);
 #endif
         perf.lap(Perf::Events);
+        const Uint64 uiIter1 = SDL_GetTicksNS();
         syncEmuFlags();
         if (threaded()) threadedFrame();
         else stepEmulation();
@@ -2992,6 +3242,7 @@ int App::runInteractive(const CliArgs& a) {
             adoptFrameEpoch();
             if (const FrameExchange::Slot* s = frames.takeNewest()) {   // nothing new: redraw the one on screen
                 video.upload(s->frame);
+                shownRecFrame_ = s->recFrame;
                 shownAspect_ = s->aspect;
                 shownSeq_ = s->inputSeq;
             }
@@ -3008,6 +3259,7 @@ int App::runInteractive(const CliArgs& a) {
         }
         fonts::applyPending();   // a typeface change made last frame, before anything draws with the old one
         applyViewports();
+        const Uint64 uiIter2 = SDL_GetTicksNS();
         ImGui_ImplOpenGL3_NewFrame();
         ImGui_ImplSDL3_NewFrame();
         deskPadBeforeNewFrame(*this);
@@ -3022,6 +3274,19 @@ int App::runInteractive(const CliArgs& a) {
         ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
         if (perf.on && perf.gpu) Perf::finish();
         perf.lap(Perf::Ui);
+        {
+            // A UI iteration that kept the window from answering for a quarter second, before the swap: say where the
+            // time went (a slow open / close also has its own [busy] line with the steps).
+            const Uint64 uiIter3 = SDL_GetTicksNS();
+            if (uiIter3 - uiIter0 >= 250000000ull && uiIter3 - slowUiLoggedNs_ >= 1000000000ull) {
+                slowUiLoggedNs_ = uiIter3;
+                std::fprintf(stderr, "[ui] slow frame: %.0f ms (events and background work %.0f, emulation step and upload %.0f, windows and menus %.0f)\n",
+                             (double)(uiIter3 - uiIter0) / 1e6, (double)(uiIter1 - uiIter0) / 1e6,
+                             (double)(uiIter2 - uiIter1) / 1e6, (double)(uiIter3 - uiIter2) / 1e6);
+            }
+        }
+        if (shaderRec_) shaderRecordFrame();   // recording the shader's output: the only cost when not recording is this test
+        if (recordTick_) recordingFrame();     // ffmpeg check, failures, the finish, a pending start: one branch while there is nothing to do
         tvScriptFrameEnd();   // the script's `shot`: this frame's TV drawing is in the buffer, not yet swapped
         // --screenshot: after N UI frames and (--screenshot-emu-frames M) once the core has shown M frames, so the
         // capture is the game's picture whatever the host's speed.  A core that never gets there (no content, a
@@ -3439,6 +3704,7 @@ int App::runHeadless(const CliArgs& a) {
         return 2;
     }
     int rc = 0;
+    bool recordFailed = false;   // a recording of THIS content failed (rc may hold an earlier content's result)
     for (const std::string& path : list) {
         const std::string label = noContentRun ? std::string("(no content)") : path;
         // A private, empty save directory per load.
@@ -3494,6 +3760,28 @@ int App::runHeadless(const CliArgs& a) {
         }
         cheatsPump(*this);   // the store learns of the load (and says a pack's messages for cheats the command line turned on)
         audioFramesSeen_ = 0;
+#if VJ_RECORD_FFMPEG
+        if (!a.recordUiTest.empty() && !recordUiSelfTest(a)) return 1;
+#endif
+        if (!a.record.empty()) {
+            // The core's thread starts the session: inline that is this thread, threaded the emulation thread, which headless
+            // only runs frames on through advance(): no hook is executing, and advance()'s hand-over orders this start before
+            // the first frame.  (host.fps() etc. also need the core's thread: they read the live AV info there.)
+            std::string recErr;
+            if (!emuCall([&] { return startRecording(recErr); })) {
+                std::fprintf(stderr, "record: FAIL %s\n", recErr.c_str());
+                return 1;
+            }
+        }
+#if VJ_RECORD_FFMPEG
+        if (!a.stream.empty() && a.recordUiTest.empty()) {   // --stream (#1275): the same start; the key is VJ_STREAM_KEY or the stored one
+            std::string streamErr;
+            if (!emuCall([&] { return streamHeadlessStart(streamErr); })) {
+                std::fprintf(stderr, "stream: FAIL %s\n", streamErr.c_str());
+                return 1;
+            }
+        }
+#endif
         uint64_t hlT0 = SDL_GetPerformanceCounter(), hlRun = 0;
         double hlCpu0 = Perf::cpuSeconds();
         if (threaded()) {
@@ -3509,6 +3797,11 @@ int App::runHeadless(const CliArgs& a) {
                     if (!neuroCliUrl.empty()) headlessNeuroFrame(hlT0, i);   // neuroTick (+ syncDebug), then waits for i's time
 #endif
                     if (!headlessAdvance(1)) break;
+#ifndef VJ_MAC_APP_STORE
+                    if (streaming_) {   // a stream: real time and the early end of one that gave up, as in the loops around this (Neuro's own wait already holds the pace)
+                        if (!streamHeadlessPace(neuroCliOn() ? 0u : i + 1, hlT0)) break;   // (0 frames due: no wait, only the failure check)
+                    }
+#endif
                     ach.pump();
                     if ((i & 15) == 15) emuCall([this] { audio.clear(); });
                     host.pinSnapshot();
@@ -3516,9 +3809,17 @@ int App::runHeadless(const CliArgs& a) {
                 }
             } else {
                 for (unsigned i = 0; i < a.frames && !quitRequested();) {
-                    const unsigned n = std::min(16u, a.frames - i);   // the dummy device drains in real time: clear every 16
+#ifndef VJ_MAC_APP_STORE
+                    const unsigned step = streaming_ ? 1u : 16u;   // a stream: frame by frame, held to real time
+#else
+                    const unsigned step = 16u;
+#endif
+                    const unsigned n = std::min(step, a.frames - i);   // the dummy device drains in real time: clear every 16
                     if (!headlessAdvance(n)) break;
                     i += n;
+#ifndef VJ_MAC_APP_STORE
+                    if (streaming_ && !streamHeadlessPace(i, hlT0)) break;   // real time; a stream that has given up ends the run
+#endif
                     emuCall([this] { audio.clear(); });
                     for (const OsdMessage& m : host.takeMessages()) std::fprintf(stderr, "[osd] %s\n", m.text.c_str());
                 }
@@ -3545,8 +3846,14 @@ int App::runHeadless(const CliArgs& a) {
                 if ((i & 15) == 15) audio.clear();   // the dummy device drains in real time
                 for (const OsdMessage& m : host.takeMessages())
                     std::fprintf(stderr, "[osd] %s\n", m.text.c_str());
+#ifndef VJ_MAC_APP_STORE
+                if (streaming_ && !streamHeadlessPace(i + 1, hlT0)) break;   // real time; a stream that has given up ends the run
+#endif
             }
         }
+        stopRecording();   // the frames are done (threaded: advance() has returned, the thread is idle): drain, close, print record:
+        recordFailed = !recordLast_.ok;
+        if (recordFailed) rc = 1;
         if (quitRequested()) {   // a quit ended the loops above (a halt may still hold the core): leave before the checks
 #ifdef VJ_HAVE_NEURO
             if (!neuroCliUrl.empty()) neuroHeadlessReport(*this);   // UI-thread state only: a signalled --neuro run still reports
@@ -3554,7 +3861,7 @@ int App::runHeadless(const CliArgs& a) {
             beginQuit();
             std::printf("headless: quit requested, exiting cleanly\n");
             std::fflush(stdout);
-            return 0;
+            return recordFailed ? 1 : 0;   // a quit is a clean exit, unless the recording that it cut short had failed
         }
         {
             double wall = (double)(SDL_GetPerformanceCounter() - hlT0) / (double)perfFreq_;

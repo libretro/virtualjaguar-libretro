@@ -168,6 +168,7 @@ void CoreHost::videoCb(const void* data, unsigned w, unsigned h, size_t pitch) {
     for (unsigned y = 0; y < h; y++)
         std::memcpy(&f.pixels[(size_t)y * w], src + (size_t)y * pitch, (size_t)w * 4);
     f.serial = ++s.serial_;
+    s.sawFrame_ = true;
 }
 
 void CoreHost::audioSampleCb(int16_t l, int16_t r) {
@@ -907,16 +908,24 @@ bool CoreHost::loadContent(const std::string& path, std::string& err,
             return false;
         }
     } else {
-        if (!readFile(boot, contentData_) || contentData_.empty()) {
-            err = "cannot read " + boot;
+        loadStep("reading the game file", true);
+        bool cancelled = false;
+        if (!readFileCancellable(boot, contentData_, loadCancelled, cancelled) || contentData_.empty()) {
+            err = cancelled ? "cancelled" : "cannot read " + boot;
             stopSession();
             return false;
         }
         gi.data = contentData_.data();
         gi.size = contentData_.size();
     }
+    if (loadCancelled && loadCancelled()) {   // the last point a load can stop: the core is not interruptible
+        err = "cancelled";
+        stopSession();
+        return false;
+    }
 
     contentPath_ = boot;   // an .m3u: the disc in the tray; the playlist is what was opened (finishLoad)
+    loadStep(fullpath ? "starting the game (the core opens the disc image)" : "starting the game");
     if (!retro_load_game(&gi)) {
         err = "the core rejected " + boot;
         contentPath_.clear();
@@ -959,6 +968,10 @@ bool CoreHost::readPlaylist(const std::string& m3uPath, std::vector<std::string>
     return true;
 }
 
+void CoreHost::loadStep(const char* step, bool cancellable) {
+    if (onLoadStep) onLoadStep(step, cancellable);
+}
+
 bool CoreHost::loadNoContent(std::string& err) {
     if (noteOffOwner("loadNoContent")) { err = "called off the emulation thread"; return false; }
     if (inFrame_) { err = "the debugger has the game halted (resume it first: F9)"; return false; }
@@ -988,7 +1001,9 @@ void CoreHost::stopSession() {
         if (onDebugIface) onDebugIface(nullptr);
     }
     if (loaded_) {
+        loadStep("writing the save file");
         flushSaveRam(true);
+        loadStep("shutting down the game");
         retro_unload_game();
         loaded_ = false;
     }
@@ -1042,9 +1057,13 @@ void CoreHost::runFrame() {
         g_audioBufferCb(active, occ, underrun);
     }
     inFrame_ = true;
+    sawFrame_ = false;
     retro_run();   // a debugger halt parks the core in here and runs the UI (see debug_session.h)
     inFrame_ = false;
     frameCount_.fetch_add(1);
+    // Also when the core has shown no picture yet: the recorder drops the audio of a run with nothing to show, instead of
+    // letting the next frame's picture carry it.
+    if (onVideo) onVideo(frame_, !sawFrame_);
 }
 
 void CoreHost::reset() {

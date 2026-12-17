@@ -2,6 +2,8 @@
 // ImGui draw list; no private shader or GL loader beyond what the ImGui GL3
 // backend already carries).
 #pragma once
+
+#include <functional>
 #include <cstdint>
 
 #include "aspect_choices.h"
@@ -40,11 +42,22 @@ public:
     // A "busy" frame while a call() holds the core (#967): the window cleared dark, eight blocks in a ring, one lit and
     // turning.  Scissored clears only (no shader, no texture), so it is safe in the middle of an ImGui frame; the GL
     // state it touches is saved and restored.
-    void drawBusy(int fbWidth, int fbHeight, double seconds);
+    // `overlay` (the busy frame's words and buttons) runs after the ring, with the window's framebuffer bound and the
+    // viewport covering it; it must leave the GL state as it found it.
+    void drawBusy(int fbWidth, int fbHeight, double seconds, const std::function<void()>& overlay = {});
     bool hasFrame() const { return w_ > 0; }
     unsigned texture() const { return tex_; }
     unsigned frameWidth() const { return w_; }
     unsigned frameHeight() const { return h_; }
+    // What the last draw() put on screen, for the recording of the shader's output (#1261): the texture (the chain's
+    // output, or the plain frame), its size, and the present rectangle's size in framebuffer pixels.  0 when no picture
+    // is on screen.  Valid on the UI thread, until the next draw().
+    unsigned lastDrawnTexture() const { return w_ ? drawnTex_ : 0; }
+    void forgetDrawn() { drawnTex_ = 0; }   // after the recording took it: a UI frame that does not draw leaves no stale name
+    void lastDrawnSize(unsigned& w, unsigned& h) const { w = drawnW_; h = drawnH_; }
+    // The last draw() showed the plain picture with the nearest filter (the recording scales it the same way).
+    bool lastDrawnNearest() const { return drawnNearest_; }
+    void lastPresentSize(unsigned& w, unsigned& h) const { w = presentW_; h = presentH_; }
 
     // RetroArch .slangp presets (librashader, loaded at runtime).  When it is
     // active, draw() renders the frame through it into the same rectangle the
@@ -66,6 +79,9 @@ private:
     uint64_t serial_ = 0;
     float fps_ = 0.0f;
     uint64_t emuFrames_ = 0;   // distinct core frames seen (the shaders' FrameCount)
+    bool drawnNearest_ = false;
+    unsigned drawnTex_ = 0, drawnW_ = 0, drawnH_ = 0;   // the last draw()'s texture and its size
+    unsigned presentW_ = 0, presentH_ = 0;               // the last draw()'s rectangle, framebuffer pixels
 };
 
 }  // namespace vj

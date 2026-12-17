@@ -97,6 +97,8 @@ void VideoOut::upload(const Frame& f) {
 
 ImVec4 VideoOut::draw(ImDrawList* dl, ImVec2 pos, ImVec2 size, float coreAspect,
                       const PresentOptions& opt, float ps) {
+    drawnTex_ = 0;
+    drawnNearest_ = false;   // (the shader chain's output is blitted smooth)
     if (!tex_ || !w_ || !h_ || size.x < 1 || size.y < 1) return ImVec4(pos.x, pos.y, 0, 0);
     if (ps < 0.5f) ps = 1.0f;
     // Work in framebuffer pixels from here on.
@@ -133,6 +135,11 @@ ImVec4 VideoOut::draw(ImDrawList* dl, ImVec2 pos, ImVec2 size, float coreAspect,
             perf->add(Perf::Shader, 1000.0 * (double)(perf->tick() - pt0) / (double)perf->freq);
         }
         if (out) {
+            drawnTex_ = out;
+            drawnW_ = sf.outW;
+            drawnH_ = sf.outH;
+            presentW_ = (unsigned)rw;   // (rw / rh were rounded above, as in the plain path below: the cast adds no second rounding)
+            presentH_ = (unsigned)rh;
             // librashader writes the output texture in the same row order as its
             // input (row 0 = top of the picture), so the UVs are the plain ones.
             // (Checked by `vj_shader_tests gl`, which reads the pixels back.)
@@ -144,9 +151,15 @@ ImVec4 VideoOut::draw(ImDrawList* dl, ImVec2 pos, ImVec2 size, float coreAspect,
         // fall through: plain picture
     }
 
+    drawnTex_ = tex_;
+    drawnW_ = w_;
+    drawnH_ = h_;
+    presentW_ = (unsigned)std::floor(r.w + 0.5f);
+    presentH_ = (unsigned)std::floor(r.h + 0.5f);
     // Dear ImGui 1.92.8's OpenGL backend binds a linear sampler by default,
     // overriding the texture filters. Scope the nearest callback to this image.
     const bool wantNearest = opt.integerScale || !opt.linearFilter;
+    drawnNearest_ = wantNearest;
     const ImGuiPlatformIO& renderer = ImGui::GetPlatformIO();
     if (wantNearest) dl->AddCallback(renderer.DrawCallback_SetSamplerNearest, nullptr);
     dl->AddImage(ImTextureRef((ImTextureID)(intptr_t)tex_), ImVec2(r.x / ps, r.y / ps),
@@ -177,7 +190,7 @@ void VideoOut::destroyTexture(unsigned tex) {
 // A "busy" frame while a call() holds the core (#967): the window cleared dark, eight blocks in a ring, one lit and
 // turning.  Scissored clears only (no shader, no texture), so it is safe in the middle of an ImGui frame; the GL
 // state it touches is saved and restored.
-void VideoOut::drawBusy(int fbW, int fbH, double seconds) {
+void VideoOut::drawBusy(int fbW, int fbH, double seconds, const std::function<void()>& overlay) {
     typedef void (*BindFramebufferFn)(GLenum target, GLuint framebuffer);
     typedef void (*GetFloatvFn)(GLenum pname, GLfloat* data);
     static BindFramebufferFn bindFbo = (BindFramebufferFn)SDL_GL_GetProcAddress("glBindFramebuffer");
@@ -207,7 +220,9 @@ void VideoOut::drawBusy(int fbW, int fbH, double seconds) {
         glClearColor(v, v, v, 1.0f);
         glClear(GL_COLOR_BUFFER_BIT);
     }
-    if (!scissor) glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_SCISSOR_TEST);
+    if (overlay) overlay();
+    if (scissor) glEnable(GL_SCISSOR_TEST);
     glScissor(sc[0], sc[1], sc[2], sc[3]);
     glViewport(vp[0], vp[1], vp[2], vp[3]);
     glClearColor(cc[0], cc[1], cc[2], cc[3]);

@@ -944,6 +944,8 @@ details.inst .footnote { margin: 0.4rem 0.7rem 0.6rem; max-width: none; }
   outline-offset: -2px;
 }
 .gal-card img { display: block; width: 100%; height: auto; image-rendering: auto; }
+/* Native-resolution captures (the 240p Test Suite) keep hard pixels when scaled up. */
+.gal-card.pixel img { image-rendering: pixelated; }
 /* Captured frames (figure.shot) open in the same lightbox and take the same
  * red hover.  The well already supplies the inset, so the link adds none;
  * a wide (scrolling) frame's link is as wide as its picture, so the outline
@@ -1017,7 +1019,7 @@ dialog.lightbox::backdrop { background: rgba(0, 0, 0, 0.78); }
 }
 
 /* app page */
-/* The screenshot galleries (only app.html uses .gallery): always 4 columns, 2 on
+/* The screenshot galleries (app.html, plus the 240p strip on index.html): always 4 columns, 2 on
  * narrower screens, never 3 -- every gallery holds an even number of cards, so
  * the last row is never ragged.  Tighter gaps and captions mean less scrolling. */
 .gallery {

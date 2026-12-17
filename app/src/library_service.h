@@ -109,6 +109,9 @@ public:
     size_t identified() const { return identified_; }
     bool haveCartDat() const { return !carts_.empty(); }
     bool haveDiscDat() const { return !discs_.empty(); }
+    // A game known only by its CRC-32 and names (a server game): its dat title, the libretro-thumbnails key,
+    // by checksum first, then by each name as a file stem.  "" when the dats know none of them.
+    std::string datTitle(bool disc, uint32_t crc, const std::vector<std::string>& names) const;
     std::string cartDatInfo() const;
     std::string discDatInfo() const;
     bool netBusy();

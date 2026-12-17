@@ -374,6 +374,7 @@ set(VJ_APP_SOURCES
     src/config.cpp
     src/core_host.cpp
     src/emu_thread.cpp
+    src/busy_overlay.cpp
     src/audio.cpp
     src/video.cpp
     src/aspect_choices.cpp
@@ -462,6 +463,7 @@ set(VJ_APP_SOURCES
     src/platform/commands.cpp
     src/platform/events.cpp
     src/platform/platform.cpp
+    src/platform/file_url.cpp
     src/platform/tray.cpp
     src/platform/viewports.cpp
     src/tv/tv_focus.cpp
@@ -544,7 +546,116 @@ endif()
 
 include(VJShaders)   # librashader headers (pinned), vj_app_shaders(), shader tests
 
+# Recording overlays (#1272): the drawing code is a static library the recorder's unit tests link too (it has no ImGui, no GL and no
+# SDL of its own; overlay_store.cpp uses vj::Config, which every user of the store compiles).  Third party, compiled only here:
+# stb_image + NanoSVG (app/third_party, overlay_image.cpp) and Dear ImGui's imstb_truetype.h (overlay_font.cpp, STBTT_STATIC like
+# imgui_draw.cpp).  The font is Cousine, embedded from Dear ImGui's own misc/fonts at configure time.  Every edition links it (the Recorder
+# draws through it).
+set(_vj_ovl_font "${imgui_SOURCE_DIR}/misc/fonts/Cousine-Regular.ttf")
+file(READ "${_vj_ovl_font}" _vj_ovl_hex HEX)
+string(LENGTH "${_vj_ovl_hex}" _vj_ovl_hexlen)
+math(EXPR _vj_ovl_size "${_vj_ovl_hexlen} / 2")
+string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," _vj_ovl_bytes "${_vj_ovl_hex}")
+file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/generated/overlay_font_data.cpp" CONTENT
+"// Generated at configure time from Cousine-Regular.ttf (SIL OFL 1.1; the licence text is third_party/fonts/Cousine-OFL.txt and the end of packaging/THIRD-PARTY-NOTICES.txt).
+#include <cstddef>
+namespace vj::rec {
+extern const unsigned char kBundledFontData[];
+extern const size_t kBundledFontSize;
+const unsigned char kBundledFontData[] = {${_vj_ovl_bytes}};
+const size_t kBundledFontSize = ${_vj_ovl_size};
+}  // namespace vj::rec
+")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_vj_ovl_font}")
+add_library(vj_record_overlay STATIC
+    src/record/overlay_types.cpp src/record/overlay_vars.cpp src/record/overlay_blend.cpp src/record/overlay_layout.cpp
+    src/record/overlay_file.cpp src/record/overlay_font.cpp src/record/overlay_text.cpp src/record/overlay_image.cpp src/record/overlay_engine.cpp
+    src/record/overlay_store.cpp src/record/overlay_editor.cpp "${CMAKE_BINARY_DIR}/generated/overlay_font_data.cpp")
+target_include_directories(vj_record_overlay PUBLIC src)
+target_include_directories(vj_record_overlay PRIVATE third_party)
+target_include_directories(vj_record_overlay SYSTEM PRIVATE "${imgui_SOURCE_DIR}")   # imstb_truetype.h
+target_link_libraries(vj_record_overlay PUBLIC Threads::Threads)
+if(MSVC)
+    target_compile_options(vj_record_overlay PRIVATE /W3 /utf-8)
+    target_compile_definitions(vj_record_overlay PRIVATE _CRT_SECURE_NO_WARNINGS)
+    if(VJ_APP_WERROR)
+        target_compile_options(vj_record_overlay PRIVATE /WX)
+    endif()
+else()
+    target_compile_options(vj_record_overlay PRIVATE -Wall -Wextra -Wno-unused-parameter)
+    if(VJ_APP_WERROR)
+        target_compile_options(vj_record_overlay PRIVATE -Werror)
+    endif()
+endif()
+
+# Video recording (#1261).  The neutral preset layer and the backend choice (#1271) are plain C++ with no OS API: one small library
+# that the executable and every test that compiles record_flow.cpp link.
+add_library(vj_record_neutral STATIC src/record/preset_neutral.cpp src/record/backend_select.cpp src/record/nv12.cpp)
+target_include_directories(vj_record_neutral PUBLIC src)
+if(MSVC)
+    target_compile_options(vj_record_neutral PRIVATE /W3 /utf-8)
+else()
+    target_compile_options(vj_record_neutral PRIVATE -Wall -Wextra -Wno-unused-parameter)
+endif()
+
+# The macOS recording backend (#1271): AVFoundation / VideoToolbox in this process.  A library so the backend tests link it too.
+if(APPLE)
+    add_library(vj_record_avf STATIC src/record/backend_avf.mm)
+    set_source_files_properties(src/record/backend_avf.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc;-Wno-deprecated-declarations")
+    target_include_directories(vj_record_avf PUBLIC src)
+    target_compile_options(vj_record_avf PRIVATE -Wall -Wextra -Wno-unused-parameter)
+    target_link_libraries(vj_record_avf PUBLIC vj_record_neutral "-framework Foundation" "-framework AVFoundation" "-framework CoreMedia"
+        "-framework CoreVideo" "-framework VideoToolbox" "-framework AudioToolbox")
+endif()
+
+# The Windows recording backend (#1271): Media Foundation's sink writer in this process.  Media Foundation's functions are looked up at
+# run time (a Windows without it must still start) and its GUIDs are defined in the source (initguid.h); mfuuid is linked for any GUID
+# a toolchain's headers only declare.  A library so the backend test links it too.
+if(WIN32)
+    add_library(vj_record_mf STATIC src/record/backend_mf.cpp)
+    target_include_directories(vj_record_mf PUBLIC src)
+    if(MSVC)
+        target_compile_options(vj_record_mf PRIVATE /W3 /utf-8)
+    else()
+        target_compile_options(vj_record_mf PRIVATE -Wall -Wextra -Wno-unused-parameter)
+    endif()
+    target_link_libraries(vj_record_mf PUBLIC vj_record_neutral mfuuid ole32 Threads::Threads)
+endif()
+
+# Video recording (#1261, #1271).  Every edition has the Recorder, the presets, the windowed UI and a RecordBackend; the Mac App Store edition
+# (a sandbox: no child process) has the macOS encoder only, so it gets none of ffmpeg's code: no backend, probe, process helper,
+# install help, streaming, batch export or shader export (record/record_edition.h: VJ_RECORD_FFMPEG).
+list(APPEND VJ_APP_SOURCES
+    src/record/record_app.cpp src/record/record_flow.cpp src/record/record_ui.cpp src/record/recorder.cpp
+    src/record/shader_capture.cpp src/record/backend_null.cpp src/record/record_presets.cpp src/record/record_hotkeys.cpp
+    src/record/overlay_app.cpp src/record/overlay_ui.cpp)
+if(NOT VJ_MAC_APP_STORE)
+    list(APPEND VJ_APP_SOURCES
+        src/record/record_ui_selftest.cpp src/record/backend_ffmpeg.cpp src/record/ffmpeg_args.cpp src/record/ffmpeg_probe.cpp
+        src/record/install_hint.cpp src/record/mkv_stream.cpp src/record/proc.cpp src/record/vaapi_device.cpp
+        # Streaming (#1275)
+        src/record/stream_app.cpp src/record/stream_ui.cpp src/record/stream_args.cpp src/record/stream_config.cpp src/record/stream_pacer.cpp
+        src/record/stream_queue.cpp src/record/stream_redact.cpp src/record/stream_session.cpp src/record/backend_stream.cpp
+        src/record/ffmpeg_inspect.cpp src/record/export_queue.cpp src/record/export_plan.cpp src/record/export_job_ffmpeg.cpp
+        src/record/export_session.cpp src/record/export_cli.cpp src/record/export_app.cpp src/record/export_ui.cpp
+        src/record/export_shader_plan.cpp src/record/shader_lane.cpp src/record/export_shader_gl.cpp src/record/export_job_shader.cpp)
+endif()
+if(NOT APPLE AND NOT WIN32)
+    list(APPEND VJ_APP_SOURCES src/record/backend_os_none.cpp)
+endif()
+if(VJ_MAC_APP_STORE)
+    list(APPEND VJ_APP_SOURCES src/record/stream_none.cpp)   # no streaming without ffmpeg
+endif()
+if(APPLE)
+    set(VJ_RECORD_AVF_LIB vj_record_avf)   # links vj_record_neutral itself (PUBLIC): naming it twice makes ld warn about a duplicate library
+elseif(WIN32)
+    set(VJ_RECORD_AVF_LIB vj_record_mf)   # (the variable names the OS backend's library, whichever it is)
+else()
+    set(VJ_RECORD_AVF_LIB vj_record_neutral)
+endif()
+
 add_executable(virtualjaguar ${VJ_APP_SOURCES})
+target_link_libraries(virtualjaguar PRIVATE vj_record_overlay)
 if(VJ_MAC_DIRECT_SPARKLE_SDK)
     if(NOT CMAKE_OSX_DEPLOYMENT_TARGET OR CMAKE_OSX_DEPLOYMENT_TARGET VERSION_LESS "12.0")
         message(FATAL_ERROR "Sparkle 2.10.1 requires -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0 or newer")
@@ -563,8 +674,9 @@ vj_app_shaders(virtualjaguar)
 vj_app_shader_assets(virtualjaguar)
 set_target_properties(virtualjaguar PROPERTIES OUTPUT_NAME virtualjaguar)
 vj_optimise(virtualjaguar)
-target_include_directories(virtualjaguar PRIVATE src src/debug "${VJ_ROOT}/src/debug")
-target_link_libraries(virtualjaguar PRIVATE vj_core vj_library vj_file_access vj_imgui vj_rcheevos ${VJ_SDL3_TARGET} ${VJ_ACH_LIBS} ${VJ_SECRET_LIBS})
+target_include_directories(virtualjaguar PRIVATE src src/debug "${VJ_ROOT}/src/debug"
+    "${VJ_ROOT}/deps/libchdr/deps/miniz-3.1.1")   # content_server.cpp: zip extraction on vj_libchdr's inflate
+target_link_libraries(virtualjaguar PRIVATE vj_core vj_library vj_file_access vj_imgui vj_rcheevos ${VJ_RECORD_AVF_LIB} ${VJ_SDL3_TARGET} ${VJ_ACH_LIBS} ${VJ_SECRET_LIBS})
 target_link_libraries(virtualjaguar PRIVATE vj_build_channel)
 target_compile_definitions(virtualjaguar PRIVATE ${VJ_ACH_DEFS})
 if(VJ_APP_NEURO)
@@ -658,5 +770,6 @@ if(VJ_APP_BUILD_TESTS)
     endif()
     include(VJThemeTests)
     include(VJEmuThreadTests)
+    include(VJRecordTests)
     include(VJTvTests)
 endif()

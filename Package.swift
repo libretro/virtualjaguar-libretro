@@ -27,6 +27,7 @@ import PackageDescription
 
 // Mirrors SOURCES_C under $(CORE_DIR) in Makefile.common.
 let coreSources: [String] = [
+    "src/bios/budboot/budboot.c",
     "src/bios/jagbios.c",
     "src/bios/jagbios_m.c",
     "src/bios/jagcdbios.c",
@@ -38,6 +39,7 @@ let coreSources: [String] = [
     "src/cd/jagcd_hle.c",
     "src/core/biosdb.c",
     "src/core/bus_arbiter.c",
+    "src/core/bus_profile.c",
     "src/core/cheat.c",
     "src/core/crash_detect.c",
     "src/core/crc32.c",

@@ -18,7 +18,9 @@ Inputs (committed in this repo):
 Output:
   _site/                   ready to serve (used by .github/workflows/pages.yml)
   _site/sitemap.xml        one <url> per page, lastmod from git
-  _site/robots.txt         advisory (see render_robots for the caveat)
+  _site/robots.txt         crawl policy (the site is a domain root) + Sitemap: line
+  _site/llms.txt           llmstxt.org index; llms-full.txt has every page's text
+  _site/404.html           GitHub Pages not-found page (noindex, <base> for links)
 
 Usage:
   python3 scripts/build_site.py            # build into _site/
@@ -174,7 +176,8 @@ ICON_PNG_SIZES = (192, 512)
 
 # Page order defines nav order.
 PAGES = ["index.html", "download.html", "app.html", "compatibility.html",
-         "enhancements.html", "performance.html", "why-this-core.html"]
+         "enhancements.html", "performance.html", "why-this-core.html",
+         "news.html"]
 # Legal pages: built, in the sitemap and checked like any other page, but kept
 # out of the primary nav -- they are linked from the footer instead.
 LEGAL_PAGES = ["privacy.html", "terms.html"]
@@ -944,6 +947,12 @@ def load_releases(path):
 
 GITHUB_API = "https://api.github.com/repos/" + REPO_URL[len("https://github.com/"):]
 OLDER_RELEASES = 10     # how many releases before the latest to offer
+# Seconds to wait before asking again after the nightly answers 404.  Every
+# nightly publish turns the release into a draft and straight back (to reset
+# published_at, release.yml "Publish rolling prerelease"), and a draft is a
+# 404 to a read-only token, so one 404 can be that moment rather than "no
+# nightly".  Only a 404 that lasts through every retry means absent.
+NIGHTLY_404_RETRY_DELAYS = (5, 15)
 
 
 def fetch_releases():
@@ -952,32 +961,46 @@ def fetch_releases():
     or GITHUB_TOKEN is sent when set, which CI should do.  Any failure is
     fatal: a publisher that cannot fetch must keep the previous deployment
     rather than publish a Download page without the links.  The one
-    exception is a 404 for the nightly: no nightly release exists (before the
-    first publish on a new tag, or after the release was removed), and the
-    page is built without that panel, as --releases allows, instead of the
-    site going unpublished until one appears."""
+    exception is a 404 for the nightly that persists through
+    NIGHTLY_404_RETRY_DELAYS: no nightly release exists (before the first
+    publish on a new tag, or after the release was removed), and the page is
+    built without that panel, as --releases allows, instead of the site going
+    unpublished until one appears."""
+    import time
     import urllib.request
     import urllib.error
     token = _os.environ.get("GH_TOKEN") or _os.environ.get("GITHUB_TOKEN")
 
-    def get(path, missing_ok=False):
+    def get(path, retry_404=()):
+        """The decoded JSON at path.  With retry_404 (a list of delays), a
+        404 is asked again after each delay, and None is returned when it is
+        still a 404 after the last one."""
         req = urllib.request.Request(
             "%s/%s" % (GITHUB_API, path),
             headers={"Accept": "application/vnd.github+json",
                      "User-Agent": "virtualjaguar-build_site",
                      **({"Authorization": "Bearer " + token} if token else {})})
-        try:
-            with urllib.request.urlopen(req, timeout=30) as resp:
-                return json.loads(resp.read().decode("utf-8"))
-        except urllib.error.HTTPError as e:
-            if missing_ok and e.code == 404:
-                return None
-            die("--releases-from-github: GET %s failed: %s" % (path, e))
-        except (urllib.error.URLError, ValueError, OSError) as e:
-            die("--releases-from-github: GET %s failed: %s" % (path, e))
+        delays = list(retry_404)
+        while True:
+            try:
+                with urllib.request.urlopen(req, timeout=30) as resp:
+                    return json.loads(resp.read().decode("utf-8"))
+            except urllib.error.HTTPError as e:
+                if not (retry_404 and e.code == 404):
+                    die("--releases-from-github: GET %s failed: %s" % (path, e))
+                if not delays:
+                    return None
+                wait = delays.pop(0)
+                print("  GET %s: 404, asking again in %ds (a nightly publish "
+                      "makes it a draft for a moment)" % (path, wait),
+                      file=sys.stderr)
+                time.sleep(wait)
+            except (urllib.error.URLError, ValueError, OSError) as e:
+                die("--releases-from-github: GET %s failed: %s" % (path, e))
 
     out = {"latest": get("releases/latest"),
-           "nightly": get("releases/tags/" + NIGHTLY_TAG, missing_ok=True)}
+           "nightly": get("releases/tags/" + NIGHTLY_TAG,
+                          retry_404=NIGHTLY_404_RETRY_DELAYS)}
     listing = get("releases?per_page=30")
     for key, rel in out.items():
         if rel is None:
@@ -1924,21 +1947,79 @@ def render_sitemap(entries):
 
 
 def render_robots():
-    """Honest about its own reach: robots.txt is only obeyed at a domain
-    root, and this file is published under a subdirectory of a domain this
-    repository does not own.  It is emitted anyway because it costs nothing
-    and documents the sitemap location; discovery of the sitemap relies on
-    the absolute Sitemap: line below, not on this file being authoritative.
-    """
+    """The host's policy file: SITE_BASE is a domain root (the custom
+    domain), so crawlers honour this copy.  Everything may be crawled; the
+    absolute Sitemap: line is how they find the sitemap."""
     return (
         "# Virtual Jaguar libretro -- generated by scripts/build_site.py.\n"
-        "# robots.txt is only honoured at a domain root; this copy lives at\n"
-        "# " + SITE_BASE + "robots.txt, so treat it as documentation of the\n"
-        "# sitemap location rather than as this host's policy file.\n"
+        "# Agents: a Markdown index of this site is at " + SITE_BASE
+        + "llms.txt\n"
         "User-agent: *\n"
         "Allow: /\n"
         "\n"
         "Sitemap: " + SITE_BASE + "sitemap.xml\n")
+
+
+# ------------------------------------------------------ llms.txt  /  404
+
+def fragment_text(body):
+    """Readable plain text of a rendered page fragment, for llms-full.txt."""
+    text = re.sub(r"(?is)<(script|style|svg)\b.*?</\1>", " ", body)
+    text = re.sub(r"(?i)</(p|h[1-6]|li|tr|div|section|table|pre)>|<br\s*/?>",
+                  "\n", text)
+    text = html.unescape(re.sub(r"<[^>]+>", " ", text))
+    text = re.sub(r"[ \t]+", " ", text)
+    text = re.sub(r"(?m)^ | $", "", text)
+    return normalize_dashes(re.sub(r"\n{3,}", "\n\n", text).strip())
+
+
+def render_llms(pages, full):
+    """llms.txt (https://llmstxt.org): an index of every page with its
+    description; with full=True, llms-full.txt: every page's text.
+    pages: [(page name, meta, rendered body), ...] in site order."""
+    out = ["# " + SITE_NAME, "",
+           "> " + normalize_dashes(pages[0][1]["description"]), "",
+           "Source code: " + REPO_URL,
+           "Reference manual (core options, controls): " + LIBRETRO_DOCS,
+           "Part of the Provenance family: https://provenance-emu.com/", ""]
+    if full:
+        for name, meta, body in pages:
+            out += ["## " + meta["title"], "", "Source: " + page_url(name), "",
+                    fragment_text(body), ""]
+        return "\n".join(out)
+    out.append("Full text of every page: " + SITE_BASE + "llms-full.txt")
+    for heading, names in (("Pages", PAGES), ("Legal", LEGAL_PAGES)):
+        out += ["", "## " + heading, ""]
+        for name, meta, _ in pages:
+            if name in names:
+                out.append("- [%s](%s): %s" % (meta["title"], page_url(name),
+                                               normalize_dashes(meta["description"])))
+    return "\n".join(out) + "\n"
+
+
+def render_404(nav_items, ctx):
+    """404.html, which GitHub Pages serves at whatever path was missing.
+    A <base> makes the layout's relative links resolve from any depth; the
+    page claims no canonical URL, carries noindex and is not in the sitemap."""
+    meta = {"title": "Page not found | " + SITE_NAME, "nav": "Not found",
+            "description": "That page does not exist on the Virtual Jaguar "
+                           "libretro site."}
+    ctx = dict(ctx, share=dict(ctx["share"],
+                               **{"404.html": ctx["share"]["index.html"]}))
+    links = "\n".join('  <li><a href="%s">%s</a></li>'
+                      % (page_href(f), html.escape(label))
+                      for f, label in nav_items)
+    body = ("<h1>Page not found</h1>\n"
+            "<p>Nothing lives at this address. It may have moved when the "
+            "site was rebuilt. Try one of these:</p>\n<ul>\n%s\n</ul>\n"
+            % links)
+    page = layout("404.html", meta, body, nav_items, ctx)
+    page = re.sub(r'<link rel="canonical"[^>]*>\n|<meta property="og:url"[^>]*>\n'
+                  r'|<script type="application/ld\+json">.*?</script>\n?',
+                  "", page, flags=re.S)
+    return page.replace(
+        "<head>\n", '<head>\n<base href="%s">\n'
+        '<meta name="robots" content="noindex">\n' % SITE_BASE, 1)
 
 
 def main():
@@ -2109,6 +2190,7 @@ def main():
     # and the compatibility page additionally on the parsed matrix doc.
     common_deps = [Path(__file__).resolve(), SITE_SRC / "style.css"]
     sitemap_entries = []
+    llms_pages = []
 
     for p in ALL_PAGES:
         meta, body = frags[p]
@@ -2125,6 +2207,7 @@ def main():
             die("unresolved placeholder %s in the rendered %s (template?)"
                 % (leftover.group(0), p))
         (out / p).write_text(page, encoding="utf-8")
+        llms_pages.append((p, meta, body))
 
         deps = [SITE_SRC / "pages" / p] + common_deps
         if p == "compatibility.html":
@@ -2138,6 +2221,12 @@ def main():
     (out / "sitemap.xml").write_text(render_sitemap(sitemap_entries),
                                      encoding="utf-8")
     (out / "robots.txt").write_text(render_robots(), encoding="utf-8")
+    (out / "llms.txt").write_text(render_llms(llms_pages, False),
+                                  encoding="utf-8")
+    (out / "llms-full.txt").write_text(render_llms(llms_pages, True),
+                                       encoding="utf-8")
+    (out / "404.html").write_text(render_404(nav_items, ctx), encoding="utf-8")
+    print("wrote llms.txt, llms-full.txt and 404.html")
     print("wrote %s (%d urls) and %s"
           % (out / "sitemap.xml", len(sitemap_entries), out / "robots.txt"))
 

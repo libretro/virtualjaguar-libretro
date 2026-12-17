@@ -39,6 +39,7 @@ ROM used on the real-BIOS cartridge path:
 | `Series K` (default) | The original Jaguar boot ROM. Embedded. |
 | `Model M` | The later revision (patch address `$4804`) most size-coded BootIntros target. Embedded; an optional `jagboot_m.rom` in the root of the `system` directory replaces it. The core reads the first 128 KiB and uses the file if that read succeeds, so a file of 128 KiB or more is accepted (anything beyond 128 KiB is ignored) and a shorter file is skipped in favour of the embedded image. It is read as-is, with no checksum or identification step (`libretro.c`, `stage_cart_boot_rom`). |
 | `Custom` | A 128 KB image loaded from the `system` directory. |
+| `Open (budboot)` | budboot, a free boot ROM by Budfolk with no Atari code. Embedded. See below. |
 
 For `Custom`, the core searches these names in this order, and for each name tries
 `system/`, then `system/Atari - Jaguar/`, then `system/jaguar/`:
@@ -52,6 +53,38 @@ in the root. The file must be exactly 128 KB. Any content is accepted: the CRC32
 only used to log the name of a recognized dump (Series K, Model M, Stubulator '93,
 Stubulator '94); an unrecognized image loads with a warning. If `Custom` is selected
 and nothing usable is found, the core logs a warning and uses the embedded Series K.
+
+### Open (budboot)
+
+`Open (budboot)` runs [budboot](../src/bios/budboot/README.md), a boot ROM by Budfolk
+that was written from observed behaviour and contains nothing from Atari's ROM. It is
+MIT licensed and built into the core. Like the other `Cart BIOS Type` values it only
+matters when `BIOS (Cartridges)` is `Real`.
+
+It shows its own short start screen (the word BUDFOLK, about a second and a half) and
+then starts the cartridge. It differs from the Atari boot ROMs in ways a game can see:
+
+- It leaves no Atari interrupt handler or sound engine behind, and hands over with
+  video off and the stack at `$1FFFF0`. A game that relies on something the Atari ROM
+  left in memory may misbehave. HLE or Series K is the fix.
+- It does not run a cartridge's encrypted boot block, so it cannot start GPU-only /
+  jagcrypt carts. The core logs a warning and uses Series K for those.
+- It has no CD start. CD content, and a boot with no cartridge, use Series K. The
+  standalone app's empty-slot button is labelled Series K while Open is the automatic
+  pick.
+- It enters the cartridge through the start address in the header (`$800404`) and
+  does not check it. A cart with no usable address there (a raw image that starts at
+  `$800000`, an erased header, an Alpine image) is booted through HLE instead, with a
+  warning in the log. Series K halts on a raw-layout cart as well.
+
+The copy in this tree differs from upstream in one value: it leaves the video
+interrupt line (`VI`) on the first vertical blank halfline, as the core's HLE start
+does, where upstream leaves `$FFFF`, a line that is never reached. A cartridge that
+enables the video interrupt without setting the line would otherwise never get one.
+See the [budboot README](../src/bios/budboot/README.md).
+
+It has been run against the two public test cartridges in `test/roms/`
+(`test/test_open_boot_rom.c`). It has not been swept across the commercial library.
 
 ## CD BIOS override
 

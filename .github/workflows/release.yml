@@ -1270,7 +1270,8 @@ jobs:
       # for good: no release ("tag_name was used by an immutable release") and
       # no git tag either.  Do not go back to them, and never delete a frozen
       # rolling release to "fix" it: that burns its tag name the same way.
-      # The first step below stops the job with the cause instead.
+      # The 'Refuse a frozen rolling release' step stops the job with the
+      # cause instead.
       #
       # Only the published tag moved.  The develop lane is still the `nightly`
       # channel everywhere else: package file names, app-package.yml's
@@ -1289,35 +1290,21 @@ jobs:
       # fallback if the nightly-tracker label is ever removed.
       ISSUE_TITLE: '🐈‍⬛  [Release] Nightly builds — download, install, and what they are'
     steps:
-      # Before anything is moved or edited.  An immutable release still accepts
-      # a new title, body and target and lets its tag move, and only then
-      # rejects the asset upload ("Cannot delete asset from an immutable
-      # release"), which leaves a release that names this commit and carries
-      # an older build's files.  So refuse up front and change nothing.
-      - name: Refuse a frozen rolling release
-        run: |
-          set -e
-          # A failed lookup is "no published release on the tag yet" (the
-          # first run of a lane), which the publish step handles.
-          if ! IMMUTABLE=$(gh api "repos/${REPO}/releases/tags/${TAG}" --jq '.immutable // false' 2>/dev/null); then
-            IMMUTABLE="no published release"
-          fi
-          if [ "$IMMUTABLE" = "true" ]; then
-            MSG="The rolling '${TAG}' release is IMMUTABLE, so its assets cannot be replaced and this job cannot publish."
-            MSG="$MSG Cause: the repository setting 'Enable release immutability' (Settings > General > Releases) was on when the release was last published."
-            MSG="$MSG Turning the setting off does not unfreeze an existing release."
-            MSG="$MSG Do NOT delete the release to fix this: GitHub then refuses the tag name '${TAG}' for good ('tag_name was used by an immutable release')."
-            MSG="$MSG Options: ask GitHub Support to lift immutability on this release, or move this lane to a new tag name (see docs/release-process.md, 'Immutable releases')."
-            echo "::error title=Rolling release '${TAG}' is immutable::$MSG"
-            exit 1
-          fi
-          echo "Rolling release '${TAG}': immutable=${IMMUTABLE}"
-
       - uses: actions/checkout@v7
         with:
           # Full history: the release body diffs against the commit the
           # rolling tag pointed at on the previous run.
           fetch-depth: 0
+
+      # Before anything is moved or edited (the checkout above only reads).
+      # An immutable release still accepts a new title, body and target and
+      # lets its tag move, and only then rejects the asset upload, which
+      # leaves a release that names this commit and carries an older build's
+      # files.  The script refuses up front and changes nothing; a lookup
+      # that fails for any reason but 404 stops the job too
+      # (test/release/test_release_scripts.sh covers the cases).
+      - name: Refuse a frozen rolling release
+        run: bash scripts/release/check-rolling-release.sh "$TAG"
 
       # Exactly the files the stage job checksummed, signed and attested (the
       # nightly .info is already relabelled with the build's identity there).
@@ -1428,20 +1415,11 @@ jobs:
             gh api -X PATCH "repos/${REPO}/releases/${REL_ID}" \
               -F draft=false -F prerelease=true >/dev/null
           else
-            if ! gh release create "${TAG}" --repo "${REPO}" \
-              --title "${TITLE}" \
-              --notes-file "${{ steps.prep_body.outputs.body_file }}" \
-              --prerelease \
-              --target "${GITHUB_SHA}" \
-              release/* 2> "$RUNNER_TEMP/create.err"; then
-              cat "$RUNNER_TEMP/create.err" >&2
-              if grep -qi 'immutable' "$RUNNER_TEMP/create.err"; then
-                MSG="GitHub refuses to publish a release on the tag '${TAG}': an immutable release on that tag was deleted, and the name cannot be used again."
-                MSG="$MSG Nothing in this repository can undo that. Give this lane a new tag name (TAG in this job's env; docs/release-process.md, 'Immutable releases')."
-                echo "::error title=Tag name '${TAG}' is burned::$MSG"
-              fi
-              exit 1
-            fi
+            # First publish on this tag.  Rename advice only for GitHub's
+            # explicit "used by an immutable release" (the script has the
+            # cases; test/release/test_release_scripts.sh covers them).
+            bash scripts/release/create-rolling-release.sh "${TAG}" "${TITLE}" \
+              "${{ steps.prep_body.outputs.body_file }}" "${GITHUB_SHA}" release/*
           fi
 
       - name: Update pinned tracking issue

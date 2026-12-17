@@ -102,3 +102,23 @@ If a mid-game state genuinely cannot be reached by replaying input, keep the
 `.state` beside the ROMs in the private tree and have the test **skip loudly**
 when it is absent — `exit 77`, per the repo convention — rather than committing
 it here.
+
+## `super_burnout_sclk0/` and `super_burnout_sclk255/`
+
+User enhancement-hook files (`vj_hooks.txt`) for **Super Burnout (1995)**
+(CRC32 `6F8B2547`), one per directory so each can be passed as the system
+directory. Both retarget the boot loop's `RTXD` clear at `$9945A6` to `SCLK`
+(`$F1A150`): the community fix for a game that never sets SCLK (#1259).
+`sclk0` gives the fastest I2S word clock, `sclk255` the slowest.
+
+```bash
+bash test/tools/run_super_burnout_sclk_hooks.sh ./virtualjaguar_libretro.dylib
+```
+
+Checks, from the I2S word-strobe rate, that each hook reached the running
+game, and that the hooks gate (`virtualjaguar_enhancement_hooks=disabled`)
+keeps the game's default rate. Exits 77 when the private ROM is missing.
+For a register-level override without any hook file, use
+`test/tools/sclk_override_probe --sclk N`.
+The script builds its own copy of the probe on each run; `PROBE=path`
+uses a prebuilt one.

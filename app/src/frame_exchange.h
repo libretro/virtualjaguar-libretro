@@ -25,6 +25,7 @@ public:
         uint64_t epoch = 0;           // stamped by writeBuffer()
         uint64_t inputSeq = 0;        // the InputSnapshot publish this frame's poll took (event -> present, VJ_PERF_CSV)
         uint64_t tick = 0;            // mode B: the display tick the frame started on (0 = mode A)
+        uint64_t recFrame = 0;        // the recording's number for this frame (rec::Recorder::onFrameEnd); 0 = not recorded
     };
 
     // ---- writer (the emulation thread) ----

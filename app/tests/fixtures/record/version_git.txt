@@ -1,0 +1,2 @@
+ffmpeg version N-109542-gabc123 Copyright (c) 2000-2023 the FFmpeg developers
+built with gcc 12 (GCC)

@@ -18,6 +18,8 @@
 
 #include "achievements.h"
 #include "audio.h"
+#include "busy_overlay.h"
+#include "busy_status.h"
 #include "bios.h"
 #include "cheat_store.h"
 #include "cheats.h"
@@ -51,6 +53,19 @@
 #include "stall_probe.h"
 #include "swap_guard.h"
 #include "platform/commands.h"
+#include <set>
+#include "record/backend_select.h"
+#include "record/ffmpeg_probe.h"    // (types only: the Store edition links none of ffmpeg's code)
+#include "record/record_edition.h"
+#include "record/overlay_engine.h"
+#include "record/overlay_store.h"
+#include "record/record_flow.h"
+#include "record/record_hotkeys.h"
+#include "record/record_presets.h"
+#include "record/recorder.h"
+#include "record/shader_capture.h"
+#include "record/stream_config.h"
+#include "record/stream_status.h"
 #include "theme_custom.h"
 #include "tv/tv_mode.h"
 #include "video.h"
@@ -58,6 +73,11 @@
 struct ImDrawList;   // (imgui.h)
 
 namespace vj {
+
+struct RecordUiState;   // record/record_ui.cpp
+#if VJ_RECORD_FFMPEG
+struct ExportUi;        // record/export_ui.cpp
+#endif
 
 namespace tv {
 class AppHost;
@@ -102,6 +122,20 @@ struct CliArgs {
     unsigned frames = 300;          // headless frames per content
     std::string expectHash;         // headless: expected hash of the FIRST content
     std::string dumpFrame;          // headless: write the final frame of each game as PNG (<path>.N.png)
+    // video recording (#1261)
+    std::string record;                                // --record FILE: record each game to FILE ("" = off)
+    std::string recordPreset = "Share (H.264 MP4)";    // --record-preset NAME: a built-in preset
+    std::string recordBackend;                         // --record-backend auto|ffmpeg|os|null ("" = the record.backend setting)
+    std::string recordSource = "game";                 // --record-source game|shader
+    std::string recordOverlay;                         // --record-overlay NAME|none: an overlay set from recording-overlays.ini (#1272; streaming uses it too)
+    std::string stream;                                // --stream URL: stream each game to URL (no key in it; VJ_STREAM_KEY or the stored key)
+    std::string recordUiTest;                          // dev, headless: --record-ui-test DIR drives the windowed recording path (menu / F12 code) into DIR
+    bool recordPresetGiven = false, recordSourceGiven = false, recordOverlayGiven = false;   // the flag was on the command line: it overrides the setting for this run
+    // batch export (#1273): --export FILE re-encodes existing recordings with presets, headless, no game
+    std::vector<std::string> exportFiles, exportPresets;   // --export FILE / --export-preset NAME (repeatable)
+    std::string exportDir;                                   // --export-dir DIR ("" = beside each input)
+    std::vector<std::string> exportShaders;                  // --export-shader NAME (repeatable, #1274): needs a window, which --export otherwise does without
+    std::string exportShaderSize;                            // --export-shader-size N: "4x" or "1080" ("" = 4x)
     // cheats (#835): the command-line twins of the Cheats window, used by the headless tests
     std::string cheatsDir;                    // extra folder of .cht files
     std::string cheatSet;                     // select this cheat set (file stem) for the game
@@ -193,6 +227,8 @@ public:
     Netplay netplay{host};   // link-cable play over the network
     DebugSession debug;      // the core's debug interface: Tools menu, halt pump, breakpoints (debug/debug_session.h)
     // ---- the emulation thread (#967; docs/app-emulation-thread-design.md) ------------------------------------
+    // What a slow open / close / switch / save is doing right now (the busy frame shows it; the log keeps the timings).
+    BusyStatus busy;
     EmuThread emu;              // inline (no thread) unless this run turned it on (emuThreadThisRun)
     FrameExchange frames;       // finished frames, emulation thread -> UI thread
     InputSnapshot inputSnap;    // the newest input, UI thread -> the core's poll
@@ -375,6 +411,65 @@ public:
 
     // ---- actions ----------------------------------------------------------------
     bool openContent(const std::string& path);
+    // ---- video recording (#1261) ----
+    rec::Recorder recorder{std::chrono::milliseconds(rec::kRecorderStopTimeoutMs)};
+    void configureRecording(const CliArgs& a);   // --record*: remember the file, backend and preset for this run
+    // Starts a session for the loaded game.  On the thread that runs the core, or while it cannot be inside a frame.
+    bool startRecording(std::string& err);
+    // The entry point for a recording of the shader's output (Source::Shader).  UI thread, windowed, a picture on screen,
+    // `recordPath_` and the preset set.  Sizes the recording to the present rectangle, makes the GL objects, and starts
+    // the Recorder on the core's thread.  False + err when it cannot.  The first picture reaches the Recorder within a
+    // frame or two of the next present (record_app.cpp, "Where the first capture is guaranteed").
+    bool startShaderRecording(std::string& err);
+    void stopRecording();                        // UI thread; a no-op without a session.  Headless: prints "record: <detail>"
+    void toggleRecordingPause();                 // UI thread; only while recording (the toggle key's twin: Shift+F12 unless rebound)
+    const rec::HotKey& recordToggleKey() const { return recKeyToggle_; }   // F12 unless rebound (Settings > Recording)
+    const rec::HotKey& recordPauseKey() const { return recKeyPause_; }     // Shift+F12 unless rebound
+    bool recordingPauseShown() const;            // the Pause / Resume menu item says Resume: the pause was asked for (before the core applies it)
+    bool recordingKeyHandled(const SDL_KeyboardEvent& k);   // handleHotkey: true when k is a recording key and was acted on
+    // ---- streaming (#1275; src/record/stream_app.cpp, stream_ui.cpp): one session at a time, recording or streaming ----
+    void toggleStreaming();                      // Start / Stop Streaming (File menu, the stream key): UI thread
+    bool streamingLive() const;                  // the session now running is a stream
+    const rec::HotKey& recordStreamKey() const { return recKeyStream_; }   // none unless the user chose one (Settings > Recording > Streaming)
+    std::string streamIndicatorText() const;     // "LIVE 01:42", "RECONNECTING... 2/5"; "" when not streaming
+    bool streamHeadlessStart(std::string& err);  // --stream: the core's thread starts the session (headless)
+    bool streamHeadlessPace(unsigned framesDone, uint64_t t0);   // --stream, headless: holds the loop to real time; false = the stream has failed, stop the loop
+    bool streamRequested() const { return !streamCliUrl_.empty(); }
+    // ---- the windowed side (record_ui.cpp): menu, hotkeys, indicator, Settings > Recording ----
+    // The state machine and which thread performs each transition are written at the top of record_ui.cpp.
+    bool recordingAvailable() const;             // false in the Mac App Store build and in a headless run (except --record-ui-test)
+    bool recordUiSelfTest(const CliArgs& a);     // --record-ui-test (headless): the windowed start / pause / stop paths, minus ImGui and GL
+    void toggleRecording();                      // Start / Stop (F12, File menu): UI thread
+    void showRecordingSettings(bool installPanel = false);   // Settings, Recording tab; installPanel scrolls to the ffmpeg help
+    void recordingFrame();                       // once per UI frame while recordTick_: jobs, failures, the pending start, the finish
+    bool recordTick_ = false;                    // anything for recordingFrame() to do (one predictable branch per frame when not)
+    rec::Phase recordPhase() const { return recFlow_.phase(); }
+    std::string recordIndicatorText() const;     // "" when nothing is going on
+    void drawRecordingIndicator(ImDrawList* dl, float areaX, float areaY, float areaW);   // top right of the game area (the background list, like the FPS chip)
+    void drawRecordingTab();                     // Settings > Recording
+    void recordingShutdown();                    // app exit: cancel and join the helper threads (idempotent)
+#if VJ_RECORD_FFMPEG
+    // ---- batch export (#1273; export_ui.cpp, export_app.cpp): re-encode existing recordings, apart from the Recorder ----
+    void showExportRecordings();                 // File > Export recordings...: open the window (UI thread)
+    void drawExportWindow();                     // the ImGui window, while exportWindowOpen() (called from drawUi)
+    bool exportWindowOpen() const { return exportOpen_; }
+    bool exportBusy() const;                     // a job is queued or running (the window may be closed meanwhile)
+    bool exportGlPending() const;                // a shader job's graphics objects are still to be let go of (exportFrame does it)
+    void exportFrame();                          // once per UI frame while exportBusy() or just ended: the "finished" toast
+    bool exportAcceptDrop(const std::string& path, float x, float y, SDL_WindowID window = 0);   // a file dropped on the window becomes an input; false = not ours
+    void exportShutdown();                       // app exit: cancel every job, join (idempotent)
+    int runExport(const CliArgs& a);             // --export: headless, runs the queue to completion; the exit status
+    bool exportOpen_ = false;
+    std::shared_ptr<ExportUi> exportUi_;   // made on first use (export_ui.cpp)
+#else
+    void showExportRecordings() {}               // (no ffmpeg in this edition: the menu item is hidden)
+    bool exportBusy() const { return false; }
+    bool exportGlPending() const { return false; }
+    bool exportWindowOpen() const { return false; }
+    void drawExportWindow() {}
+    void exportFrame() {}
+    bool exportOpen_ = false;
+#endif
     bool bootServerPatch(const ContentServerTab::PatchLaunch& launch, std::string& error);
     void drawIpsPatch();
     // Write this game's auto-save when the policy allows (lib::shouldAutoSave).  `giveUp`: releaseForCall()'s predicate when
@@ -544,6 +639,7 @@ private:
     SDL_GLContext gl_ = nullptr;
     bool imguiUp_ = false;
     float dropX_ = 0.0f, dropY_ = 0.0f;   // last SDL_EVENT_DROP_POSITION (window coordinates)
+    SDL_WindowID dropWin_ = 0;            // ...and the window it was over (an extra OS window of ImGui's, or the main one)
     uint32_t openDialogEvent_ = 0;
     bool viewportsOn_ = false;         // ImGuiConfigFlags_ViewportsEnable is set right now
     uint64_t menuStateTick_ = 0;       // desktopFrame throttle
@@ -637,6 +733,19 @@ private:
     std::unique_ptr<EmuClient> emuClient_;
     void startEmuThread();                     // after the window and the audio device; stays inline if it cannot
     void busyFrame(double waited, unsigned tick);   // EmuThread::call's wait hook (>= 250 ms): the spinner frame
+    void dropBusyInput();                           // flush the queued click / Esc that answered the busy frame
+    void busyDone(const BusyStatus::Report& r);     // an operation ended: log it when slow, say so when very slow
+    std::function<bool()> orCancelled(std::function<bool()> giveUp);   // giveUp, or the user cancelled the operation
+    BusyOverlay busyOverlay_;                  // the busy frame's words and buttons (its own ImGui context)
+    bool busyAteInput_ = false;                // a click / Esc chose something on the busy frame: not for the UI under it
+    double busyLogAt_ = 0;                     // the next "still waiting" log line (seconds waited)
+    std::string testBusyShot_;                 // VJ_TEST_BUSY_SHOT: where the busy frame saves a picture of itself
+    int testBusyShots_ = 0;
+    std::string testPress_;                    // VJ_TEST_BUSY_PRESS=cancel|esc|quit@ms: queues that click or key for the busy frame
+    unsigned testPressAtMs_ = 0;
+    int testPresses_ = 0;
+    unsigned testCancelAfterMs_ = 0;           // VJ_TEST_BUSY_CANCEL_MS: the busy frame asks for a cancel after this long
+    Uint64 slowUiLoggedNs_ = 0;                // the last "[ui] slow frame" line (at most one a second)
     void stopEmuThread();                      // exits the process if the thread is stuck in the core
     void emuRunOneFrame();                     // emulation thread: one frame, then publish it
     double emuAudioQueuedMs() const;           // mode A's audio clock, or -1 for none
@@ -653,6 +762,97 @@ private:
     unsigned seenDiscSwaps_ = 0;               // host.discSwaps() the app has caught up with
     bool discListHeadlessCheck(unsigned want);             // --expect-discs
     bool openContentImpl(const std::string& path, const std::shared_ptr<const ips::Cartridge>& transient);
+    // ---- video recording (#1261; src/record/record_app.cpp) ----
+    rec::Preset recordPreset_;                 // the Recorder keeps a pointer to it: it outlives every session
+    std::string recordPath_, recordBackend_;   // --record FILE, --record-backend ("" = the record.backend setting; "null" = the test backend)
+    bool recordSession_ = false;               // UI thread: a session was started and its result not yet reported
+    rec::CloseResult recordLast_;              // the last stopped session's result (ok = false: it failed)
+    rec::FfmpegInfo ffmpegInfo_;               // the probed ffmpeg, kept for the next content on the command line (and its hardware-encoder tests)
+    bool ffmpegProbed_ = false;                // ffmpegInfo_ describes a usable ffmpeg
+    std::string recordOutPath_;                // where the current/last session writes
+    std::set<std::string> recordUsedPaths_;    // outputs of this run: a later content never overwrites an earlier one
+    bool startRecordingImpl(rec::Source source, unsigned shaderW, unsigned shaderH, std::string& err);
+    // The windowed side's own state (record_ui.cpp).  Settings come from config.ini (record.*); a --record* flag overrides
+    // the setting for this run only and is never written back.
+    rec::Flow recFlow_;                        // UI thread
+    std::shared_ptr<RecordUiState> recUi_;   // threads, preset store, editor: made on first use (record_ui.cpp)
+    RecordUiState& recUi();
+    std::string recSource_ = "game", recPresetName_, recEncoder_, recFolder_, recFfmpegUser_;   // record.source / .preset / .encoder / .folder / .ffmpeg
+    std::string recBackendSetting_ = "auto";   // record.backend: auto | ffmpeg | os (#1271)
+    std::string recVaapiDevice_;               // record.vaapi_device: the VAAPI render node ("" = the first one this user can open)
+    rec::HotKey recKeyToggle_ = rec::defaultRecordToggleKey(), recKeyPause_ = rec::defaultRecordPauseKey();   // record.key.toggle / .pause
+    rec::ConsumedKeys recConsumed_;            // the recording keys held down: hidden from the game (record_hotkeys.h)
+    bool recordingKeyWaiting() const;          // Settings > Recording waits for a new recording key (and its tab is still drawn)
+    bool recordingKeyCaptured(const SDL_KeyboardEvent& k);   // a key pressed while Settings waits for a new recording key: true when taken
+    // Streaming (stream_app.cpp).  streamIntent_: the start now in progress (the ffmpeg check may take a moment) is a stream; streamNext_:
+    // the next toggleRecording() call comes from toggleStreaming(); streaming_: the live session is a stream.
+    rec::StreamSettings streamSettings_;
+    rec::HotKey recKeyStream_;                 // record.key.stream; key 0 = none (no default: no key is known to be free)
+    bool streaming_ = false, streamIntent_ = false, streamNext_ = false;
+    std::shared_ptr<rec::StreamStatus> streamStatus_;
+    std::string streamCliUrl_;                 // --stream URL ("" = not given)
+    std::unique_ptr<rec::KeyStore> streamKeyStore_;
+    double streamPaceFps_ = 60.0;              // headless pacing: the core's frame rate, read on the core's thread at the start
+    bool recAutoStream_ = false;               // --stream in a window: start streaming once the game shows a picture
+    rec::KeyStore& streamKeys();               // <data folder>/stream.key (user-only)
+    void loadStreamSettings();                 // loadConfig
+    void saveStreamSettings();                 // the Settings changed streamSettings_: config.ini (never the key)
+    bool startStreamImpl(std::string& err);    // the core's thread: ffmpeg, the stream backend, the Recorder
+    bool beginStreamingNow();                  // UI thread, phase Idle and ffmpeg ready: the settings, the key, then the session
+    void streamFrame();                        // recordingFrame(): the stream gave up?
+    void reportStreaming(const rec::CloseResult& r);
+    rec::StreamSettings effectiveStreamSettings() const;   // the settings with --stream's address, if given
+    std::string wantedEncoder();               // the encoder the next start needs (the stream's or the preset's)
+    void drawStreamingSection();               // Settings > Recording > Streaming (stream_ui.cpp)
+    std::string recCliSource_, recCliPreset_, recCliPath_;   // --record-source / --record-preset / --record FILE ("" = not given)
+    // Overlays (#1272; src/record/overlay_app.cpp, overlay_ui.cpp): a set from <data folder>/recording-overlays.ini drawn on the recording or the stream.
+    std::string recOverlayName_, recCliOverlay_;   // record.overlay / --record-overlay ("" = none; the flag may say "none" to override the setting)
+    std::shared_ptr<rec::OverlayValues> overlayValues_;   // the live session's values: the app publishes into them about ten times a second
+    std::vector<std::string> overlayNotes_;        // what the last start had to say about its set (shown or printed once)
+    double overlayPublishedAt_ = 0, overlayPolledAt_ = 0;
+    std::shared_ptr<rec::OverlayEngine> overlayEngine_;   // the live session's engine (its problems are read while recording)
+    std::vector<std::string> overlayReported_;     // problems already shown for this session
+    void pollOverlayProblems(bool finalSweep);     // UI thread: new problems of the live overlay -> a toast (windowed) or stderr (headless)
+    void reportOverlayNotes(const std::vector<std::string>& notes);   // a toast (windowed) or stderr lines (headless); marks them reported
+    std::string effectiveOverlayName() const;
+    rec::OverlayStore& overlayStore();             // the store, re-read from the file (UI or core thread; one at a time)
+    // The overlay for the next session, or null for none.  false + err: --record-overlay named a set that is not there.
+    bool makeOverlay(bool forStream, unsigned baseW, unsigned baseH, std::shared_ptr<rec::FrameOverlay>& out, std::string& err);
+    void publishOverlayValues(bool force);         // UI thread (or headless start): fps, speed, title, crc, debugger state
+    void drawOverlaysSection();                    // Settings > Recording > Overlays (overlay_ui.cpp)
+    bool recUiTest_ = false;                   // --record-ui-test: headless, but the windowed rules (cached ffmpeg, async stop, toasts)
+    bool windowedRecording() const { return !headless_ || recUiTest_; }
+    bool recAutoStart_ = false;                // --record in a window: start once the game shows a picture
+    int recAutoWait_ = 0;                      // UI frames the pending start has waited
+    bool ffmpegChecked_ = false;               // a find + probe finished since the cache was last discarded (ffmpegProbed_: it found one)
+    uint64_t ffmpegGen_ = 1;                   // bumped when the cache is discarded: an older job's answer is dropped
+    void loadRecordingSettings();              // loadConfig
+    void setRecordingSetting(const char* key, const std::string& value);
+    std::string effectiveRecordSource() const;
+    std::string effectiveRecordPresetName() const;
+    rec::Preset effectiveRecordPreset();       // the chosen preset with record.encoder applied; a copy
+    enum class RecReady { NeedCheck, NoFfmpeg, TooOld, NoEncoder, Ready };
+    RecReady recordReadiness();
+    rec::BackendChoice recordChoice();
+    rec::BackendChoice recordChoice(const rec::Preset& preset);   // ... for this preset (a headless run's own, not the Settings one)         // which backend a start would use now, and why (#1271)
+    std::string effectiveBackendSetting() const;   // --record-backend, else record.backend
+    void startRecordingFromUi();               // phase Idle: check the cache, then start (or open the install panel)
+    bool beginRecordingNow();                  // phase Idle, ffmpeg ready: folder, file name, preset, then the session
+    void startRecordingJob(bool sweep);        // background find + probe + encoder test
+    void finishRecordingJob();                 // the job's answer, on the UI thread
+    void discardFfmpegCache();                 // Check again, Choose ffmpeg
+    void stopRecordingAsync();                 // UI thread: flush, then Recorder::stop() on a helper thread
+    void joinRecordingFinish();                // UI thread: wait for the helper, then report
+    void endRecordingSession(const rec::CloseResult& r);   // after Recorder::stop(): shader objects, report
+    void reportRecording(const rec::CloseResult& r);
+    // Source::Shader (UI thread; the GL context is current wherever these run)
+    rec::ShaderCapture shaderCap_;
+    bool shaderRec_ = false;                   // a shader-source session is live: the present path calls shaderRecordFrame()
+    bool shaderNothingDrawn_ = false;          // the session ended because no picture ever reached the capture
+    std::atomic<uint64_t> recNumbered_{0};     // the newest recording number the core's thread handed out (reset at session start)
+    int64_t shaderNoTexStartNs_ = -1;          // emulated time numbered when the picture went missing (-1 = a picture is there)
+    void shaderRecordFrame();                  // once per present while shaderRec_: poll finished reads, capture this frame
+    uint64_t shownRecFrame_ = 0;               // the recording number of the slot the UI last took (0 = not recorded)
     bool openContentOnCore(const std::string& path, std::string& err, std::vector<std::string>& overrideErrors,
                            const ips::Bytes* cartridge, const std::string& identity);
     void openIpsPatch(const std::string& path, const std::string& base = {});
@@ -667,6 +867,7 @@ private:
     std::atomic<uint64_t> retroTicks_{0};      // performance-counter ticks inside retro_run, since the UI last read them
     CoreInput emuInput_;                       // emulation thread: what the core reads this frame
     uint64_t lastSentSerial_ = 0;              // emulation thread: the last frame handed to FrameExchange
+    uint64_t emuRecFrame_ = 0;                 // emulation thread: the recording number onFrameEnd gave the frame just run (0 = none)
     // VJ_PERF_TRACE (perf_trace.h, #967 evenness)
     PerfTrace trace_;
     LatchWaker latchWaker_;                    // ends the latch's event wait on time (latch_waker.h, #1026)

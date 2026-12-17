@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstdlib>
 
+#include "platform/file_url.h"
 #include "platform/platform_os.h"
 #ifdef VJ_MAC_DIRECT_SPARKLE
 #include "platform/sparkle_macos.h"
@@ -109,13 +110,11 @@ void clearRecents() { os::clearRecents(); }
 
 void openFolder(const std::string& dir) {
     if (dir.empty()) return;
-    std::string url = dir;
+    // Percent-encoded: a "#", "%", "?" or space in the folder is part of its name, not of the URL's syntax.
 #ifdef _WIN32
-    for (char& c : url)
-        if (c == '\\') c = '/';
-    url = "file:///" + url;
+    const std::string url = folderFileUrl(dir, true);
 #else
-    url = "file://" + url;
+    const std::string url = folderFileUrl(dir, false);
 #endif
     if (!SDL_OpenURL(url.c_str())) std::fprintf(stderr, "open folder failed: %s\n", SDL_GetError());
 }

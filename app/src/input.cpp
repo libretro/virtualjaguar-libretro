@@ -555,6 +555,7 @@ void InputManager::poll(bool captureKeyboard, unsigned overlayTicks) {
         if (ks && !(mods & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI))) {
             for (int sc = 0; sc < n && sc < (int)kb.snap.key.size(); sc++) {
                 if (!ks[sc]) continue;
+                if (!suppressedKeys_.empty() && std::find(suppressedKeys_.begin(), suppressedKeys_.end(), (uint32_t)sc) != suppressedKeys_.end()) continue;
                 kb.snap.key[(size_t)sc] = true;
                 unsigned rk = retroKey((SDL_Scancode)sc);
                 if (rk && !holds_.withholds(kKeyboardDev, Binding::key(sc))) core_.addRawKey(rk);   // truthful, except the keys only the keypad synthesis may press and a hold input being timed

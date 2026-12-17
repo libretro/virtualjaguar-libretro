@@ -32,7 +32,7 @@ static std::string withSep(std::string s) {
     return s;
 }
 
-bool Paths::resolve(const std::string& overrideDir, std::string& err) {
+bool Paths::resolve(const std::string& overrideDir, std::string& err, bool create) {
     const char* base = SDL_GetBasePath();
     std::string baseDir = base ? base : "";
 
@@ -60,6 +60,7 @@ bool Paths::resolve(const std::string& overrideDir, std::string& err) {
     configFile = root + "config.ini";
     imguiIni = root + "imgui.ini";
 
+    if (!create) return true;
     const std::string* dirs[] = {&root, &saves, &states, &system};
     for (const std::string* d : dirs) {
         if (!SDL_CreateDirectory(d->c_str())) {
@@ -124,6 +125,36 @@ bool readFile(const std::string& path, std::vector<unsigned char>& out) {
     out.assign((unsigned char*)data, (unsigned char*)data + size);
     SDL_free(data);
     return true;
+}
+
+bool readFileCancellable(const std::string& path, std::vector<unsigned char>& out, const std::function<bool()>& cancel,
+                         bool& cancelled) {
+    cancelled = false;
+    out.clear();
+    SDL_IOStream* io = SDL_IOFromFile(path.c_str(), "rb");
+    if (!io) return false;
+    const Sint64 total = SDL_GetIOSize(io);
+    if (total > 0) out.reserve((size_t)total);
+    const size_t kChunk = 1u << 20;   // a cancel is noticed within one chunk's read
+    bool ok = true;
+    for (;;) {
+        if (cancel && cancel()) {
+            cancelled = true;
+            ok = false;
+            break;
+        }
+        const size_t at = out.size();
+        out.resize(at + kChunk);
+        const size_t got = SDL_ReadIO(io, out.data() + at, kChunk);
+        out.resize(at + got);
+        if (got == 0) {
+            ok = SDL_GetIOStatus(io) == SDL_IO_STATUS_EOF;
+            break;
+        }
+    }
+    SDL_CloseIO(io);
+    if (!ok) out.clear();
+    return ok;
 }
 
 bool writeFileAtomic(const std::string& path, const void* data, size_t size) {

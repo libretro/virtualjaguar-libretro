@@ -787,11 +787,12 @@ single instance.
 
 ## Server libraries
 
-Choose **File > Server library...** or **Servers...** in the game library. Use
-**Add server** to create a named tab. Enter the origin, including any port, and
-choose **Emulation Server** or **RomM**. In the new tab, enter the access token
-and choose **Connect / refresh server**. Use HTTPS when sending credentials
-outside a trusted local network.
+Each server is a tab in the game library, next to **Cartridges** and **Jaguar
+CD**, drawn with the same tiles. Choose **Servers...** in the library (or
+**File > Servers...**) to add one: pick **Emulation Server** or **RomM**, give
+it a name and its origin (including any port), then enter the access token and
+choose **Save and refresh**. Use HTTPS when sending credentials outside a
+trusted local network.
 
 - **Emulation Server** uses the native ECS v1 API. Use a device or guest token
   with read access, or leave it empty if the server admits your LAN connection.
@@ -803,19 +804,28 @@ outside a trusted local network.
   For grouped gateway downloads such as multi-file CDs, connect to the native
   **Emulation Server** origin.
 
-Pick a library on ECS, select **Jaguar cartridges** or **Jaguar CD**, and search
-by title. **Load more** continues the current tab's result list. The app restores
-each tab's name, system, ECS library and last submitted search at startup.
-Loaded pages and errors stay with their tab during the session. Visible rows
-request PNG covers on demand. When RomM advertises a derived WebP cover, the
-app requests its original PNG. Missing or unsupported covers leave the row usable.
+A refresh fetches the server's whole Jaguar list in one go: every ECS library
+the token can read, cartridges and CDs, every page (up to 10000 games). There
+is no paging in the tab; the toolbar's search box and its **All / Cartridges /
+Jaguar CD** filter work on the full list. The list and the covers are saved
+under `<data>/content-server/servers/`, so a tab fills at startup before any
+request and still shows when the server is down. Every server is checked once
+at startup; **Refresh** checks again. The tab and the status line say whether
+the server is **online**, **offline** (unreachable) or **sign-in failed** (the
+token was rejected). A failed refresh keeps the saved list.
 
-Select **Download and play** to fetch game files. The background transfer shows
-progress and supports cancellation. Downloads can contain up to 512 files and
-8 GiB. RomM fetches a file list at launch and streams individual game files, so
-CUE tracks and on-disk M3U entries can keep their relative layout. Provide
-unpacked cartridge images or supported disc sets with their descriptors. For
-multiple discs, supply an M3U in the server's game folder.
+Click a tile to download and play it. With **Load in place** on (the default),
+the game downloads into the app's server cache and boots from there. With it
+off, the downloaded files are copied into your first library folder under
+`<server name>/<game>/` (a CD keeps its tracks next to its descriptor), the
+library rescans so the game also appears under Cartridges or Jaguar CD, and
+the copy boots. The setting is kept per server. Downloads show progress on the
+tile and the status line, and **Cancel** stops them. Downloads can contain up
+to 512 files and 8 GiB. RomM fetches a file list at launch and streams
+individual game files, so CUE tracks and on-disk M3U entries can keep their
+relative layout. Provide unpacked cartridge images or supported disc sets with
+their descriptors. For multiple discs, supply an M3U in the server's game
+folder.
 
 Managed ECS items verify manifest SHA-256 hashes. Both protocols validate
 paths, sizes and descriptor references before publishing files under
@@ -825,19 +835,19 @@ loader. **Open recent** can launch that local copy later. Stable launch
 filenames distinguish games on different server origins, even with overlapping
 server-side IDs.
 
-Select a game to see its **Add-ons**. **Download** saves the selected file
+Right-click a tile for its **Add-ons**. **Download** saves the selected file
 under `<data>/content-server/` and shows its local path. **Download and boot
 patched** downloads a Jaguar cartridge and its selected IPS, checks the base
 against any supplied size or checksum, then boots the patched bytes in memory.
-The server ROM and the downloaded base are preserved. Other formats are
-marked **Download only**. Current ECS servers expose saved patches for scanned
-games, including through the gateway. RomM lists add-ons from the game's
-file metadata.
+The server ROM and the downloaded base are preserved. Other formats can only
+be downloaded. Current ECS servers expose saved patches for scanned games,
+including through the gateway. RomM lists add-ons from the game's file
+metadata.
 
 **Remember token in credential store** uses Keychain on macOS, Credential
 Manager on Windows and Secret Service on Linux. If the store is unavailable,
-the token stays in memory for the session. **Forget server** removes its saved
-tab and token. Completed downloads remain available locally.
+the token stays in memory for the session. **Forget server** removes its tab,
+its token and its saved list. Completed downloads remain available locally.
 
 ## Where files go
 
@@ -1088,6 +1098,31 @@ not change the windowed menu preference. The setting also belongs to Interface's
 cases on the dedicated display host: fullscreen entry/exit, top-edge hover, F1, saved preference and screenshots.
 `window_chrome_unit` drives real ImGui viewports with a fake platform backend to check native close, collapsing,
 reattachment and decoration-less backends without opening a window.
+
+## Recording
+
+**F12** starts and stops a video recording of the running game, **Shift+F12** pauses it (both can be
+rebound in Settings > Recording), and the File menu does the same. On macOS it uses the system's own encoder, with nothing to install (`record.backend`, `auto` by default, uses `ffmpeg` when one is found); elsewhere the app pipes the picture and sound into `ffmpeg` (5.1 or newer), which you install
+yourself; it is not bundled. Files go to `<Videos>/Virtual Jaguar/` by default. There are six built-in
+presets (H.264 MP4, HEVC MP4, lossless MKV, ProRes MOV, AV1 MKV, PNG image sequence), hardware encoders
+where ffmpeg has them, and a choice of the game's picture or the picture with shaders. File > Export recordings
+re-encodes recordings you already have to several presets at once (ffmpeg only). The Mac App Store build records with the macOS encoder only. The guide, with the install commands and the known limits, is
+[`docs/app-recording.md`](../docs/app-recording.md).
+
+| Flag | |
+| --- | --- |
+| `--record FILE` | record to FILE, replacing a file of that name; its extension must match the preset's container (none: added; a name ending in `/` is refused; image sequences: a folder name) (headless: each game in turn; windowed: starts at the first picture) |
+| `--record-preset NAME` | a built-in preset by name (default `Share (H.264 MP4)`) |
+| `--record-source game\|shader` | the game's picture, or the shader chain's output (needs a window) |
+| `--record-overlay NAME\|none` | draw the overlay set NAME (text, stats, images; `recording-overlays.ini` in the data folder) on the recording or stream; `none` = no overlay; see [Overlays](../docs/app-recording.md#overlays) |
+| overlay limits | a set has up to 32 items (64 sets); text 2048 bytes; images 16 MiB (SVG 2 MiB and at most 10000 shapes / 200000 points), 8192 px a side, GIF 500 frames; fonts 16 MiB, plain TrueType only; images and fonts must be regular files; all of a set's files together 192 MiB; the sets file 1 MiB. Anything over a limit is left out with a message and the recording goes on; see [Overlays](../docs/app-recording.md#overlays) |
+| `--record-backend auto\|ffmpeg\|os\|null` | who writes the file (default: the `record.backend` setting, `auto`: ffmpeg when found, else the macOS or Windows encoder); `null` counts and hashes the frames and audio, writes nothing |
+| `--stream URL` | stream the game live to an ingest address (`rtmp://`, `rtmps://`, `srt://` or `https://` for WHIP), without the key: the key is `VJ_STREAM_KEY` or the one saved in Settings > Recording > Streaming. Headless runs in real time. Refused in the Mac App Store build and together with `--record`; see [Recording](../docs/app-recording.md#streaming) |
+| `--export FILE` | batch export, no game and no visible window (headless; a hidden GL context with `--export-shader`): re-encode FILE (repeatable) with each `--export-preset`; reads your data folder (presets, ffmpeg setting; or `--data-dir`) and writes nothing in it; one `export: OK` / `export: FAIL` line per job, exit 1 if any failed |
+| `--export-preset NAME` | a preset to export with, built-in or yours (repeatable; default `Share (H.264 MP4)`) |
+| `--export-dir DIR` | where the exports go (default: beside each input) |
+| `--export-shader NAME` | instead of the plain re-encode, run each `--export FILE` through this shader preset (repeatable; a bundled name such as `vj-scanlines`, or a `.slangp` path); encoded with the one `--export-preset`, into `<input> <shader>.<ext>`. Needs a window: `--headless` exits 2 |
+| `--export-shader-size SIZE` | the shaded picture's size: `4x` (default, a multiple of the input) or a height such as `1080` |
 
 ## Discord
 

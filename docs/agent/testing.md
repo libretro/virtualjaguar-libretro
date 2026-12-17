@@ -99,6 +99,12 @@ Build: `cc -O2 -Wall -std=c99 $(INCFLAGS) -o test_foo test_foo.c test/harness/ha
   external accesses that function so any tool (S0 gate, CF canary) sees the result — a one-shot
   cross-check, never a tuning knob. Doom 68K wait loops: `9C80:9C8A 4662:4670` (GPU done flag),
   `E36A:E386 E30E:E336` (dspfinished), `12F74:12F80 4670:4688` ($279D4); DSP idle `F1B092:F1B0A0`.
+- `test/tools/vjbench` — headless benchmark for CI (`make test/tools/vjbench`, plain or
+  TEST_EXPORTS core; `docs/headless-benchmark.md` has the schema). One JSON object per run:
+  deterministic game fps / frame time from the video output and the bus profiler's per-chip bus
+  shares for the measured frames, plus host `retro_run` ms under `host`. Defaults
+  `virtualjaguar_dram_timing=measured` (bus numbers are zero without it), which is not the core
+  default. `test/tools/vjbench_test.sh` (schema + determinism on yarc) runs in `make test`.
 - `test/tools/corpus_ab_sweep.sh` — A/B two cores across a ROM corpus, comparing the **full**
   framebuffer hash stream: `corpus_ab_sweep.sh <base-core> <new-core> [rom-dir]`
   (`FRAMES`, `TMO`, `VJ_ROMS`). Use it before merging anything that touches rendering. Two guards,
@@ -109,7 +115,11 @@ Build: `cc -O2 -Wall -std=c99 $(INCFLAGS) -o test_foo test_foo.c test/harness/ha
   count comparison calls a real change "no change"). Exit 1 on any SKIP: an unchecked ROM must not
   look like a clean sweep. `AUDIO=1` also hashes each frame's audio (`frame_hash_ab --audio-hash`)
   and reports video/audio differing-frame counts -- use it for any DSP/audio change; `ARGS="--bios
-  --option ..."` passes extra args to both arms. Only top-level ROMs in the dir are swept: for a
+  --option ..."` passes extra args to both arms. Carts are swept from the top level of the dir only;
+  Jaguar CD images (`.cue`/`.chd`/`.cdi`) are found up to two levels down (`<dir>/<title>/<title>.cue`),
+  automatically when present (`CD=1` requires them, `CD=0` skips them), and run with 1800 frames, a
+  240 s timeout and `--system-dir` (`SYSDIR`, default `test/roms/private`). Many DSP sound engines
+  are CD titles, so sweep `Jaguar CD/BinCue` with `AUDIO=1` for any DSP/audio change. For a
   parallel run, symlink chunks of the corpus into scratch dirs (never into the ROM tree).
 - `test/sram_test.sh` — SRAM round-trip.
 - `test/tools/cd_boot_matrix.sh` — per-title CD boot-stage matrix (HLE + BIOS) vs
@@ -373,7 +383,18 @@ The CTest label `emu_thread` (`app/cmake/VJEmuThreadTests.cmake`, plus the RA tw
   They are `RUN_SERIAL` and real-time: a "no link within 30s" under heavy host load is load, so re-run them alone
   before reading anything into it.
 - **Busy spinner:** `smoke_busy_threaded` runs with `VJ_TEST_SLOW_CALL_MS=400` (the load `call()` sleeps that long on
-  the emulation thread, max 5000) and expects `[emu] busy: a call has taken over 250 ms`.
+  the emulation thread, max 20000) and expects `[emu] busy: a call has taken over 250 ms`.
+- **Busy steps and cancel:** every open / close / switch / save is a `BusyStatus` operation (`app/src/busy_status.h`,
+  `busy_status_unit`). One over 250 ms logs `[busy] Opening <game> took N s: <step> N s, ...`; a wait over 5 s logs
+  `[busy] still waiting after N s: ...` naming the step. `smoke_busy_steps_threaded` checks the summary line;
+  `smoke_busy_cancel_threaded` adds `VJ_TEST_BUSY_CANCEL_MS=300` (the busy frame requests a cancel after that long,
+  as its Cancel button does) and expects `open cancelled`. A UI iteration over 250 ms outside those logs
+  `[ui] slow frame: ...` with where the time went. The overlay's text and buttons (`busy_overlay.cpp`, a second ImGui
+  context) need a window: `VJ_TEST_BUSY_SHOT=<png>` saves the busy frame after 1 s and, with a delay over 11 s,
+  again as `<png>.late.png` once it offers Quit (run it on the Studio).
+  `VJ_TEST_BUSY_PRESS=cancel@1500` (or `esc@1500`, `quit@11500`) queues that click or key press as SDL would, aimed
+  at the button as drawn, so the overlay's hit-testing, the two-click Quit (exit code 3) and the input flush run
+  without a pointer; an ssh session cannot post real clicks on the Studio (no Accessibility permission).
 - **Failed start:** `emu_thread_start_fallback` runs with `VJ_TEST_EMU_START_FAIL=1`, which takes the real failure
   branch of `App::startEmuThread`: the run falls back inline.
 

@@ -1,6 +1,8 @@
 # Virtual Jaguar libretro
 
 [![C/C++ CI](https://github.com/libretro/virtualjaguar-libretro/actions/workflows/c-cpp.yml/badge.svg)](https://github.com/libretro/virtualjaguar-libretro/actions/workflows/c-cpp.yml)
+[![Regression tests](https://img.shields.io/badge/GitHub-Regression%20tests-57606a?logo=github)](https://github.com/libretro/virtualjaguar-libretro/actions/workflows/regression-test.yml)
+[![App packages](https://img.shields.io/badge/GitHub-App%20packages-57606a?logo=github)](https://github.com/libretro/virtualjaguar-libretro/actions/workflows/app-package.yml)
 [![Latest release](https://img.shields.io/github/v/release/libretro/virtualjaguar-libretro)](https://github.com/libretro/virtualjaguar-libretro/releases)
 [![License](https://img.shields.io/github/license/libretro/virtualjaguar-libretro)](LICENSE)
 
@@ -54,6 +56,7 @@ A standalone front end for the same core, in `app/`: SDL3 for window, audio and 
 
 - **Library:** your games in Cartridges, Jaguar CD, Favorites, Recently played, Save states and BIOS & system tabs; identified by CRC32 (No-Intro, Redump), box art from [libretro-thumbnails](https://github.com/libretro-thumbnails/Atari_-_Jaguar) on demand, title cards or your own cover for discs.
 - **Playing:** save states with thumbnails and "Resume where I left off", per-device and per-game remapping (all 12 keypad keys, rotary, mice, light gun, Team Tap), cheats from the libretro database, several windows at once, and link-cable netplay on a local network (not rollback, not for the Internet).
+- **Recording and streaming:** F12 records gameplay to video, with or without the shader, using ffmpeg or the macOS / Windows encoder; overlays, live streaming (RTMP, SRT, WHIP) and batch export. New in v3.16.0; see [docs/app-recording.md](docs/app-recording.md).
 - **Look & feel:** dark, light and custom themes with an editor, a choice of interface font, RetroArch `.slangp` shaders through [librashader](https://github.com/SnowflakePowered/librashader) with the [slang-shaders](https://github.com/libretro/slang-shaders) CRT, scanline and interpolation families bundled, aspect fit and integer scaling, and native menus on each OS. The macOS and Windows packages bundle librashader; on Linux install a librashader package, and the macOS universal package currently ships an arm64-only copy, so shaders may be unavailable on Intel Macs ([packaging notes](app/packaging/README.md#macos-notes)).
 - **RetroAchievements and Discord:** softcore by default, optional hardcore (no loading states, no cheats), login token kept in the system keychain; optional Discord Rich Presence for the game you are playing. See the [privacy policy](https://jaguar.provenance-emu.com/privacy.html) and [terms](https://jaguar.provenance-emu.com/terms.html).
 - **AI players:** the [Neuro game API](https://github.com/VedalAI/neuro-sdk): Neuro-sama, or any AI that speaks it, plays as Player 1 through controller actions and per-game profiles (Tempest 2000 built in). See [docs/neuro.md](docs/neuro.md).
@@ -86,6 +89,8 @@ or the [installer script](https://jaguar.provenance-emu.com/#get) with `--what a
 ## Jaguar homebrew development
 
 [JagStudio](https://reboot-games.com/jagstudio/) is an Atari Jaguar development suite for assembly, BASIC and C. Its [quickstart](https://reboot-games.com/jagstudio/QuickstartGuide.html) uses the original Virtual Jaguar to run example projects. See [Homebrew workflow](docs/app-debug-tools.md#homebrew-workflow) for the current desktop app's symbol loading, breakpoints and reload on rebuild.
+
+The [Atari Jaguar 240p Test Suite](https://github.com/JoeMatt/atari_jaguar_240p_test_suite) (a fork of [BitJag's Jaguar port](https://github.com/BitJag/atari_jaguar_240p_test_suite) of [Artemio Urbina's 240p Test Suite](https://github.com/ArtemioUrbina/240pTestSuite)) is a cart ROM of calibration patterns, lag tests and hardware probes. Its CI builds this core and boots every pull request's ROM in it for 60 frames.
 
 ## Features
 
