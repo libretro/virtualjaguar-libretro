@@ -124,16 +124,22 @@ static void testParse() {
     CHECK(p.files().size() == 2 && p.files()[0] == "game-nopage.s" && p.files()[1] == "jaguar.inc");
     CHECK(whereAt(p, 0x10) == "game-nopage.s:12" && whereAt(p, 0x4C) == "game-nopage.s:25");
 
-    // CRLF line ends read the same.  Build them from the fixture's lines with any '\r' already there dropped, so the
-    // input is exactly CRLF however the fixture was checked out (git's autocrlf on Windows hands it over as CRLF).
-    std::string crlf;
-    for (char c : fixture("game.prn")) {
-        if (c == '\r') continue;
-        if (c == '\n') crlf += '\r';
+    // CRLF line ends read the same, and so do CR CR LF ones (a CRLF file converted to CRLF again).  Built from the
+    // fixture's LF form whatever line ends the checkout gave it.
+    std::string lf, crlf, crcrlf;
+    for (char c : fixture("game.prn"))
+        if (c != '\r') lf += c;
+    for (char c : lf) {
+        if (c == '\n') crlf += '\r', crcrlf += "\r\r";
         crlf += c;
+        crcrlf += c;
     }
     SourceListing w;
     CHECK(parse(w, crlf, "game.prn") == ListingParse::Ok && w.lines().size() == l.lines().size() && whereAt(w, 0x58) == "game.s:29");
+    CHECK(codeAt(w, 0x10) && w.lines()[codeAt(w, 0x10)->source].text == ".copy:  move.l  (a0)+,(a1)+");
+    SourceListing w2;
+    CHECK(parse(w2, crcrlf, "game.prn") == ListingParse::Ok && w2.lines().size() == l.lines().size() && whereAt(w2, 0x58) == "game.s:29");
+    CHECK(w2.codes().size() == l.codes().size() && w2.codeBytes() == l.codeBytes());
 }
 
 static void testNotListings() {

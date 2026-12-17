@@ -261,7 +261,9 @@ ListingParse SourceListing::parse(const char* text, size_t size, const std::stri
         const size_t end = nl ? (size_t)(nl - text) : size;
         std::string line(text + pos, end - pos);
         pos = end + 1;
-        if (!line.empty() && line.back() == '\r') line.pop_back();
+        // LF, CRLF, or a CRLF file that went through a second LF -> CRLF conversion (CR CR LF): every CR before the LF
+        // is the line end, not a control character in the source.
+        while (!line.empty() && line.back() == '\r') line.pop_back();
         size_t ff = 0;
         while (ff < line.size() && line[ff] == '\f') ff++;
         if (ff) line.erase(0, ff);
