@@ -36,7 +36,7 @@ core and with a `TEST_EXPORTS=1` core alike.
 | `--bios` | Boot through the BIOS instead of HLE |
 | `--system-dir DIR` | Where the BIOS is looked up (default `/tmp`) |
 | `--bus-trace SPEC` | Also write a per-access bus trace.  `SPEC` is `N[@FRAME][+CLK][,gpudsp[:WINDOW]]` or `N@gpudsp[:WINDOW]`, as in [`bus-profiler.md`](bus-profiler.md#bus-trace); `FRAME` counts like `--press` |
-| `--bus-trace-out FILE` | Where the trace goes (default `vjbench-bus-trace.txt` in the current directory, or `$VJ_BUS_TRACE` when that is set).  The file is replaced, and kept after the run.  A path that is also the bus profile (`$VJ_BUS_PROFILE`), `--out`, the core, the ROM, `--load-state` or `--system-dir` is refused (exit 1) before anything is removed |
+| `--bus-trace-out FILE` | Where the trace goes (default `vjbench-bus-trace.txt` in the current directory, or `$VJ_BUS_TRACE` when that is set).  The file is replaced, and kept after the run.  A path that is also the bus profile (`$VJ_BUS_PROFILE`), `--out`, the core, the ROM, `--load-state` or `--system-dir` is refused (exit 1) before anything is removed, and so is a path that names a directory, a device or anything else that is not a regular file (or a link) |
 
 `--press` frame numbers count from the first frame of the run, **warmup
 included**: frame 1 is the first frame the core runs.  Every frame number in
@@ -182,7 +182,7 @@ the holds.
 | Key | Type | Meaning |
 |---|---|---|
 | `spec` | string | The `--bus-trace` spec |
-| `file` | string | Where the trace was written, as given |
+| `file` | string | Where the trace was written, as given.  A byte of the path that is not UTF-8 is written as the escape `\udcXX` (the "surrogateescape" form; Python gets the path's bytes back with `os.fsencode`), here and in every other string of the JSON |
 | `lines` | integer | Access lines in the file (pre-roll lines before a trigger included; `#` comment lines not) |
 | `complete` | boolean | `true` when the trace reached its count; `false` when the run ended first (or the trigger never came) |
 

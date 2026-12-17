@@ -15,7 +15,10 @@
 #       the documented format, is byte-identical across two runs, and
 #       turning it on changes no emulated number in the JSON;
 #   (f) a --bus-trace-out that is another file of the run (the bus
-#       profile, --out, the ROM) is refused, and nothing is removed.
+#       profile, --out, the ROM), also spelled another way, or that is a
+#       directory, is refused, and nothing is removed;
+#   (g) a trace path that is not UTF-8 still gives JSON that parses, and
+#       its "file" gives the path's bytes back (surrogateescape).
 #
 # Works with a plain `make` core and with a TEST_EXPORTS=1 core.
 #
@@ -302,10 +305,19 @@ done
 # one file), the JSON output, or the ROM itself.
 cp "$ROM" "$WORK/rom-copy.j64"
 printf 'keep' > "$WORK/keep.json"
-for CASE in profile out rom; do
+# A profile an earlier run left, named another way (it must still be there
+# when the paths are compared), and one that does not exist yet.
+printf 'stale' > "$WORK/prof.txt"
+for CASE in profile profile-alias profile-alias-new out rom; do
     case "$CASE" in
         profile) EXTRA=(--bus-trace-out "$WORK/same.txt")
                  export VJ_BUS_PROFILE="$WORK/same.txt" ;;
+        profile-alias)
+                 EXTRA=(--bus-trace-out "$WORK/./prof.txt")
+                 export VJ_BUS_PROFILE="$WORK/prof.txt" ;;
+        profile-alias-new)
+                 EXTRA=(--bus-trace-out "$WORK/./new-prof.txt")
+                 export VJ_BUS_PROFILE="$WORK/new-prof.txt" ;;
         out)     EXTRA=(--bus-trace-out "$WORK/keep.json"
                         --out "$WORK/./keep.json") ;;
         rom)     EXTRA=(--bus-trace-out "$WORK/./rom-copy.j64") ;;
@@ -324,10 +336,51 @@ for CASE in profile out rom; do
     fi
 done
 if ! cmp -s "$ROM" "$WORK/rom-copy.j64" \
-        || [ "$(cat "$WORK/keep.json")" != keep ]; then
+        || [ "$(cat "$WORK/keep.json")" != keep ] \
+        || [ "$(cat "$WORK/prof.txt")" != stale ] \
+        || [ -e "$WORK/new-prof.txt" ]; then
     echo "FAIL: a refused trace path still removed or wrote a file" >&2
     exit 1
 fi
+
+# A directory is not replaced (remove() would delete an empty one).
+mkdir "$WORK/trace-dir"
+if "$BENCH" "$CORE" "$ROM" --frames 3 --warmup 0 --bus-trace 10 \
+        --bus-trace-out "$WORK/trace-dir" > "$WORK/dir.json" \
+        2> "$WORK/dir.err"; then
+    echo "FAIL: vjbench accepted a directory as the bus trace path" >&2
+    exit 1
+fi
+if [ ! -d "$WORK/trace-dir" ] \
+        || ! grep -q "is not a regular file" "$WORK/dir.err"; then
+    echo "FAIL: a directory trace path was removed, or not the reason" >&2
+    cat "$WORK/dir.err" >&2
+    exit 1
+fi
+
+# A trace path that is not UTF-8: the JSON still parses, and "file" gives
+# the bytes back.
+NONUTF="$WORK/tr"$'\xff\xc3-\xc3\xa9.txt'
+"$BENCH" "$CORE" "$ROM" --frames 3 --warmup 0 --bus-trace 10 \
+    --bus-trace-out "$NONUTF" > "$WORK/nonutf.json" 2> "$WORK/nonutf.err" || {
+    echo "FAIL: vjbench failed with a non-UTF-8 trace path" >&2
+    cat "$WORK/nonutf.err" >&2
+    exit 1
+}
+python3 - "$WORK/nonutf.json" "$WORK" <<'PY'
+import json
+import os
+import sys
+
+raw = open(sys.argv[1], "rb").read()
+raw.decode("utf-8")   # the JSON text itself is UTF-8
+f = json.loads(raw)["bus_trace"]["file"]
+want = os.fsencode(sys.argv[2]) + b"/tr\xff\xc3-\xc3\xa9.txt"
+if os.fsencode(f) != want:
+    sys.exit("FAIL: bus_trace.file %r does not give the path back" % f)
+if not os.path.exists(want):
+    sys.exit("FAIL: the non-UTF-8 trace file was not written")
+PY
 
 # The core uses the first of a repeated option, so the JSON must name it.
 "$BENCH" "$CORE" "$ROM" --warmup 5 --frames 10 \

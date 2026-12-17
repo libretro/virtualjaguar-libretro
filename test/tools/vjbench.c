@@ -223,18 +223,60 @@ static double percentile(const double *sorted, unsigned n, double p)
     return sorted[rank - 1];
 }
 
+/* Length of the well-formed UTF-8 sequence at s (1-4), or 0 when the
+ * byte there does not start one (RFC 3629: no overlongs, no surrogates,
+ * nothing past U+10FFFF). */
+static int utf8_len(const unsigned char *s)
+{
+    unsigned char c = s[0];
+    int n, i;
+
+    if (c < 0x80)
+        return 1;
+    if (c >= 0xC2 && c <= 0xDF)
+        n = 2;
+    else if (c >= 0xE0 && c <= 0xEF)
+        n = 3;
+    else if (c >= 0xF0 && c <= 0xF4)
+        n = 4;
+    else
+        return 0;
+    for (i = 1; i < n; i++)
+        if ((s[i] & 0xC0) != 0x80)
+            return 0;
+    if ((c == 0xE0 && s[1] < 0xA0) || (c == 0xED && s[1] > 0x9F)
+        || (c == 0xF0 && s[1] < 0x90) || (c == 0xF4 && s[1] > 0x8F))
+        return 0;
+    return n;
+}
+
+/* A JSON string.  Text that is not UTF-8 (a file name is bytes) cannot be
+ * copied into JSON as is: each byte XX that does not start a well-formed
+ * sequence is written as the escape \udcXX, the "surrogateescape" form
+ * (PEP 383), so a reader gets the bytes back exactly (Python:
+ * os.fsencode(value)).  docs/headless-benchmark.md says so. */
 static void json_string(FILE *out, const char *s)
 {
+    const unsigned char *p = (const unsigned char *)s;
+    int n;
+
     fputc('"', out);
-    for (; s && *s; s++)
+    while (p && *p)
     {
-        unsigned char c = (unsigned char)*s;
+        unsigned char c = *p;
         if (c == '"' || c == '\\')
             fprintf(out, "\\%c", c);
         else if (c < 0x20)
             fprintf(out, "\\u%04x", c);
+        else if ((n = utf8_len(p)) == 0)
+            fprintf(out, "\\udc%02x", c);
         else
-            fputc(c, out);
+        {
+            fwrite(p, 1, (size_t)n, out);
+            p += n;
+            continue;
+        }
+        p++;
     }
     fputc('"', out);
 }
@@ -494,6 +536,44 @@ static void write_bus(FILE *out, const bus_totals *bt)
  * Returns -1 when the file cannot be read. */
 /* Whether two paths name the same file: the same text, or (both
  * existing) the same device and inode. */
+/* The directory part of `path` ("." when it has none) into buf. */
+static void dir_part(const char *path, char *buf, size_t cap)
+{
+    const char *slash = strrchr(path, '/');
+    size_t n;
+
+    if (!slash)
+    {
+        snprintf(buf, cap, ".");
+        return;
+    }
+    n = (size_t)(slash - path);
+    if (n == 0)
+        n = 1;   /* "/name": the root */
+    if (n >= cap)
+        n = cap - 1;
+    memcpy(buf, path, n);
+    buf[n] = '\0';
+}
+
+/* Same name in the same directory (by device and inode). */
+static int same_dir_entry(const char *a, const char *b)
+{
+    char da[1024], db[1024];
+    struct stat sa, sb;
+    const char *na = strrchr(a, '/'), *nb = strrchr(b, '/');
+
+    na = na ? na + 1 : a;
+    nb = nb ? nb + 1 : b;
+    if (strcmp(na, nb) != 0 || !na[0])
+        return 0;
+    dir_part(a, da, sizeof(da));
+    dir_part(b, db, sizeof(db));
+    if (stat(da, &sa) != 0 || stat(db, &sb) != 0)
+        return 0;
+    return sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino;
+}
+
 static int same_file(const char *a, const char *b)
 {
     struct stat sa, sb;
@@ -502,9 +582,12 @@ static int same_file(const char *a, const char *b)
         return 0;
     if (!strcmp(a, b))
         return 1;
-    if (stat(a, &sa) != 0 || stat(b, &sb) != 0)
-        return 0;
-    return sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino;
+    if (stat(a, &sa) == 0 && stat(b, &sb) == 0)
+        return sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino;
+    /* One does not exist (yet): two spellings of one path still name one
+     * file once it is written ($D/./p.txt and $D/p.txt), so compare the
+     * directories and the names in them. */
+    return same_dir_entry(a, b);
 }
 
 static long count_trace_lines(const char *path, int *complete)
@@ -555,6 +638,8 @@ int main(int argc, char **argv)
     unsigned num_press = 0, warmup = DEFAULT_WARMUP, i, total;
     unsigned unique = 0, runs = 0, run_len = 0, run_worst = 0;
     int have_prev = 0, own_profile = 0, hargc = 0, positionals = 0, a, fd;
+    int stale_profile = 0;
+    struct stat st;
     /* Files the run reads or writes besides the trace: the trace path
      * must not name one (it is removed, then written by the core). */
     const char *other_files[16];
@@ -685,14 +770,9 @@ int main(int argc, char **argv)
         && strlen(env_profile) < sizeof(profile_path))
     {
         strcpy(profile_path, env_profile);
-        /* A file left there by an earlier run must not be read back as
-         * this run's if the core turns out to write none. */
-        if (remove(profile_path) != 0 && errno != ENOENT)
-        {
-            fprintf(stderr, "vjbench: cannot replace the bus profile at "
-                            "'%s'\n", profile_path);
-            return 1;
-        }
+        /* Removed below, once the trace path has been checked against it
+         * (a removed file has no inode to compare). */
+        stale_profile = 1;
     }
     else
     {
@@ -740,6 +820,37 @@ int main(int argc, char **argv)
                             "another file of this run\n", trace_out);
             goto fail;
         }
+        /* Only a file (or a link, which remove() takes away, not what it
+         * points to) is replaced: never a directory, a device or a
+         * pipe. */
+        if (lstat(trace_out, &st) == 0 && !S_ISREG(st.st_mode)
+            && !S_ISLNK(st.st_mode))
+        {
+            fprintf(stderr, "vjbench: the bus trace path '%s' is not a "
+                            "regular file\n", trace_out);
+            goto fail;
+        }
+    }
+
+    /* A profile left by an earlier run must not be read back as this
+     * run's if the core turns out to write none.  Like the trace, only a
+     * file or a link is removed. */
+    if (stale_profile && lstat(profile_path, &st) == 0
+        && !S_ISREG(st.st_mode) && !S_ISLNK(st.st_mode))
+    {
+        fprintf(stderr, "vjbench: the bus profile path '%s' is not a "
+                        "regular file\n", profile_path);
+        goto fail;
+    }
+    if (stale_profile && remove(profile_path) != 0 && errno != ENOENT)
+    {
+        fprintf(stderr, "vjbench: cannot replace the bus profile at "
+                        "'%s'\n", profile_path);
+        goto fail;
+    }
+
+    if (trace_spec)
+    {
         /* An old file must not be read back as this run's. */
         if (remove(trace_out) != 0 && errno != ENOENT)
         {
