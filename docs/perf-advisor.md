@@ -173,7 +173,8 @@ that was not measured is `null`.
   `other` stall share under Pipeline Timing often means branch refill ticks
   from such a loop.
 - **The RISC instruction counts include idle-loop fast-forward.**  With
-  RISC Idle-Loop Fast-Forward on, skipped loop iterations still count.
+  RISC Idle-Loop Fast-Forward on, skipped loop iterations still count,
+  and so do their delay slots in `delay_slots_per_field`.
 
 ## Counters in normal builds
 
@@ -191,9 +192,6 @@ read changes nothing.  Before, they were only reachable through the
 - The blit setup costs and every saving are estimates (see above).
 - If the bus profiler has no frame for a field, the field length falls back
   to the core's nominal field rate (about 1/60 s NTSC, 1/50 s PAL).
-- `delay_slots_per_field` misses the delay slots of loop iterations that
-  RISC Idle-Loop Fast-Forward skipped (the instruction count includes
-  them).
 - No JTRM PDFs were at hand when this was written.  The hardware references
   point to the `docs/jtrm-*.md` notes and were checked against them, not
   against the PDFs.
