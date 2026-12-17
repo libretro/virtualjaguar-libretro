@@ -57,6 +57,13 @@ trusted="virtualjaguar-libretro ${LANE:-release} ${GITHUB_SHA:-} $(date -u +%Y-%
 # minisign reads the password from stdin when it is not a terminal.
 printf '%s\n' "${MINISIGN_PASSWORD:-}" | minisign -S -s "$key" -m "$sums" \
   -t "$trusted" -c "SHA256SUMS.txt of https://github.com/libretro/virtualjaguar-libretro" >/dev/null
+# An SLH-DSA key (the minisign 2.0 default) signs into .minisig2, which nothing
+# downstream ships or checks, and minisign 0.12 cannot verify.
+if [ ! -s "$sums.minisig" ]; then
+  command rm -f "$sums.minisig2"
+  echo "::error::minisign wrote no $sums.minisig: MINISIGN_SECRET_KEY must be an Ed25519 key (minisign -G -E)"
+  exit 1
+fi
 echo "==> signed: $sums.minisig"
 cat "$sums.minisig"
 

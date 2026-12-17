@@ -11,7 +11,7 @@
     <p>Games are not included. You need your own Jaguar cartridge dumps or CD images.</p>
   </description>
   <launchable type="desktop-id">io.github.libretro.VirtualJaguar.desktop</launchable>
-  <url type="homepage">https://jaguar.provenance-emu.com</url>
+  <url type="homepage">https://virtualjaguar.org</url>
   <url type="bugtracker">https://github.com/libretro/virtualjaguar-libretro/issues</url>
   <provides>
     <binary>virtualjaguar</binary>
@@ -26,19 +26,19 @@
   <developer_name>Virtual Jaguar contributors</developer_name>
   <screenshots>
     <screenshot type="default">
-      <image type="source" width="1280" height="860">https://jaguar.provenance-emu.com/assets/app_library.png</image>
+      <image type="source" width="1280" height="860">https://virtualjaguar.org/assets/app_library.png</image>
       <caption>The game library, with box art</caption>
     </screenshot>
     <screenshot>
-      <image type="source" width="1280" height="860">https://jaguar.provenance-emu.com/assets/app_game_crt.png</image>
+      <image type="source" width="1280" height="860">https://virtualjaguar.org/assets/app_game_crt.png</image>
       <caption>A game with a CRT shader preset</caption>
     </screenshot>
     <screenshot>
-      <image type="source" width="1280" height="860">https://jaguar.provenance-emu.com/assets/app_cheats.png</image>
+      <image type="source" width="1280" height="860">https://virtualjaguar.org/assets/app_cheats.png</image>
       <caption>Cheats</caption>
     </screenshot>
     <screenshot>
-      <image type="source" width="1280" height="860">https://jaguar.provenance-emu.com/assets/app_settings_video.png</image>
+      <image type="source" width="1280" height="860">https://virtualjaguar.org/assets/app_settings_video.png</image>
       <caption>Video settings</caption>
     </screenshot>
   </screenshots>

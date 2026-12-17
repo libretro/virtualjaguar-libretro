@@ -258,14 +258,14 @@ bool App::recordingKeyHandled(const SDL_KeyboardEvent& k)
 // does not reach the game).  Escape cancels; a modifier alone keeps waiting; a key the rules refuse says why and keeps waiting.
 bool App::recordingKeyWaiting() const
 {
-    return recUi_ && recUi_->keyWait != RecordUiState::KeyWait::None && ImGui::GetFrameCount() - recUi_->keyWaitFrame <= 2;
+    return recUi_ && recUi_->keyWait != RecordUiState::KeyWait::None && !rec::captureWaitExpired(ImGui::GetFrameCount(), recUi_->keyWaitFrame);
 }
 
 bool App::recordingKeyCaptured(const SDL_KeyboardEvent& k)
 {
     if (!recUi_ || recUi_->keyWait == RecordUiState::KeyWait::None) return false;
     RecordUiState& u = *recUi_;
-    if (ImGui::GetFrameCount() - u.keyWaitFrame > 2) {   // the Keys section stopped drawing (the tab or window was closed): its wait is over, the key is a normal one
+    if (rec::captureWaitExpired(ImGui::GetFrameCount(), u.keyWaitFrame)) {   // the Keys section stopped drawing (the tab or window was closed): its wait is over, the key is a normal one
         u.keyWait = RecordUiState::KeyWait::None;
         u.keyNote.clear();
         return false;
@@ -1139,6 +1139,12 @@ void App::drawRecordingTab()
         };
         ImGui::Spacing();
         ImGui::SeparatorText("Keys");
+        // A wait abandoned by closing Settings is dropped here, before a row stamps the frame and brings it back: otherwise the next key
+        // pressed after the tab is opened again would become the recording key.
+        if (u.keyWait != RecordUiState::KeyWait::None && rec::captureWaitExpired(ImGui::GetFrameCount(), u.keyWaitFrame)) {
+            u.keyWait = RecordUiState::KeyWait::None;
+            u.keyNote.clear();
+        }
         keyRow("rectoggle", "Start / stop", recKeyToggle_, RecordUiState::KeyWait::Toggle);
         keyRow("recpause", "Pause / resume", recKeyPause_, RecordUiState::KeyWait::Pause);
 #if VJ_RECORD_FFMPEG
