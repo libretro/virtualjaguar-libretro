@@ -18,7 +18,10 @@
  *     the trace reuses the model's classification, it does not redo it;
  *   - with the timing models off, every row is the plain table cost and
  *     the DSP still traces (DSPExec sends the slice to its armed loop);
- *   - the program computes the same registers with the trace on and off.
+ *   - the program computes the same registers with the trace on and off;
+ *   - an external load followed by an instruction that overwrites its
+ *     destination (issue #811, the load data lands last) logs the value
+ *     the register really holds afterwards, on every loop.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -61,6 +64,7 @@ struct VJSettingsPrefix {
 #define OP_CMP(rs, rd)   OP(30, rs, rd)
 #define OP_MOVEQ(n, rd)  OP(35, n,  rd)
 #define OP_MOVEI(rd)     OP(38, 0,  rd)
+#define OP_LOAD(ra, rd)  OP(41, ra, rd)
 #define OP_STORE(ra, rv) OP(47, ra, rv)
 #define OP_JR(cc, off)   OP(53, (off) & 0x1F, cc)
 #define OP_NOP           OP(57, 0, 0)
@@ -202,6 +206,25 @@ static void build(uint32_t ctrl_addr)
    emit(OP_STORE(5, 6));
 }
 
+/* Issue #811: `load (r1),r2 / moveq #7,r2` -- the load's data is written
+ * back after the moveq, so r2 ends up holding the loaded word, and the
+ * moveq's row must say so (rn is "the register after the instruction"). */
+#define LATE_WB_ADDR 0x00004000u
+#define LATE_WB_DATA 0x12345678u
+static int i_lw_moveq;
+
+static void build_late_wb(uint32_t ctrl_addr)
+{
+   prog_n = 0;
+   ninstr = 0;
+   emit_movei(1, LATE_WB_ADDR);
+   emit(OP_LOAD(1, 2));                            /* external load into r2 */
+   i_lw_moveq = ninstr; emit(OP_MOVEQ(7, 2));      /* overwrites it at once */
+   emit_movei(5, ctrl_addr);
+   emit(OP_MOVEQ(0, 6));
+   emit(OP_STORE(5, 6));
+}
+
 /* ---- CSV ----------------------------------------------------------------- */
 #define NCOL 21
 static const char *const COLS[NCOL] = {
@@ -321,6 +344,17 @@ static void check_hazards(const char *cpu, uint32_t base, uint64_t *const ctr[5]
             "%s: sum of %s column %ld == counter delta %lu", cpu, KINDS[k], sum,
             (unsigned long)(*ctr[k] - before[k]));
    }
+}
+
+static void check_late_wb(const char *cpu, uint32_t base, uint32_t r2_after)
+{
+   int r = row_of(base, i_lw_moveq);
+   CHECK(r2_after == LATE_WB_DATA,
+         "%s: load/moveq to one register keeps the load data (r2=%08X)",
+         cpu, (unsigned)r2_after);
+   CHECK(r >= 0 && strtoul(cell(r, "rn"), NULL, 16) == r2_after,
+         "%s: the moveq's rn is the register after the late write-back "
+         "(rn=%s, r2=%08X)", cpu, r >= 0 ? cell(r, "rn") : "", (unsigned)r2_after);
 }
 
 /* ---- running ---------------------------------------------------------- */
@@ -479,6 +513,26 @@ int main(void)
    check_rows("dsp", DSP_RAM_BASE, 0);
    CHECK(!memcmp(ref_dsp, p_dsp_reg_bank_0 + 1, sizeof(ref_dsp)),
          "dsp: same results on the armed untimed loop");
+
+   /* ---- late load write-back, every loop -------------------------------- */
+   {
+      int pipe;
+      for (pipe = 1; pipe >= 0; pipe--)
+      {
+         printf("-- late load write-back, Pipeline Timing %s\n", pipe ? "on" : "off");
+         p_vjs->gpuPipelineTiming = pipe ? true : false;
+         build_late_wb(GPU_CTRL_ADDR);
+         gpu_prep();
+         p_GPUWriteLong(LATE_WB_ADDR, LATE_WB_DATA, 1);
+         traced(ITRACE_MASK_GPU, "/tmp/vj_itrace_core_gpu_lw.csv", gpu_go, p_instrTraceGPU);
+         check_late_wb("gpu", GPU_RAM_BASE, p_gpu_reg_bank_0[2]);
+         build_late_wb(DSP_CTRL_ADDR);
+         dsp_prep();
+         p_DSPWriteLong(LATE_WB_ADDR, LATE_WB_DATA, 1);
+         traced(ITRACE_MASK_DSP, "/tmp/vj_itrace_core_dsp_lw.csv", dsp_go, p_instrTraceDSP);
+         check_late_wb("dsp", DSP_RAM_BASE, p_dsp_reg_bank_0[2]);
+      }
+   }
 
    p_retro_unload_game();
    p_retro_deinit();

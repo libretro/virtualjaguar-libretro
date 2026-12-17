@@ -5169,15 +5169,10 @@ static DSP_NOINLINE void DSPExecTimed(int32_t cycles)
 			dsp_executeOpcodeT(index);
 			divArmed = NULL;
 		}
-		/* Model hook: timed slice deduction. */
-		if (traceSlice)   /* instruction trace, before the charge clears the stalls */
-			instr_trace_record(ITRACE_CPU_DSP, pcThis, dsp_pc, opcode,
-			                   dsp_reg[opcode & 0x1F],
-			                   pipeTiming ? 1u : (uint32_t)dsp_opcode_cycles[index],
-			                   dsp_bus_stall, dsp_pipe_core_stall);
-		cycles -= DSPTimedCharge(index, riscScale);
-
-		/* Issue #811 late load write-back -- see DSPExec. */
+		/* Issue #811 late load write-back -- see DSPExec.  Ahead of the
+		 * slice deduction (neither reads what the other writes), so the
+		 * trace hook between them sees the register the next instruction
+		 * sees and the stalls DSPTimedCharge() is about to clear. */
 		if (ldxArmed)
 		{
 			if (pcThis == ldxPc
@@ -5193,6 +5188,13 @@ static DSP_NOINLINE void DSPExecTimed(int32_t cycles)
 			ldxArmed = DSPLoadOverwritePeek(&ldxVal, &ldxPc);
 			dsp_ldx_slot = NULL;
 		}
+		if (traceSlice)   /* instruction trace: one never-taken branch when off */
+			instr_trace_record(ITRACE_CPU_DSP, pcThis, dsp_pc, opcode,
+			                   dsp_reg[opcode & 0x1F],
+			                   pipeTiming ? 1u : (uint32_t)dsp_opcode_cycles[index],
+			                   dsp_bus_stall, dsp_pipe_core_stall);
+		/* Model hook: timed slice deduction. */
+		cycles -= DSPTimedCharge(index, riscScale);
 
 		/* D_FLAGS retire -- see DSPExec. */
 		if (dspFlagsRetireDelay)
