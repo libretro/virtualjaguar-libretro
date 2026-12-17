@@ -198,6 +198,17 @@ int main(void)
     check(f != NULL && f->ev[BUSPROF_EV_DRAM_ROW_HIT] == 1
           && f->ev[BUSPROF_EV_DRAM_PAGE_MISS] == 0,
           "the same profile request again keeps the open row");
+    /* A 68000 long two bytes before a 4 KB boundary: its second word
+     * cycle opens the next row (#1319 review). */
+    bus_trace_access(BT_M68K, BT_READ, 0x003ffe, 0, 4);  /* hit, then row 4 */
+    bus_trace_access(BT_M68K, BT_READ, 0x004000, 0, 2);  /* hit: row 4 open  */
+    bus_trace_access(BT_M68K, BT_WRITE, 0x004ffc, 0, 4); /* in one row: hit  */
+    BUSPROF_END_FRAME();
+    f = bus_profile_last();
+    check(f != NULL && f->ev[BUSPROF_EV_DRAM_PAGE_MISS] == 1
+          && f->ev[BUSPROF_EV_DRAM_ROW_HIT] == 3
+          && bus_trace_open_row() == 4,
+          "a long across a 4 KB boundary opens the next row");
     bus_profile_shutdown();
 
     /* ---- the trace file ---- */
@@ -270,6 +281,19 @@ int main(void)
     }
     else
         check(0, "the +CLK trace file was written");
+
+    /* A long that crosses into the next row is one line, and a miss. */
+    now = 0;
+    bus_trace_configure("2", path, count_errors);
+    bus_trace_access(BT_M68K, BT_READ, 0x004000, 0x1234, 2);  /* row 4    */
+    bus_trace_access(BT_M68K, BT_READ, 0x004ffe, 0xdeadbeef, 4);
+    if (slurp(path, buf, sizeof(buf)))
+        check(strstr(buf, "\n1 1 0 68K R 004ffe deadbeef 4 0.00 0 16 miss\n")
+              != NULL && access_lines(buf) == 2
+              && bus_trace_open_row() == 5,
+              "a long across a row boundary: one line, page miss");
+    else
+        check(0, "the row-crossing trace file was written");
 
     /* ---- the GPU+DSP trigger ---- */
     now = 0;

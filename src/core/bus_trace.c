@@ -464,6 +464,14 @@ void bus_trace_access(int master, int rw, uint32_t addr, uint32_t data,
       return;
    addr &= 0xFFFFFFu;
    page = bt_observe(addr);
+   /* A long the 68000 makes as two word cycles can start two bytes
+    * before a 4 KB boundary: its second cycle opens the next row.  One
+    * record, but the observer follows both rows (and a miss in either
+    * makes the record's page a miss). */
+   if (page != BT_PAGE_NONE && size > 1
+       && ((addr + (uint32_t)size - 1u) & 0xFFFu) < (addr & 0xFFFu)
+       && bt_observe(addr + (uint32_t)size - 1u) == BT_PAGE_MISS)
+      page = BT_PAGE_MISS;
    if (!busTraceActive || !bt_file)
       return;
    r.tick = bt_now(master);

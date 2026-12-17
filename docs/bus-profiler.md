@@ -115,6 +115,11 @@ How the row counters are kept, and what that leaves out:
   2 MB DRAM (its mirrors fold onto it); ROM, I/O and the RISC local RAMs
   have no row.  A refresh or a blit closes the row, because the blitter's
   own accesses are not seen one by one, so the next access counts as a miss.
+- A 68000 long is two word cycles.  One that starts two bytes before a
+  4 KB boundary reaches the next row with its second cycle: the observer
+  follows it there, so it counts both rows (a hit or miss, then a miss),
+  and its trace line's page is `miss`.  The timing model still charges the
+  long by its first address.
 - The observer keeps **one** open row for all of DRAM, in **emulation
   order**: a 68000 slice's accesses are made before the GPU's and the DSP's
   for the same stretch of time, so where several masters interleave on the
