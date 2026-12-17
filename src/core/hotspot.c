@@ -2,10 +2,41 @@
  * hotspot.c -- per-processor hot-spot profiler.  See hotspot.h.
  */
 
+/* The report's temporary file is created exclusively (see hs_open_tmp):
+ * POSIX open()/fdopen() on Unix-likes, the CRT's _open() and
+ * MoveFileExA() on Windows, plain stdio elsewhere (consoles). */
+#if defined(_WIN32) && !defined(_XBOX)
+#define HS_FILE_WIN32 1
+#elif defined(__unix__) || defined(__APPLE__) || defined(__HAIKU__)
+#define HS_FILE_POSIX 1
+#if !defined(_POSIX_C_SOURCE) && !defined(_GNU_SOURCE) && !defined(__APPLE__)
+#define _POSIX_C_SOURCE 200112L   /* fdopen() under a strict -std=c99 */
+#endif
+#endif
+
 #include "hotspot.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+
+#if defined(HS_FILE_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <io.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <process.h>
+#include <errno.h>
+#elif defined(HS_FILE_POSIX)
+#include <sys/types.h>
+#include <sys/stat.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <errno.h>
+#endif
 
 int hotspotActive  = 0;
 int hotspotEnabled = 0;
@@ -78,7 +109,8 @@ static struct hs_table tables[HOTSPOT_PROC_COUNT];
 static int out_mask = 0;
 static hotspot_log_t out_log = NULL;
 static char json_path[HS_PATH_MAX];
-static char json_tmp[HS_PATH_MAX + 8];
+static char json_tmp[HS_PATH_MAX + 48];
+static uint32_t json_tmp_seq;        /* makes each temporary name unique */
 static uint32_t win_period = HOTSPOT_DEFAULT_FRAMES;
 static uint32_t skip_frames = 0;
 static uint32_t top_n = HOTSPOT_DEFAULT_TOP;
@@ -393,12 +425,122 @@ static void hs_write_entries(FILE *fp, const struct hs_entry *v, uint32_t n,
    fputc(']', fp);
 }
 
+/* Create json_tmp, a new file next to the report, and open it for writing.
+ * Exclusive creation: an existing file -- or a symlink planted under the
+ * name -- is never opened, truncated or written through; another name is
+ * tried instead.  The name carries the process id and a sequence number,
+ * so it is not predictable from the report's path alone. */
+static FILE *hs_open_tmp(void)
+{
+   unsigned tries;
+
+   for (tries = 0; tries < 16; tries++)
+   {
+#if defined(HS_FILE_WIN32)
+      int fd;
+      FILE *fp;
+
+      sprintf(json_tmp, "%s.%lu-%lu.tmp", json_path,
+              (unsigned long)_getpid(), (unsigned long)json_tmp_seq++);
+      fd = _open(json_tmp, _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY,
+                 _S_IREAD | _S_IWRITE);
+      if (fd < 0)
+      {
+         if (errno == EEXIST)
+            continue;
+         return NULL;
+      }
+      fp = _fdopen(fd, "wb");
+      if (!fp)
+      {
+         _close(fd);
+         remove(json_tmp);
+      }
+      return fp;
+#elif defined(HS_FILE_POSIX)
+      int fd, flags = O_WRONLY | O_CREAT | O_EXCL;
+      FILE *fp;
+
+#ifdef O_CLOEXEC
+      flags |= O_CLOEXEC;
+#endif
+      sprintf(json_tmp, "%s.%lu-%lu.tmp", json_path,
+              (unsigned long)getpid(), (unsigned long)json_tmp_seq++);
+      /* O_EXCL with O_CREAT fails on any existing name, a dangling or
+       * live symlink included (POSIX open()). */
+      fd = open(json_tmp, flags, 0644);
+      if (fd < 0)
+      {
+         if (errno == EEXIST)
+            continue;
+         return NULL;
+      }
+      fp = fdopen(fd, "w");
+      if (!fp)
+      {
+         close(fd);
+         remove(json_tmp);
+      }
+      return fp;
+#else
+      /* No exclusive create in C89 stdio: skip any name that already
+       * opens, which is the best a platform without one allows (these are
+       * single-user consoles). */
+      FILE *fp;
+
+      sprintf(json_tmp, "%s.%lu-%lu.tmp", json_path,
+              (unsigned long)time(NULL), (unsigned long)json_tmp_seq++);
+      fp = fopen(json_tmp, "rb");
+      if (fp)
+      {
+         fclose(fp);
+         continue;
+      }
+      return fopen(json_tmp, "wb");
+#endif
+   }
+   return NULL;
+}
+
+/* Put json_tmp in place of the report.  On failure the previous report,
+ * if any, is left where it was (and json_tmp is the caller's to remove). */
+static int hs_install_tmp(void)
+{
+#if defined(HS_FILE_WIN32)
+   /* rename() will not replace an existing file on Windows; this does,
+    * in one step, and leaves the old report alone when it fails. */
+   return MoveFileExA(json_tmp, json_path,
+                      MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+#elif defined(HS_FILE_POSIX)
+   /* Atomic: a reader polling the report sees the old one or the new. */
+   return rename(json_tmp, json_path) == 0;
+#else
+   /* Elsewhere rename() may refuse to replace.  Move the old report aside
+    * rather than deleting it, so a failure can put it back. */
+   char old_path[HS_PATH_MAX + 8];
+
+   if (rename(json_tmp, json_path) == 0)
+      return 1;
+   sprintf(old_path, "%s.old", json_path);
+   remove(old_path);
+   if (rename(json_path, old_path) != 0)
+      return 0;
+   if (rename(json_tmp, json_path) != 0)
+   {
+      rename(old_path, json_path);
+      return 0;
+   }
+   remove(old_path);
+   return 1;
+#endif
+}
+
 static int hs_write_json(int final)
 {
    FILE *fp;
    int p, r, failed;
 
-   fp = fopen(json_tmp, "w");
+   fp = hs_open_tmp();
    if (!fp)
       return 0;
    fprintf(fp, "{\"schema_version\":1,\"window\":{\"index\":%lu,"
@@ -439,16 +581,11 @@ static int hs_write_json(int final)
       return 0;
    }
    /* Replace the previous report in one step, so a reader polling the
-    * file never sees half of one.  rename() does not replace an existing
-    * file on every platform: remove it and try again. */
-   if (rename(json_tmp, json_path) != 0)
+    * file never sees half of one. */
+   if (!hs_install_tmp())
    {
-      remove(json_path);
-      if (rename(json_tmp, json_path) != 0)
-      {
-         remove(json_tmp);
-         return 0;
-      }
+      remove(json_tmp);
+      return 0;
    }
    return 1;
 }
@@ -610,10 +747,7 @@ int hotspot_configure(const struct HotspotConfig *cfg, hotspot_log_t log_fn)
    out_mask = c.out_mask;
    json_path[0] = '\0';
    if (out_mask & HOTSPOT_OUT_JSON)
-   {
       strcpy(json_path, path);
-      sprintf(json_tmp, "%s.tmp", json_path);
-   }
    win_period = c.frames ? c.frames : HOTSPOT_DEFAULT_FRAMES;
    skip_frames = c.skip;
    top_n = c.top_n ? c.top_n : HOTSPOT_DEFAULT_TOP;

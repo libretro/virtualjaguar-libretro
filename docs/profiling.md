@@ -371,8 +371,13 @@ Core option **Hot-Spot Profiler (Developers)**
 | `both` | both |
 
 A window is 300 frames (about 5 s at 60 Hz).  The JSON file holds only the
-latest window: it is replaced in one step (written to `<file>.tmp`, then
-renamed) at the end of each window, so a script can poll it.  At unload the
+latest window: it is replaced in one step at the end of each window, so a
+script can poll it.  The report is written to a new temporary file next to
+it, `<file>.<pid>-<n>.tmp`, created exclusively (a file or symlink already
+under that name is never opened or written through; another name is
+tried), then renamed over the report (`MoveFileEx` on Windows).  If that
+fails, the previous report is left as it was and JSON output stops until
+the option changes.  At unload the
 window in progress is reported too, marked `"final":true`.
 
 **RISC Idle-Loop Fast-Forward is switched off while the profiler runs.**

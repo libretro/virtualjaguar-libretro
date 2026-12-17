@@ -7,10 +7,23 @@
  * the JSON report (window numbering, top-N order with the lower address
  * first on a tie, shares); the log lines; a repeated request keeps the run;
  * shutdown reports the partial window as final; odd RISC PCs are kept
- * apart from the even word they sit in.
+ * apart from the even word they sit in.  On POSIX: the report's temporary
+ * file never writes through a symlink planted under its name, leaves no
+ * temporary file behind, and a report that cannot be put in place leaves
+ * what was at the path alone.
  *
  * Links hotspot.c directly (like test_bus_profile).
  */
+#if defined(__unix__) || defined(__APPLE__)
+#define HS_TEST_POSIX 1
+#if !defined(_POSIX_C_SOURCE) && !defined(__APPLE__)
+#define _POSIX_C_SOURCE 200809L    /* symlink(), lstat() under -std=c99 */
+#endif
+#include <sys/types.h>
+#include <sys/stat.h>
+#include <dirent.h>
+#include <unistd.h>
+#endif
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -82,6 +95,26 @@ static void end_frames(int n)
     for (i = 0; i < n; i++)
         HOTSPOT_END_FRAME();
 }
+
+#ifdef HS_TEST_POSIX
+/* Regular files (not symlinks) in "." whose name starts with prefix. */
+static int count_files(const char *prefix)
+{
+    DIR *d = opendir(".");
+    struct dirent *e;
+    struct stat st;
+    int n = 0;
+
+    if (!d)
+        return -1;
+    while ((e = readdir(d)) != NULL)
+        if (!strncmp(e->d_name, prefix, strlen(prefix))
+            && lstat(e->d_name, &st) == 0 && S_ISREG(st.st_mode))
+            n++;
+    closedir(d);
+    return n;
+}
+#endif
 
 int main(void)
 {
@@ -307,6 +340,91 @@ int main(void)
               "odd PC reported at its own address");
     }
     free(doc);
+
+#ifdef HS_TEST_POSIX
+    {
+        const char *victim = "test_hotspot.victim";
+        const char *dirpath = "test_hotspot.dir.json";
+        char name[256];
+        char *v;
+        unsigned seq;
+        FILE *f;
+        struct stat st;
+
+        /* A symlink planted under the old fixed temporary name, and under
+         * every other name the new scheme would try, is never written
+         * through. */
+        hotspot_shutdown();                /* a fresh run: window 1 next */
+        remove(path);
+        f = fopen(victim, "w");
+        if (f)
+        {
+            fputs("keep", f);
+            fclose(f);
+        }
+        sprintf(name, "%s.tmp", path);
+        remove(name);
+        check(symlink(victim, name) == 0, "plant symlink at old temp name");
+        for (seq = 0; seq < 400; seq += 2)
+        {
+            sprintf(name, "%s.%lu-%u.tmp", path, (unsigned long)getpid(), seq);
+            remove(name);
+            if (symlink(victim, name) != 0)
+                break;
+        }
+        memset(&hc, 0, sizeof(hc));
+        hc.out_mask  = HOTSPOT_OUT_JSON;
+        hc.json_path = path;
+        hc.frames    = 1;
+        check(hotspot_configure(&hc, count_log) == 1, "configure (symlinks)");
+        HOTSPOT_RISC_PC(HOTSPOT_GPU, 0xF03000, 0);
+        end_frames(1);
+        HOTSPOT_RISC_PC(HOTSPOT_GPU, 0xF03000, 0);
+        end_frames(1);                     /* two writes: one meets a link */
+        v = slurp(victim);
+        check(v && !strcmp(v, "keep"), "symlink target left untouched");
+        free(v);
+        doc = slurp(path);
+        check(doc && strstr(doc, "\"index\":2") != NULL,
+              "report written past the planted symlinks");
+        free(doc);
+        check(lstat(path, &st) == 0 && S_ISREG(st.st_mode),
+              "report is a regular file");
+        check(count_files("test_hotspot.tmp.json.") == 0,
+              "no temporary file left behind");
+        hotspot_shutdown();
+        sprintf(name, "%s.tmp", path);
+        remove(name);
+        for (seq = 0; seq < 400; seq += 2)
+        {
+            sprintf(name, "%s.%lu-%u.tmp", path, (unsigned long)getpid(), seq);
+            remove(name);
+        }
+        remove(victim);
+
+        /* When the new report cannot be put in place, what is at the path
+         * stays: here an empty directory, which rename() will not replace
+         * and the old fallback deleted. */
+        rmdir(dirpath);
+        check(mkdir(dirpath, 0755) == 0, "make directory at report path");
+        memset(&hc, 0, sizeof(hc));
+        hc.out_mask  = HOTSPOT_OUT_JSON;
+        hc.json_path = dirpath;
+        hc.frames    = 1;
+        last_log[0] = '\0';
+        check(hotspot_configure(&hc, count_log) == 1, "configure (dir path)");
+        HOTSPOT_RISC_PC(HOTSPOT_GPU, 0xF03000, 0);
+        end_frames(1);
+        check(stat(dirpath, &st) == 0 && S_ISDIR(st.st_mode),
+              "existing entry kept when replacing fails");
+        check(strstr(last_log, "could not write") != NULL,
+              "failure logged, JSON output off");
+        check(count_files("test_hotspot.dir.json.") == 0,
+              "failed write leaves no temporary file");
+        hotspot_shutdown();
+        rmdir(dirpath);
+    }
+#endif
 
     remove(path);
     printf("%s: %d failure(s)\n", fails ? "FAIL" : "OK", fails);
