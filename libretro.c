@@ -7333,6 +7333,7 @@ bool retro_load_game(const struct retro_game_info *info)
          sampleBuffer = NULL;
          TitleDBSetContent(NULL, 0);
          bus_profile_shutdown();
+         instr_trace_shutdown();
          return false;
       }
    }
@@ -7478,6 +7479,7 @@ bool retro_load_game(const struct retro_game_info *info)
       sampleBuffer = NULL;
       TitleDBSetContent(NULL, 0);
       bus_profile_shutdown();
+      instr_trace_shutdown();
       return false;
    }
 
@@ -7499,6 +7501,7 @@ bool retro_load_game(const struct retro_game_info *info)
          sampleBuffer = NULL;
          TitleDBSetContent(NULL, 0);
          bus_profile_shutdown();
+         instr_trace_shutdown();
          return false;
       }
    }

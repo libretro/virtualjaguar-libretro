@@ -21,8 +21,13 @@
  *   - the program computes the same registers with the trace on and off;
  *   - an external load followed by an instruction that overwrites its
  *     destination (issue #811, the load data lands last) logs the value
- *     the register really holds afterwards, on every loop.
+ *     the register really holds afterwards, on every loop;
+ *   - a load that fails after the options opened the trace (a disc that
+ *     will not open) closes it again.
  */
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200112L   /* setenv under -std=c99 */
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -117,13 +122,20 @@ static void input_poll(void) {}
 static int16_t input_state(unsigned p, unsigned d, unsigned i, unsigned id)
 { (void)p; (void)d; (void)i; (void)id; return 0; }
 
+/* The core's "[itrace]" lines, kept for the failed-load check. */
+static char itrace_log[4096];
+
 static void log_printf(enum retro_log_level level, const char *fmt, ...)
 {
    va_list ap;
-   if (level < RETRO_LOG_WARN) return;
+   char line[512];
    va_start(ap, fmt);
-   vfprintf(stderr, fmt, ap);
+   vsnprintf(line, sizeof(line), fmt, ap);
    va_end(ap);
+   if (strstr(line, "[itrace]"))
+      strncat(itrace_log, line, sizeof(itrace_log) - strlen(itrace_log) - 1);
+   if (level < RETRO_LOG_WARN) return;
+   fputs(line, stderr);
 }
 static struct retro_log_callback log_cb = { log_printf };
 
@@ -545,6 +557,24 @@ int main(void)
    }
 
    p_retro_unload_game();
+
+   /* ---- a load that fails after check_variables() opened the trace ------ */
+   printf("-- a failed disc load closes the trace\n");
+   {
+      struct retro_game_info bad;
+      memset(&bad, 0, sizeof(bad));
+      bad.path = "/nonexistent-dir/vj_itrace_no_such_disc.cue";
+      setenv("VJ_INSTR_TRACE", "/tmp/vj_itrace_core_failed_load.csv", 1);
+      itrace_log[0] = '\0';
+      CHECK(!p_retro_load_game(&bad), "loading a missing disc fails");
+      unsetenv("VJ_INSTR_TRACE");
+      CHECK(strstr(itrace_log, "recording") != NULL,
+            "the options opened the trace before the disc was tried: %s", itrace_log);
+      CHECK(strstr(itrace_log, "wrote 0 instructions") != NULL,
+            "and the failed load closed it: %s", itrace_log);
+      remove("/tmp/vj_itrace_core_failed_load.csv");
+   }
+
    p_retro_deinit();
    free(rom);
    printf("=== %d passed, %d failed ===\n", passes, fails);
