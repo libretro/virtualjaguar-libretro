@@ -157,7 +157,7 @@ sections zeroed and runs `gpg --verify`, on Linux or macOS. The public key is co
 `docs/release-signing-appimage.asc`; once it is, the gate requires every AppImage to be signed by it.
 
 ```sh
-gpg --quick-generate-key "Virtual Jaguar release signing <releases@jaguar.provenance-emu.com>" ed25519 sign never
+gpg --quick-generate-key "Virtual Jaguar release signing <releases@virtualjaguar.org>" ed25519 sign never
 gpg --armor --export  "Virtual Jaguar release signing" > docs/release-signing-appimage.asc
 gpg --armor --export-secret-keys "Virtual Jaguar release signing" \
   | gh secret set APPIMAGE_GPG_PRIVATE_KEY --repo libretro/virtualjaguar-libretro

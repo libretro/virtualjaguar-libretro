@@ -56,7 +56,7 @@ A front end of its own in `app/`: SDL3 for the window, audio and input, Dear ImG
 interface, OpenGL 3.3 for presentation. It drives the core through the same `retro_*` API
 that RetroArch uses, so core options and save states behave the same. It carries the core's
 version number and ships with each release. It was built in https://github.com/libretro/virtualjaguar-libretro/pull/867; docs and site in
-https://github.com/libretro/virtualjaguar-libretro/pull/896. Screenshots: https://jaguar.provenance-emu.com/app.html
+https://github.com/libretro/virtualjaguar-libretro/pull/896. Screenshots: https://virtualjaguar.org/app.html
 
 ### Library and artwork
 
@@ -75,7 +75,7 @@ https://github.com/libretro/virtualjaguar-libretro/pull/896. Screenshots: https:
   title card, and you can set your own cover: right-click a tile > Set cover image (PNG), drop a
   PNG on a tile, or put `<Title>.png` files in the app's `covers` folder (https://github.com/libretro/virtualjaguar-libretro/pull/901). Until
   libretro-thumbnails has a Jaguar CD set, discs fall back to box art, title screens and snaps
-  hosted on the project site (https://jaguar.provenance-emu.com/thumbnails/), asked only after
+  hosted on the project site (https://virtualjaguar.org/thumbnails/), asked only after
   libretro-thumbnails misses (https://github.com/libretro/virtualjaguar-libretro/pull/907).
 - **Better disc identification.** `.chd` discs are checksummed from their first track (like
   `.cue`), `.cdi` best-effort, and a disc whose checksum is not Redump's (a non-Redump bin/cue or

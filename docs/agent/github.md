@@ -130,7 +130,7 @@ develop breakage OK.
 
 ## The website is NOT published by this repo's `pages.yml`
 
-Live site: **https://jaguar.provenance-emu.com/**, built from `site/pages/*.html` +
+Live site: **https://virtualjaguar.org/**, built from `site/pages/*.html` +
 `scripts/build_site.py` on **`develop`**.
 
 **A green `Deploy Pages` run here is NOT evidence the site updated.** The libretro org's Pages
@@ -151,7 +151,7 @@ gh workflow run 329140069 --repo Provenance-Emu/virtualjaguar-libretro --ref pro
 Verify against the live domain, not workflow status:
 
 ```bash
-curl -sI https://jaguar.provenance-emu.com/ | grep -i last-modified
+curl -sI https://virtualjaguar.org/ | grep -i last-modified
 ```
 
 That timestamp tracks the fork's last publish; if it predates your `develop` commit the site is

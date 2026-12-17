@@ -615,7 +615,7 @@ cartridge runs, and the Core options tab is empty before the first load).
    art under their exact dat name (64 box art); of the 26 Jaguar CD titles, 12 have a snapshot
    and none a box art. (Measured against libretro-thumbnails at the pinned dat's date.)
    For Jaguar CD titles libretro-thumbnails is asked first and, on a miss, the project site's mirror
-   (`jaguar.provenance-emu.com/thumbnails/Atari - Jaguar CD/...`, box art from TheGamesDB plus title screens and snaps
+   (`virtualjaguar.org/thumbnails/Atari - Jaguar CD/...`, box art from TheGamesDB plus title screens and snaps
    made with this emulator, hosted until libretro-thumbnails has a Jaguar CD repository, issue #141 there); each
    source has its own cache folder, so mirror art never hides upstream art that appears later. A libretro-thumbnails
    miss is remembered for 30 days; a mirror miss only until the app quits, so art the site gains shows on the next
@@ -923,7 +923,7 @@ The app blocks revision mismatches and malformed/duplicate guards; legacy
 unbound `.cht` files continue to work. No community script pack is bundled.
 
 **Community cheats.** The Cheats window has a "Community cheats" section for the
-packs the project publishes at `jaguar.provenance-emu.com/cheats/` (converted from
+packs the project publishes at `virtualjaguar.org/cheats/` (converted from
 [jguffer's BigPEmu scripts](https://github.com/jguffer/BigPEmu_Scripts), credited in the
 section). Opening the window with a cartridge loaded asks the site for its pack index
 (at most every 6 hours; **Check for updates** asks at once); **Install** downloads the pack
@@ -1128,7 +1128,7 @@ re-encodes recordings you already have to several presets at once (ffmpeg only).
 
 **Settings > Discord** shows what you are playing on your Discord profile (Rich Presence), and the
 activity doubles as app discovery: friends see "Playing Virtual Jaguar", the game's box art, and a
-**Get Virtual Jaguar** button that opens the site's download page (`https://jaguar.provenance-emu.com/app.html`).
+**Get Virtual Jaguar** button that opens the site's download page (`https://virtualjaguar.org/app.html`).
 Discord has to be running on the same computer; nothing is sent anywhere else, and nothing is installed (the app
 speaks Discord's local RPC protocol itself, no Discord SDK).
 

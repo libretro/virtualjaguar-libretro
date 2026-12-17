@@ -102,14 +102,15 @@ def nightly_blocks(text, absent):
 # the <link rel=canonical>, og:url and the sitemap <loc> must come out
 # byte-identical -- a mismatch between those three is the classic own-goal.
 #
-# Default: jaguar.provenance-emu.com, GitHub Pages on the Provenance-Emu fork
-# with a verified custom domain.  The libretro org's own Pages routing sends
+# Default: virtualjaguar.org, GitHub Pages on the Provenance-Emu fork
+# with a verified custom domain (the old jaguar.provenance-emu.com host
+# redirects there).  The libretro org's own Pages routing sends
 # this repo's site to www.libretro.com/virtualjaguar-libretro/, which that
 # host does not serve (404) and only a libretro org owner can fix; if that
 # ever changes, migrate by flipping VJ_SITE_BASE.  Keep the trailing slash.
 import os as _os
 SITE_BASE = _os.environ.get(
-    "VJ_SITE_BASE", "https://jaguar.provenance-emu.com/")
+    "VJ_SITE_BASE", "https://virtualjaguar.org/")
 if not SITE_BASE.endswith("/"):
     SITE_BASE += "/"
 SITE_NAME = "Virtual Jaguar libretro"
@@ -121,7 +122,7 @@ LIBRETRO_DOCS = "https://docs.libretro.com/library/virtual_jaguar/"
 LIBRETRO_DOCS_OPTIONS = LIBRETRO_DOCS + "#core-options"
 
 # The Provenance family of emulator sites this showcase is published
-# alongside (jaguar.provenance-emu.com is hosted by Provenance).  Source of
+# alongside (virtualjaguar.org is hosted by Provenance).  Source of
 # truth: provenance-emu.github.io/data/family.yml.  Keep in sync by hand.
 PROVENANCE_ORG_ID = "https://provenance-emu.com/#organization"
 FAMILY = [
