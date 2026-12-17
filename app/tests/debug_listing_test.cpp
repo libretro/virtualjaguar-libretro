@@ -142,6 +142,147 @@ static void testParse() {
     CHECK(w2.codes().size() == l.codes().size() && w2.codeBytes() == l.codeBytes());
 }
 
+// ---- which file a line is in: includes and page headers, as rmac numbers and pages them -----------------------------
+
+// A listing row at rmac's columns: number (0: none), location (-1: none), bytes as hex, tag, source.
+static std::string row(unsigned num, long loc, const char* hex, char tag, const char* src) {
+    std::string img(40, ' ');
+    char b[24];
+    if (num) {
+        std::snprintf(b, sizeof b, "%5u", num);
+        img.replace(0, 5, b);
+    }
+    if (loc >= 0) {
+        std::snprintf(b, sizeof b, "%08lX", (unsigned long)(loc & 0xFFFFFFFF));
+        img.replace(7, 8, b);
+    }
+    img.replace(17, std::strlen(hex), hex);
+    img[38] = tag;
+    return img + src + "\n";
+}
+
+// A page: form feed, blank line, the header naming `file`, the subtitle, a blank line.
+static std::string page(const char* file, int n) {
+    char b[200];
+    std::snprintf(b, sizeof b, "%-40s%-20s Page %-4d    %s %s        RMAC 2.2.25 (Unix)", "", file, n, "7:42:10 pm",
+                  "17-Dec-2026");
+    return std::string(n > 1 ? "\f" : "") + "\n" + b + "\n\n\n";
+}
+
+static std::string whereLoc(const SourceListing& l, uint32_t loc) { return whereAt(l, loc); }
+
+static void testIncludes() {
+    // Codex: a page that starts at line 1 of an included file names that file before its first row.  The include
+    // must still be entered from game.s, and game.s resumed after it.
+    {
+        std::string text = fixture("game.prn");
+        std::string lf;
+        for (char c : text)
+            if (c != '\r') lf += c;
+        const size_t at = lf.find("    1                                   ; two registers");
+        CHECK(at != std::string::npos);
+        lf.insert(at, page("jaguar.inc", 2));
+        SourceListing l;
+        CHECK(parse(l, lf, "game.prn") == ListingParse::Ok);
+        CHECK(whereLoc(l, 0x00) == "game.s:9" && whereLoc(l, 0x4C) == "game.s:25");
+        int incLines = 0;
+        for (const SourceLine& s : l.lines())
+            if (s.file < l.files().size() && l.files()[s.file] == "jaguar.inc") incLines++;
+        CHECK(incLines == 4);
+    }
+    // ...and a page that starts at the include line itself names the included file too (rmac has read its line 1
+    // when it lists the include line): the include line is still game.s's.
+    {
+        std::string lf;
+        for (char c : fixture("game.prn"))
+            if (c != '\r') lf += c;
+        const size_t at = lf.find("    2                                   \t.include");
+        CHECK(at != std::string::npos);
+        lf.insert(at, page("jaguar.inc", 2));
+        SourceListing l;
+        CHECK(parse(l, lf, "game.prn") == ListingParse::Ok);
+        CHECK(whereLoc(l, 0x00) == "game.s:9");
+        bool incLine = false;
+        for (const SourceLine& s : l.lines())
+            if (s.text.find(".include") != std::string::npos) incLine = l.where(s) == "game.s:2";
+        CHECK(incLine);
+    }
+    // Qodo: an include on line 2 of a file of 2 lines.  Its last line is numbered (the includer's next line is 3), and
+    // the includer's 3 is what the included file's next line would be.  The next page's header names x.s: the lines
+    // from 3 on were x.s's.
+    {
+        const std::string text = page("x.s", 1) +
+                                 row(1, -1, "", ' ', "; x") +
+                                 row(2, -1, "", ' ', "\t.include\t\"two.inc\"") +
+                                 row(1, -1, "", ' ', "; two 1") +
+                                 row(2, -1, "", ' ', "; two 2") +
+                                 row(3, 0x00, "4E71", ' ', "\tnop") +
+                                 row(4, 0x02, "4E75", ' ', "\trts") +
+                                 page("x.s", 2) +
+                                 row(5, 0x04, "4E71", ' ', "\tnop") +
+                                 row(6, 0x06, "4E75", ' ', "\trts") +
+                                 row(0, -1, "", ' ', "; the end");
+        SourceListing l;
+        CHECK(parse(l, text, "x.prn") == ListingParse::Ok && l.files().size() == 2);
+        CHECK(whereLoc(l, 0x00) == "x.s:3" && whereLoc(l, 0x02) == "x.s:4" && whereLoc(l, 0x04) == "x.s:5");
+        CHECK(whereLoc(l, 0x06) == "x.s:6" && l.where(l.lines().back()) == "x.s:7");
+        CHECK(l.where(l.lines()[3]) == "two.inc:2");
+        // ...but a longer included file goes through the same numbers and then drops back: those lines stay its own
+        // (here a header settles it first).
+        const std::string longer = page("x.s", 1) +
+                                   row(1, -1, "", ' ', "; x") +
+                                   row(2, -1, "", ' ', "\t.include\t\"four.inc\"") +
+                                   row(1, -1, "", ' ', "; four 1") +
+                                   row(2, -1, "", ' ', "; four 2") +
+                                   page("four.inc", 2) +   // names the file of four 4, the line after the first row
+                                   row(3, 0x00, "4E71", ' ', "\tnop") +
+                                   row(4, 0x02, "4E75", ' ', "\trts") +
+                                   row(3, 0x04, "4E71", ' ', "\tnop") +
+                                   row(0, 0x06, "4E75", ' ', "\trts");
+        SourceListing m;
+        CHECK(parse(m, longer, "x.prn") == ListingParse::Ok);
+        CHECK(whereLoc(m, 0x00) == "four.inc:3" && whereLoc(m, 0x02) == "four.inc:4" && whereLoc(m, 0x04) == "x.s:3");
+        CHECK(whereLoc(m, 0x06) == "x.s:4");
+        // ...and so do they when the include is the includer's last line (nothing ever drops back)
+        const std::string lastInclude = row(1, -1, "", ' ', "; x") +
+                                        row(2, -1, "", ' ', "\t.include\t\"four.inc\"") +
+                                        row(1, -1, "", ' ', "; four 1") +
+                                        row(2, -1, "", ' ', "; four 2") +
+                                        row(3, 0x00, "4E71", ' ', "\tnop") +
+                                        row(0, 0x02, "4E75", ' ', "\trts");
+        SourceListing e;
+        CHECK(parse(e, lastInclude, "x.lst") == ListingParse::Ok);
+        CHECK(whereLoc(e, 0x00) == "four.inc:3" && whereLoc(e, 0x02) == "four.inc:4");
+    }
+    // An include on line 1: rmac lists it without a number (it has read the included line 1 by then), and the first
+    // page's header names the included file.  The listing's own name names the includer; an include on the first
+    // line of an included file is listed the same way.
+    {
+        const std::string text = page("jaguar.inc", 1) +
+                                 row(0, -1, "", ' ', "\t.include\t\"jaguar.inc\"") +
+                                 row(0, -1, "", ' ', "\t.include\t\"regs.inc\"") +
+                                 row(1, -1, "", ' ', "; regs") +
+                                 row(2, -1, "", ' ', "; regs end") +
+                                 row(2, -1, "", ' ', "; jaguar 2") +
+                                 row(0, -1, "", ' ', "; jaguar end") +
+                                 row(2, 0x00, "4E71", ' ', "\tnop") +
+                                 row(0, 0x02, "4E75", ' ', "\trts");
+        SourceListing l;
+        CHECK(parse(l, text, "/p/main.prn") == ListingParse::Ok && l.lines().size() == 8);
+        static const char* const want[8] = {"main.s:1",    "jaguar.inc:1", "regs.inc:1",   "regs.inc:2",
+                                            "jaguar.inc:2", "jaguar.inc:3", "main.s:2",     "main.s:3"};
+        for (size_t i = 0; i < 8 && i < l.lines().size(); i++) CHECK(l.where(l.lines()[i]) == want[i]);
+    }
+    // rmac -lNAME: the first header names the source, whatever the listing is called
+    {
+        const std::string text = page("game.s", 1) + row(1, -1, "", ' ', "; one") + row(2, 0x00, "4E71", ' ', "\tnop") +
+                                 row(3, 0x02, "4E75", ' ', "\trts") + row(0, -1, "", ' ', "; end");
+        SourceListing l;
+        CHECK(parse(l, text, "out.lst") == ListingParse::Ok && l.files().size() == 1 && l.files()[0] == "game.s");
+        CHECK(whereLoc(l, 0x00) == "game.s:2");
+    }
+}
+
 static void testNotListings() {
     SourceListing l;
     CHECK(parse(l, "", "x.lst") == ListingParse::NotListing);
@@ -342,6 +483,7 @@ static void testStore() {
 int main() {
     testParse();
     testNotListings();
+    testIncludes();
     testMatch();
     testRows();
     testStore();

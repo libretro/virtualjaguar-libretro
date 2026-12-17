@@ -233,15 +233,21 @@ ListingParse SourceListing::parse(const char* text, size_t size, const std::stri
     clear();
     if (!text || !size) return ListingParse::NotListing;
 
-    int cur = -1;                        // the current file; -1 until a header or the first line names one
-    auto fileIndex = [this](const std::string& f) -> int {
+    int cur = -1;                        // the current file; -1 until the first line names one
+    int guessed = -1;                    // the file named after the listing itself (no header named it yet)
+    auto findFile = [this](const std::string& f) -> int {
         for (size_t i = 0; i < files_.size(); i++)
             if (files_[i] == f) return (int)i;
+        return -1;
+    };
+    auto fileIndex = [&](const std::string& f) -> int {
+        const int i = findFile(f);
+        if (i >= 0) return i;
         files_.push_back(f);
         return (int)files_.size() - 1;
     };
     auto current = [&]() -> uint32_t {
-        if (cur < 0) cur = fileIndex(baseName(withExtension(name, ".s")));
+        if (cur < 0) cur = guessed = fileIndex(baseName(withExtension(name, ".s")));
         return (uint32_t)cur;
     };
     struct Include {
@@ -250,8 +256,62 @@ ListingParse SourceListing::parse(const char* text, size_t size, const std::stri
     };
     std::vector<Include> stack;          // the files an include line entered from, and that line's number
     std::vector<uint32_t> lastNumber;    // per file: the last line number seen in it
-    std::string pendingInclude;          // the previous numbered line was an include: the next one may be its line 1
+    auto last = [&lastNumber](uint32_t f) -> uint32_t& {
+        if (lastNumber.size() <= f) lastNumber.resize(f + 1, 0);
+        return lastNumber[f];
+    };
+    std::string pendingInclude;          // the previous line was an include: the next one may be its line 1
     uint32_t pendingLine = 0;
+    auto enterPending = [&]() {
+        stack.push_back({cur, pendingLine});
+        cur = fileIndex(baseName(pendingInclude));
+        pendingInclude.clear();
+    };
+    // An included file of K lines included on line K: its last line K is numbered, and the includer's next line is
+    // K + 1, which is also what the included file's next line would be.  The numbers cannot tell the two apart, so
+    // the lines stay in the included file until the numbers drop back to K + 1 (it was the included file) or a page
+    // header names the includer (it was the includer: the lines from `start` are moved back to it).
+    struct Ambiguity {
+        bool open = false;
+        size_t start = 0;                // the first line that may be the includer's
+        size_t depth = 0;                // stack.size() when it opened: stack[depth - 1] is the includer
+        int included = -1;
+    } amb;
+    // rmac lists a line when it has read the next one, so a page header names the file of the line after the first
+    // row on its page (a page that starts at an include line names the included file).  0: nothing pending; 1: the
+    // header was just read, skip the next row; 2: the next row that starts a source line is in `headerName`.
+    int headerState = 0;
+    std::string headerName;
+    auto applyHeader = [&](uint32_t& file) {
+        const int f = findFile(headerName);
+        const int g = guessed;   // only the first header can rename the file named after the listing
+        guessed = -1;
+        if ((int)file == f) {
+            if (amb.open && amb.included == f) amb.open = false;   // still in the included file
+            return;
+        }
+        for (size_t k = stack.size(); k-- > 0;) {   // a file further up the include stack: its includes have ended
+            if (stack[k].file != f) continue;
+            if (amb.open && k + 1 == amb.depth) {
+                for (size_t i = amb.start; i < lines_.size(); i++)
+                    if ((int)lines_[i].file == amb.included) lines_[i].file = (uint32_t)f;
+                last((uint32_t)f) = last((uint32_t)amb.included);
+                last((uint32_t)amb.included) = stack[k].line;
+            }
+            if (k < amb.depth) amb.open = false;
+            stack.resize(k);
+            cur = f;
+            file = (uint32_t)f;
+            return;
+        }
+        // A file named only after the listing (rmac -lNAME): the header says what it really is.
+        if (f < 0 && (int)file == g && stack.empty()) {
+            files_[(size_t)g] = headerName;
+            return;
+        }
+        cur = fileIndex(headerName);
+        file = (uint32_t)cur;
+    };
     bool skipSubtitle = false;
     size_t good = 0, bad = 0;
 
@@ -280,9 +340,12 @@ ListingParse SourceListing::parse(const char* text, size_t size, const std::stri
         const bool row = !binary && parseRow(line, r);
         // A header with an empty title has the row's columns too (all blank), so a row only counts as one when it
         // carries a number, a location or bytes.
-        std::string headerFile;
-        if (!binary && (!row || (!r.numbered && !r.located && !r.equate)) && parseHeader(line, headerFile)) {
-            if (!headerFile.empty()) cur = fileIndex(baseName(headerFile));
+        std::string named;
+        if (!binary && (!row || (!r.numbered && !r.located && !r.equate)) && parseHeader(line, named)) {
+            if (!named.empty()) {
+                headerName = baseName(named);
+                headerState = 1;
+            }
             skipSubtitle = true;
             good++;
             continue;
@@ -292,51 +355,71 @@ ListingParse SourceListing::parse(const char* text, size_t size, const std::stri
             continue;
         }
         good++;
+        const bool afterHeader = headerState == 1;
+        if (afterHeader) headerState = 2;
 
         // A row with bytes and nothing else: the previous line's next bytes.
         if (!r.numbered && !r.hasSource && !r.bytes.empty() && !codes_.empty()) {
-            ListingCode& last = codes_.back();
-            ListingRun& run = runs_[last.run];
-            if (r.location == last.location + last.len && last.pos + last.len == run.bytes.size()) {
+            ListingCode& lastCode = codes_.back();
+            ListingRun& run = runs_[lastCode.run];
+            if (r.location == lastCode.location + lastCode.len && lastCode.pos + lastCode.len == run.bytes.size()) {
                 run.bytes.insert(run.bytes.end(), r.bytes.begin(), r.bytes.end());
                 run.known.insert(run.known.end(), r.known.begin(), r.known.end());
-                last.len += (uint32_t)r.bytes.size();
+                lastCode.len += (uint32_t)r.bytes.size();
                 continue;
             }
         }
 
         SourceLine sl;
         uint32_t file = current();
+        sl.expanded = !r.numbered && r.hasSource && (r.tag == '@' || r.tag == '#');
+        const bool plain = !r.numbered && r.hasSource && !sl.expanded;   // a line of the file listed with no number
         if (r.numbered) {
-            if (lastNumber.size() <= file) lastNumber.resize(file + 1, 0);
-            const uint32_t prev = lastNumber[file];
+            const uint32_t prev = last(file);
             const bool follows = prev == 0 || r.number == prev + 1;
             if (!pendingInclude.empty() && !follows && r.number == 1) {
-                stack.push_back({cur, pendingLine});
-                cur = fileIndex(baseName(pendingInclude));
-                file = (uint32_t)cur;
+                enterPending();
             } else if (!stack.empty() && !follows && (r.number == stack.back().line + 1 || r.number <= prev)) {
                 cur = stack.back().file;   // back in the file that included this one
                 stack.pop_back();
-                file = (uint32_t)cur;
+                if (stack.size() < amb.depth) amb.open = false;
+            } else if (!stack.empty() && follows && prev != 0 && r.number == stack.back().line + 1 && !amb.open) {
+                amb.open = true;
+                amb.start = lines_.size();
+                amb.depth = stack.size();
+                amb.included = cur;
             }
             pendingInclude.clear();
-            if (lastNumber.size() <= file) lastNumber.resize(file + 1, 0);
-            lastNumber[file] = r.number;
+            file = (uint32_t)cur;
+        } else if (plain && !pendingInclude.empty()) {
+            // The line after an include, listed without a number: rmac leaves the number out when the next line's
+            // number is the same, so this is line 1 of the included file and the next line is line 1 of another
+            // include.
+            enterPending();
+            file = (uint32_t)cur;
+            last(file) = 0;
+        }
+        if (headerState == 2 && !afterHeader && (r.numbered || r.hasSource)) {
+            headerState = 0;
+            applyHeader(file);
+        }
+        if (r.numbered) {
+            last(file) = r.number;
             sl.line = r.number;
+        } else {
+            sl.line = last(file);
+            // A line of the file itself with no number: rmac prints the number only when the line counter has moved
+            // on by the time the line is listed, which it has not for the last line of a file (end of input, or an
+            // include ending where the includer's next line has the same number), nor for an include line whose
+            // included file starts on the same number (an include on line 1).  It is the line after the last.
+            if (plain) sl.line = ++last(file);
+        }
+        if (r.numbered || plain) {
             const std::string inc = includedName(r.source);
             if (!inc.empty()) {
                 pendingInclude = inc;
-                pendingLine = r.number;
+                pendingLine = sl.line;
             }
-        } else {
-            if (lastNumber.size() <= file) lastNumber.resize(file + 1, 0);
-            sl.expanded = r.hasSource && (r.tag == '@' || r.tag == '#');
-            sl.line = lastNumber[file];
-            // A line of the file itself with no number: rmac prints the number only when the line counter has moved
-            // on by the time the line is listed, which it has not for the last line of a file (end of input, or an
-            // include ending where the includer's next line has the same number).  It is the line after the last.
-            if (r.hasSource && !sl.expanded) sl.line = ++lastNumber[file];
         }
         sl.file = file;
         sl.tag = r.tag;

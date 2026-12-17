@@ -302,8 +302,12 @@ address, which settles code that runs where it was assembled.  A patched byte br
 
 What is read: the numbered rows (line number, location, up to 10 bytes per row with continuation rows for longer
 data), the macro (`@`), `rept` (`#`) and false-conditional (`-`) tags, page headers (`\f`, title, source name and
-subtitle, skipped) and the unpaginated `-l*` form.  An included file is recognised when its line numbers restart at 1
-after an `.include` line and end when the includer's numbering continues.  Equates (`=00F00058`) and `ds` space carry
+subtitle) and the unpaginated `-l*` form.  An included file is recognised when its line numbers restart at 1
+after an `.include` line and end when the includer's numbering continues.  rmac lists a line once it has read the next
+one, so a page header names the file of the line after the page's first row, and the parser takes it as that; a header
+also names the source when the listing has another name (`-lNAME`).  One case only a header can settle: an include on
+line K of a file of exactly K lines, whose includer goes on with the number the included file's next line would have.
+Without a header in the way (`-l*`) those lines stay with the included file.  Equates (`=00F00058`) and `ds` space carry
 no code.  The test fixture (`app/tests/fixtures/listing`) is written by hand to the column layout in rmac's
 `listing.c`, not produced by rmac itself; a listing from a real rmac build that does not parse is a bug worth filing with
 the file attached.

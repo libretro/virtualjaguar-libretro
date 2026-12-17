@@ -25,9 +25,14 @@
 // place that agrees over the most known bytes wins ("xx" matches anything and counts for nothing); a tie is ambiguous
 // (the same code assembled twice) unless the listing's own address settles it.
 //
-// Which file a line belongs to: the page header names the file when the page starts; between headers an `include`
-// line followed by a line 1 enters the included file, and the line after the include line returns to the includer.
-// Without headers (`-l*`) the first file is the listing's name with `.s`.
+// Which file a line belongs to: an `include` line followed by a line 1 enters the included file, and the numbers
+// dropping back to the include line's number + 1 return to the includer.  rmac lists a line once it has read the next
+// one, so a line's number is printed only when the next line's number differs (an include on line 1, and the last
+// line of a file, are listed without one), and a page header names the file of the line after the page's first row;
+// the header settles which file that line is in.  The first file is named after the listing (`.s`) until the first
+// header says otherwise (`-l*` has none).  One case stays open without a header: an include on line K of a file of K
+// lines, where the includer's next line has the number the included file's next line would have; its lines stay in
+// the included file until the numbers drop back or a header names the includer.
 #pragma once
 
 #include <cstddef>
