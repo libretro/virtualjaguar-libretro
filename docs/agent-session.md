@@ -126,7 +126,7 @@ command:
 | `shot FILE` | Save the last presented frame: `.png` gives PNG, anything else PPM (P6). A byte of FILE that is not UTF-8 shows as U+FFFD in replies | `file`, `format`, `width`, `height`, `fb_hash` |
 | `pad PORT BUTTONS [FRAMES]` | Hold buttons on pad 0 or 1 from the next frame on | `port`, `buttons`, and `frames`, `from_frame`, `through_frame` when FRAMES is given |
 | `help` | List commands | `commands`, `cpus`, `numbers`, `doc` |
-| `quit` (`exit`) | End the session (also at end of input) | `frame` |
+| `quit` (`exit`) | End the session (also at end of input).  Takes no arguments: `quit x` is an error and the session goes on | `frame` |
 
 `set` register names: 68000 `d0`-`d7`, `a0`-`a7` (`sp` = `a7`), `pc`, `sr`,
 `usp`, `ssp`.  GPU/DSP `r0`-`r31` (the active bank), `b0r0`-`b0r31` and

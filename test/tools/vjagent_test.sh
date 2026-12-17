@@ -254,8 +254,15 @@ expect(s.cmd("regs m68k")["d"][0] == "00001234", "set d0")
 # Error replies keep the session alive.
 for bad in ("regs z80", "mem zz 4", "mem 4000", "dis gpu f03000 100000",
             "break m68k 802001", "step", "run x", "watch 4000 4 x",
-            "pad 3 a", "pad 0 turbo", "shot"):
+            "pad 3 a", "pad 0 turbo", "shot", "hw x", "advise x",
+            "help x", "state x"):
     s.cmd(bad, ok=False)
+# A malformed quit/exit is an error, not the end of the session.
+for bad in ("quit unexpected", "exit now"):
+    d = s.cmd(bad, ok=False)
+    expect("usage" in d["error"], "malformed %s error %r" % (bad, d))
+d = s.cmd("state")
+expect(d["cmd"] == "state", "session alive after a malformed quit: %r" % d)
 
 # (d) screenshots.
 png = os.path.join(work, "f.png")

@@ -1746,13 +1746,19 @@ static int dispatch(char *line)
     if (!strcmp(verb, "mem"))        return cmd_mem(argc, argv);
     if (!strcmp(verb, "write"))      return cmd_write(argc, argv);
     if (!strcmp(verb, "watch"))      return cmd_watch(argc, argv);
-    if (!strcmp(verb, "hw"))         return cmd_hw();
-    if (!strcmp(verb, "advise"))     return cmd_advise();
+    if (!strcmp(verb, "hw"))         return argc == 1 ? cmd_hw() : (emit_error(verb, "usage: hw"), ACT_STAY);
+    if (!strcmp(verb, "advise"))     return argc == 1 ? cmd_advise() : (emit_error(verb, "usage: advise"), ACT_STAY);
     if (!strcmp(verb, "shot"))       return cmd_shot(argc, argv);
     if (!strcmp(verb, "pad"))        return cmd_pad(argc, argv);
-    if (!strcmp(verb, "help"))       return cmd_help();
+    if (!strcmp(verb, "help"))       return argc == 1 ? cmd_help() : (emit_error(verb, "usage: help"), ACT_STAY);
     if (!strcmp(verb, "quit") || !strcmp(verb, "exit"))
     {
+        /* Ending the session on a malformed line would lose it; refuse. */
+        if (argc != 1)
+        {
+            emit_error(verb, !strcmp(verb, "quit") ? "usage: quit" : "usage: exit");
+            return ACT_STAY;
+        }
         begin_ok("quit");
         jb_printf(",\"frame\":%u", frame_now());
         emit();
