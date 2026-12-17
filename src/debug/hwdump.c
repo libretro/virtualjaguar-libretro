@@ -412,6 +412,11 @@ static const char *const hwJerryIntNames[6] =
     {"external", "dsp", "timer1", "timer2", "async_serial", "sync_serial"};
 static const char *const hwGpuIntNames[5] =
     {"cpu", "dsp", "pit", "op", "blitter"};
+/* DSP ints 2 and 3 are fired by JERRY timer 1 and timer 2
+ * (src/jerry/jerry.c raises DSPIRQ_TIMER0 from IRQ2_TIMER1 and
+ * DSPIRQ_TIMER1 from IRQ2_TIMER2).  The names follow the JERRY timers,
+ * as the jerry section and jerry_jint do (docs/jtrm-gpu-dsp.md), not the
+ * zero-based DSPIRQ_* enum, so one timer has one name in the dump. */
 static const char *const hwDspIntNames[6] =
     {"cpu", "i2s", "timer1", "timer2", "ext0", "ext1"};
 static const char *const hwBlitCmdNames[31] =

@@ -225,7 +225,11 @@ them back while it runs.
 * `jerry_jint` -- `enabled` and `pending` (`external`, `dsp`, `timer1`,
   `timer2`, `async_serial`, `sync_serial`).
 * `gpu`, `dsp` -- `imask` (inside a handler), `enabled` and `latched`
-  sources.
+  sources.  GPU: `cpu`, `dsp`, `pit`, `op`, `blitter`.  DSP: `cpu`, `i2s`,
+  `timer1`, `timer2`, `ext0`, `ext1`; DSP ints 2 and 3 are named after the
+  JERRY timer that fires them (timer 1, timer 2), the same names as the
+  `jerry` section and `jerry_jint`, although the emulator's `DSPIRQ_TIMER0`/
+  `DSPIRQ_TIMER1` count them from 0.
 
 ### `gpu`, `dsp`
 
