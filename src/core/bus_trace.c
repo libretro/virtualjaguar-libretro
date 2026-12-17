@@ -676,14 +676,14 @@ int bus_trace_configure(const char *spec, const char *path,
       bt_fail_valid = strlen(spec) < BT_SPEC_MAX && strlen(path) < BT_PATH_MAX;
       if (bt_fail_valid)
       {
-         strcpy(bt_fail_spec, spec);
-         strcpy(bt_fail_path, path);
+         snprintf(bt_fail_spec, sizeof(bt_fail_spec), "%s", spec);
+         snprintf(bt_fail_path, sizeof(bt_fail_path), "%s", path);
       }
       return 0;
    }
    bt_fail_valid = 0;
    bt_req_valid = 1;
-   strcpy(bt_req_spec, spec);
-   strcpy(bt_req_path, path);
+   snprintf(bt_req_spec, sizeof(bt_req_spec), "%s", spec);
+   snprintf(bt_req_path, sizeof(bt_req_path), "%s", path);
    return 1;
 }
