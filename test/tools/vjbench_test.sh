@@ -216,6 +216,22 @@ for BAD in "--frames 12abc" "--frames" "--press" "--load-state" \
     fi
 done
 
+# The report must not replace a timeline file: refused before either is
+# written.
+for TL in "--timeline-csv" "--timeline-json"; do
+    rm -f "$WORK/same.out"
+    if "$BENCH" "$CORE" "$ROM" --frames 10 --timeline-frame 5 \
+            "$TL" "$WORK/same.out" --out "$WORK/same.out" \
+            > "$WORK/same.json" 2> "$WORK/same.err"; then
+        echo "FAIL: vjbench accepted --out naming the $TL file" >&2
+        exit 1
+    fi
+    if [ -e "$WORK/same.out" ] || [ -s "$WORK/same.json" ]; then
+        echo "FAIL: vjbench wrote output with --out naming the $TL file" >&2
+        exit 1
+    fi
+done
+
 # The core uses the first of a repeated option, so the JSON must name it.
 "$BENCH" "$CORE" "$ROM" --warmup 5 --frames 10 \
     --option virtualjaguar_dram_timing=disabled \

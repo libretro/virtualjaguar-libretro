@@ -622,6 +622,14 @@ int main(int argc, char **argv)
                         "the same file\n");
         return 2;
     }
+    /* Nor the report's: it is written last and would replace the
+     * timeline after the check that the core wrote it. */
+    if (out_path && ((tl_csv && !strcmp(tl_csv, out_path))
+                     || (tl_json && !strcmp(tl_json, out_path))))
+    {
+        fprintf(stderr, "vjbench: --out names a timeline file\n");
+        return 2;
+    }
     if (tl_frame)
     {
         char num[16];
