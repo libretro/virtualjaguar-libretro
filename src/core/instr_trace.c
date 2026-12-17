@@ -230,6 +230,17 @@ static void it_finish(void)
                (unsigned long)it_cpu_rows[ITRACE_CPU_GPU],
                (unsigned long)it_cpu_rows[ITRACE_CPU_DSP], it_path);
    it_emit();
+   if (it_rows >= it_max && !it_cap_logged)
+   {
+      /* Filled by the last instruction of a frame: no record call
+       * dropped anything, so none logged it. */
+      it_cap_logged = 1;
+      snprintf(it_line, sizeof(it_line),
+               "[itrace] row cap %lu reached in frame %lu; the rest of "
+               "the window is not recorded", (unsigned long)it_max,
+               (unsigned long)it_frame);
+      it_emit();
+   }
    if (it_dropped)
    {
       snprintf(it_line, sizeof(it_line),
@@ -362,10 +373,11 @@ void instr_trace_frame_end(void)
       return;
    if (it_n)
       it_flush();
-   /* The window is over, or the file stopped taking data: stop paying
-    * for records nobody can read, and say so. */
+   /* The window is over, the row cap is full, or the file stopped
+    * taking data: close the file and report now, not when the window
+    * would have ended, and stop paying for records nobody can keep. */
    if ((it_frame >= it_start && it_frame - it_start + 1 >= it_count)
-       || it_write_failed)
+       || it_rows >= it_max || it_write_failed)
    {
       it_finish();
       it_done = 1;

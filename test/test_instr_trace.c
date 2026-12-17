@@ -14,7 +14,8 @@
  * each reason column (score, raw, port, flags, extra, mem, branch,
  * other) and that the parts add up to the wait, the external-load split
  * between score and mem, a counter reset mid-window, the disassembly
- * (movei shows its immediate, not a late-written Rn), the row cap, an idempotent reconfigure, the
+ * (movei shows its immediate, not a late-written Rn), the row cap (also
+ * filled exactly by a frame's last instruction), an idempotent reconfigure, the
  * option/env parsers, an unwritable path, and a destination that stops
  * taking data (the trace stops and reports itself incomplete).
  *
@@ -300,6 +301,28 @@ int main(void)
    instr_trace_frame_end();
    CHECK(strstr(logbuf, "row cap 3 reached") != NULL, "cap logged: %s", logbuf);
    CHECK(read_csv(path) && nrows == 3, "3 rows in the file (%d)", nrows);
+
+   /* ---- the cap filled by a frame's last instruction ---------------------- */
+   logbuf[0] = '\0';
+   CHECK(instr_trace_configure(ITRACE_MASK_GPU, path, 0, 3, 2, log_line),
+         "configure a 3-frame window, cap 2");
+   instr_trace_frame_begin();
+   CHECK(instrTraceGPU, "armed");
+   for (r = 0; r < 2; r++)
+   {
+      instr add = { OP(0, 1, 2), 0, 1, 0, 0, 0, 0, 0, 0, 0, 0 };
+      run_gpu(0xF03000 + 2 * (uint32_t)r, &add);
+   }
+   CHECK(instr_trace_dropped() == 0, "nothing dropped yet");
+   instr_trace_frame_end();
+   CHECK(!instrTraceGPU && !instrTraceDSP, "a full cap disarms at the frame's end");
+   CHECK(strstr(logbuf, "wrote 2 instructions") != NULL
+         && strstr(logbuf, "row cap 2 reached") != NULL,
+         "file finished and the cap reported at once: %s", logbuf);
+   CHECK(read_csv(path) && nrows == 2, "2 rows in the file (%d)", nrows);
+   instr_trace_frame_begin();
+   CHECK(!instrTraceGPU, "the rest of the window is not armed");
+   instr_trace_frame_end();
 
    /* ---- off, and a path that cannot be written ---------------------------- */
    CHECK(instr_trace_configure(0, path, 0, 1, 0, log_line), "off is fine");
