@@ -29,6 +29,9 @@ static DSP_NOINLINE void DSP_UNTIMED_NAME(int32_t cycles)
 #if DSP_UNTIMED_HAZ
 	int hazOn = (hwHazards != HAZARDS_OFF);
 #endif
+	/* strict: a divide's quotient is still owed (#1309).  Constant 0 in
+	 * the instance without the checks, so its loop test folds away. */
+	int hzDivArmed = 0;
 	/* Issue #811 late load write-back, armed for exactly the next
 	 * instruction (see dsp_ldx_slot). */
 	uint32_t *ldxArmed = NULL;
@@ -133,7 +136,7 @@ static DSP_NOINLINE void DSP_UNTIMED_NAME(int32_t cycles)
 	/* An armed late write-back runs one instruction past the budget so a
 	 * load/overwrite pair never straddles a slice (see dsp_ldx_slot);
 	 * likewise a divide/indexed-store pair (see dsp_div_store_fixups). */
-	while ((cycles > 0 || ldxArmed || divArmed) && DSP_RUNNING)
+	while ((cycles > 0 || ldxArmed || divArmed || hzDivArmed) && DSP_RUNNING)
 	{
       uint16_t opcode;
       uint32_t index;
@@ -252,7 +255,10 @@ static DSP_NOINLINE void DSP_UNTIMED_NAME(int32_t cycles)
 		}
 #if DSP_UNTIMED_HAZ
 		if (hazOn)
+		{
 			dsp_hz_post(index);
+			hzDivArmed = (dspHzPrevKind == 3 && hwHazards == HAZARDS_STRICT);
+		}
 #endif
 		cycles -= dsp_opcode_cycles[index];
 
@@ -294,6 +300,13 @@ static DSP_NOINLINE void DSP_UNTIMED_NAME(int32_t cycles)
 				DSPUpdateRegisterBanks();
 		}
 	}
+
+#if DSP_UNTIMED_HAZ
+	/* A strict divide still owed (the loop left early) is dropped, so
+	 * none outlives the slice. */
+	if (hzDivArmed)
+		dsp_hz_break();
+#endif
 
 	dsp_in_exec--;
 

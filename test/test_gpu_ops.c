@@ -123,13 +123,22 @@ static void input_poll(void) {}
 static int16_t input_state(unsigned p, unsigned d, unsigned i, unsigned id)
 { (void)p;(void)d;(void)i;(void)id; return 0; }
 
+/* The first two "[hazard]" lines logged since hazard_lines_n was zeroed
+ * (the #1309 log-stamp test). */
+static char hazard_lines[2][512];
+static unsigned hazard_lines_n;
+
 static void log_printf(enum retro_log_level level, const char *fmt, ...)
 {
    va_list ap;
+   char line[512];
    if (level < RETRO_LOG_WARN) return;
    va_start(ap, fmt);
-   vfprintf(stderr, fmt, ap);
+   vsnprintf(line, sizeof(line), fmt, ap);
    va_end(ap);
+   if (strncmp(line, "[hazard]", 8) == 0 && hazard_lines_n < 2)
+      memcpy(hazard_lines[hazard_lines_n++], line, sizeof(line));
+   fputs(line, stderr);
 }
 static struct retro_log_callback log_cb = { log_printf };
 
@@ -1183,6 +1192,286 @@ static void test_risc_hazards_1309(void)
            p_gpu_hazard_places[5]);
 }
 
+/* ---- #1317 review fixes ---- */
+
+/* Leading fields of struct VJSettings (src/core/settings.h), as
+ * test_dsp_unit.c has them: only pipetiming is touched. */
+struct vjs_head { bool ntsc, bios, fastblit, blittiming, pipetiming; };
+static struct vjs_head *p_vjs;
+static void (*p_GPUPipeTimingReset)(void);
+
+/* movei #100,r0 / moveq #7,r1 / div r1,r0 / moveq #3,r0 / idle at $100,
+ * started (GO) but not run. */
+static void div_moveq_prog(void)
+{
+   prep();
+   p_GPUWriteLong(GPU_FLAGS_ADDR, 0, 1);
+   gwmovei(0x100, 100, 0);
+   gw16(0x106, OP_MOVEQ(7, 1));
+   gw16(0x108, OP_DIV_(1, 0));
+   gw16(0x10A, OP_MOVEQ(3, 0));
+   gw_idle(0x10C);
+   go_from_100();
+}
+
+static void test_risc_hazards_review(void)
+{
+   static uint8_t stA[65536], stB1[65536], stB2[65536];
+   size_t nA, nB1, nB2;
+   uint32_t ref, r, pcAfter;
+   double c1, c2;
+   unsigned i1, i2;
+
+   printf("\n--- hazard checks: review fixes (#1317) ---\n");
+   if (!p_hwHazards || !p_gpu_hazard_places || !p_GPUStateSave
+       || !p_GPUStateLoad || !p_GPUSetFlags || !p_GPUSetIRQLine
+       || !p_GPUUpdateRegisterBanks) {
+      printf("  SKIP: hazard / savestate / flags symbols not exported\n");
+      return;
+   }
+
+   /* 1. Savestate (Codex P2): a slice whose budget ends on the divide.
+    * The pair must not straddle the slice, and a state taken after it
+    * must replay exactly like the uninterrupted run. */
+   *p_hwHazards = 2;
+   div_moveq_prog();
+   p_GPUExec(3);                         /* movei, moveq, div */
+   pcAfter = *p_gpu_pc;
+   p_GPUExec(40);
+   ref = REG(0);
+   p_GPUWriteLong(GPU_CTRL_ADDR, 0, 1);
+   if (ref == 14 && pcAfter == GPU_RAM_BASE + 0x10C)
+      PASS("strict: a slice ending on the divide runs the move too ($%06X), r0 = 14",
+           pcAfter);
+   else
+      FAIL("strict slice end: pc=$%06X r0=%u (expected $F0310C, 14)", pcAfter, ref);
+
+   div_moveq_prog();
+   p_GPUExec(3);
+   nA = p_GPUStateSave(stA);
+   p_GPUExec(40);
+   nB1 = p_GPUStateSave(stB1);
+   REG(0) = 0xDEADBEEF;                  /* scribble, then rewind */
+   p_GPUStateLoad(stA);
+   p_GPUExec(40);
+   nB2 = p_GPUStateSave(stB2);
+   p_GPUWriteLong(GPU_CTRL_ADDR, 0, 1);
+   if (nB1 == nB2 && memcmp(stB1, stB2, nB1) == 0 && REG(0) == 14 && nA > 0)
+      PASS("strict: save after the divide's slice, load, run -> same GPU state as uninterrupted");
+   else
+      FAIL("strict save/load diverged: r0=%u sizes %u/%u same=%d",
+           REG(0), (unsigned)nB1, (unsigned)nB2,
+           nB1 == nB2 && memcmp(stB1, stB2, nB1) == 0);
+
+   /* ...and warn keeps the slice to its budget (emulation untouched). */
+   *p_hwHazards = 1;
+   div_moveq_prog();
+   p_GPUExec(3);
+   pcAfter = *p_gpu_pc;
+   p_GPUWriteLong(GPU_CTRL_ADDR, 0, 1);
+   if (pcAfter == GPU_RAM_BASE + 0x10A)
+      PASS("warn: the slice still ends at its budget ($%06X)", pcAfter);
+   else
+      FAIL("warn slice end: pc=$%06X (expected $F0310A)", pcAfter);
+
+   /* 2. History across a mode change (Qodo): a divide that ended a warn
+    * slice is not the previous instruction for strict's fix-up. */
+   *p_hwHazards = 1;
+   div_moveq_prog();
+   p_GPUExec(3);
+   *p_hwHazards = 2;
+   p_GPUExec(40);
+   p_GPUWriteLong(GPU_CTRL_ADDR, 0, 1);
+   *p_hwHazards = 0;
+   if (REG(0) == 3)
+      PASS("warn -> strict between slices: the moveq stands (3)");
+   else
+      FAIL("warn -> strict: r0=%u (expected 3)", REG(0));
+
+   /* ...nor across an off period that ran instructions. */
+   *p_hwHazards = 1;
+   prep();
+   p_GPUWriteLong(GPU_FLAGS_ADDR, 0, 1);
+   gwmovei(0x100, 100, 0);
+   gw16(0x106, OP_MOVEQ(7, 1));
+   gw16(0x108, OP_DIV_(1, 0));
+   gw16(0x10A, OP_NOP);
+   gw16(0x10C, OP_MOVEQ(3, 0));
+   gw_idle(0x10E);
+   go_from_100();
+   p_GPUExec(3);                         /* ... div (warn) */
+   *p_hwHazards = 0;
+   p_GPUExec(1);                         /* nop, checks off */
+   *p_hwHazards = 1;
+   p_GPUExec(1);                         /* moveq #3,r0 */
+   p_GPUWriteLong(GPU_CTRL_ADDR, 0, 1);
+   *p_hwHazards = 0;
+   if (p_gpu_hazard_places[2] == 0)
+      PASS("warn, off, warn: a divide before the off period is not reported");
+   else
+      FAIL("off period: logged=%u (expected 0)", p_gpu_hazard_places[2]);
+
+   /* ...nor across an interrupt: an IMASK-clearing store, the divide in
+    * its hold-off slot, then interrupt 0 vectors; the handler's first
+    * instruction overwrites the divide's register (same bank 0). */
+   *p_hwHazards = 2;
+   prep();
+   gw16(0x000, OP_MOVEQ(3, 4));          /* handler: moveq #3,r4 */
+   gw_idle(0x002);
+   p_GPUSetFlags(G_IMASK | G_INT_ENA0);
+   p_GPUUpdateRegisterBanks();
+   REG(31) = GPU_RAM_BASE + 0xF00;
+   REG(2)  = G_INT_ENA0;                 /* clears IMASK */
+   REG(3)  = GPU_FLAGS_ADDR;
+   REG(4)  = 100;
+   REG(5)  = 7;
+   gw16(0x100, OP_STORE(3, 2));
+   gw16(0x102, OP_DIV_(5, 4));           /* masked: runs, then the vector */
+   gw_idle(0x104);
+   go_from_100();
+   p_GPUSetIRQLine(0, 1);
+   p_GPUExec(12);
+   p_GPUWriteLong(GPU_CTRL_ADDR, 0, 1);
+   *p_hwHazards = 0;
+   if (REG(4) == 3 && *p_gpu_pc < GPU_RAM_BASE + 0x10)
+      PASS("strict: the handler's moveq after an interrupt is not undone (r4 = 3)");
+   else
+      FAIL("interrupt: r4=%u pc=$%06X (expected 3, in the vector)", REG(4), *p_gpu_pc);
+
+   /* 3. Delay slots (Qodo): a divide in a taken jr's slot is the
+    * instruction right before the target. */
+   for (r = 1; r <= 2; r++)
+   {
+      *p_hwHazards = r;
+      prep();
+      p_GPUWriteLong(GPU_FLAGS_ADDR, 0, 1);
+      gwmovei(0x100, 100, 0);
+      gw16(0x106, OP_MOVEQ(7, 1));
+      gw16(0x108, OP_JR(0, 1));          /* jr T,$10C (past the slot) */
+      gw16(0x10A, OP_DIV_(1, 0));        /* slot */
+      gw16(0x10C, OP_MOVEQ(3, 0));       /* target */
+      gw_idle(0x10E);
+      run(40);
+      *p_hwHazards = 0;
+      if (p_gpu_hazard_places[2] == 1 && REG(0) == (r == 2 ? 14u : 3u))
+         PASS("%s: divide in a jr's delay slot, moveq at the target: logged, r0 = %u",
+              r == 2 ? "strict" : "warn", REG(0));
+      else
+         FAIL("%s slot divide: logged=%u r0=%u (expected 1, %u)",
+              r == 2 ? "strict" : "warn", p_gpu_hazard_places[2], REG(0),
+              r == 2 ? 14u : 3u);
+   }
+
+   /* ...a move in the slot two instructions after a divide is not one
+    * (the jr is between), and a slot load before a target mmult is. */
+   *p_hwHazards = 2;
+   prep();
+   p_GPUWriteLong(GPU_FLAGS_ADDR, 0, 1);
+   gwmovei(0x100, 100, 0);
+   gw16(0x106, OP_MOVEQ(7, 1));
+   gw16(0x108, OP_DIV_(1, 0));
+   gw16(0x10A, OP_JR(0, 1));             /* jr T,$10E */
+   gw16(0x10C, OP_MOVEQ(3, 0));          /* slot */
+   gw_idle(0x10E);
+   run(40);
+   *p_hwHazards = 0;
+   if (p_gpu_hazard_places[2] == 0 && REG(0) == 3)
+      PASS("strict: divide; jr; moveq in the slot -> not reported, r0 = 3");
+   else
+      FAIL("divide; jr; slot moveq: logged=%u r0=%u (expected 0, 3)",
+           p_gpu_hazard_places[2], REG(0));
+
+   *p_hwHazards = 1;
+   prep();
+   p_GPUWriteLong(GPU_FLAGS_ADDR, 0, 1);
+   gwmovei(0x100, 0x1000, 2);
+   gw16(0x106, OP_JR(0, 1));             /* jr T,$10A */
+   gw16(0x108, OP_LOAD(2, 3));           /* slot: external load */
+   gw16(0x10A, OP_MMULT(0, 4));          /* target */
+   gw_idle(0x10C);
+   run(40);
+   *p_hwHazards = 0;
+   if (p_gpu_hazard_places[4] == 1)
+      PASS("warn: external load in a jr's slot, mmult at the target logged");
+   else
+      FAIL("slot load / target mmult: logged=%u (expected 1)", p_gpu_hazard_places[4]);
+
+   /* 4. Bank switch under the pipeline model (Qodo): a divide pending
+    * in bank 0, a G_FLAGS store switching to bank 1, then a moveq to the
+    * same register number in bank 1 -- not a write over that result. */
+   if (p_vjs)
+   {
+      for (r = 0; r <= 1; r++)
+      {
+         *p_hwHazards = 1;
+         p_vjs->pipetiming = true;
+         prep();
+         if (p_GPUPipeTimingReset) p_GPUPipeTimingReset();
+         p_GPUWriteLong(GPU_FLAGS_ADDR, 0, 1);
+         REG(0) = 100;
+         REG(1) = 7;
+         REG(2) = r ? G_REGPAGE : 0;     /* r = 1: switch to bank 1 */
+         REG(3) = GPU_FLAGS_ADDR;
+         gw16(0x100, OP_DIV_(1, 0));
+         gw16(0x102, OP_STORE(3, 2));
+         gw16(0x104, OP_NOP);            /* store's hold-off slot */
+         gw16(0x106, OP_MOVEQ(5, 0));
+         gw_idle(0x108);
+         run(40);
+         p_vjs->pipetiming = false;
+         *p_hwHazards = 0;
+         if (p_gpu_hazard_places[2] == (r ? 0u : 1u))
+            PASS("warn, timed: divide pending, %s, moveq r0 -> %s",
+                 r ? "bank switch" : "same bank", r ? "not logged" : "logged");
+         else
+            FAIL("timed %s: logged=%u (expected %u)", r ? "bank switch" : "same bank",
+                 p_gpu_hazard_places[2], r ? 0u : 1u);
+      }
+   }
+   else
+      printf("  SKIP: vjs not exported (bank-switch check)\n");
+
+   /* 5. A debugger write of G_FLAGS counts as written (Qodo). */
+   *p_hwHazards = 1;
+   prep();
+   p_GPUSetFlags(G_INT_ENA0);
+   gw_idle(0x100);
+   run(8);
+   *p_hwHazards = 0;
+   if (p_gpu_hazard_places[5] == 0)
+      PASS("warn: G_FLAGS set through GPUSetFlags, GO not reported");
+   else
+      FAIL("debugger flags: logged=%u (expected 0)", p_gpu_hazard_places[5]);
+
+   /* 6. Log lines carry a cycle stamp (Qodo): two hazards in one slice,
+    * the later one at a later cycle. */
+   *p_hwHazards = 1;
+   prep();
+   p_GPUWriteLong(GPU_FLAGS_ADDR, 0, 1);
+   gw32(0x800, 0x12345678);
+   gwmovei(0x100, GPU_RAM_BASE + 0x800, 2);
+   gw16(0x106, OP_LOAD(2, 3));
+   gw16(0x108, OP_MOVEQ(1, 3));          /* first hazard */
+   gw16(0x10A, OP_NOP);
+   gw16(0x10C, OP_NOP);
+   gw16(0x10E, OP_LOAD(2, 4));
+   gw16(0x110, OP_MOVEQ(1, 4));          /* second hazard */
+   gw_idle(0x112);
+   hazard_lines[0][0] = hazard_lines[1][0] = 0;
+   hazard_lines_n = 0;
+   run(9);
+   *p_hwHazards = 0;
+   c1 = c2 = -1.0;
+   i1 = i2 = 0;
+   sscanf(hazard_lines[0], "[hazard] GPU $%*x (cycle %lf, instruction %u)", &c1, &i1);
+   sscanf(hazard_lines[1], "[hazard] GPU $%*x (cycle %lf, instruction %u)", &c2, &i2);
+   if (hazard_lines_n == 2 && c1 >= 0.0 && c2 > c1 && i2 > i1)
+      PASS("hazard lines carry a cycle: %.0f then %.0f", c1, c2);
+   else
+      FAIL("cycle stamp: '%s' / '%s' -> %.0f / %.0f (instr %u / %u)",
+           hazard_lines[0], hazard_lines[1], c1, c2, i1, i2);
+}
+
 static void test_flags_window_savestate(void)
 {
    static uint8_t state[65536];
@@ -1346,6 +1635,8 @@ int main(int argc, char *argv[])
 
    p_hwHazards      = (uint32_t *)dlsym(handle, "hwHazards");
    p_gpu_hazard_places = (uint32_t *)dlsym(handle, "gpu_hazard_places");
+   p_vjs = (struct vjs_head *)dlsym(handle, "vjs");
+   p_GPUPipeTimingReset = (void (*)(void))dlsym(handle, "GPUPipeTimingReset");
    p_gpu_pc         = dlsym(handle, "gpu_pc");
    p_gpu_reg_bank_0 = dlsym(handle, "gpu_reg_bank_0");
    p_gpu_reg_bank_1 = dlsym(handle, "gpu_reg_bank_1");
@@ -1445,6 +1736,7 @@ int main(int argc, char *argv[])
    test_jump_with_flags_store_in_slot();
    test_jump_flags_slot_hazards();
    test_risc_hazards_1309();
+   test_risc_hazards_review();
    test_flags_window_savestate();
    test_flags_store_imask_holdoff();
    test_isr_epilogue_jump_store();
