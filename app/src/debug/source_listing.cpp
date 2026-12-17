@@ -4,10 +4,12 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
+#include <cstdint>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <system_error>
+#include <unordered_map>
 
 namespace vj {
 
@@ -193,10 +195,13 @@ bool parseRow(std::string line, Row& r) {
     return true;
 }
 
-// The page header: "<title><file>  Page N  <time> <date>  RMAC x.y.z (platform)", the title padded to 40 columns.  `field`
-// is everything before " Page " (title and file), `file` the file as far as the columns say: from column 40 when the
-// title fits its column (a name with spaces stays whole), else the last word.  False for any other line.
-bool parseHeader(const std::string& line, std::string& field, std::string& file) {
+// The page header: "<title><file>  Page N  <time> <date>  RMAC x.y.z (platform)", which rmac writes as "%-40s%-20s Page"
+// (listing.c).  `field` is everything before " Page " (title and file).  A title that fits its 40 columns leaves the file
+// at column 40, padded to 20 columns, so " Page " is at column 60, or right after a longer name: `file` is then read from
+// column 40 (a name with spaces stays whole) and `exact` is set.  A longer title pushes the file right and runs into it
+// with no space between, so nothing says where the file starts: `file` is only the last word, a guess, and `exact` is
+// clear.  False for any other line.
+bool parseHeader(const std::string& line, std::string& field, std::string& file, bool& exact) {
     const size_t page = line.find(" Page ");
     if (page == std::string::npos) return false;
     if (line.find("RMAC ", page) == std::string::npos && line.find("Macro Assembler", page) == std::string::npos) return false;
@@ -205,8 +210,10 @@ bool parseHeader(const std::string& line, std::string& field, std::string& file)
     size_t first = 0;
     while (first < end && line[first] == ' ') first++;
     field = line.substr(first, end - first);
-    constexpr size_t kTitleCols = 40;
-    if (end > kTitleCols && line[kTitleCols - 1] == ' ' && line[kTitleCols] != ' ') {
+    constexpr size_t kTitleCols = 40, kNameCols = 20;
+    exact = end > kTitleCols && line[kTitleCols - 1] == ' ' && line[kTitleCols] != ' ' &&
+            (page == kTitleCols + kNameCols || (page > kTitleCols + kNameCols && end == page));
+    if (exact) {
         file = line.substr(kTitleCols, end - kTitleCols);
         return true;
     }
@@ -215,6 +222,77 @@ bool parseHeader(const std::string& line, std::string& field, std::string& file)
     file = line.substr(start, end - start);
     return true;
 }
+
+// The files a listing names (SourceListing::files_), found by name and by how a header ends: a title that runs into the
+// file name is matched against the known names it ends with, in time that grows with the longest name, not with how
+// many files there are.  Each name is in files_ once.
+class FileNames {
+public:
+    explicit FileNames(std::vector<std::string>& files) : files_(files) {}
+
+    int find(const std::string& f) const {
+        const auto it = byName_.find(f);
+        return it == byName_.end() ? -1 : it->second;
+    }
+    int add(const std::string& f) {
+        const int i = find(f);
+        if (i >= 0) return i;
+        files_.push_back(f);
+        enter((int)files_.size() - 1);
+        return (int)files_.size() - 1;
+    }
+    void rename(int i, const std::string& f) {
+        leave(i);
+        files_[(size_t)i] = f;
+        enter(i);
+    }
+    // The longest known name `s` ends with; `spaced`: only a name that is all of `s` or follows a space in it.  -1: none.
+    int longestSuffix(const std::string& s, bool spaced) const {
+        int best = -1;
+        uint64_t h = 0;
+        const size_t n = std::min(s.size(), maxLen_);
+        for (size_t len = 1; len <= n; len++) {   // the hash of the last `len` characters, read backwards
+            const size_t at = s.size() - len;
+            h = h * kMul + (unsigned char)s[at];
+            if (spaced && at > 0 && s[at - 1] != ' ') continue;
+            const auto range = byEnd_.equal_range(h);
+            for (auto it = range.first; it != range.second; ++it) {
+                const std::string& f = files_[(size_t)it->second];
+                if (f.size() == len && s.compare(at, len, f) == 0) best = it->second;
+            }
+        }
+        return best;
+    }
+
+private:
+    static constexpr uint64_t kMul = 1099511628211ull;
+    static uint64_t hashOf(const std::string& f) {
+        uint64_t h = 0;
+        for (size_t i = f.size(); i-- > 0;) h = h * kMul + (unsigned char)f[i];
+        return h;
+    }
+    void enter(int i) {
+        const std::string& f = files_[(size_t)i];
+        byName_[f] = i;
+        byEnd_.emplace(hashOf(f), i);
+        maxLen_ = std::max(maxLen_, f.size());
+    }
+    void leave(int i) {
+        const std::string& f = files_[(size_t)i];
+        byName_.erase(f);
+        const auto range = byEnd_.equal_range(hashOf(f));
+        for (auto it = range.first; it != range.second; ++it) {
+            if (it->second != i) continue;
+            byEnd_.erase(it);
+            break;
+        }
+    }
+
+    std::vector<std::string>& files_;
+    std::unordered_map<std::string, int> byName_;
+    std::unordered_multimap<uint64_t, int> byEnd_;
+    size_t maxLen_ = 0;
+};
 
 }  // namespace
 
@@ -246,6 +324,7 @@ void SourceListing::clear() {
     looseIndex_.clear();
     looseOffsets_.clear();
     wild_.clear();
+    byLocation_.clear();
 }
 
 size_t SourceListing::codeBytes() const {
@@ -260,17 +339,9 @@ ListingParse SourceListing::parse(const char* text, size_t size, const std::stri
 
     int cur = -1;                        // the current file; -1 until the first line names one
     int guessed = -1;                    // the file named after the listing itself (no header named it yet)
-    auto findFile = [this](const std::string& f) -> int {
-        for (size_t i = 0; i < files_.size(); i++)
-            if (files_[i] == f) return (int)i;
-        return -1;
-    };
-    auto fileIndex = [&](const std::string& f) -> int {
-        const int i = findFile(f);
-        if (i >= 0) return i;
-        files_.push_back(f);
-        return (int)files_.size() - 1;
-    };
+    FileNames names(files_);
+    auto findFile = [&names](const std::string& f) -> int { return names.find(f); };
+    auto fileIndex = [&names](const std::string& f) -> int { return names.add(f); };
     auto current = [&]() -> uint32_t {
         if (cur < 0) cur = guessed = fileIndex(baseName(withExtension(name, ".s")));
         return (uint32_t)cur;
@@ -307,28 +378,24 @@ ListingParse SourceListing::parse(const char* text, size_t size, const std::stri
     // header was just read, skip the next row; 2: the next row that starts a source line is in `headerName`.
     int headerState = 0;
     std::string headerName;
-    // The header's title and file.  When the columns' guess names no file yet, the longest known file the header ends
-    // with (after a space) wins: a title past its 40 columns moves the name, so the guess holds part of the title or
-    // only the name's last word.
+    // The header's title and file, and whether the columns say exactly where the file starts (parseHeader).  A file
+    // the columns name but nothing else does yet is trusted; otherwise the longest known file the header ends with
+    // wins (after a space, when the columns named a file).  A header whose title ran into the file and that ends with
+    // no known file names nothing: its last word may be a piece of the name or run into the title.
     std::string headerField;
+    bool headerExact = false;
     auto resolveHeader = [&]() {
-        if (findFile(headerName) >= 0) return;
-        const std::string tail = baseName(headerField);
-        size_t best = 0;
-        for (const std::string& known : files_) {
-            if (known.size() <= best || known.size() > tail.size()) continue;
-            const size_t at = tail.size() - known.size();
-            if (tail.compare(at, known.size(), known) == 0 && (at == 0 || tail[at - 1] == ' ')) {
-                headerName = known;
-                best = known.size();
-            }
-        }
+        if (headerExact && findFile(headerName) >= 0) return;
+        const int k = names.longestSuffix(baseName(headerField), headerExact);
+        if (k >= 0) headerName = files_[(size_t)k];
+        else if (!headerExact) headerName.clear();
     };
     auto applyHeader = [&](uint32_t& file) {
         resolveHeader();
-        const int f = findFile(headerName);
         const int g = guessed;   // only the first header can rename the file named after the listing
         guessed = -1;
+        if (headerName.empty()) return;
+        const int f = findFile(headerName);
         if ((int)file == f) {
             if (amb.open && amb.included == f) amb.open = false;   // still in the included file
             return;
@@ -349,7 +416,7 @@ ListingParse SourceListing::parse(const char* text, size_t size, const std::stri
         }
         // A file named only after the listing (rmac -lNAME): the header says what it really is.
         if (f < 0 && (int)file == g && stack.empty()) {
-            files_[(size_t)g] = headerName;
+            names.rename(g, headerName);
             return;
         }
         cur = fileIndex(headerName);
@@ -385,10 +452,12 @@ ListingParse SourceListing::parse(const char* text, size_t size, const std::stri
         // A header with an empty title has the row's columns too (all blank), so a row only counts as one when it
         // carries a number, a location or bytes.
         std::string named, field;
-        if (!binary && (!row || (!r.numbered && !r.located && !r.equate)) && parseHeader(line, field, named)) {
+        bool exact = false;
+        if (!binary && (!row || (!r.numbered && !r.located && !r.equate)) && parseHeader(line, field, named, exact)) {
             if (!named.empty()) {
                 headerName = baseName(named);
                 headerField = field;
+                headerExact = exact;
                 headerState = 1;
             }
             skipSubtitle = true;
@@ -505,9 +574,11 @@ void SourceListing::buildIndex() {
     looseIndex_.clear();
     looseOffsets_.clear();
     wild_.clear();
+    byLocation_.clear();
     for (size_t i = 0; i < codes_.size(); i++) {
         const ListingCode& c = codes_[i];
         const ListingRun& r = runs_[c.run];
+        byLocation_.emplace_back(c.location, (uint32_t)i);
         if (c.len >= 2 && r.known[c.pos] && r.known[c.pos + 1]) {
             index_.emplace_back((uint16_t)((r.bytes[c.pos] << 8) | r.bytes[c.pos + 1]), (uint32_t)i);
             continue;
@@ -526,13 +597,24 @@ void SourceListing::buildIndex() {
     std::sort(looseIndex_.begin(), looseIndex_.end());
     std::sort(looseOffsets_.begin(), looseOffsets_.end());
     looseOffsets_.erase(std::unique(looseOffsets_.begin(), looseOffsets_.end()), looseOffsets_.end());
+    std::sort(byLocation_.begin(), byLocation_.end());
 }
 
 SourceHit SourceListing::match(const uint8_t* mem, size_t before, size_t after, uint32_t addr, size_t rowLen) const {
     SourceHit h;
     if (!mem || after == 0 || codes_.empty()) return h;
+    // The places that agree best, without keeping them: how many, the first, and the ones at `addr`; each also among
+    // the codes that cover the whole disassembled row (`len >= rowLen`), which win a tie.
+    struct Best {
+        unsigned n = 0, atN = 0;
+        uint32_t first = 0, at = 0;
+        void add(uint32_t ci, bool here) {
+            if (!n++) first = ci;
+            if (here && !atN++) at = ci;
+        }
+    };
     unsigned best = 0;
-    std::vector<uint32_t> tied;
+    Best all, whole;
     auto consider = [&](uint32_t ci) {
         h.examined++;
         const ListingCode& c = codes_[ci];
@@ -558,48 +640,66 @@ SourceHit SourceListing::match(const uint8_t* mem, size_t before, size_t after, 
             if (r.bytes[at] != *(mem - k)) break;
             score++;
         }
+        if (score == 0 || score < best) return;
         if (score > best) {
             best = score;
-            tied.assign(1, ci);
-        } else if (score == best && score > 0) {
-            tied.push_back(ci);
+            all = Best();
+            whole = Best();
+        }
+        const bool here = c.location == addr;
+        all.add(ci, here);
+        if (rowLen > 0 && c.len >= rowLen) whole.add(ci, here);
+    };
+    // The codes the listing puts at `addr` first, so a word the listing holds in more places than are compared is
+    // still found where the listing's own address settles it; then at most kMaxPlaces codes of each first word.
+    auto lo = std::lower_bound(byLocation_.begin(), byLocation_.end(), std::make_pair(addr, (uint32_t)0));
+    unsigned here = 0;
+    for (auto it = lo; it != byLocation_.end() && it->first == addr; ++it) {
+        if (here++ == kMaxPlaces) {
+            h.more = true;
+            break;
+        }
+        consider(it->second);
+    }
+    auto bucket = [&](auto from, auto to) {
+        unsigned n = 0;
+        for (auto it = from; it != to; ++it) {
+            if (codes_[it->second].location == addr) continue;   // compared above
+            if (n++ == kMaxPlaces) {
+                h.more = true;
+                return;
+            }
+            consider(it->second);
         }
     };
     if (after >= 2) {
         const uint16_t key = (uint16_t)((mem[0] << 8) | mem[1]);
-        auto lo = std::lower_bound(index_.begin(), index_.end(), std::make_pair(key, (uint32_t)0));
-        for (auto it = lo; it != index_.end() && it->first == key; ++it) consider(it->second);
+        auto from = std::lower_bound(index_.begin(), index_.end(), std::make_pair(key, (uint32_t)0));
+        auto to = std::upper_bound(from, index_.end(), std::make_pair(key, UINT32_MAX));
+        bucket(from, to);
     }
     for (uint32_t k : looseOffsets_) {
         if (k >= after) break;
         const uint32_t key = (k << 8) | mem[k];
-        auto lo = std::lower_bound(looseIndex_.begin(), looseIndex_.end(), std::make_pair(key, (uint32_t)0));
-        for (auto it = lo; it != looseIndex_.end() && it->first == key; ++it) consider(it->second);
+        auto from = std::lower_bound(looseIndex_.begin(), looseIndex_.end(), std::make_pair(key, (uint32_t)0));
+        auto to = std::upper_bound(from, looseIndex_.end(), std::make_pair(key, UINT32_MAX));
+        bucket(from, to);
     }
-    for (uint32_t ci : wild_) consider(ci);
-    if (best < kMinScore || tied.empty()) return h;
+    for (uint32_t ci : wild_)
+        if (codes_[ci].location != addr) consider(ci);
+    if (best < kMinScore || all.n == 0) return h;
     h.score = best;
-    h.candidates = (unsigned)tied.size();
+    h.candidates = all.n;
     // A tie between codes that end where the disassembled instruction ends and codes that end inside it: the ones that
     // agree with the instruction's length.
-    if (tied.size() > 1 && rowLen > 0) {
-        std::vector<uint32_t> whole;
-        for (uint32_t ci : tied)
-            if (codes_[ci].len >= rowLen) whole.push_back(ci);
-        if (!whole.empty()) tied.swap(whole);
-    }
-    if (tied.size() == 1) {
-        h.code = (int)tied[0];
+    const Best& pick = all.n > 1 && whole.n > 0 ? whole : all;
+    if (pick.n == 1 && !h.more) {
+        h.code = (int)pick.first;
         return h;
     }
-    // The same bytes in several places: the listing's own address decides, when exactly one of them is here.
-    int at = -1;
-    for (uint32_t ci : tied) {
-        if (codes_[ci].location != addr) continue;
-        if (at >= 0) return h;
-        at = (int)ci;
-    }
-    h.code = at;
+    // The same bytes in several places, or places left uncompared: the listing's own address decides, when exactly one
+    // of them is here.
+    if (pick.atN == 1) h.code = (int)pick.at;
     return h;
 }
 

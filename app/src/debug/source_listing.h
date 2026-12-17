@@ -23,14 +23,16 @@
 // code is found by its bytes, not by its address: the bytes of contiguous lines are kept as runs, and a window of
 // memory around an address is compared with every place in the runs that starts with the same instruction word.  The
 // place that agrees over the most known bytes wins ("xx" matches anything and counts for nothing); a tie is ambiguous
-// (the same code assembled twice) unless the listing's own address settles it.
+// (the same code assembled twice) unless the listing's own address settles it.  The codes at the address are compared
+// first, then at most kMaxPlaces of those with the same first word: past that, only the address settles a match.
 //
 // Which file a line belongs to: an `include` line followed by a line 1 enters the included file, and the numbers
 // dropping back to the include line's number + 1 return to the includer.  rmac lists a line once it has read the next
 // one, so a line's number is printed only when the next line's number differs (an include on line 1, and the last
 // line of a file, are listed without one), and a page header names the file of the line after the page's first row;
 // the header settles which file that line is in.  The first file is named after the listing (`.s`) until the first
-// header says otherwise (`-l*` has none).  One case stays open without a header: an include on line K of a file of K
+// header says otherwise (`-l*` has none).  A title wider than its 40 columns runs into the file's name, so such a header
+// names a file only when it ends with one already known.  One case stays open without a header: an include on line K of a file of K
 // lines, where the includer's next line has the number the included file's next line would have; its lines stay in
 // the included file until the numbers drop back or a header names the includer.
 #pragma once
@@ -74,6 +76,8 @@ struct SourceHit {
     unsigned candidates = 0; // places that agree as well as the best one (2 or more: the same code is in several places)
     unsigned score = 0;      // known bytes that agree around the address
     unsigned examined = 0;   // places compared to find it (the cost of the lookup)
+    bool more = false;       // the instruction's first word is in more than kMaxPlaces places: not all were compared,
+                             // so only the listing's own address can settle the match
     bool found() const { return code >= 0; }
 };
 
@@ -104,6 +108,9 @@ public:
 
     // Fewer known bytes than this never make a match: a lone RTS or NOP is everywhere.
     static constexpr unsigned kMinScore = 4;
+    // At most this many places with the same first word (and this many the listing puts at the address) are compared
+    // for one instruction, so a listing that repeats one word many times (a table of dc.w 0) costs no more per row.
+    static constexpr unsigned kMaxPlaces = 1024;
 
     // The instruction at `mem[0]`, whose address is `addr`: mem[-before .. after) are readable bytes of memory around it.
     // `rowLen`, when known, is the instruction's length as disassembled: a code shorter than it ends inside the
@@ -132,6 +139,7 @@ private:
     std::vector<std::pair<uint32_t, uint32_t>> looseIndex_;
     std::vector<uint32_t> looseOffsets_;
     std::vector<uint32_t> wild_;
+    std::vector<std::pair<uint32_t, uint32_t>> byLocation_;   // (location, code), sorted
 };
 
 // The listing the session uses, shared by the CPU debugger and the command line.  Where it comes from, in order: a file

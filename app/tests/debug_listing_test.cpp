@@ -324,6 +324,81 @@ static void testIncludes() {
     }
 }
 
+// A page as rmac writes it with a title: "%-40s%-20s Page", so a title past 40 columns runs into the file's name.
+static std::string titledPage(const char* title, const char* file, int n) {
+    char b[400];
+    std::snprintf(b, sizeof b, "%-40s%-20s Page %-4d    %s %s        RMAC 2.2.25 (Unix)", title, file, n, "7:42:10 pm",
+                  "17-Dec-2026");
+    return std::string(n > 1 ? "\f" : "") + "\n" + b + "\n\n\n";
+}
+
+// Qodo: a title wider than its 40 columns.  rmac prints the file right after it with no space, so the header's last
+// word is a guess (a piece of a name with spaces, or the title's last word and the name run together): it names a file
+// only when it ends with one already known, and never renames the first file to a piece of its name.
+static void testHeaderTitles() {
+    const char* const title = "Long title wider than forty columns of header";   // 45 columns, no trailing space
+    const std::string body = row(1, -1, "", ' ', "; one") + row(2, 0x00, "4E71", ' ', "\tnop") +
+                             row(3, 0x02, "4E75", ' ', "\trts") + row(0, -1, "", ' ', "; end");
+    {
+        // the first header, a source name with spaces, nothing else naming it: the listing's own name stays
+        SourceListing l;
+        CHECK(parse(l, titledPage(title, "my game.s", 1) + body, "x.prn") == ListingParse::Ok);
+        CHECK(l.files().size() == 1 && l.files()[0] == "x.s" && whereLoc(l, 0x00) == "x.s:2");
+        // the listing named after the source: the header ends with that name, run into the title or not
+        SourceListing m;
+        CHECK(parse(m, titledPage(title, "my game.s", 1) + body, "/w/my game.prn") == ListingParse::Ok);
+        CHECK(m.files().size() == 1 && m.files()[0] == "my game.s" && whereLoc(m, 0x00) == "my game.s:2");
+        // a title that fits: the name from column 40, whole, also when it is wider than its 20 columns
+        SourceListing f;
+        CHECK(parse(f, titledPage("Short title", "a long source name with spaces.s", 1) + body, "x.prn") == ListingParse::Ok);
+        CHECK(f.files().size() == 1 && f.files()[0] == "a long source name with spaces.s");
+        SourceListing g;
+        CHECK(parse(g, titledPage("Short title", "my game.s", 1) + body, "x.prn") == ListingParse::Ok);
+        CHECK(g.files().size() == 1 && g.files()[0] == "my game.s" && whereLoc(g, 0x00) == "my game.s:2");
+    }
+    {
+        // a page that starts in an included file, its name run into the title: the known name it ends with
+        const std::string text = titledPage(title, "x.s", 1) +
+                                 row(1, -1, "", ' ', "; x") +
+                                 row(2, -1, "", ' ', "\t.include\t\"my regs.inc\"") +
+                                 row(1, -1, "", ' ', "; regs 1") +
+                                 row(2, 0x00, "4E71", ' ', "\tnop") +
+                                 titledPage(title, "my regs.inc", 2) +
+                                 row(3, 0x02, "4E71", ' ', "\tnop") +
+                                 row(4, 0x04, "4E71", ' ', "\tnop") +
+                                 titledPage(title, "x.s", 3) +
+                                 row(3, 0x06, "4E75", ' ', "\trts") +
+                                 row(4, 0x08, "4E75", ' ', "\trts") +
+                                 row(0, -1, "", ' ', "; the end");
+        SourceListing l;
+        CHECK(parse(l, text, "x.prn") == ListingParse::Ok && l.files().size() == 2);
+        CHECK(l.files()[0] == "x.s" && l.files()[1] == "my regs.inc");
+        CHECK(whereLoc(l, 0x00) == "my regs.inc:2" && whereLoc(l, 0x04) == "my regs.inc:4");
+        CHECK(whereLoc(l, 0x06) == "x.s:3" && whereLoc(l, 0x08) == "x.s:4");
+    }
+}
+
+// Qodo: a listing with many distinct includes.  Each name is looked up by its name, not against every name before it;
+// the first file renamed by its header stays found under its new name.
+static void testManyIncludes() {
+    const unsigned n = 20000;
+    std::string text = page("main.s", 1) + row(1, -1, "", ' ', "; main");
+    char inc[64];
+    for (unsigned i = 0; i < n; i++) {
+        std::snprintf(inc, sizeof inc, "\tinclude\t\"part %u.inc\"", i);
+        text += row(i + 2, -1, "", ' ', inc);
+        text += row(1, (long)i * 2, "4E71", ' ', "\tnop");
+    }
+    text += row(n + 2, (long)n * 2, "4E75", ' ', "\trts");
+    text += page("main.s", 2);
+    text += row(n + 3, (long)n * 2 + 2, "4E75", ' ', "\trts");
+    text += row(0, -1, "", ' ', "; end");
+    SourceListing l;
+    CHECK(parse(l, text, "out.lst") == ListingParse::Ok && l.files().size() == n + 1 && l.files()[0] == "main.s");
+    CHECK(whereLoc(l, 0x00) == "part 0.inc:1" && whereLoc(l, (n - 1) * 2) == "part 19999.inc:1");
+    CHECK(whereLoc(l, n * 2) == "main.s:20002" && whereLoc(l, n * 2 + 2) == "main.s:20003");
+}
+
 static void testNotListings() {
     SourceListing l;
     CHECK(parse(l, "", "x.lst") == ListingParse::NotListing);
@@ -512,6 +587,39 @@ static void testLimits() {
     CHECK(h.found() && b.codes()[(size_t)h.code].location == table);
 }
 
+// Qodo: one word repeated past kMaxPlaces (a table of the same longs) is compared at most kMaxPlaces times per
+// instruction, the codes at the listing's own address first, and no tie is kept place by place: the address still
+// settles a match there, anywhere else it is ambiguous, and code whose word is rarer is found as before.
+static void testRepeatedCode() {
+    const unsigned copies = 5000;
+    std::string text;
+    for (unsigned i = 0; i < copies; i++) text += row(i + 1, (long)i * 4, "20C020C1", ' ', "\tdc.l\t$20C020C1");
+    const uint32_t code = copies * 4;
+    text += row(copies + 1, code, "343C5555", ' ', "\tmove.w\t#$5555,d2");
+    text += row(copies + 2, code + 4, "5242", ' ', "\taddq.w\t#1,d2");
+    text += row(copies + 3, code + 6, "4E75", ' ', "\trts");
+    SourceListing l;
+    CHECK(parse(l, text, "rep.lst") == ListingParse::Ok && l.codes().size() == copies + 3);
+    Bytes mem;
+    for (int i = 0; i < 8; i++) mem.insert(mem.end(), {0x20, 0xC0, 0x20, 0xC1});
+    const uint32_t late = 4800 * 4;   // past the first kMaxPlaces of the word, in listing order
+    SourceHit h = l.match(mem.data() + 16, 16, 16, late);
+    CHECK(h.found() && l.codes()[(size_t)h.code].location == late && h.more);
+    CHECK(h.examined <= SourceListing::kMaxPlaces + 2);
+    h = l.match(mem.data() + 16, 16, 16, 0x900000);
+    CHECK(!h.found() && h.more && h.candidates > 1 && h.examined <= SourceListing::kMaxPlaces + 1);
+    const Bytes own = {0x34, 0x3C, 0x55, 0x55, 0x52, 0x42, 0x4E, 0x75};
+    h = l.match(own.data(), 0, own.size(), 0x900000);
+    CHECK(h.found() && l.codes()[(size_t)h.code].location == code && !h.more && h.examined < 10);
+    // a disassembly of such memory: every row is bounded the same way
+    std::vector<CodeRow> rows;
+    for (uint32_t a = 0; a < 64 * 4; a += 4) rows.push_back({0x900000 + a, "20C0 20C1"});
+    const std::vector<SourceHit> hits = l.matchRows(rows);
+    bool bounded = hits.size() == rows.size();
+    for (const SourceHit& r : hits) bounded = bounded && !r.found() && r.more && r.examined <= SourceListing::kMaxPlaces + 1;
+    CHECK(bounded);
+}
+
 // Qodo: the 68000's disassembly wraps from $FFFFFE to 0; the rows on either side are still one run of memory.
 static void testBusWrap() {
     SourceListing l;
@@ -607,9 +715,12 @@ int main() {
     testParse();
     testNotListings();
     testIncludes();
+    testHeaderTitles();
+    testManyIncludes();
     testMatch();
     testRows();
     testLimits();
+    testRepeatedCode();
     testBusWrap();
     testShorterCode();
     testStore();

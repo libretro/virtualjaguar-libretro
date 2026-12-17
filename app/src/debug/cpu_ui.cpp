@@ -398,7 +398,10 @@ void drawSourceContext(const DebugSession& s, int target, const TabState& t, flo
     }
     const SourceLine* line = h ? l.lineOf(*h) : nullptr;
     if (!line) {
-        if (h && h->candidates > 1)
+        if (h && h->more)
+            ui::hint("$%06X: this code's first word is in more than %u places in the listing", focus,
+                     SourceListing::kMaxPlaces);
+        else if (h && h->candidates > 1)
             ui::hint("$%06X: the same code is in %u places in the listing", focus, h->candidates);
         else if (h)
             ui::hint("$%06X is not code from %s", focus, s.listing().sourcePath().c_str());
@@ -559,12 +562,14 @@ void drawDisasm(DebugSession& s, int target, TabState& t, float height) {
         const float xSource = std::max(xText + cw * 32.0f, xText + textW + cw * 2.0f);
         const SourceFit fit = fitSource(xSource, source.empty() ? 0.0f : ImGui::CalcTextSize(source.c_str()).x, cw, width);
         if (ImGui::IsItemHovered() && (label || xText + textW > width || fit.clipped ||
-                                       (hit && hit->candidates > 1))) {
+                                       (hit && (hit->candidates > 1 || hit->more)))) {
             ui::beginWrappedTooltip();
             if (label) ImGui::TextColored(kGreen, "%s:", label->name.c_str());
             ImGui::Text("$%06X  %s", L.addr, L.bytes.c_str());
             ImGui::TextUnformatted(text.c_str());
             if (!source.empty()) ImGui::TextColored(ImVec4(0.45f, 0.8f, 0.85f, 1.0f), "%s", source.c_str());
+            else if (hit && hit->more)
+                ImGui::TextDisabled("This code's first word is in more than %u places in the listing", SourceListing::kMaxPlaces);
             else if (hit && hit->candidates > 1) ImGui::TextDisabled("The same code is in %u places in the listing", hit->candidates);
             ui::endWrappedTooltip();
         }
