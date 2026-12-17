@@ -2238,6 +2238,10 @@ static uint32_t  idleProbeJr;
 static uint32_t *idleProbeBank;			/* gpu_reg at S0 -- see theorem (3) */
 static int32_t   idleProbeCyc0, idleProbeCyc1;
 static uint32_t  idleProbeOpc0, idleProbeOpc1;
+/* gpu_exec_delay_slots at S1.  Diagnostic only: a fast-forward advances
+ * that counter by what the skipped iterations' delay slots would have
+ * added, and nothing in the emulation reads it. */
+static uint32_t  idleProbeDs1;
 static uint32_t  idleProbeS0[64], idleProbeS1[64];
 static uint64_t  idleProbeLdxFix;		/* gpu_load_wb_fixups at S0 */
 static uint8_t   idleProbeFz0, idleProbeFn0, idleProbeFc0;
@@ -2699,7 +2703,7 @@ static int32_t GPUIdleLoopProbe(int32_t cycles, uint32_t head, uint32_t jrAddr)
 {
 	uint32_t delta[64];
 	int32_t  cost, n;
-	uint32_t opcost;
+	uint32_t opcost, dscost;
 	int      cur, alt, i;
 
 	/* Whole body -- including the delay slot and its trailing byte --
@@ -2756,6 +2760,7 @@ static int32_t GPUIdleLoopProbe(int32_t cycles, uint32_t head, uint32_t jrAddr)
 		idleProbeFc1   = gpu_flag_c;
 		idleProbeCyc1  = cycles;
 		idleProbeOpc1  = gpu_exec_opcode_count;
+		idleProbeDs1   = gpu_exec_delay_slots;
 		idleProbeStage = 2;
 		return cycles;
 	}
@@ -2867,6 +2872,12 @@ static int32_t GPUIdleLoopProbe(int32_t cycles, uint32_t head, uint32_t jrAddr)
 	}
 	cycles -= n * cost;
 	gpu_exec_opcode_count += (uint32_t)n * opcost;
+	/* Diagnostic only (GPUGetPipeCounters): the delay slots the skipped
+	 * iterations would have run inline, measured over the S1..S2
+	 * iteration like opcost.  gpu_exec_opcode_count's meaning (delay
+	 * slots left out) is unchanged. */
+	dscost = gpu_exec_delay_slots - idleProbeDs1;
+	gpu_exec_delay_slots += (uint32_t)n * dscost;
 #ifdef VJ_TRACE
 	if (gpu_busy_armed)	/* cold path: once per fast-forward */
 		gpu_busy_account(head, (uint32_t)(n * cost), (uint32_t)n * opcost);

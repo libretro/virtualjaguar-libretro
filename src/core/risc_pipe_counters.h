@@ -28,8 +28,10 @@ struct RiscPipeCounters
                              * inline jump/jr delay slot.  With Pipeline
                              * Timing off the core charges these no cycle,
                              * so a tight jr loop can run more instructions
-                             * than clocks.  DSP: 0 (its count holds its
-                             * delay slots without splitting them out).
+                             * than clocks.  An idle-loop fast-forward
+                             * adds the delay slots of the iterations it
+                             * skips.  DSP: 0 (its count holds its delay
+                             * slots without splitting them out).
                              * Wraps. */
    /* Counted only while GPU/DSP Pipeline Timing is on. */
    uint64_t issue;          /* instructions issued by the main loop        */
