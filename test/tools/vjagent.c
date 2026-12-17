@@ -1769,7 +1769,7 @@ int main(int argc, char **argv)
     const char *env_profile, *dram_timing = NULL, *tmpdir;
     char profile_path[1024];
     char **hargv;
-    int hargc = 0, positionals = 0, own_profile = 0, a, fd;
+    int hargc = 0, positionals = 0, own_profile = 0, a, fd, rc;
     unsigned i;
 
     /* The protocol owns the real stdout; anything else that prints to
@@ -1792,7 +1792,8 @@ int main(int argc, char **argv)
         if (!strcmp(arg, "--help") || !strcmp(arg, "-h"))
         {
             usage();
-            return 0;
+            rc = 0;
+            goto args_done;
         }
         if (!strcmp(arg, "--bios"))
         {
@@ -1815,7 +1816,8 @@ int main(int argc, char **argv)
             {
                 fprintf(stderr, "vjagent: unexpected argument '%s'\n", arg);
                 usage();
-                return 2;
+                rc = 2;
+                goto args_done;
             }
             hargv[hargc++] = argv[a];
             continue;
@@ -1825,12 +1827,14 @@ int main(int argc, char **argv)
         {
             fprintf(stderr, "vjagent: unknown option '%s'\n", arg);
             usage();
-            return 2;
+            rc = 2;
+            goto args_done;
         }
         if (a + 1 >= argc)
         {
             fprintf(stderr, "vjagent: %s needs a value\n", arg);
-            return 2;
+            rc = 2;
+            goto args_done;
         }
         val = argv[++a];
         if (!strcmp(arg, "--budget"))
@@ -1838,14 +1842,16 @@ int main(int argc, char **argv)
             if (!parse_dec(val, 1, MAX_COUNT, &budget))
             {
                 fprintf(stderr, "vjagent: bad --budget '%s'\n", val);
-                return 2;
+                rc = 2;
+                goto args_done;
             }
             continue;
         }
         if (!strcmp(arg, "--press") && !press_ok(val))
         {
             fprintf(stderr, "vjagent: bad --press '%s' (want FRAME:BUTTON[:HOLD])\n", val);
-            return 2;
+            rc = 2;
+            goto args_done;
         }
         hargv[hargc++] = argv[a - 1];
         hargv[hargc++] = argv[a];
@@ -1853,12 +1859,14 @@ int main(int argc, char **argv)
     if (positionals != 2)
     {
         usage();
-        return 2;
+        rc = 2;
+        goto args_done;
     }
     if ((poke_flags & VJ_DBG_POKE_DANGEROUS) && !(poke_flags & VJ_DBG_POKE_REGS))
     {
         fprintf(stderr, "vjagent: --poke-dangerous needs --poke-regs\n");
-        return 2;
+        rc = 2;
+        goto args_done;
     }
 
     /* The bus profiler runs only while it has somewhere to write; `advise`
@@ -1877,7 +1885,8 @@ int main(int argc, char **argv)
         if (fd < 0)
         {
             fprintf(stderr, "vjagent: cannot create a temp file in %s\n", tmpdir);
-            return 1;
+            rc = 1;
+            goto args_done;
         }
         close(fd);
         own_profile = 1;
@@ -1886,7 +1895,11 @@ int main(int argc, char **argv)
 
     cfg.quiet = 1;
     harness_set_env_hook(env_hook);
-    if (!harness_init_from_args(&cfg, hargc, hargv))
+    /* The harness keeps argv's strings, not the hargv array itself. */
+    rc = harness_init_from_args(&cfg, hargc, hargv);
+    free(hargv);
+    hargv = NULL;
+    if (!rc)
     {
         emit_error("ready", "could not start (bad arguments, or the core did not load)");
         goto fail;
@@ -1973,4 +1986,8 @@ fail:
     if (own_profile)
         remove(profile_path);
     return 1;
+
+args_done:
+    free(hargv);
+    return rc;
 }
