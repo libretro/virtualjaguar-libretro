@@ -317,4 +317,17 @@ if not full or bench.get("advisor") != full[0]:
     sys.exit("FAIL: VJ_ADVISOR file and \"advisor\" disagree")
 PY
 
+# A VJ_ADVISOR path too long for the temp file beside it is refused
+# (exit 2, no JSON), never silently swapped for another destination.
+LONGP="$WORK/adv/$(printf 'x%.0s' $(seq 1 1010))"
+rc=0
+VJ_ADVISOR="$LONGP" "$BENCH" "$CORE" "$ROM" --frames 5 \
+    > "$WORK/long.json" 2> "$WORK/long.err" || rc=$?
+if [ "$rc" -ne 2 ] || [ -s "$WORK/long.json" ] \
+        || ! grep -q "VJ_ADVISOR path is too long" "$WORK/long.err"; then
+    echo "FAIL: a too-long VJ_ADVISOR path was not refused (rc=$rc)" >&2
+    cat "$WORK/long.err" >&2
+    exit 1
+fi
+
 echo "vjbench_test: PASS"

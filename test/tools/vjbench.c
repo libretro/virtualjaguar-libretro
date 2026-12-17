@@ -710,9 +710,19 @@ int main(int argc, char **argv)
      * stays on one filesystem): a run that fails leaves it as it was. */
     advisor_dest[0] = '\0';
     env_advisor = getenv("VJ_ADVISOR");
-    if (env_advisor && env_advisor[0]
-        && strlen(env_advisor) + 16 < sizeof(advisor_dest))
+    if (env_advisor && env_advisor[0])
     {
+        /* Room for the temp file's ".vjbench-XXXXXX" beside it.  A path
+         * too long for that is refused, never swapped for another. */
+        if (strlen(env_advisor) + 16 > sizeof(advisor_dest))
+        {
+            fprintf(stderr, "vjbench: the VJ_ADVISOR path is too long "
+                            "(at most %u bytes)\n",
+                    (unsigned)(sizeof(advisor_dest) - 16));
+            if (own_profile)
+                remove(profile_path);
+            return 2;
+        }
         want_advisor = 1;
         snprintf(advisor_dest, sizeof(advisor_dest), "%s", env_advisor);
     }

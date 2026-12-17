@@ -215,7 +215,9 @@ The time the tool itself spends hashing each frame is subtracted.
 - In the same way, if `VJ_ADVISOR` is already set, `--advisor` is implied
   and the report is left in that file.  The adviser writes to a temporary
   file beside it, which replaces it only when the run succeeds: a failed
-  run leaves an earlier report there untouched.
+  run leaves an earlier report there untouched.  A `VJ_ADVISOR` path
+  longer than 1008 bytes leaves no room for that temporary name: the tool
+  exits with status 2 and an error instead of writing anywhere else.
 
 ## Test
 
