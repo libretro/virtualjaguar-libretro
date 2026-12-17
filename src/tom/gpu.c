@@ -22,6 +22,7 @@
 // Same problem with ADDC...
 //
 
+#include <compat/msvc.h>  /* vsnprintf shim for MSVC < 2015 (hazard log) */
 #include "gpu.h"
 
 #include <stdio.h>
@@ -838,8 +839,32 @@ static uint32_t gpuFlagsRetireDelay = 0;
 /* hardware hazard checks (virtualjaguar_hw_hazards): the delay slot being
  * run, and the places already logged */
 static uint32_t gpu_slot_pc;
-static uint64_t gpuHazardSeen[64];   /* pc << 1 | kind */
+static uint64_t gpuHazardSeen[64];   /* pc << 3 | kind */
 static unsigned gpuHazardSeenCount;
+/* Diagnostics (test ABI): places logged per hazard kind (GPU_HZ_*) since
+ * GPUReset.  Not serialized. */
+uint32_t gpu_hazard_places[8];
+/* Per-instruction hazard checks (#1309).  All transient: what the
+ * previous instruction left pending, the open mmult window and a strict
+ * fix-up for the instruction being run.  Reset with GPUReset and on a
+ * state load, never serialized; none of it touches emulation unless the
+ * option is 'strict' (gpuHzRestore). */
+#define GPU_HZ_SLOT_INDEXED  0   /* indexed load/store in a delay slot */
+#define GPU_HZ_SLOT_FLAGS    1   /* bank-switching flags store there */
+#define GPU_HZ_LATE_WRITE    2   /* move/moveq over a pending result (bug 13) */
+#define GPU_HZ_MMULT_WRITE   3   /* register write between two mmults */
+#define GPU_HZ_MMULT_EXTLOAD 4   /* mmult with an external load pending */
+#define GPU_HZ_STALE_ENABLES 5   /* GO with G_FLAGS enables never written */
+static uint32_t *gpuHzPrevSlot;      /* register the previous op loads/divides into */
+static uint8_t   gpuHzPrevKind;      /* 0 none, 1 local load, 2 external load, 3 divide */
+static uint8_t   gpuHzMmultOpen;     /* an mmult ran, no jump since */
+static uint8_t   gpuHzMmultWrote;    /* ...and a register was written after it */
+static uint32_t  gpuHzMmultWritePc;
+static uint32_t *gpuHzRestore;       /* strict: put the quotient back after this op */
+static uint32_t  gpuHzRestoreVal;
+/* G_FLAGS has been written (any width, by anyone) since GPUReset. */
+static uint8_t   gpuFlagsWritten;
+static void gpu_hazard(uint32_t pc, unsigned kind, const char *fmt, ...);
 /* A GPU-issued G_FLAGS store cleared IMASK and interrupt recognition has
  * not re-opened yet.  The GPU's analog of the DSP's IMASKCleared: the
  * G_FLAGS store used to call GPUHandleIRQs itself, and now the retire
@@ -1362,6 +1387,9 @@ void GPUWriteLong(uint32_t offset, uint32_t data, uint32_t who/*=UNKNOWN*/)
             {
                bool wasIMASK = (gpu_flags & IMASK) ? 1 : 0;
                bool IMASKCleared = wasIMASK && !(data & IMASK);
+               /* any write sets the enables (word/byte writes come here
+                * as a read-modify-write of the whole long) */
+               gpuFlagsWritten = 1;
                gpu_flags = (data & ~IMASK) | ((data & IMASK) ? (gpu_flags & IMASK) : 0);
                gpu_flag_z = gpu_flags & ZERO_FLAG;
                gpu_flag_c = (gpu_flags & CARRY_FLAG) >> 1;
@@ -1504,6 +1532,17 @@ void GPUWriteLong(uint32_t offset, uint32_t data, uint32_t who/*=UNKNOWN*/)
                {
                   VJT_EMIT(VJT_EV_GPU_GO, GPU, 0, gpu_pc);
                   CrashDetectNoteGPUGo(gpu_pc);
+                  /* Hazard check (#1309): started before anything wrote
+                   * G_FLAGS, so its interrupt enables (bits 4-8, JTRM v8
+                   * p.59) are whatever the boot left there.  The manual
+                   * gives no reset value for them, so this is warned only
+                   * (this core starts them at 0). */
+                  if (hwHazards != HAZARDS_OFF && !gpuFlagsWritten)
+                     gpu_hazard(gpu_pc, GPU_HZ_STALE_ENABLES, "GPU started with "
+                                "the G_FLAGS interrupt enables (bits 4-8) never "
+                                "written since reset: they hold whatever the boot "
+                                "left there until the program writes G_FLAGS; "
+                                "warned only");
                }
                else if (wasRunning && !GPU_RUNNING)
                   VJT_EMIT(VJT_EV_GPU_STOP, GPU, 0, gpu_pc);
@@ -1693,13 +1732,15 @@ static void GPUFlagsRetire(void)
  * The GPU side of src/jerry/dsp.c's dsp_slot_check / dsp_flags_redirect:
  * each place logged once (warn, strict); strict also fails the way the
  * console can. */
-/* kind: 0 an indexed load/store in a delay slot, 1 a bank-switching flags
- * store there; each (place, kind) logged once, and once the table is full
+/* kind: GPU_HZ_*; each (place, kind) logged once, with the number of
+ * instructions the GPU has run (a timestamp), and once the table is full
  * one note that the rest are not */
-static void gpu_hazard(uint32_t pc, unsigned kind, const char *what)
+static void gpu_hazard(uint32_t pc, unsigned kind, const char *fmt, ...)
 {
    unsigned i;
-   uint64_t key = ((uint64_t)pc << 1) | (kind & 1);
+   char what[256];
+   va_list ap;
+   uint64_t key = ((uint64_t)pc << 3) | (kind & 7);
    for (i = 0; i < gpuHazardSeenCount && i < 64; i++)
       if (gpuHazardSeen[i] == key)
          return;
@@ -1712,7 +1753,180 @@ static void gpu_hazard(uint32_t pc, unsigned kind, const char *what)
       return;
    }
    gpuHazardSeen[gpuHazardSeenCount++] = key;
-   LOG_WRN("[hazard] GPU $%06X: %s\n", (unsigned)pc, what);
+   gpu_hazard_places[kind & 7]++;
+   va_start(ap, fmt);
+   vsnprintf(what, sizeof(what), fmt, ap);
+   va_end(ap);
+   LOG_WRN("[hazard] GPU $%06X (instruction %u): %s\n", (unsigned)pc,
+           (unsigned)gpu_exec_opcode_count, what);
+}
+
+/* ---- per-instruction checks (#1309) ----
+ * Run from GPUExec around each instruction it dispatches when the option
+ * is on.  A taken jump/jr's delay-slot instruction is run inside the
+ * jump's handler and is not seen here (the jump itself resets the
+ * "previous instruction" state, so nothing is reported against it). */
+
+/* A register write: the op writes its field-2 register (gpu_pipe_flags
+ * bit 2: ALU ops, moves, loads, mmult, resmac...) or, for moveta, the
+ * alternate bank's. */
+#define GPU_HZ_WRITES_REG(index) \
+   ((gpu_pipe_flags[(index)] & 4) || (index) == 36)
+#define GPU_HZ_IS_LOAD(index) \
+   (((index) >= 39 && (index) <= 44) || (index) == 58 || (index) == 59)
+
+/* Before instruction `index` at `pc` runs (operand fields decoded). */
+static void gpu_hz_pre(uint32_t pc, uint32_t index)
+{
+   uint32_t p1 = gpu_opcode_first_parameter;
+   uint32_t p2 = gpu_opcode_second_parameter;
+   unsigned kind;
+   int r, extPending;
+
+   /* 1. TOM/JERRY bug 13, "Scoreboard failure on successive writes"
+    * (JTRM v8 p.136, both Tom and Jerry), from p.35: "No score-board
+    * protection applies to writes", so when two instructions write one
+    * register and the first completes after the second, the writes land
+    * out of order.  A move/moveq writes its destination without reading
+    * it (gpu-timing-spec R2), so nothing holds it behind a load or divide
+    * still writing that register; `move rN,rN` reads it and waits.
+    * Only results that are written back late are a hazard: an ALU or
+    * multiply result goes out ahead of the next instruction's (R1, R2:
+    * "the write-write is resolved by write-back priority"), so those are
+    * not reported.  The previous instruction, or -- with the pipeline
+    * timing model on -- any load/divide its scoreboard still has pending. */
+   if ((index == 34 && p1 != p2) || index == 35)
+   {
+      kind = 0;
+      if (gpuHzPrevKind && gpuHzPrevSlot == &gpu_reg[p2])
+         kind = gpuHzPrevKind;
+      else if (vjs.gpuPipelineTiming && gpu_reg_ready[p2] > gpu_pipe_clock)
+         kind = gpu_reg_ready_ext[p2] ? 2 : 4;
+      switch (kind)
+      {
+         case 1:
+            gpu_hazard(pc, GPU_HZ_LATE_WRITE, "%s overwrites r%u while a local load "
+                       "into it is still pending: the load can land after it "
+                       "(TOM/JERRY bug 13, JTRM v8 p.136); warned only",
+                       index == 35 ? "moveq" : "move", (unsigned)p2);
+            break;
+         case 2:
+            gpu_hazard(pc, GPU_HZ_LATE_WRITE, "%s overwrites r%u while an external "
+                       "load into it is still pending: the load data lands after "
+                       "it (TOM/JERRY bug 13, JTRM v8 p.136), as this core already "
+                       "runs it for the instruction right after the load",
+                       index == 35 ? "moveq" : "move", (unsigned)p2);
+            break;
+         case 3:
+            gpu_hazard(pc, GPU_HZ_LATE_WRITE, "%s overwrites r%u right after a divide "
+                       "into it: the quotient is written back after it (no "
+                       "scoreboard on writes, JTRM v8 p.35; TOM/JERRY bug 13, "
+                       "p.136)%s", index == 35 ? "moveq" : "move", (unsigned)p2,
+                       hwHazards == HAZARDS_STRICT ? " -- strict: the quotient wins" : "");
+            /* Strict: the divide's result is what the register ends up
+             * holding.  This core wrote the quotient at once, so it is in
+             * the register now; put it back once the move has run. */
+            if (hwHazards == HAZARDS_STRICT)
+            {
+               gpuHzRestore    = &gpu_reg[p2];
+               gpuHzRestoreVal = gpu_reg[p2];
+            }
+            break;
+         case 4:
+            gpu_hazard(pc, GPU_HZ_LATE_WRITE, "%s overwrites r%u while a load or "
+                       "divide into it is still pending (pipeline model): that "
+                       "result can land after it (TOM/JERRY bug 13, JTRM v8 "
+                       "p.136); warned only", index == 35 ? "moveq" : "move",
+                       (unsigned)p2);
+            break;
+         default:
+            break;
+      }
+   }
+
+   if (index == 54)
+   {
+      /* 2. A register write between two mmults.  JTRM v8 p.140 ("Lies
+       * and Damned Lies") only reports this as an allegation about MMULT
+       * spacing (docs/jtrm-errata.md, section C), and the repo's docs do
+       * not say how far apart the two may be, so this is warned only and
+       * reads it narrowly: straight-line code (no jump/jr between) with a
+       * register write after one mmult and before the next. */
+      if (gpuHzMmultOpen && gpuHzMmultWrote)
+         gpu_hazard(pc, GPU_HZ_MMULT_WRITE, "mmult after a register write "
+                    "($%06X) since the previous mmult: reported to hang Tom "
+                    "(JTRM v8 p.140, unconfirmed); warned only",
+                    (unsigned)gpuHzMmultWritePc);
+      /* 3. mmult while an external load is still pending: wrong result
+       * some of the time (JTRM v8 p.140 MMULT allegations; the Software
+       * Reference's "no LOAD/STORE before MMULT", docs/jtrm-errata.md).
+       * The failure is not described, so warned only.  Pending = the
+       * previous instruction was an external load (>= 7 sysclks, B2), or
+       * the pipeline model still has an external load outstanding. */
+      extPending = (gpuHzPrevKind == 2);
+      if (!extPending && vjs.gpuPipelineTiming)
+         for (r = 0; r < 32; r++)
+            if (gpu_reg_ready_ext[r] && gpu_reg_ready[r] > gpu_pipe_clock)
+            {
+               extPending = 1;
+               break;
+            }
+      if (extPending)
+         gpu_hazard(pc, GPU_HZ_MMULT_EXTLOAD, "mmult while an external load is "
+                    "still pending: the result can be wrong now and then "
+                    "(JTRM v8 p.140, Software Reference: no LOAD before MMULT); "
+                    "warned only");
+      gpuHzMmultOpen  = 1;
+      gpuHzMmultWrote = 0;
+   }
+   else if (gpuHzMmultOpen)
+   {
+      if (index == 52 || index == 53)
+         gpuHzMmultOpen = 0;
+      else if (!gpuHzMmultWrote && GPU_HZ_WRITES_REG(index))
+      {
+         gpuHzMmultWrote   = 1;
+         gpuHzMmultWritePc = pc;
+      }
+   }
+}
+
+/* After instruction `index` ran (gpu_ldx_slot still says whether a load
+ * went through the external gateway). */
+static void gpu_hz_post(uint32_t index)
+{
+   if (gpuHzRestore)
+   {
+      *gpuHzRestore = gpuHzRestoreVal;
+      gpuHzRestore  = NULL;
+   }
+   if (GPU_HZ_IS_LOAD(index))
+   {
+      gpuHzPrevKind = gpu_ldx_slot ? 2 : 1;
+      gpuHzPrevSlot = &gpu_reg[gpu_opcode_second_parameter];
+   }
+   else if (index == 21)
+   {
+      gpuHzPrevKind = 3;
+      gpuHzPrevSlot = &gpu_reg[gpu_opcode_second_parameter];
+   }
+   else
+   {
+      gpuHzPrevKind = 0;
+      gpuHzPrevSlot = NULL;
+   }
+}
+
+/* Clear the per-instruction state (reset, state load). */
+static void gpu_hz_clear(void)
+{
+   gpuHzPrevSlot     = NULL;
+   gpuHzPrevKind     = 0;
+   gpuHzMmultOpen    = 0;
+   gpuHzMmultWrote   = 0;
+   gpuHzMmultWritePc = 0;
+   gpuHzRestore      = NULL;
+   gpuHzRestoreVal   = 0;
 }
 
 /* A taken branch's delay slot is about to run.  JTRM v8 p.140: "A jump
@@ -1725,7 +1939,7 @@ static void gpu_slot_check(uint32_t index)
       return;
    if (index == 43 || index == 44 || index == 49 || index == 50
        || (index >= 58 && index <= 61))
-      gpu_hazard(gpu_slot_pc, 0, "indexed load/store in a jump's delay slot "
+      gpu_hazard(gpu_slot_pc, GPU_HZ_SLOT_INDEXED, "indexed load/store in a jump's delay slot "
                  "with interrupts enabled (JTRM v8 p.140)");
 }
 
@@ -1746,7 +1960,7 @@ static void gpu_flags_redirect(void)
       after = (gpu_flags & IMASK) ? 0 : ((gpu_flags & REGPAGE) ? 1 : 0);
       if (now != after)
       {
-         gpu_hazard(gpu_slot_pc, 1, "G_FLAGS store in a taken jump's delay slot "
+         gpu_hazard(gpu_slot_pc, GPU_HZ_SLOT_FLAGS, "G_FLAGS store in a taken jump's delay slot "
                     "switches the register bank: the target can run in the old "
                     "bank (JTRM v8 p.140)");
          if (hwHazards == HAZARDS_STRICT)
@@ -1824,6 +2038,9 @@ void GPUReset(void)
    unsigned i;
 
    gpuHazardSeenCount = 0;
+   memset(gpu_hazard_places, 0, sizeof(gpu_hazard_places));
+   gpu_hz_clear();
+   gpuFlagsWritten = 0;
 
    GPUPipeTimingReset();
    /* Machine reset is the diagnostics' epoch (see their declaration). */
@@ -2871,6 +3088,7 @@ void GPUExec(int32_t cycles)
     * inline from a halfline callback, see op.c) re-read on each entry for
     * the same reason. */
    int      pipeTiming;
+   int      hazOn;            /* virtualjaguar_hw_hazards, per slice */
    uint32_t riscScale;
    int      idleSkipActive;
    int      gdbArmedSlice;
@@ -2912,6 +3130,7 @@ void GPUExec(int32_t cycles)
 
    pipeTiming = vjs.gpuPipelineTiming ? 1 : 0;
    riscScale  = riscClockScalePct;
+   hazOn      = (hwHazards != HAZARDS_OFF);
 
    /* Idle-loop fast-forward gates (issue #569, GPU port).  Same
     * suppression list as DSPExec's -- every entry adds per-instruction
@@ -3020,6 +3239,10 @@ void GPUExec(int32_t cycles)
        * charged, via the same gpu_bus_stall channel as DRAM costs). */
       if (pipeTiming)
          GPUPipeCheckUse(index);
+      /* Hardware hazard checks (#1309): log only, except the strict
+       * divide fix-up gpu_hz_post applies. */
+      if (hazOn)
+         gpu_hz_pre(pcThis, index);
 #ifdef __GNUC__
       /* Direct-threaded dispatch (perf pass 2026-11): the handler runs as a
        * label inside this function, not through executeOpcode().  That call
@@ -3044,6 +3267,8 @@ void GPUExec(int32_t cycles)
 #else
       executeOpcode(index);
 #endif
+      if (hazOn)
+         gpu_hz_post(index);
       /* Issue #811: the previous instruction was an external load and
        * this one overwrote its target -- the load data lands last. */
       if (ldxArmed)
@@ -4312,6 +4537,11 @@ size_t GPUStateLoad(const uint8_t *buf)
    STATE_LOAD_VAR(buf, gpu_opcode_second_parameter);
    STATE_LOAD_VAR(buf, gpu_in_exec);
    STATE_LOAD_VAR(buf, gpu_releaseTimeSlice_flag);
+
+   /* Hazard checks (#1309): not in the state.  A loaded state counts as
+    * having set G_FLAGS, so the stale-enables check does not fire on it. */
+   gpu_hz_clear();
+   gpuFlagsWritten = 1;
 
    return (size_t)(buf - start);
 }

@@ -12,14 +12,22 @@
  * sampling the single loop already had: it cached gdbArmedDSP in a local
  * at slice entry and re-read it only after its own GDBHalt().
  *
- * The includer defines DSP_UNTIMED_NAME and DSP_UNTIMED_GDB; this file
- * #undefs both.  dsp.c is the only includer; no include guard, by design.
+ * A third instance, DSPExecUntimedHazards (DSP_UNTIMED_HAZ 1), adds the
+ * virtualjaguar_hw_hazards per-instruction checks (#1309); DSPExec takes
+ * it only while that option is on.  The armed instance has them too,
+ * gated on the option at slice entry.
+ *
+ * The includer defines DSP_UNTIMED_NAME, DSP_UNTIMED_GDB and
+ * DSP_UNTIMED_HAZ; this file #undefs all three.  dsp.c is the only includer; no include guard, by design.
  */
 static DSP_NOINLINE void DSP_UNTIMED_NAME(int32_t cycles)
 {
 	int idleSkipActive;
 #if DSP_UNTIMED_GDB
 	int gdbArmedSlice;
+#endif
+#if DSP_UNTIMED_HAZ
+	int hazOn = (hwHazards != HAZARDS_OFF);
 #endif
 	/* Issue #811 late load write-back, armed for exactly the next
 	 * instruction (see dsp_ldx_slot). */
@@ -210,6 +218,10 @@ static DSP_NOINLINE void DSP_UNTIMED_NAME(int32_t cycles)
 		dsp_opcode_second_parameter = opcode & 0x1F;
 		dsp_pc += 2;
 		dsp_exec_opcode_count++;
+#if DSP_UNTIMED_HAZ
+		if (hazOn)
+			dsp_hz_pre(pcThis, index);
+#endif
 		if (divArmed && pcThis == divPc
 		      && &dsp_reg[dsp_opcode_second_parameter] == divArmed)
 		{
@@ -238,6 +250,10 @@ static DSP_NOINLINE void DSP_UNTIMED_NAME(int32_t cycles)
 			dsp_executeOpcode(index);
 			divArmed = NULL;
 		}
+#if DSP_UNTIMED_HAZ
+		if (hazOn)
+			dsp_hz_post(index);
+#endif
 		cycles -= dsp_opcode_cycles[index];
 
 		/* Issue #811: the previous instruction was an external load and
@@ -286,3 +302,4 @@ static DSP_NOINLINE void DSP_UNTIMED_NAME(int32_t cycles)
 
 #undef DSP_UNTIMED_NAME
 #undef DSP_UNTIMED_GDB
+#undef DSP_UNTIMED_HAZ

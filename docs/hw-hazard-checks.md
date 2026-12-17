@@ -1,0 +1,73 @@
+# Hardware hazard checks (`virtualjaguar_hw_hazards`)
+
+For homebrew developers. Code the Atari documentation calls unreliable on a real console usually runs cleanly in
+this core, so a bug that only shows on hardware is hard to find here. This option watches for those code shapes.
+
+| value | what it does |
+| --- | --- |
+| Off (default) | nothing; no per-instruction cost on the default DSP path |
+| Warn | logs each place once (`[hazard]` lines at warning level); emulation output is unchanged |
+| Strict | logs, and where the hardware failure is well described also makes it fail the way the console does |
+
+Each line names the processor, the PC, how many instructions that processor had run (a timestamp) and the rule:
+
+```
+[hazard] GPU $F0310A (instruction 1802): moveq overwrites r0 right after a divide into it: ...
+```
+
+At most 64 places are logged per processor between resets; after that one line says the rest are not.
+
+## What is checked
+
+| # | rule | GPU | DSP | strict | source |
+| --- | --- | --- | --- | --- | --- |
+| 1 | flags store in a taken jump's delay slot that switches the register bank | yes | yes | target runs once in the old bank | JTRM v8 p.140 (#1233) |
+| 2 | indexed load/store in a jump's delay slot with interrupts enabled | yes | yes | warn only | JTRM v8 p.140 (#1233) |
+| 3 | `move`/`moveq` to a register a load or divide is still writing | yes | yes | divide: the quotient wins | TOM/JERRY bug 13, JTRM v8 p.136; p.35 |
+| 4 | a register write between two `mmult`s | yes | yes | warn only | JTRM v8 p.140 (unconfirmed) |
+| 5 | `mmult` while an external load is still pending | yes | yes | warn only | JTRM v8 p.140 (unconfirmed); Software Reference |
+| 6 | GPU/DSP started before its flags register was ever written | yes | yes | warn only | JTRM v8 p.59, pp.108-109 |
+| - | GameDrive calls the cartridge hangs on | | | halts | `src/core/jaggd.c` (#1235) |
+
+Rules 3-6 are #1309. Detail:
+
+**3. Bug 13, "Scoreboard failure on successive writes".** The scoreboard protects reads, not writes (v8 p.35: "No
+score-board protection applies to writes"), so when two instructions write one register and the first finishes later,
+the first one's result lands last. `move`/`moveq` write their destination without reading it, so nothing holds them
+behind a load or divide still writing it (`move rN,rN` reads rN and is not reported). Reported when the previous
+instruction was a load or a `div` into that register, or -- with GPU/DSP pipeline timing on -- when the model's
+scoreboard still has a load or divide pending for it. ALU and multiply results are not reported: they are written back
+ahead of the next instruction's ([`gpu-timing-spec.md`](gpu-timing-spec.md) R1, R2).
+- External load right before: this core already makes the load data land last, in every mode (#811). The log says so.
+- Divide right before: strict puts the quotient back after the move, as the hardware would (16 ticks of divide,
+  R15, against a one-tick move). Off and warn keep the move's value, as before.
+- Local load, or anything further back (pipeline model only): warn only. Whether a local load's three-tick write-back
+  lands after the move is not settled by the repo's docs.
+
+**4. Register write between two `mmult`s.** v8 p.140 ("Lies and Damned Lies") lists MMULT spacing only as an
+allegation, and the repo's docs do not give the window, so this is warn only and read narrowly: straight-line code
+(no `jump`/`jr` between) with a register write after one `mmult` and before the next. `mmult` writing its own
+destination and stores (which write no register) do not count.
+
+**5. `mmult` with an external load pending.** Same p.140 allegation; the Software Reference's rule list also says no
+LOAD before MMULT ([`jtrm-errata.md`](jtrm-errata.md) section C). Pending means the previous instruction was an external
+(main bus) load, or the pipeline model still has one outstanding. Warn only: the wrong result is not described.
+
+**6. Stale interrupt enables.** G_FLAGS bits 4-8 (D_FLAGS bits 4-8 and 16) enable the interrupts. If nothing has
+written the flags register since reset when GO is set, the enables are whatever the boot left there until the program
+writes them. The manual gives no reset value (this core starts them at 0), so this is warn only. Any write counts,
+whatever its width or who made it. With the boot ROM on, the boot code's own writes count, so this fires mostly with the
+BIOS skipped; a loaded savestate counts as written.
+
+## Gaps
+
+- The instruction in a taken jump's delay slot is run inside the jump and is not seen by checks 3-5.
+- Check 3 strict covers only the instruction right after a `div`; a later move inside the divide's 16 ticks is logged
+  (pipeline model on) but not changed.
+- The logged-place table and the per-instruction state are not part of a savestate.
+
+## For tests
+
+`gpu_hazard_places[8]` / `dsp_hazard_places[8]` (test ABI) count the places logged per kind since reset: 0 rule 2,
+1 rule 1, 2 rule 3, 3 rule 4, 4 rule 5, 5 rule 6. See `test/test_gpu_ops.c` and `test/test_dsp_unit.c`
+(`test_risc_hazards_1309`).
