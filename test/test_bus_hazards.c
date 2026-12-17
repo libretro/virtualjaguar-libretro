@@ -169,8 +169,21 @@ static void bus_cases(void)
    gpu_set_pc(0x802000);
    risc_fn(GPU, 0x802000, 2, 0);   /* fetch */
    gpu_set_pc(0x802002);
-   risc_fn(GPU, 0x802002, 2, 0);   /* MOVEI immediate */
+   risc_fn(GPU, 0x802002, 2, 0);   /* MOVEI immediate, first word */
+   risc_fn(GPU, 0x802004, 2, 0);   /* MOVEI immediate, second word */
    expect("cart fetch", BUS_HAZARD_RISC_CART_READ, 1);
+   /* Data next to the code: a word just behind the PC (the instruction
+    * running reads it as data, it was fetched before) and a long or a
+    * word just past the MOVEI immediate are data reads (#1318 review). */
+   gpu_set_pc(0x803002);
+   risc_fn(GPU, 0x803000, 2, 0);   /* load of the word at PC - 2 */
+   expect("cart data at PC - 2", BUS_HAZARD_RISC_CART_READ, 2);
+   gpu_set_pc(0x804002);
+   risc_fn(GPU, 0x804006, 2, 0);   /* PC + 4 */
+   expect("cart data at PC + 4", BUS_HAZARD_RISC_CART_READ, 3);
+   gpu_set_pc(0x805002);
+   risc_fn(GPU, 0x805002, 1, 0);   /* byte load at the PC: not a fetch */
+   expect("cart byte at PC", BUS_HAZARD_RISC_CART_READ, 4);
 }
 
 static void spin_cases(void)

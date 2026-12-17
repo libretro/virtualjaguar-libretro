@@ -579,15 +579,18 @@ void BusHazardRiscAccess(uint32_t who, uint32_t addr, unsigned size, int write)
    else
       return;
 
-   /* A GPU or DSP data read of cartridge ROM during play.  Instruction
-    * fetches (and MOVEI's immediate) read at the PC; those are code
-    * running from ROM, not data reads, and are left out.  CD titles keep
-    * the CD BIOS cartridge there and are left out too. */
+   /* A GPU or DSP data read of cartridge ROM during play.  Code running
+    * from ROM is not a data read and is left out: the interpreters fetch
+    * an opcode (also a delay slot's) with a word read at the PC before
+    * advancing it, and MOVEI reads its immediate as two word reads at the
+    * PC and PC + 2 (gpu.c / dsp.c *_opcode_movei).  Exactly those shapes,
+    * nothing near them: a load of data next to the code still counts.
+    * CD titles keep the CD BIOS cartridge there and are left out too. */
    if (!bh_play || bootConfig.isCDGame
        || addr < BH_CART_LO || addr > BH_CART_HI)
       return;
    pc_now = ((who == GPU) ? GPUGetPC() : DSPGetPC()) & PC_ALIAS_MASK;
-   if (addr + 2 >= pc_now && addr <= pc_now + 4)
+   if (size == 2 && (addr == pc_now || addr == pc_now + 2))
       return;
    {
       char what[160];
