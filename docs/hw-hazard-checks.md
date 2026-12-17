@@ -9,10 +9,11 @@ this core, so a bug that only shows on hardware is hard to find here. This optio
 | Warn | logs each place once (`[hazard]` lines at warning level); emulation output is unchanged |
 | Strict | logs, and where the hardware failure is well described also makes it fail the way the console does |
 
-Each line names the processor, the PC, how many instructions that processor had run (a timestamp) and the rule:
+Each line names the processor, the PC, the emulated clock cycle (system clock ticks run since the core was loaded; not reset by a reset or a savestate load), how many
+instructions that processor had run, and the rule:
 
 ```
-[hazard] GPU $F0310A (instruction 1802): moveq overwrites r0 right after a divide into it: ...
+[hazard] GPU $F0310A (cycle 1203456, instruction 1802): moveq overwrites r0 right after a divide into it: ...
 ```
 
 At most 64 places are logged per processor between resets; after that one line says the rest are not.
@@ -38,6 +39,8 @@ behind a load or divide still writing it (`move rN,rN` reads rN and is not repor
 instruction was a load or a `div` into that register, or -- with GPU/DSP pipeline timing on -- when the model's
 scoreboard still has a load or divide pending for it. ALU and multiply results are not reported: they are written back
 ahead of the next instruction's ([`gpu-timing-spec.md`](gpu-timing-spec.md) R1, R2).
+The pipeline model tracks a pending result by register number only. If a flags store switches the register bank
+while a result is pending, the move in the other bank writes a different register and is not reported.
 - External load right before: this core already makes the load data land last, in every mode (#811). The log says so.
 - Divide right before: strict puts the quotient back after the move, as the hardware would (16 ticks of divide,
   R15, against a one-tick move). Off and warn keep the move's value, as before.
@@ -59,15 +62,27 @@ writes them. The manual gives no reset value (this core starts them at 0), so th
 whatever its width or who made it. With the boot ROM on, the boot code's own writes count, so this fires mostly with the
 BIOS skipped; a loaded savestate counts as written.
 
+## Which instructions count as "previous"
+
+Checks 3-5 compare each instruction with the one before it in program order. That includes the instruction in a taken
+jump's delay slot: it is compared with the jump, and the jump's target with it. The history starts over when an
+interrupt is taken (the handler's first instruction did not follow the interrupted one), when GO starts the processor,
+and when the option is changed (an instruction run with the checks off is not remembered).
+
+## Savestates
+
+The per-instruction state is not saved, so the savestate format is unchanged. In strict mode a run slice that would
+end right after a `div` runs one more instruction, the way the core already finishes a load before a slice ends
+(#811), so the quotient restore never has to cross a slice boundary or a savestate. Off and warn never extend a slice.
+The logged-place table is not saved either: after a load a place may be logged again.
+
 ## Gaps
 
-- The instruction in a taken jump's delay slot is run inside the jump and is not seen by checks 3-5.
 - Check 3 strict covers only the instruction right after a `div`; a later move inside the divide's 16 ticks is logged
   (pipeline model on) but not changed.
-- The logged-place table and the per-instruction state are not part of a savestate.
 
 ## For tests
 
 `gpu_hazard_places[8]` / `dsp_hazard_places[8]` (test ABI) count the places logged per kind since reset: 0 rule 2,
 1 rule 1, 2 rule 3, 3 rule 4, 4 rule 5, 5 rule 6. See `test/test_gpu_ops.c` and `test/test_dsp_unit.c`
-(`test_risc_hazards_1309`).
+(`test_risc_hazards_1309`, `test_risc_hazards_review`).
