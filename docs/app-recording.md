@@ -17,8 +17,8 @@ The Mac App Store build records with the macOS encoder only. See
 
 ## Quick start
 
-1. On Windows and Linux, install ffmpeg 5.1 or newer (see
-   [Installing ffmpeg](#installing-ffmpeg)). macOS needs nothing.
+1. On Linux, install ffmpeg 5.1 or newer (see
+   [Installing ffmpeg](#installing-ffmpeg)). macOS and Windows need nothing.
 2. Load a game.
 3. Press **F12**, or choose **File > Start Recording**.
 4. Press **F12** again, or choose **File > Stop Recording**.
@@ -904,7 +904,8 @@ These are planned follow-ups, not part of this release:
 
 ## Known limits
 
-- ffmpeg is not bundled. It must be installed and be 5.1 or newer.
+- ffmpeg is not bundled (except in the Flatpak). When it is used it must be 5.1
+  or newer.
 - Fast-forward and pause do not change the recording's speed. Mute does not
   silence it.
 - The shader source keeps the size the picture had when the recording
