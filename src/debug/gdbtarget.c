@@ -1009,7 +1009,10 @@ static const struct vj_debug_host *gdbDbgHost = NULL;
  * hook, though, so if the one-shot has not fired after
  * GDB_ASYNC_HALT_FRAMES polls the machine is halted between frames
  * instead. GDBHalt() clears this; the stop reply it sends answers the
- * request. */
+ * request. A client step of a 68K sitting in STOP takes the same bounded
+ * wait (reason GDB_STOP_STEP, see GDBStepStopWait()); a ^C or `?` that
+ * follows it takes the wait over, since the client is then owed that
+ * stop reply instead. */
 #define GDB_ASYNC_HALT_FRAMES 2
 static int  gdbAsyncHaltPending = 0;
 static int  gdbAsyncHaltFrames  = 0;
@@ -1017,7 +1020,7 @@ static int  gdbAsyncHaltReason  = GDB_STOP_INTERRUPT;
 
 static void GDBAsyncHaltRequest(int reason)
 {
-   if (gdbAsyncHaltPending)
+   if (gdbAsyncHaltPending && gdbAsyncHaltReason != GDB_STOP_STEP)
       return;   /* already on its way */
    gdbBp[GDB_TGT_68K].oneShot       = 1;
    gdbBp[GDB_TGT_68K].oneShotReason = reason;
@@ -1035,7 +1038,8 @@ static void GDBAsyncHaltRequest(int reason)
  * 68K on the very same instruction boundary, and the client is owed the
  * interrupt's stop reply (T02 for a ^C), not a T05 that reads as a
  * finished step. Either packet order gives that answer, since
- * GDBAsyncHaltRequest() overwrites a step one-shot armed before it. */
+ * GDBAsyncHaltRequest() overwrites a step one-shot armed before it.
+ * A 68K step into or inside STOP is bounded by GDBStepStopWait(). */
 static void GDBArmClientStep(int stepTarget)
 {
    if (gdbAsyncHaltPending && stepTarget == GDB_TGT_68K &&
@@ -1045,6 +1049,30 @@ static void GDBArmClientStep(int stepTarget)
    gdbBp[stepTarget].oneShotReason = GDB_STOP_STEP;
    gdbBp[stepTarget].oneShotClient = 1;
    GDBRecomputeArmed(stepTarget);
+}
+
+/* A 68K parked in STOP runs no instruction, so it reaches its hook (and
+ * a client's step one-shot) only once an interrupt wakes it -- with
+ * interrupts masked, never, and the client would wait forever for the
+ * step's reply. That holds both for a step of a 68K already in STOP and
+ * for a step that executes the STOP itself. Called once per frame: such
+ * a step takes the ^C path's bounded wait, so if no interrupt has woken
+ * the 68K within GDB_ASYNC_HALT_FRAMES frames the machine halts between
+ * frames and the step is answered with T05 at the pc after the STOP (the
+ * 68K still waits there). An interrupt that does wake it stops the step
+ * on the handler's first instruction, as usual. */
+static void GDBStepStopWait(void)
+{
+   if (gdbAsyncHaltPending || !gdbBp[GDB_TGT_68K].oneShot ||
+       !gdbBp[GDB_TGT_68K].oneShotClient ||
+       gdbBp[GDB_TGT_68K].oneShotReason != GDB_STOP_STEP ||
+       !m68k_is_stopped())
+      return;
+   gdbAsyncHaltPending = 1;
+   gdbAsyncHaltFrames  = 0;
+   gdbAsyncHaltReason  = GDB_STOP_STEP;
+   LOG_INF("[GDB] step: the 68K is in STOP; halting between frames "
+           "unless an interrupt wakes it first\n");
 }
 
 /* A stop reply just went to the socket client: it answers every request
@@ -1357,10 +1385,12 @@ void GDBTargetServicePoll(void)
       return;
    if (resumeRequested && resumeIsStep)
       GDBArmClientStep(GDBSessionStepTarget(&gdbSession));
+   GDBStepStopWait();
 
-   /* ^C / `?` whose one-shot has not fired for GDB_ASYNC_HALT_FRAMES
-    * frames (a 68K in STOP never reaches its hook): halt here, between
-    * frames, where every processor sits on an instruction boundary. */
+   /* ^C / `?` (or a step of a 68K in STOP) whose one-shot has not fired
+    * for GDB_ASYNC_HALT_FRAMES frames (a 68K in STOP never reaches its
+    * hook): halt here, between frames, where every processor sits on an
+    * instruction boundary. */
    if (gdbAsyncHaltPending && ++gdbAsyncHaltFrames >= GDB_ASYNC_HALT_FRAMES)
    {
       gdbBp[GDB_TGT_68K].oneShot       = 0;

@@ -9,7 +9,8 @@
  * `monitor target gpu` re-points registers / stepping / breakpoints at
  * the GPU, and that a raw ^C (0x03) halts a running machine with T02 --
  * also when it shares a pump pass with a step, or follows a packet the
- * client abandoned part-way.
+ * client abandoned part-way -- and that a step of a 68K in STOP (which
+ * never reaches its instruction hook) is still answered.
  *
  * The app's debug interface (vj_debug_iface.h) is attached alongside the
  * socket client, as a frontend with its debugger open would be: an app
@@ -554,6 +555,40 @@ static void session(step_ctx *c)
     check(c, n > 0 && strcmp(r, "0000101a") == 0, "the attach halt is in the bra.s * loop", r);
     n = cmd(c, "?", r, sizeof(r));
     check(c, n > 0 && strcmp(r, "S05") == 0, "? while halted answers at once", r);
+
+    /* --- stepping a 68K in STOP (interrupts masked) ------------------- */
+    /* A 68K in STOP never reaches its instruction hook, so a step's
+     * one-shot can not fire there: every step below must still be
+     * answered (T05, pc after the STOP), halted or running, and a ^C in
+     * the same pass still wins with T02. */
+    n = cmd(c, "M1020,4:4e722700", r, sizeof(r));   /* stop #$2700 */
+    check(c, n > 0 && strcmp(r, "OK") == 0, "M writes stop #$2700 at $1020", r);
+    n = cmd(c, "P11=00001020", r, sizeof(r));
+    check(c, n > 0 && strcmp(r, "OK") == 0, "P11 to the stop", r);
+    n = wait_stop(c, "s", r, sizeof(r));
+    check(c, n > 0 && strncmp(r, "T05", 3) == 0, "s that executes STOP is answered (T05)", r);
+    n = cmd(c, "p11", r, sizeof(r));
+    check(c, n > 0 && strcmp(r, "00001024") == 0, "the 68K waits in STOP after it", r);
+    n = wait_stop(c, "s", r, sizeof(r));
+    check(c, n > 0 && strncmp(r, "T05", 3) == 0, "halted: s of a 68K in STOP is answered (T05)", r);
+    n = cmd(c, "p11", r, sizeof(r));
+    check(c, n > 0 && strcmp(r, "00001024") == 0, "the 68K is still in STOP", r);
+    if (send_packet(c, "c") < 0)
+        c->failed++;
+    usleep(100000);
+    n = wait_stop(c, "s", r, sizeof(r));
+    check(c, n > 0 && strncmp(r, "T05", 3) == 0, "running: s of a 68K in STOP is answered (T05)", r);
+    {
+        static const char stepThenIntr[] = "$s#73\x03";
+
+        send(c->fd, stepThenIntr, sizeof(stepThenIntr) - 1, 0);
+        n = wait_stop(c, NULL, r, sizeof(r));
+        check(c, n > 0 && strncmp(r, "T02", 3) == 0,
+              "STOP: s then ^C in one pass answers T02", r);
+    }
+    n = cmd(c, "p11", r, sizeof(r));
+    check(c, n > 0 && strcmp(r, "00001024") == 0, "pc stays after the STOP", r);
+
     n = cmd(c, "D", r, sizeof(r));
     check(c, n > 0 && strcmp(r, "OK") == 0, "second client detaches", r);
 }
