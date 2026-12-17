@@ -573,7 +573,7 @@ int main(int argc, char **argv)
     char profile_path[1024];
     char core_name[128], core_version[128];
     char **hargv;
-    double *ms, *sorted;
+    double *ms = NULL, *sorted = NULL;
     double refresh_hz, ms_sum = 0.0, ms_worst = 0.0, game_seconds;
     uint64_t prev_hash = 0;
     uint32_t rom_crc = 0;
@@ -584,12 +584,16 @@ int main(int argc, char **argv)
     unsigned unique = 0, runs = 0, run_len = 0, run_worst = 0;
     int have_prev = 0, own_profile = 0, hargc = 0, positionals = 0, a, fd;
     FILE *out;
+    int rc = 0;
 
     /* Take our own flags out before the harness sees argv: it skips flags
      * it does not know but would read their values as positionals. */
     hargv = (char **)calloc((size_t)argc + 1, sizeof(char *));
     if (!hargv)
-        return 1;
+    {
+        rc = 1;
+        goto done;
+    }
     hargv[hargc++] = argv[0];
     for (a = 1; a < argc; a++)
     {
@@ -598,7 +602,8 @@ int main(int argc, char **argv)
         if (!strcmp(arg, "--help") || !strcmp(arg, "-h"))
         {
             usage();
-            return 0;
+            rc = 0;
+            goto done;
         }
         if (!strcmp(arg, "--bios"))
         {
@@ -612,7 +617,8 @@ int main(int argc, char **argv)
             {
                 fprintf(stderr, "vjbench: unexpected argument '%s'\n", arg);
                 usage();
-                return 2;
+                rc = 2;
+                goto done;
             }
             hargv[hargc++] = argv[a];
             continue;
@@ -628,13 +634,15 @@ int main(int argc, char **argv)
         {
             fprintf(stderr, "vjbench: unknown option '%s'\n", arg);
             usage();
-            return 2;
+            rc = 2;
+            goto done;
         }
         if (a + 1 >= argc)
         {
             fprintf(stderr, "vjbench: %s needs a value\n", arg);
             usage();
-            return 2;
+            rc = 2;
+            goto done;
         }
         val = argv[++a];
         if (!strcmp(arg, "--out"))
@@ -648,7 +656,8 @@ int main(int argc, char **argv)
             {
                 fprintf(stderr, "vjbench: bad or repeated --dump-hw '%s'\n",
                         val);
-                return 2;
+                rc = 2;
+                goto done;
             }
             want_dump = 1;
             continue;
@@ -659,7 +668,8 @@ int main(int argc, char **argv)
             {
                 fprintf(stderr, "vjbench: bad --dump-hw-format '%s' (want "
                                 "text or json)\n", val);
-                return 2;
+                rc = 2;
+                goto done;
             }
             dump_json = !strcmp(val, "json");
             continue;
@@ -674,7 +684,8 @@ int main(int argc, char **argv)
             if (!parse_count(val, strlen(val), 0, &warmup))
             {
                 fprintf(stderr, "vjbench: bad --warmup '%s'\n", val);
-                return 2;
+                rc = 2;
+                goto done;
             }
             continue;
         }
@@ -682,7 +693,8 @@ int main(int argc, char **argv)
             && !parse_count(val, strlen(val), 1, NULL))
         {
             fprintf(stderr, "vjbench: bad --frames '%s'\n", val);
-            return 2;
+            rc = 2;
+            goto done;
         }
         if (!strcmp(arg, "--press"))
         {
@@ -690,7 +702,8 @@ int main(int argc, char **argv)
             {
                 fprintf(stderr, "vjbench: bad --press '%s' (want "
                                 "FRAME:BUTTON[:HOLD])\n", val);
-                return 2;
+                rc = 2;
+                goto done;
             }
             if (num_press < MAX_PRESS)
                 press[num_press++] = val;
@@ -712,7 +725,8 @@ int main(int argc, char **argv)
         {
             fprintf(stderr, "vjbench: cannot replace the bus profile at "
                             "'%s'\n", profile_path);
-            return 1;
+            rc = 1;
+            goto done;
         }
     }
     else
@@ -727,7 +741,8 @@ int main(int argc, char **argv)
         {
             fprintf(stderr, "vjbench: cannot create a temp file in %s\n",
                     tmpdir);
-            return 1;
+            rc = 1;
+            goto done;
         }
         close(fd);
         own_profile = 1;
@@ -747,7 +762,8 @@ int main(int argc, char **argv)
         usage();
         if (own_profile)
             remove(profile_path);
-        return 2;
+        rc = 2;
+        goto done;
     }
     /* Only a --dump-hw run answers the private HELLO: a plain run stays
      * exactly what RetroArch would see. */
@@ -766,14 +782,16 @@ int main(int argc, char **argv)
         usage();
         if (own_profile)
             remove(profile_path);
-        return 2;
+        rc = 2;
+        goto done;
     }
     if (cfg.frames == 0)
     {
         fprintf(stderr, "vjbench: --frames must be at least 1\n");
         if (own_profile)
             remove(profile_path);
-        return 2;
+        rc = 2;
+        goto done;
     }
 
     /* Bus numbers are zero without DRAM Timing: default it on. */
@@ -913,13 +931,15 @@ int main(int argc, char **argv)
         fprintf(stderr, "vjbench: --out '%s' is the --dump-hw-out file "
                         "'%s'; the dump is kept, no report written\n",
                 out_path, dump_path);
-        return 1;
+        rc = 1;
+        goto done;
     }
     out = out_path ? fopen(out_path, "w") : stdout;
     if (!out)
     {
         fprintf(stderr, "vjbench: cannot write '%s'\n", out_path);
-        return 1;
+        rc = 1;
+        goto done;
     }
     game_seconds = (double)cfg.frames / refresh_hz;
     fprintf(out, "{\"schema_version\":%d,\n", VJBENCH_SCHEMA_VERSION);
@@ -983,15 +1003,20 @@ int main(int argc, char **argv)
     if (out_path && fclose(out) != 0)
     {
         fprintf(stderr, "vjbench: error writing '%s'\n", out_path);
-        return 1;
+        rc = 1;
+        goto done;
     }
-    free(ms);
-    free(sorted);
-    free(hargv);
-    return 0;
+    goto done;
 
 fail:
     if (own_profile)
         remove(profile_path);
-    return 1;
+    rc = 1;
+done:
+    /* Every exit frees what main allocated, so a sanitizer build with
+     * leak checking reports the exit code the caller expects. */
+    free(ms);
+    free(sorted);
+    free(hargv);
+    return rc;
 }
