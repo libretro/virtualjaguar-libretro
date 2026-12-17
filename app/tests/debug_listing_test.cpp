@@ -399,6 +399,70 @@ static void testManyIncludes() {
     CHECK(whereLoc(l, n * 2) == "main.s:20002" && whereLoc(l, n * 2 + 2) == "main.s:20003");
 }
 
+// Every line in the file of the code at `loc` has `mark` in its text: the context panel (cpu_ui.cpp) shows the lines
+// around a code that are in the same file, so no line of another file may share its index.
+static bool sameFileLinesHave(const SourceListing& l, uint32_t loc, const char* mark) {
+    const ListingCode* c = codeAt(l, loc);
+    if (!c) return false;
+    const uint32_t file = l.lines()[c->source].file;
+    for (const SourceLine& s : l.lines())
+        if (s.file == file && s.text.find(mark) == std::string::npos) return false;
+    return true;
+}
+
+// Qodo: includes in different folders with the same name are different files.  A page header that names one by its
+// path, or by its bare name while it is the file being listed, settles on it; a bare name that fits both while
+// neither is open names nothing.
+static void testSameNamedIncludes() {
+    {
+        const std::string text = page("x.s", 1) +
+                                 row(1, -1, "", ' ', "; x") +
+                                 row(2, -1, "", ' ', "\t.include\t\"one/common.inc\"\t; x") +
+                                 row(1, -1, "", ' ', "; one 1") +
+                                 row(2, 0x00, "4E71", ' ', "\tnop\t; one") +
+                                 page("/src/one/common.inc", 2) +
+                                 row(3, 0x02, "4E71", ' ', "\tnop\t; one") +
+                                 row(4, 0x04, "4E75", ' ', "\trts\t; one") +
+                                 row(3, -1, "", ' ', "\t.include\t\"./two/common.inc\"\t; x") +
+                                 row(1, -1, "", ' ', "; two 1") +
+                                 row(2, 0x06, "4E71", ' ', "\tnop\t; two") +
+                                 page("common.inc", 3) +
+                                 row(3, 0x08, "4E71", ' ', "\tnop\t; two") +
+                                 row(4, 0x0A, "4E75", ' ', "\trts\t; two") +
+                                 row(4, 0x0C, "4E71", ' ', "\tnop\t; x") +
+                                 page("common.inc", 4) +
+                                 row(5, 0x0E, "4E71", ' ', "\tnop\t; x") +
+                                 row(6, 0x10, "4E75", ' ', "\trts\t; x") +
+                                 row(0, -1, "", ' ', "; x end");
+        SourceListing l;
+        CHECK(parse(l, text, "x.prn") == ListingParse::Ok && l.files().size() == 3);
+        CHECK(l.files().size() == 3 && l.files()[1] == "one/common.inc" && l.files()[2] == "two/common.inc");
+        CHECK(whereLoc(l, 0x00) == "one/common.inc:2" && whereLoc(l, 0x04) == "one/common.inc:4");
+        CHECK(whereLoc(l, 0x06) == "two/common.inc:2" && whereLoc(l, 0x0A) == "two/common.inc:4");
+        CHECK(whereLoc(l, 0x0C) == "x.s:4" && whereLoc(l, 0x10) == "x.s:6");
+        CHECK(sameFileLinesHave(l, 0x04, "one") && sameFileLinesHave(l, 0x0A, "two"));
+        CHECK(sameFileLinesHave(l, 0x10, "x"));
+    }
+    // a bare name that fits one known file names it, wherever it was included from
+    {
+        const std::string text = page("x.s", 1) +
+                                 row(1, -1, "", ' ', "; x") +
+                                 row(2, -1, "", ' ', "\t.include\t\"inc\\regs.inc\"") +
+                                 row(1, -1, "", ' ', "; regs 1") +
+                                 row(2, 0x00, "4E71", ' ', "\tnop\t; regs") +
+                                 page("regs.inc", 2) +
+                                 row(3, 0x02, "4E71", ' ', "\tnop\t; regs") +
+                                 row(4, 0x04, "4E75", ' ', "\trts\t; regs") +
+                                 row(3, 0x06, "4E75", ' ', "\trts\t; x") +
+                                 row(0, -1, "", ' ', "; x end");
+        SourceListing l;
+        CHECK(parse(l, text, "x.prn") == ListingParse::Ok && l.files().size() == 2);
+        CHECK(l.files().size() == 2 && l.files()[1] == "inc/regs.inc");
+        CHECK(whereLoc(l, 0x00) == "regs.inc:2" && whereLoc(l, 0x04) == "regs.inc:4" && whereLoc(l, 0x06) == "x.s:3");
+        CHECK(sameFileLinesHave(l, 0x04, "regs"));
+    }
+}
+
 static void testNotListings() {
     SourceListing l;
     CHECK(parse(l, "", "x.lst") == ListingParse::NotListing);
@@ -737,6 +801,7 @@ int main() {
     testIncludes();
     testHeaderTitles();
     testManyIncludes();
+    testSameNamedIncludes();
     testMatch();
     testRows();
     testLimits();

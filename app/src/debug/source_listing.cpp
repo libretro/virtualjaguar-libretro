@@ -223,9 +223,24 @@ bool parseHeader(const std::string& line, std::string& field, std::string& file,
     return true;
 }
 
-// The files a listing names (SourceListing::files_), found by name and by how a header ends: a title that runs into the
-// file name is matched against the known names it ends with, in time that grows with the longest name, not with how
-// many files there are.  Each name is in files_ once.
+// An include's operand (or a header's name) as a file's identity: '\' and '/' are the same separator, and a leading
+// "./" says nothing.  Folders are kept: one/common.inc and two/common.inc are different files.
+std::string normalPath(std::string p) {
+    std::replace(p.begin(), p.end(), '\\', '/');
+    while (p.size() > 2 && p.compare(0, 2, "./") == 0) p.erase(0, 2);
+    return p;
+}
+
+// `s` ends with `f`, which is all of `s` or follows one of the characters in `after` ("": any character).
+bool endsWithName(const std::string& s, const std::string& f, const char* after) {
+    if (f.empty() || f.size() > s.size() || s.compare(s.size() - f.size(), f.size(), f) != 0) return false;
+    return f.size() == s.size() || !*after || std::strchr(after, s[s.size() - f.size() - 1]) != nullptr;
+}
+
+// The files a listing names (SourceListing::files_): each by the path its include gave, and found by name and by how
+// a header ends.  A header may name a file by its bare name only, so the files are also kept by their base names: a
+// title that runs into the file name is matched against the known base names it ends with, in time that grows with
+// the longest name, not with how many files there are.  Each path is in files_ once.
 class FileNames {
 public:
     explicit FileNames(std::vector<std::string>& files) : files_(files) {}
@@ -246,9 +261,17 @@ public:
         files_[(size_t)i] = f;
         enter(i);
     }
-    // The longest known name `s` ends with; `spaced`: only a name that is all of `s` or follows a space in it.  -1: none.
-    int longestSuffix(const std::string& s, bool spaced) const {
-        int best = -1;
+    // The known files with base name `base`, in the order they were named.
+    const std::vector<int>& withBase(const std::string& base) const {
+        static const std::vector<int> none;
+        if (base.empty()) return none;
+        const auto it = byBase_.find(base);
+        return it == byBase_.end() ? none : it->second;
+    }
+    // The longest known base name `s` ends with; `spaced`: only a name that is all of `s` or follows a space in it.
+    // "": none.
+    std::string longestSuffix(const std::string& s, bool spaced) const {
+        size_t best = 0;
         uint64_t h = 0;
         const size_t n = std::min(s.size(), maxLen_);
         for (size_t len = 1; len <= n; len++) {   // the hash of the last `len` characters, read backwards
@@ -256,12 +279,10 @@ public:
             h = h * kMul + (unsigned char)s[at];
             if (spaced && at > 0 && s[at - 1] != ' ') continue;
             const auto range = byEnd_.equal_range(h);
-            for (auto it = range.first; it != range.second; ++it) {
-                const std::string& f = files_[(size_t)it->second];
-                if (f.size() == len && s.compare(at, len, f) == 0) best = it->second;
-            }
+            for (auto it = range.first; it != range.second; ++it)
+                if (it->second.size() == len && s.compare(at, len, it->second) == 0) best = len;
         }
-        return best;
+        return s.substr(s.size() - best);
     }
 
 private:
@@ -274,15 +295,24 @@ private:
     void enter(int i) {
         const std::string& f = files_[(size_t)i];
         byName_[f] = i;
-        byEnd_.emplace(hashOf(f), i);
-        maxLen_ = std::max(maxLen_, f.size());
+        const std::string base = baseName(f);
+        std::vector<int>& same = byBase_[base];
+        if (same.empty()) byEnd_.emplace(hashOf(base), base);
+        same.push_back(i);
+        maxLen_ = std::max(maxLen_, base.size());
     }
     void leave(int i) {
         const std::string& f = files_[(size_t)i];
         byName_.erase(f);
-        const auto range = byEnd_.equal_range(hashOf(f));
+        const std::string base = baseName(f);
+        const auto b = byBase_.find(base);
+        if (b == byBase_.end()) return;
+        b->second.erase(std::remove(b->second.begin(), b->second.end(), i), b->second.end());
+        if (!b->second.empty()) return;
+        byBase_.erase(b);
+        const auto range = byEnd_.equal_range(hashOf(base));
         for (auto it = range.first; it != range.second; ++it) {
-            if (it->second != i) continue;
+            if (it->second != base) continue;
             byEnd_.erase(it);
             break;
         }
@@ -290,7 +320,8 @@ private:
 
     std::vector<std::string>& files_;
     std::unordered_map<std::string, int> byName_;
-    std::unordered_multimap<uint64_t, int> byEnd_;
+    std::unordered_map<std::string, std::vector<int>> byBase_;
+    std::unordered_multimap<uint64_t, std::string> byEnd_;   // each base name once, by the hash of its characters
     size_t maxLen_ = 0;
 };
 
@@ -317,6 +348,7 @@ bool parseCodeHex(const std::string& hex, std::vector<uint8_t>& out) {
 
 void SourceListing::clear() {
     files_.clear();
+    shown_.clear();
     lines_.clear();
     codes_.clear();
     runs_.clear();
@@ -360,7 +392,7 @@ ListingParse SourceListing::parse(const char* text, size_t size, const std::stri
     uint32_t pendingLine = 0;
     auto enterPending = [&]() {
         stack.push_back({cur, pendingLine});
-        cur = fileIndex(baseName(pendingInclude));
+        cur = fileIndex(normalPath(pendingInclude));
         pendingInclude.clear();
     };
     // An included file of K lines included on line K: its last line K is numbered, and the includer's next line is
@@ -379,19 +411,37 @@ ListingParse SourceListing::parse(const char* text, size_t size, const std::stri
     int headerState = 0;
     std::string headerName;
     // The header's title and file, and whether the columns say exactly where the file starts (parseHeader).  A file
-    // the columns name but nothing else does yet is trusted; otherwise the longest known file the header ends with
-    // wins (after a space, when the columns named a file).  A header whose title ran into the file and that ends with
-    // no known file names nothing: its last word may be a piece of the name or run into the title.
+    // the columns name but nothing else does yet is trusted; otherwise the known files whose base name is the longest
+    // one the header ends with (after a space, when the columns named a file) are the candidates.  A header that
+    // spells out a candidate's path names it (the longest such); one that gives only part of the path (a bare name)
+    // names the one candidate it fits, else the file being listed or the nearest includer among them, else nothing:
+    // includes in different folders may share a name.  A header whose title ran into the file and that ends with no
+    // known file names nothing: its last word may be a piece of the name or run into the title.
     std::string headerField;
     bool headerExact = false;
-    auto resolveHeader = [&]() {
+    auto resolveHeader = [&](uint32_t file) {
         if (headerExact && findFile(headerName) >= 0) return;
-        const int k = names.longestSuffix(baseName(headerField), headerExact);
-        if (k >= 0) headerName = files_[(size_t)k];
-        else if (!headerExact) headerName.clear();
+        const std::string field = normalPath(headerField);
+        const std::string base = names.longestSuffix(baseName(field), headerExact);   // "": no candidates
+        int spelled = -1;    // the longest candidate the header spells out whole
+        std::vector<int> fit;   // the candidates the header's name is part of
+        for (int k : names.withBase(base)) {
+            const std::string& f = files_[(size_t)k];
+            const bool longer = spelled < 0 || f.size() > files_[(size_t)spelled].size();
+            if (longer && endsWithName(field, f, headerExact ? "/ " : "")) spelled = k;
+            if (!headerExact || endsWithName(f, headerName, "/")) fit.push_back(k);
+        }
+        auto fits = [&fit](int f) { return std::find(fit.begin(), fit.end(), f) != fit.end(); };
+        int pick = spelled;
+        if (pick < 0 && fit.size() == 1) pick = fit[0];
+        if (pick < 0 && fits((int)file)) pick = (int)file;
+        for (size_t k = stack.size(); pick < 0 && k-- > 0;)
+            if (fits(stack[k].file)) pick = stack[k].file;
+        if (pick >= 0) headerName = files_[(size_t)pick];
+        else if (!headerExact || fit.size() > 1) headerName.clear();
     };
     auto applyHeader = [&](uint32_t& file) {
-        resolveHeader();
+        resolveHeader(file);
         const int g = guessed;   // only the first header can rename the file named after the listing
         guessed = -1;
         if (headerName.empty()) return;
@@ -455,7 +505,7 @@ ListingParse SourceListing::parse(const char* text, size_t size, const std::stri
         bool exact = false;
         if (!binary && (!row || (!r.numbered && !r.located && !r.equate)) && parseHeader(line, field, named, exact)) {
             if (!named.empty()) {
-                headerName = baseName(named);
+                headerName = normalPath(named);
                 headerField = field;
                 headerExact = exact;
                 headerState = 1;
@@ -565,6 +615,11 @@ ListingParse SourceListing::parse(const char* text, size_t size, const std::stri
         clear();
         return ListingParse::NotListing;
     }
+    // Each file is shown by its base name, or by its whole path where another file has the same base name.
+    std::unordered_map<std::string, unsigned> bases;
+    for (const std::string& f : files_) bases[baseName(f)]++;
+    shown_.reserve(files_.size());
+    for (const std::string& f : files_) shown_.push_back(bases[baseName(f)] > 1 ? f : baseName(f));
     buildIndex();
     return codes_.empty() ? ListingParse::NoCode : ListingParse::Ok;
 }
@@ -754,7 +809,7 @@ const SourceLine* SourceListing::lineOf(const SourceHit& h) const {
 }
 
 std::string SourceListing::where(const SourceLine& l) const {
-    std::string s = l.file < files_.size() ? files_[l.file] : std::string("?");
+    std::string s = l.file < shown_.size() ? shown_[l.file] : std::string("?");
     char n[16];
     std::snprintf(n, sizeof n, ":%u", (unsigned)l.line);
     return s + n;

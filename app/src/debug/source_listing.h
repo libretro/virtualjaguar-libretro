@@ -30,11 +30,14 @@
 // dropping back to the include line's number + 1 return to the includer.  rmac lists a line once it has read the next
 // one, so a line's number is printed only when the next line's number differs (an include on line 1, and the last
 // line of a file, are listed without one), and a page header names the file of the line after the page's first row;
-// the header settles which file that line is in.  The first file is named after the listing (`.s`) until the first
-// header says otherwise (`-l*` has none).  A title wider than its 40 columns runs into the file's name, so such a header
-// names a file only when it ends with one already known.  One case stays open without a header: an include on line K of a file of K
-// lines, where the includer's next line has the number the included file's next line would have; its lines stay in
-// the included file until the numbers drop back or a header names the includer.
+// the header settles which file that line is in.  A file is the path its include named, so includes in different
+// folders with the same name stay apart; a header that names a file by its bare name settles on the one known file of
+// that name, else on the file being listed or its nearest includer of that name, else names nothing.  The first file
+// is named after the listing (`.s`) until the first header says otherwise (`-l*` has none).  A title wider than its 40
+// columns runs into the file's name, so such a header names a file only when it ends with one already known.  One
+// case stays open without a header: an include on line K of a file of K lines, where the includer's next line has the
+// number the included file's next line would have; its lines stay in the included file until the numbers drop back or
+// a header names the includer.
 #pragma once
 
 #include <cstddef>
@@ -99,6 +102,8 @@ public:
     ListingParse parse(const char* text, size_t size, const std::string& name);
     void clear();
 
+    // Each file by the path its include named ('\' read as '/', no leading "./"); the first by the listing's name or
+    // its first page header.
     const std::vector<std::string>& files() const { return files_; }
     const std::vector<SourceLine>& lines() const { return lines_; }
     const std::vector<ListingCode>& codes() const { return codes_; }
@@ -121,7 +126,7 @@ public:
     std::vector<SourceHit> matchRows(const std::vector<CodeRow>& rows) const;
 
     const SourceLine* lineOf(const SourceHit& h) const;
-    // "game.s:42" (the file's name without its folders), "" for no line.
+    // "game.s:42" (the file's name without its folders, or with them where two files share that name), "" for no line.
     std::string where(const SourceHit& h) const;
     std::string where(const SourceLine& l) const;
 
@@ -129,6 +134,7 @@ private:
     void buildIndex();
 
     std::vector<std::string> files_;
+    std::vector<std::string> shown_;   // per file, its name in where()
     std::vector<SourceLine> lines_;
     std::vector<ListingCode> codes_;
     std::vector<ListingRun> runs_;
