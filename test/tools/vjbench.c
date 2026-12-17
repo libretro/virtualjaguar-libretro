@@ -23,6 +23,12 @@
  * Needs only the retro_* ABI: works with a plain `make` core and with a
  * TEST_EXPORTS=1 core alike.
  *
+ * --dump-hw N also prints a hardware-state dump (docs/hw-state-dump.md)
+ * once frame N has run.  For that the tool answers the core's private
+ * HELLO like the standalone app does, asks for the debug interface
+ * (VJ_CAP_DEBUG) and calls its hw_dump().  The dump only reads, so the
+ * benchmark JSON -- video_hash included -- is the same with or without it.
+ *
  * Build:
  *   make test/tools/vjbench
  *   (or: cc -O2 -Wall -std=c99 -I. -Itest -I./libretro-common/include \
@@ -44,6 +50,7 @@
 #endif
 
 #include <errno.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -52,6 +59,8 @@
 #include "../harness/harness.h"
 #include "../../libretro-common/include/libretro.h"
 #include "../../src/core/crc32.h"
+#include "../../src/core/vj_frontend_ext.h"
+#include "../../src/debug/vj_debug_iface.h"
 
 #define VJBENCH_SCHEMA_VERSION 1
 #define DRAM_TIMING_KEY "virtualjaguar_dram_timing"
@@ -108,6 +117,10 @@ static void usage(void)
         "  --load-state F    restore a save state after the ROM loads\n"
         "  --bios            boot through the BIOS\n"
         "  --system-dir DIR  where the BIOS is looked up (default /tmp)\n"
+        "  --dump-hw N       hardware-state dump once frame N has run (same\n"
+        "                    numbering as --press; 0 = before the first)\n"
+        "  --dump-hw-format text|json   dump format (default text)\n"
+        "  --dump-hw-out FILE           write the dump there (default stderr)\n"
         "Schema: docs/headless-benchmark.md\n",
         DEFAULT_WARMUP);
 }
@@ -432,6 +445,74 @@ static void write_bus(FILE *out, const bus_totals *bt)
     fprintf(out, "}}");
 }
 
+/* ---- --dump-hw: play the app's side of the private frontend channel ---- */
+static const struct vj_debug_iface *g_dbg;
+
+static bool dump_env_hook(unsigned cmd, void *data)
+{
+    if (cmd == VJ_ENV_HELLO)
+    {
+        struct vj_env_hello *h = (struct vj_env_hello *)data;
+        if (!h)
+            return false;
+        h->caps_out = VJ_CAP_EVENTS | VJ_CAP_DEBUG;
+        return true;
+    }
+    if (cmd == VJ_ENV_SET_DEBUG_IFACE)
+    {
+        g_dbg = (const struct vj_debug_iface *)data;
+        return true;
+    }
+    return cmd == VJ_ENV_EVENT;   /* accepted and ignored */
+}
+
+/* 1 written, 0 failed (message on stderr). */
+static int dump_hw(const char *path, int json)
+{
+    unsigned flags = json ? VJ_DBG_HWDUMP_JSON : 0u;
+    char *buf;
+    FILE *f;
+    int n, ok;
+
+    if (!g_dbg || g_dbg->size < offsetof(struct vj_debug_iface, hw_dump)
+                                 + sizeof(g_dbg->hw_dump)
+        || !g_dbg->hw_dump)
+    {
+        fprintf(stderr, "vjbench: this core has no hardware-state dump "
+                        "(debug interface hw_dump)\n");
+        return 0;
+    }
+    n = g_dbg->hw_dump(NULL, 0, flags);
+    if (n < 0)
+    {
+        fprintf(stderr, "vjbench: hw_dump failed (%d)\n", n);
+        return 0;
+    }
+    buf = (char *)malloc((size_t)n + 1);
+    if (!buf)
+        return 0;
+    if (g_dbg->hw_dump(buf, (unsigned)n + 1, flags) != n)
+    {
+        free(buf);
+        fprintf(stderr, "vjbench: hw_dump changed size between calls\n");
+        return 0;
+    }
+    f = path ? fopen(path, "w") : stderr;
+    if (!f)
+    {
+        free(buf);
+        fprintf(stderr, "vjbench: cannot write '%s'\n", path);
+        return 0;
+    }
+    ok = fwrite(buf, 1, (size_t)n, f) == (size_t)n;
+    if (path && fclose(f) != 0)
+        ok = 0;
+    free(buf);
+    if (!ok)
+        fprintf(stderr, "vjbench: error writing the dump\n");
+    return ok;
+}
+
 int main(int argc, char **argv)
 {
     harness_config cfg = HARNESS_CONFIG_DEFAULT;
@@ -443,6 +524,7 @@ int main(int argc, char **argv)
     void (*get_avinfo)(struct retro_system_av_info *);
     const char *press[MAX_PRESS];
     const char *out_path = NULL, *env_profile, *dram_timing = NULL;
+    const char *dump_path = NULL;
     const char *tmpdir;
     char profile_path[1024];
     char core_name[128], core_version[128];
@@ -453,6 +535,9 @@ int main(int argc, char **argv)
     uint32_t rom_crc = 0;
     unsigned long rom_size = 0;
     unsigned num_press = 0, warmup = DEFAULT_WARMUP, i, total;
+    unsigned dump_frame = 0;
+    int want_dump = 0, dump_json = 0;
+    uint64_t video_hash = 1469598103934665603ULL;
     unsigned unique = 0, runs = 0, run_len = 0, run_worst = 0;
     int have_prev = 0, own_profile = 0, hargc = 0, positionals = 0, a, fd;
     FILE *out;
@@ -495,7 +580,8 @@ int main(int argc, char **argv)
         if (strcmp(arg, "--warmup") && strcmp(arg, "--out")
             && strcmp(arg, "--frames") && strcmp(arg, "--press")
             && strcmp(arg, "--option") && strcmp(arg, "--load-state")
-            && strcmp(arg, "--system-dir"))
+            && strcmp(arg, "--system-dir") && strcmp(arg, "--dump-hw")
+            && strcmp(arg, "--dump-hw-format") && strcmp(arg, "--dump-hw-out"))
         {
             fprintf(stderr, "vjbench: unknown option '%s'\n", arg);
             usage();
@@ -511,6 +597,33 @@ int main(int argc, char **argv)
         if (!strcmp(arg, "--out"))
         {
             out_path = val;
+            continue;
+        }
+        if (!strcmp(arg, "--dump-hw"))
+        {
+            if (want_dump || !parse_count(val, strlen(val), 0, &dump_frame))
+            {
+                fprintf(stderr, "vjbench: bad or repeated --dump-hw '%s'\n",
+                        val);
+                return 2;
+            }
+            want_dump = 1;
+            continue;
+        }
+        if (!strcmp(arg, "--dump-hw-format"))
+        {
+            if (strcmp(val, "text") && strcmp(val, "json"))
+            {
+                fprintf(stderr, "vjbench: bad --dump-hw-format '%s' (want "
+                                "text or json)\n", val);
+                return 2;
+            }
+            dump_json = !strcmp(val, "json");
+            continue;
+        }
+        if (!strcmp(arg, "--dump-hw-out"))
+        {
+            dump_path = val;
             continue;
         }
         if (!strcmp(arg, "--warmup"))
@@ -581,6 +694,11 @@ int main(int argc, char **argv)
     /* stdout carries the JSON and nothing else, and stays empty with
      * --out: the harness would announce a restored state there. */
     cfg.quiet = 1;
+
+    /* Only a --dump-hw run answers the private HELLO: a plain run stays
+     * exactly what RetroArch would see. */
+    if (want_dump)
+        harness_set_env_hook(dump_env_hook);
 
     if (!harness_init_from_args(&cfg, hargc, hargv))
     {
@@ -661,6 +779,14 @@ int main(int argc, char **argv)
     }
 
     total = warmup + cfg.frames;
+    if (want_dump && dump_frame > total)
+    {
+        fprintf(stderr, "vjbench: --dump-hw %u is past the last frame (%u)\n",
+                dump_frame, total);
+        goto fail;
+    }
+    if (want_dump && dump_frame == 0 && !dump_hw(dump_path, dump_json))
+        goto fail;
     for (i = 0; i < total; i++)
     {
         uint64_t t0, t1;
@@ -678,9 +804,20 @@ int main(int argc, char **argv)
         changed = vs.presented && (!have_prev || vs.hash != prev_hash);
         if (vs.presented)
         {
+            unsigned b;
+
             prev_hash = vs.hash;
             have_prev = 1;
+            /* Every presented image of the run, in order, warmup included. */
+            for (b = 0; b < 8; b++)
+            {
+                video_hash ^= (vs.hash >> (b * 8)) & 0xFF;
+                video_hash *= 1099511628211ULL;
+            }
         }
+        /* After the timing, so the dump never shows up in host numbers. */
+        if (want_dump && i + 1 == dump_frame && !dump_hw(dump_path, dump_json))
+            goto fail;
         if (i < warmup)
             continue;
 
@@ -775,6 +912,8 @@ int main(int argc, char **argv)
             unique, (double)unique / game_seconds, runs,
             (double)cfg.frames / (double)runs * 1000.0 / refresh_hz,
             (double)run_worst * 1000.0 / refresh_hz);
+    fprintf(out, "\"video_hash\":\"%016llx\",\n",
+            (unsigned long long)video_hash);
     write_bus(out, &bt);
     fprintf(out, ",\n\"host\":{\"deterministic\":false,"
                  "\"retro_run_ms_avg\":%.3f,\"retro_run_ms_p50\":%.3f,"
