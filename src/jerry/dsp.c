@@ -33,6 +33,7 @@
 #include "tom.h"
 #include "blit_memo.h"
 #include "bus_arbiter.h"
+#include "bus_trace.h"
 #include "../core/vjtrace.h"
 #include "perf_iface.h"
 #include "gdbstub.h"
@@ -795,6 +796,7 @@ static void DSPPipeMemAccess(uint32_t addr, int isLoad, int isLong)
 	done = t + DSP_PIPE_EXT_ISSUE + DSP_PIPE_GRANT_CLKS + cost
 	     + (isLoad ? DSP_PIPE_EXT_RETURN : 0);
 	dsp_gate_issue_free = t + DSP_PIPE_EXT_ISSUE;
+	BUSTRACE_NOTE_PIPE(BT_DSP, t - t0, done - t0);
 	slot = (dsp_ext_done[0] <= dsp_ext_done[1]) ? 0 : 1;
 	dsp_ext_done[slot] = done;
 	if (isLoad)

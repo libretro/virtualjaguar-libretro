@@ -113,6 +113,9 @@ void HalflineCallback(void);
  * slice -- what a free-running counter such as HC needs. */
 double JaguarSliceElapsedUs(uint32_t who);
 double JaguarClockUs(void);
+/* Bus trace clock (bus_trace.h): system clocks since power-on at the
+ * place of bus master `master` (a BT_* value) in the running slice. */
+uint64_t JaguarBusTraceTick(int master);
 int JaguarM68KSliceActive(void);
 
 /* measured bus timing (m68kinterface.c): charge the second prefetch word a

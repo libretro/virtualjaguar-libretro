@@ -59,6 +59,24 @@ enum BusProfCat
    BUSPROF_CAT_COUNT
 };
 
+/* Events: counts with no bus time of their own.  Keep in sync with
+ * busprof_ev_names[] in bus_profile.c.
+ *
+ * The DRAM page counters come from an observer (bus_trace.c) that follows
+ * one open 4 KB DRAM row for the whole bus, fed by every 68000, GPU, DSP
+ * and Object Processor access to main RAM in the order the emulator makes
+ * them; it charges nothing.  Refresh cycles and handovers are counted where
+ * the arbiter charges them.  docs/bus-profiler.md says what each can and
+ * cannot know. */
+enum BusProfEvent
+{
+   BUSPROF_EV_DRAM_ROW_HIT = 0, /* DRAM access in the open row             */
+   BUSPROF_EV_DRAM_PAGE_MISS,   /* DRAM access that changed the row        */
+   BUSPROF_EV_REFRESH,          /* DRAM refresh cycles                     */
+   BUSPROF_EV_M68K_HANDOVER,    /* bus taken from the 68000 by the model   */
+   BUSPROF_EV_COUNT
+};
+
 /* VC is an 11-bit halfline counter and VP is programmable, so a field
  * can run to 2048 halflines: cover every scanline it can name. */
 #define BUSPROF_MAX_LINES 1024
@@ -71,6 +89,7 @@ struct BusProfFrame
    uint32_t count[BUSPROF_CAT_COUNT];       /* charges (accesses, blits)   */
    uint32_t worst_line;                     /* scanline with most 68K hold */
    uint32_t worst_line_clks;                /* ...and its system clocks    */
+   uint32_t ev[BUSPROF_EV_COUNT];           /* events (enum BusProfEvent)  */
 };
 
 enum
@@ -98,6 +117,7 @@ void bus_profile_shutdown(void);
 
 /* Out-of-line bodies behind the macros below. */
 void bus_profile_add(int cat, uint32_t x100, uint32_t n);
+void bus_profile_event(int ev, uint32_t n);
 void bus_profile_halfline(uint32_t halfline, uint32_t hold_clks,
                           uint32_t halfline_clks);
 
@@ -111,8 +131,14 @@ const struct BusProfFrame *bus_profile_last(void);
  * range. */
 const char *bus_profile_cat_name(int cat);
 
+/* Stable JSON key for an event ("dram_row_hits", ...), NULL if out of
+ * range. */
+const char *bus_profile_event_name(int ev);
+
 #define BUSPROF_ADD(cat, x100, n) \
    do { if (busProfileActive) bus_profile_add((cat), (uint32_t)(x100), (uint32_t)(n)); } while (0)
+#define BUSPROF_EVENT(ev, n) \
+   do { if (busProfileActive) bus_profile_event((ev), (uint32_t)(n)); } while (0)
 #define BUSPROF_HALFLINE(hl, hold, len) \
    do { if (busProfileActive) bus_profile_halfline((uint32_t)(hl), (uint32_t)(hold), (uint32_t)(len)); } while (0)
 #define BUSPROF_END_FRAME() \

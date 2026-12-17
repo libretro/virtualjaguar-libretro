@@ -25,6 +25,7 @@ int64_t rfread(void* buffer, size_t elem_size, size_t elem_count, RFILE* stream)
 #include "biosdb.h"
 #include "bus_arbiter.h"
 #include "bus_profile.h"
+#include "bus_trace.h"
 #include "file.h"
 #include "jagbios.h"
 #include "jagbios_m.h"
@@ -3766,6 +3767,85 @@ static void check_variables(void)
                               "Bus Timing charges, if on, will show");
       bus_profile_configure(bp_mask, bp_path, bus_profile_log_line);
    }
+   /* Bus trace (developers): N accesses, one line each, to
+    * virtualjaguar-bus-trace.txt in the save directory, from a start frame
+    * or a GPU+DSP DRAM coincidence.  VJ_BUS_TRACE=<path> turns it on from
+    * the environment, with VJ_BUS_TRACE_SPEC (bus_trace.h syntax) or the
+    * options' spec.  Observation only (docs/bus-profiler.md). */
+   {
+      static const struct { const char *value; const char *spec; } bt_starts[] =
+      {
+         { "frame_1",    "@1" },
+         { "frame_60",   "@60" },
+         { "frame_300",  "@300" },
+         { "frame_600",  "@600" },
+         { "frame_1800", "@1800" },
+         { "gpudsp",     "@gpudsp" },
+         { NULL, NULL }
+      };
+      const char *bt_env = getenv("VJ_BUS_TRACE");
+      const char *bt_env_spec = getenv("VJ_BUS_TRACE_SPEC");
+      const char *bt_dir = NULL;
+      const char *bt_start = "@1";
+      char bt_spec[96];
+      char bt_path[1024];
+      unsigned long bt_count = 0;
+      static int bt_no_dir_warned = 0;
+
+      bt_spec[0] = '\0';
+      bt_path[0] = '\0';
+      var.key = "virtualjaguar_bus_trace";
+      var.value = NULL;
+      if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value
+          && strcmp(var.value, "disabled") != 0)
+         bt_count = strtoul(var.value, NULL, 10);
+      var.key = "virtualjaguar_bus_trace_start";
+      var.value = NULL;
+      if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
+      {
+         for (i = 0; bt_starts[i].value; i++)
+            if (strcmp(var.value, bt_starts[i].value) == 0)
+               bt_start = bt_starts[i].spec;
+      }
+      if (bt_env && bt_env[0] && strlen(bt_env) < sizeof(bt_path))
+      {
+         strcpy(bt_path, bt_env);
+         if (bt_env_spec && bt_env_spec[0]
+             && strlen(bt_env_spec) < sizeof(bt_spec))
+            strcpy(bt_spec, bt_env_spec);
+         else
+            sprintf(bt_spec, "%lu%s", bt_count ? bt_count : 10000ul,
+                    bt_start);
+      }
+      else if (bt_count)
+      {
+         sprintf(bt_spec, "%lu%s", bt_count, bt_start);
+         if (!(environ_cb(RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY, &bt_dir)
+               && bt_dir && bt_dir[0]))
+         {
+            bt_dir = NULL;
+            if (!(environ_cb(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY, &bt_dir)
+                  && bt_dir && bt_dir[0]))
+               bt_dir = NULL;
+         }
+         if (bt_dir && strlen(bt_dir) + 40 < sizeof(bt_path))
+         {
+            sprintf(bt_path, "%s/virtualjaguar-bus-trace.txt", bt_dir);
+            bt_no_dir_warned = 0;
+         }
+         else
+         {
+            bt_spec[0] = '\0';
+            if (!bt_no_dir_warned)
+               bus_profile_log_line("[bus] Bus Trace: the frontend gave no "
+                                    "usable save or system directory, so "
+                                    "no trace is written");
+            bt_no_dir_warned = 1;
+         }
+      }
+      bus_trace_set_clock(JaguarBusTraceTick);
+      bus_trace_configure(bt_spec, bt_path, bus_profile_log_line);
+   }
    /* No charging happens while disabled, so a carry left over from a
     * runtime toggle (or an older savestate) must not leak into the
     * first charged access when the option is re-enabled.  The
@@ -6850,6 +6930,7 @@ bool retro_load_game(const struct retro_game_info *info)
    /* A load that failed after the bus profiler started never reaches
     * retro_unload_game(): close that run so this one starts clean. */
    bus_profile_shutdown();
+   bus_trace_shutdown();
 
    environ_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, desc);
 
@@ -7257,6 +7338,7 @@ bool retro_load_game(const struct retro_game_info *info)
          sampleBuffer = NULL;
          TitleDBSetContent(NULL, 0);
          bus_profile_shutdown();
+         bus_trace_shutdown();
          return false;
       }
    }
@@ -7402,6 +7484,7 @@ bool retro_load_game(const struct retro_game_info *info)
       sampleBuffer = NULL;
       TitleDBSetContent(NULL, 0);
       bus_profile_shutdown();
+      bus_trace_shutdown();
       return false;
    }
 
@@ -7423,6 +7506,7 @@ bool retro_load_game(const struct retro_game_info *info)
          sampleBuffer = NULL;
          TitleDBSetContent(NULL, 0);
          bus_profile_shutdown();
+         bus_trace_shutdown();
          return false;
       }
    }
@@ -7514,6 +7598,7 @@ void retro_unload_game(void)
    update_option_visibility();
    /* Close the bus profile: writes its summary and closes the file. */
    bus_profile_shutdown();
+   bus_trace_shutdown();
    JaguarDone();
 
 #ifdef VJ_TRACE
@@ -7891,6 +7976,7 @@ void retro_deinit(void)
    /* Frontends may deinit without unloading: write the bus profile's
     * summary and close its file here too (a no-op when already closed). */
    bus_profile_shutdown();
+   bus_trace_shutdown();
 
    /* Belt-and-suspenders: shut down emulator subsystems if the frontend
     * calls deinit without unload first (videoBuffer != NULL means a game
@@ -8548,6 +8634,7 @@ void retro_run(void)
    DACPrepareFrame(vjs.hardwareTypeNTSC == 1 ? BUFNTSC : BUFPAL);
    JaguarExecuteNew();
    BUSPROF_END_FRAME();
+   BUSTRACE_END_FRAME();
    cheat_apply_all();
    /* Mix far-end voice into sampleBuffer after emulation, before the
     * frontend batch submit -- dac.c untouched; not in any savestate. */

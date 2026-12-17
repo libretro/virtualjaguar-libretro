@@ -40,6 +40,7 @@ let coreSources: [String] = [
     "src/core/biosdb.c",
     "src/core/bus_arbiter.c",
     "src/core/bus_profile.c",
+    "src/core/bus_trace.c",
     "src/core/cheat.c",
     "src/core/crash_detect.c",
     "src/core/crc32.c",

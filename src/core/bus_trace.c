@@ -1,0 +1,584 @@
+/*
+ * bus_trace.c -- per-access bus trace and DRAM page observer.  See
+ * bus_trace.h and docs/bus-profiler.md.
+ */
+
+#include "bus_trace.h"
+#include "bus_arbiter.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+int busTraceActive = 0;
+int busTraceArmed = 0;
+
+#define BT_NO_ROW    0xFFFFFFFFu
+#define BT_PATH_MAX  1024
+#define BT_SPEC_MAX  96
+#define BT_COINC     32        /* recent GPU / DSP DRAM times kept */
+
+enum { BT_PAGE_NONE = 0, BT_PAGE_HIT, BT_PAGE_MISS };
+
+static const char *const bt_master_names[BT_MASTER_COUNT] =
+{
+   "68K", "GPU", "DSP", "OP", "BLT", "REF"
+};
+static const char bt_rw_chars[5] = { 'R', 'W', 'F', 'B', '-' };
+
+struct BusTraceRec
+{
+   uint64_t tick;          /* when the master issued it (ready)         */
+   uint32_t frame;
+   uint32_t addr;
+   uint32_t data;
+   uint32_t charge_x100;   /* what the model charged, sysclk-hundredths */
+   uint32_t start_off;     /* clocks from ready to the bus cycle start  */
+   uint32_t done_off;      /* clocks from ready to done                 */
+   uint8_t master;
+   uint8_t rw;
+   uint8_t size;
+   uint8_t page;
+};
+
+struct BusTraceNote
+{
+   uint32_t charge_x100;
+   uint32_t start_off;
+   uint32_t done_off;
+   int pipe;
+};
+
+static bus_trace_clock_t bt_clock = NULL;
+static bus_trace_log_t bt_log = NULL;
+static FILE *bt_file = NULL;
+static struct BusTraceSpec bt_spec;
+
+/* The last request as the caller made it (see bus_trace_configure). */
+static int bt_req_valid = 0;
+static char bt_req_spec[BT_SPEC_MAX];
+static char bt_req_path[BT_PATH_MAX];
+
+static uint32_t bt_frame;            /* frame being run, 1-based          */
+static uint64_t bt_frame_tick;       /* its first system clock            */
+static uint32_t bt_first_frame;      /* frame of the first line written   */
+static int bt_recording;             /* past the start (or the trigger)   */
+static uint32_t bt_written;          /* access lines written, pre-roll not */
+
+static uint32_t bt_open_row = BT_NO_ROW;   /* the page observer */
+
+static struct BusTraceNote bt_notes[BT_MASTER_COUNT];
+
+/* Waiting for the GPU+DSP trigger: the last accesses, and the times of
+ * the last GPU and DSP DRAM accesses. */
+static struct BusTraceRec bt_ring[BUSTRACE_PREROLL];
+static uint32_t bt_ring_head;
+static uint32_t bt_ring_n;
+static uint64_t bt_coinc[2][BT_COINC];
+static uint32_t bt_coinc_head[2];
+static uint32_t bt_coinc_n[2];
+
+void bus_trace_set_clock(bus_trace_clock_t fn)
+{
+   bt_clock = fn;
+}
+
+uint32_t bus_trace_lines(void)
+{
+   return bt_written;
+}
+
+uint32_t bus_trace_open_row(void)
+{
+   return bt_open_row;
+}
+
+/* ------------------------------------------------------------------ */
+/* Spec                                                                */
+/* ------------------------------------------------------------------ */
+
+/* A whole decimal number in [lo, hi] at *p; advances *p past it. */
+static int bt_number(const char **p, uint32_t lo, uint32_t hi, uint32_t *out)
+{
+   const char *s = *p;
+   uint32_t v = 0;
+   int digits = 0;
+
+   while (*s >= '0' && *s <= '9')
+   {
+      if (++digits > 9)
+         return 0;
+      v = v * 10u + (uint32_t)(*s - '0');
+      s++;
+   }
+   if (!digits || v < lo || v > hi)
+      return 0;
+   *out = v;
+   *p = s;
+   return 1;
+}
+
+/* "gpudsp[:WINDOW]" at *p. */
+static int bt_trigger(const char **p, struct BusTraceSpec *sp)
+{
+   if (strncmp(*p, "gpudsp", 6) != 0)
+      return 0;
+   *p += 6;
+   sp->window = BUSTRACE_DEF_WINDOW;
+   if (**p == ':')
+   {
+      (*p)++;
+      if (!bt_number(p, 1, BUSTRACE_MAX_WINDOW, &sp->window))
+         return 0;
+   }
+   return 1;
+}
+
+int bus_trace_parse_spec(const char *text, struct BusTraceSpec *out)
+{
+   struct BusTraceSpec sp;
+   const char *p = text;
+
+   if (!text || !out)
+      return 0;
+   memset(&sp, 0, sizeof(sp));
+   sp.frame = 1;
+   if (!bt_number(&p, 1, BUSTRACE_MAX_COUNT, &sp.count))
+      return 0;
+   if (*p == '@')
+   {
+      p++;
+      if (*p == '\0')
+         return 0;   /* "N@" names no start */
+      if (*p == 'g')
+      {
+         if (!bt_trigger(&p, &sp))
+            return 0;
+      }
+      else
+      {
+         if (*p >= '0' && *p <= '9'
+             && !bt_number(&p, 1, 100000000u, &sp.frame))
+            return 0;
+         if (*p == '+')
+         {
+            p++;
+            if (!bt_number(&p, 0, 100000000u, &sp.clk))
+               return 0;
+         }
+         if (*p == ',')
+         {
+            p++;
+            if (!bt_trigger(&p, &sp))
+               return 0;
+         }
+      }
+   }
+   if (*p != '\0')
+      return 0;
+   *out = sp;
+   return 1;
+}
+
+/* ------------------------------------------------------------------ */
+/* Output                                                              */
+/* ------------------------------------------------------------------ */
+
+static void bt_say(const char *line)
+{
+   if (bt_log)
+      bt_log(line);
+}
+
+static void bt_close(const char *how)
+{
+   char buf[160];
+   int failed;
+
+   busTraceActive = 0;
+   busTraceArmed = 0;
+   if (!bt_file)
+      return;
+   if (bt_written)
+      fprintf(bt_file, "# end%s: %lu accesses, frames %lu to %lu\n", how,
+              (unsigned long)bt_written, (unsigned long)bt_first_frame,
+              (unsigned long)bt_frame);
+   else
+      fprintf(bt_file, "# end%s: no accesses\n", how);
+   failed = ferror(bt_file);
+   if (fclose(bt_file) != 0)
+      failed = 1;
+   bt_file = NULL;
+   if (failed)
+      bt_say("[bus] writing the bus trace failed: the file is incomplete");
+   else if (!how[0])
+   {
+      sprintf(buf, "[bus] bus trace written: %lu accesses",
+              (unsigned long)bt_written);
+      bt_say(buf);
+   }
+}
+
+static void bt_write(const struct BusTraceRec *r, long seq)
+{
+   long ready = (long)(r->tick >= bt_frame_tick ? r->tick - bt_frame_tick : 0u);
+   const char *page = r->page == BT_PAGE_HIT ? "hit"
+                    : r->page == BT_PAGE_MISS ? "miss" : "-";
+   unsigned long c = (unsigned long)r->charge_x100;
+
+   if (r->tick < bt_frame_tick)
+      ready = -(long)(bt_frame_tick - r->tick);
+   fprintf(bt_file, "%ld %lu %ld %s %c %06lx ", seq, (unsigned long)r->frame,
+           ready, bt_master_names[r->master], bt_rw_chars[r->rw],
+           (unsigned long)r->addr);
+   switch (r->size)
+   {
+      case 1:  fprintf(bt_file, "%02lx", (unsigned long)(r->data & 0xFFu)); break;
+      case 2:  fprintf(bt_file, "%04lx", (unsigned long)(r->data & 0xFFFFu)); break;
+      default: fprintf(bt_file, "%08lx", (unsigned long)r->data); break;
+   }
+   /* Charge from integers: "%.2f" prints a comma under a frontend's
+    * comma-decimal LC_NUMERIC. */
+   fprintf(bt_file, " %u %lu.%02lu %ld %ld %s\n", (unsigned)r->size,
+           c / 100ul, c % 100ul, ready + (long)r->start_off,
+           ready + (long)r->done_off, page);
+   if (ferror(bt_file))
+   {
+      fclose(bt_file);
+      bt_file = NULL;
+      busTraceActive = 0;
+      busTraceArmed = 0;
+      bt_say("[bus] writing the bus trace failed: the file is incomplete "
+             "and the trace is off");
+   }
+}
+
+/* The access is in the file: count it, stop at the end. */
+static void bt_emit(const struct BusTraceRec *r)
+{
+   if (!bt_file)
+      return;
+   if (bt_written == 0)
+      bt_first_frame = r->frame;
+   bt_write(r, (long)bt_written);
+   bt_written++;
+   if (bt_file && bt_written >= bt_spec.count)
+      bt_close("");
+}
+
+/* ------------------------------------------------------------------ */
+/* Observer and recording                                              */
+/* ------------------------------------------------------------------ */
+
+static int bt_observe(uint32_t addr)
+{
+   uint32_t row;
+   int miss;
+
+   if (addr >= 0x800000u)
+      return BT_PAGE_NONE;   /* not DRAM (main RAM and its mirrors) */
+   row = (addr & 0x1FFFFFu) >> 12;
+   miss = row != bt_open_row;
+   bt_open_row = row;
+   if (busProfileActive && busArbiter.enabled)
+      bus_profile_event(miss ? BUSPROF_EV_DRAM_PAGE_MISS
+                             : BUSPROF_EV_DRAM_ROW_HIT, 1);
+   return miss ? BT_PAGE_MISS : BT_PAGE_HIT;
+}
+
+static uint64_t bt_now(int master)
+{
+   return bt_clock ? bt_clock(master) : 0u;
+}
+
+/* GPU+DSP trigger: is there a DRAM access by the other one within the
+ * window of `tick`?  Emulation order is not time order (a slice's GPU
+ * accesses are all made before its DSP ones), so both sides keep a short
+ * history and each new access is checked against the other's. */
+static int bt_coincide(int side, uint64_t tick, uint64_t *other_tick)
+{
+   uint32_t i;
+   int o = side ^ 1;
+
+   for (i = 0; i < bt_coinc_n[o]; i++)
+   {
+      uint64_t t = bt_coinc[o][i];
+      uint64_t d = t > tick ? t - tick : tick - t;
+      if (d <= bt_spec.window)
+      {
+         *other_tick = t;
+         return 1;
+      }
+   }
+   bt_coinc[side][bt_coinc_head[side]] = tick;
+   bt_coinc_head[side] = (bt_coinc_head[side] + 1u) % BT_COINC;
+   if (bt_coinc_n[side] < BT_COINC)
+      bt_coinc_n[side]++;
+   return 0;
+}
+
+static void bt_flush_ring(void)
+{
+   uint32_t i, start;
+   long n = (long)bt_ring_n;
+
+   start = (bt_ring_head + BUSTRACE_PREROLL - bt_ring_n) % BUSTRACE_PREROLL;
+   for (i = 0; i < bt_ring_n && bt_file; i++)
+      bt_write(&bt_ring[(start + i) % BUSTRACE_PREROLL], (long)i - n);
+   bt_ring_n = 0;
+   bt_ring_head = 0;
+}
+
+static void bt_record(struct BusTraceRec *r)
+{
+   if (bt_recording)
+   {
+      bt_emit(r);
+      return;
+   }
+   if (r->frame == bt_spec.frame && r->tick >= bt_frame_tick
+       && r->tick - bt_frame_tick < bt_spec.clk)
+      return;   /* before the start clock */
+   if (!bt_spec.window)
+   {
+      bt_recording = 1;
+      bt_emit(r);
+      return;
+   }
+   /* Waiting for the GPU+DSP trigger: keep a pre-roll. */
+   {
+      uint64_t other = 0;
+      int hit = 0;
+      int side = r->master == BT_GPU ? 0 : r->master == BT_DSP ? 1 : -1;
+      if (side >= 0 && r->addr < 0x800000u)
+         hit = bt_coincide(side, r->tick, &other);
+      if (!hit)
+      {
+         bt_ring[bt_ring_head] = *r;
+         bt_ring_head = (bt_ring_head + 1u) % BUSTRACE_PREROLL;
+         if (bt_ring_n < BUSTRACE_PREROLL)
+            bt_ring_n++;
+         return;
+      }
+      fprintf(bt_file, "# trigger: %s %06lx and %s DRAM %lu clks apart; "
+                       "%lu earlier accesses follow (negative seq)\n",
+              bt_master_names[r->master], (unsigned long)r->addr,
+              side == 0 ? "DSP" : "GPU",
+              (unsigned long)(other > r->tick ? other - r->tick
+                                              : r->tick - other),
+              (unsigned long)bt_ring_n);
+      bt_flush_ring();
+      bt_recording = 1;
+      bt_emit(r);
+   }
+}
+
+static void bt_take_note(int master, struct BusTraceRec *r)
+{
+   struct BusTraceNote *n = &bt_notes[master];
+   uint32_t charge = (n->charge_x100 + 50u) / 100u;
+
+   r->charge_x100 = n->charge_x100;
+   if (n->pipe)
+   {
+      r->start_off = n->start_off;
+      r->done_off = n->done_off;
+   }
+   else
+   {
+      r->start_off = 0;
+      r->done_off = charge;
+   }
+   memset(n, 0, sizeof(*n));
+}
+
+void bus_trace_access(int master, int rw, uint32_t addr, uint32_t data,
+                      int size)
+{
+   struct BusTraceRec r;
+   int page;
+
+   if (master < 0 || master >= BT_MASTER_COUNT)
+      return;
+   addr &= 0xFFFFFFu;
+   page = bt_observe(addr);
+   if (!busTraceActive || !bt_file)
+      return;
+   r.tick = bt_now(master);
+   r.frame = bt_frame;
+   r.addr = addr;
+   r.data = data;
+   r.master = (uint8_t)master;
+   r.rw = (uint8_t)rw;
+   r.size = (uint8_t)size;
+   r.page = (uint8_t)page;
+   bt_take_note(master, &r);
+   if (master == BT_M68K)
+   {
+      /* A 68000 bus cycle is 8 system clocks before any wait state; a
+       * long is two of them. */
+      uint32_t cyc = size == 4 ? 16u : 8u;
+      r.done_off += cyc;
+   }
+   bt_record(&r);
+}
+
+void bus_trace_note(int master, uint32_t charge_x100)
+{
+   if (master < 0 || master >= BT_MASTER_COUNT)
+      return;
+   bt_notes[master].charge_x100 += charge_x100;
+}
+
+void bus_trace_note_pipe(int master, uint32_t start_off, uint32_t done_off)
+{
+   if (master < 0 || master >= BT_MASTER_COUNT)
+      return;
+   bt_notes[master].pipe = 1;
+   bt_notes[master].start_off = start_off;
+   bt_notes[master].done_off = done_off;
+}
+
+/* A blit or a refresh: no single address, and the observer cannot follow
+ * the row through it, so the next access starts from no open row. */
+static void bt_event(int master, int rw, uint32_t addr, uint32_t data,
+                     uint32_t clks)
+{
+   struct BusTraceRec r;
+
+   bt_open_row = BT_NO_ROW;
+   if (!busTraceActive || !bt_file)
+      return;
+   r.tick = bt_now(master);
+   r.frame = bt_frame;
+   r.addr = addr & 0xFFFFFFu;
+   r.data = data;
+   r.charge_x100 = clks * 100u;
+   r.start_off = 0;
+   r.done_off = clks;
+   r.master = (uint8_t)master;
+   r.rw = (uint8_t)rw;
+   r.size = 0;
+   r.page = BT_PAGE_NONE;
+   bt_record(&r);
+}
+
+void bus_trace_blit(uint32_t dst_base, uint32_t cmd, uint32_t clks)
+{
+   bt_event(BT_BLITTER, BT_BLIT, dst_base, cmd, clks);
+}
+
+void bus_trace_refresh(uint32_t cycles, uint32_t clks)
+{
+   bt_event(BT_REFRESH, BT_NONE, 0, cycles, clks);
+}
+
+/* ------------------------------------------------------------------ */
+/* Frames and configuration                                            */
+/* ------------------------------------------------------------------ */
+
+static void bt_go_active(void)
+{
+   if (busTraceActive)
+      return;
+   memset(bt_notes, 0, sizeof(bt_notes));
+   busTraceActive = 1;
+}
+
+void bus_trace_end_frame(void)
+{
+   if (!busTraceArmed)
+      return;
+   bt_frame++;
+   bt_frame_tick = bt_now(BT_M68K);
+   if (bt_frame >= bt_spec.frame)
+      bt_go_active();
+}
+
+void bus_trace_shutdown(void)
+{
+   bt_req_valid = 0;
+   bt_close(" (stopped before the count was reached)");
+   bt_recording = 0;
+}
+
+int bus_trace_configure(const char *spec, const char *path,
+                        bus_trace_log_t log_fn)
+{
+   struct BusTraceSpec sp;
+
+   if (!spec)
+      spec = "";
+   if (!path)
+      path = "";
+   if (!spec[0] || !path[0])
+   {
+      bus_trace_shutdown();
+      return 1;
+   }
+   /* Same request as the last one: keep the run (or the finished file). */
+   if (bt_req_valid && strcmp(spec, bt_req_spec) == 0
+       && strcmp(path, bt_req_path) == 0)
+   {
+      bt_log = log_fn;
+      return 1;
+   }
+   bus_trace_shutdown();
+   bt_log = log_fn;
+   if (strlen(spec) >= BT_SPEC_MAX || strlen(path) >= BT_PATH_MAX)
+   {
+      bt_say("[bus] Bus Trace: the spec or the file path is too long");
+      return 0;
+   }
+   bt_req_valid = 1;
+   strcpy(bt_req_spec, spec);
+   strcpy(bt_req_path, path);
+   if (!bus_trace_parse_spec(spec, &sp))
+   {
+      bt_say("[bus] Bus Trace: the spec is not N[@FRAME][+CLK][,gpudsp[:W]]: "
+             "no trace");
+      return 0;
+   }
+   bt_file = fopen(path, "w");
+   if (!bt_file)
+   {
+      bt_say("[bus] could not open the bus trace file for writing");
+      return 0;
+   }
+   bt_spec = sp;
+   bt_frame = 1;
+   bt_frame_tick = bt_now(BT_M68K);
+   bt_first_frame = 0;
+   bt_recording = 0;
+   bt_written = 0;
+   bt_ring_head = bt_ring_n = 0;
+   bt_coinc_head[0] = bt_coinc_head[1] = 0;
+   bt_coinc_n[0] = bt_coinc_n[1] = 0;
+   bt_open_row = BT_NO_ROW;
+   memset(bt_notes, 0, sizeof(bt_notes));
+
+   fprintf(bt_file, "# Virtual Jaguar bus trace 1 (docs/bus-profiler.md)\n");
+   fprintf(bt_file, "# spec %s: %lu accesses from frame %lu, %lu clks in",
+           spec, (unsigned long)sp.count, (unsigned long)sp.frame,
+           (unsigned long)sp.clk);
+   if (sp.window)
+      fprintf(bt_file, ", after GPU and DSP DRAM accesses within %lu clks",
+              (unsigned long)sp.window);
+   fprintf(bt_file, "\n# dram_timing %s\n",
+           !busArbiter.enabled ? "disabled"
+           : busArbiter.measured ? "measured" : "enabled");
+   fprintf(bt_file, "# times are system clocks from the frame's start; "
+                    "lines are in emulation order\n");
+   fprintf(bt_file, "# seq frame ready master rw addr data size charge "
+                    "start done page\n");
+   if (ferror(bt_file))
+   {
+      fclose(bt_file);
+      bt_file = NULL;
+      bt_say("[bus] writing the bus trace failed: no trace");
+      return 0;
+   }
+   busTraceArmed = 1;
+   if (bt_frame >= bt_spec.frame)
+      bt_go_active();
+   return 1;
+}

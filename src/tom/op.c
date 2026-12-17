@@ -18,6 +18,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "bus_arbiter.h"
+#include "bus_trace.h"
 #include "gpu.h"
 #include "jaguar.h"
 #include "m68000/m68kinterface.h"
@@ -861,7 +862,10 @@ void OPProcessList(int halfline, bool render)
                       * themselves are charged page-mode centrally in
                       * JaguarReadLong/JaguarWriteLong. */
                      if (busArbiter.enabled)
+                     {
                         bus_arbiter_op_charge(2u * busArbiter.dram_row_miss);
+                        BUSTRACE_NOTE(BT_OP, 200u * busArbiter.dram_row_miss);
+                     }
                      VJT_BUS_OP(OP, 2u * busArbiter.dram_row_miss);
                      VJT_BUS_OP_OBJ((int)((p1 >> 48) & 1));
                      OPProcessFixedBitmap(p0, p1, render);
@@ -915,7 +919,10 @@ void OPProcessList(int halfline, bool render)
                       * themselves are charged page-mode centrally in
                       * JaguarReadLong/JaguarWriteLong. */
                      if (busArbiter.enabled)
+                     {
                         bus_arbiter_op_charge(2u * busArbiter.dram_row_miss);
+                        BUSTRACE_NOTE(BT_OP, 200u * busArbiter.dram_row_miss);
+                     }
                      VJT_BUS_OP(OP, 2u * busArbiter.dram_row_miss);
                      VJT_BUS_OP_OBJ((int)((p1 >> 48) & 1));
                      OPProcessScaledBitmap(p0, p1, p2, render);

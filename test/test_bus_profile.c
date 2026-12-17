@@ -180,6 +180,11 @@ int main(void)
                 check(strstr(line, "\"frames\":3") != NULL, "summary counts 3 frames");
                 check(strstr(line, "\"top_holder\":\"blitter\"") != NULL,
                       "summary names the largest holder");
+                check(strstr(line, "\"total_events\":{\"dram_row_hits\":0,"
+                                   "\"dram_page_misses\":0,\"refresh_cycles\":20,"
+                                   "\"m68k_handovers\":26}") != NULL
+                      && strstr(line, "\"dram_page_miss_pct\":0.00}") != NULL,
+                      "summary totals the event counters (#1311)");
             }
             else if (nlines == 1)
             {
@@ -188,6 +193,13 @@ int main(void)
                       && strstr(line, "\"m68k_stalled_pct\":0.00,") != NULL
                       && strstr(line, "\"worst_line\":10") != NULL,
                       "frame object carries frame, clks and worst line");
+                check(strstr(line, "\"worst_line_clks\":") != NULL
+                      && strstr(line, ",\"events\":{\"dram_row_hits\":0,"
+                                      "\"dram_page_misses\":0,"
+                                      "\"refresh_cycles\":10,"
+                                      "\"m68k_handovers\":11}}\n") != NULL,
+                      "frame object ends with the event counters: 10 refreshes, "
+                      "11 handovers (those + one OP hold) (#1311)");
             }
         }
         fclose(fp);

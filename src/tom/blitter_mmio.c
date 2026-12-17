@@ -8,6 +8,7 @@
 #include <string.h>
 #include "bus_arbiter.h"
 #include "../core/bus_profile.h"
+#include "../core/bus_trace.h"
 #include "../m68000/cpudefs.h"   /* regs.remainingCycles: measured-mode blit stall */
 extern uint32_t m68kClockScalePct;   /* jaguar.c: the 68K clock scale */
 extern int JaguarM68KSliceActive(void);   /* jaguar.c: inside m68k_execute() */
@@ -237,6 +238,7 @@ static void BlitterTimingChargeAccess(uint32_t who)
       billed = busArbiter.m68k_pending_stall > owed
              ? busArbiter.m68k_pending_stall - owed : 0u;
       BUSPROF_ADD(BUSPROF_BLIT_HOLD, billed * 100u, billed ? 1 : 0);
+      BUSPROF_EVENT(BUSPROF_EV_M68K_HANDOVER, billed ? 1 : 0);
    }
 }
 
@@ -693,6 +695,11 @@ void BlitterWriteWord(uint32_t offset, uint16_t data, uint32_t who/*=UNKNOWN*/)
        * it needs the duration whatever the Blitter Timing option says. */
       if (vjs.blitterTiming || busArbiter.measured)
          busClks = BlitDurationSysclks();
+      /* Bus trace (developers): one line per blit, with the bus time the
+       * model gives it.  Observation only. */
+      BUSTRACE_BLIT((hbCmd & CMD_DSTA2) ? GET32(blitter_ram, BDBG_A2_BASE)
+                                        : GET32(blitter_ram, A1_BASE),
+                    hbCmd, busClks);
 
       /* Texture dump (issue #369): capture the register-described
        * source window BEFORE dispatch, engine-independently.  Read-only
@@ -811,6 +818,7 @@ void BlitterWriteWord(uint32_t offset, uint16_t data, uint32_t who/*=UNKNOWN*/)
          billed = paidClks + (busArbiter.m68k_pending_stall > owed
                 ? busArbiter.m68k_pending_stall - owed : 0u);
          BUSPROF_ADD(BUSPROF_BLIT_HOLD, billed * 100u, billed ? 1 : 0);
+         BUSPROF_EVENT(BUSPROF_EV_M68K_HANDOVER, billed ? 1 : 0);
       }
    }
 }

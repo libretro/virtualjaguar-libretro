@@ -275,6 +275,41 @@ struct retro_core_option_v2_definition option_defs_us[] = {
       },
       "disabled"
    },
+   {
+      "virtualjaguar_bus_trace",
+      "Bus Trace (Developers)",
+      NULL,
+      "For homebrew developers chasing a bus contention bug: write this many bus accesses, one line each, to virtualjaguar-bus-trace.txt in the save directory -- which processor (68000, GPU, DSP, Object Processor, a blit, DRAM refresh), read or write, address, data, size, the clocks the timing model charged, when it was issued, started and done, and whether it changed the DRAM page. 'Bus Trace Start' says from when. The file is written once per content load (or when this option changes). Turn DRAM Timing to Measured for the timing columns; with it off they read 0. Changes nothing about emulation, but slows it while it records. Leave Off for playing games.",
+      NULL,
+      "diagnostics",
+      {
+         { "disabled", "Off" },
+         { "1000",     "1,000 Accesses" },
+         { "10000",    "10,000 Accesses" },
+         { "100000",   "100,000 Accesses" },
+         { "1000000",  "1,000,000 Accesses" },
+         { NULL, NULL },
+      },
+      "disabled"
+   },
+   {
+      "virtualjaguar_bus_trace_start",
+      "Bus Trace Start (Developers)",
+      NULL,
+      "When Bus Trace starts recording, counting frames from content load (or from when Bus Trace was turned on). 'GPU + DSP on DRAM' waits for the first time the GPU and the DSP access DRAM within 16 system clocks of each other, and also keeps the 256 accesses before that moment.",
+      NULL,
+      "diagnostics",
+      {
+         { "frame_1",    "First Frame" },
+         { "frame_60",   "Frame 60" },
+         { "frame_300",  "Frame 300" },
+         { "frame_600",  "Frame 600" },
+         { "frame_1800", "Frame 1800" },
+         { "gpudsp",     "GPU + DSP on DRAM" },
+         { NULL, NULL },
+      },
+      "frame_1"
+   },
    /* Speed category, ordered by what a user should try first: the two
     * free fast-forwards (identical output, less work), then the two
     * overclocks, which change what the game computes and can break it.
