@@ -258,6 +258,10 @@ struct GDBBpTarget
     * gdb_wait boot halt. Consumed (cleared) the moment it matches. */
    int oneShot;
    int oneShotReason;
+   /* The one-shot was armed for the socket client (its step, ^C or
+    * `?`), so the next stop reply sent to it answers it -- whichever
+    * processor that stop was on. See GDBDisarmClientOneShots(). */
+   int oneShotClient;
 };
 
 static struct GDBBpTarget gdbBp[GDB_NUM_TARGETS];
@@ -309,6 +313,7 @@ int GDBCheckPC(int target, unsigned int pc)
    if (t->oneShot)
    {
       t->oneShot = 0;
+      t->oneShotClient = 0;
       gdbLastReason[target] = t->oneShotReason;
       GDBRecomputeArmed(target);
       return 1;
@@ -992,12 +997,35 @@ static void GDBAsyncHaltRequest(int reason)
       return;   /* already on its way */
    gdbBp[GDB_TGT_68K].oneShot       = 1;
    gdbBp[GDB_TGT_68K].oneShotReason = reason;
+   gdbBp[GDB_TGT_68K].oneShotClient = 1;
    GDBRecomputeArmed(GDB_TGT_68K);
    gdbAsyncHaltPending = 1;
    gdbAsyncHaltFrames  = 0;
    gdbAsyncHaltReason  = reason;
    LOG_INF("[GDB] %s: halting the running machine\n",
            reason == GDB_STOP_INTERRUPT ? "interrupt (^C)" : "stop query (?)");
+}
+
+/* A stop reply just went to the socket client: it answers every request
+ * the client had in flight -- a step, a ^C, a `?` -- whichever processor
+ * the stop was on. So any one-shot still armed on the client's behalf is
+ * dropped: left armed, a ^C that lost the race to a GPU breakpoint (or a
+ * step of one processor that lost to another's breakpoint) would halt
+ * the machine again after the client's next `c` and send it a stop reply
+ * it never asked for. One-shots armed for anyone else (the gdb_wait boot
+ * halt, `monitor halt`, the debug host's step) stay. */
+static void GDBDisarmClientOneShots(void)
+{
+   int t;
+
+   for (t = 0; t < GDB_NUM_TARGETS; t++)
+   {
+      if (!gdbBp[t].oneShot || !gdbBp[t].oneShotClient)
+         continue;
+      gdbBp[t].oneShot       = 0;
+      gdbBp[t].oneShotClient = 0;
+      GDBRecomputeArmed(t);
+   }
 }
 
 /* Bytes outside a packet: '+'/'-' acks, and RSP's out-of-band ^C. */
@@ -1262,6 +1290,7 @@ void GDBTargetServicePoll(void)
 
       gdbBp[stepTarget].oneShot       = 1;
       gdbBp[stepTarget].oneShotReason = GDB_STOP_STEP;
+      gdbBp[stepTarget].oneShotClient = 1;
       GDBRecomputeArmed(stepTarget);
    }
 
@@ -1270,7 +1299,8 @@ void GDBTargetServicePoll(void)
     * frames, where every processor sits on an instruction boundary. */
    if (gdbAsyncHaltPending && ++gdbAsyncHaltFrames >= GDB_ASYNC_HALT_FRAMES)
    {
-      gdbBp[GDB_TGT_68K].oneShot = 0;
+      gdbBp[GDB_TGT_68K].oneShot       = 0;
+      gdbBp[GDB_TGT_68K].oneShotClient = 0;
       GDBRecomputeArmed(GDB_TGT_68K);
       GDBHalt(GDB_TGT_68K, gdbAsyncHaltReason, m68k_get_reg(NULL, M68K_REG_PC));
    }
@@ -1293,6 +1323,7 @@ void GDBTargetArmWaitAtBoot(void)
 {
    gdbBp[GDB_TGT_68K].oneShot       = 1;
    gdbBp[GDB_TGT_68K].oneShotReason = GDB_STOP_USER;
+   gdbBp[GDB_TGT_68K].oneShotClient = 0;
    GDBRecomputeArmed(GDB_TGT_68K);
 }
 
@@ -1343,6 +1374,7 @@ void GDBTargetHaltNext(int target)
    GDBTargetEnsureTables();
    gdbBp[target].oneShot       = 1;
    gdbBp[target].oneShotReason = GDB_STOP_USER;
+   gdbBp[target].oneShotClient = 0;
    GDBRecomputeArmed(target);
 }
 
@@ -1390,7 +1422,8 @@ void GDBHalt(int target, int reason, unsigned int pc)
     * block.  Reachable only through a stale one-shot; drop it. */
    if (!gdbSocketOpen && !gdbDbgHost)
    {
-      gdbBp[target].oneShot = 0;
+      gdbBp[target].oneShot       = 0;
+      gdbBp[target].oneShotClient = 0;
       GDBRecomputeArmed(target);
       return;
    }
@@ -1444,6 +1477,7 @@ void GDBHalt(int target, int reason, unsigned int pc)
          encLen = GDBEncodePacket(stopMsg, encLen, encoded, (int)sizeof(encoded));
       if (encLen > 0)
          GDBSockSend(encoded, encLen);
+      GDBDisarmClientOneShots();
    }
 
    for (;;)
@@ -1464,6 +1498,7 @@ void GDBHalt(int target, int reason, unsigned int pc)
 
             gdbBp[stepTarget].oneShot       = 1;
             gdbBp[stepTarget].oneShotReason = GDB_STOP_STEP;
+            gdbBp[stepTarget].oneShotClient = 1;
             GDBRecomputeArmed(stepTarget);
          }
          break;
@@ -1479,6 +1514,7 @@ void GDBHalt(int target, int reason, unsigned int pc)
          {
             gdbBp[target].oneShot       = 1;
             gdbBp[target].oneShotReason = GDB_STOP_STEP;
+            gdbBp[target].oneShotClient = 0;
             GDBRecomputeArmed(target);
             break;
          }
@@ -1514,6 +1550,7 @@ void GDBTargetResetState(void)
 
       gdbBp[t].count    = 0;
       gdbBp[t].oneShot  = 0;
+      gdbBp[t].oneShotClient = 0;
       for (i = 0; i < GDB_MAX_BP; i++)
          gdbBp[t].used[i] = 0;
       for (i = 0; i < GDB_BP_CACHE_SIZE; i++)

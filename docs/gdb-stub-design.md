@@ -172,6 +172,15 @@ neither packet). A `s` received while running (not via a halt loop) arms the
 selected processor's one-shot instead of being dropped: "step" from a running
 machine is "stop before your next instruction".
 
+A stop reply answers every request the client has in flight, whichever
+processor it reports: a `^C` that loses the race to a GPU breakpoint, or a step
+of one processor that loses to another's breakpoint, is answered by that stop.
+So one-shots armed on the client's behalf (its step, `^C` or `?`) are disarmed
+as each stop reply goes out; left armed, they would halt the machine again after
+the client's next `c` with a stop reply it never asked for. One-shots armed for
+anyone else (the `gdb_wait` boot halt, `monitor halt`, the debug host's step)
+are kept.
+
 ### `monitor` commands
 
 GDB forwards `monitor <text>` verbatim as `qRcmd`. The stub implements:

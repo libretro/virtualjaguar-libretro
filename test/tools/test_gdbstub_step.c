@@ -38,6 +38,7 @@
 #include <sys/types.h>
 #include <sys/socket.h>
 #include <sys/time.h>
+#include <sys/select.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
 
@@ -141,6 +142,28 @@ static int wait_stop(step_ctx *c, const char *resume, char *out, int outMax)
         if (out[0] == 'T' || out[0] == 'S')
             return n;
     }
+}
+
+/* No packet (a stray stop reply, say) arrives within ms milliseconds.
+ * Returns 1 when the line stayed quiet; otherwise copies what came into
+ * out and returns 0. */
+static int expect_silence(step_ctx *c, int ms, char *out, int outMax)
+{
+    fd_set rd;
+    struct timeval tv;
+    int i;
+
+    out[0] = '\0';
+    for (i = 0; i < c->rxlen; i++)
+        if (c->rx[i] == '$')
+            return recv_packet(c, out, outMax) < 0;
+    FD_ZERO(&rd);
+    FD_SET(c->fd, &rd);
+    tv.tv_sec  = ms / 1000;
+    tv.tv_usec = (ms % 1000) * 1000;
+    if (select(c->fd + 1, &rd, NULL, NULL, &tv) <= 0)
+        return 1;
+    return recv_packet(c, out, outMax) < 0;
 }
 
 static void check(step_ctx *c, int ok, const char *what, const char *got)
@@ -318,6 +341,25 @@ static void session(step_ctx *c)
     check(c, n > 0 && strcmp(r, "00f03006") == 0, "GPU breakpoint hit", r);
     n = cmd(c, "z0,f03006,2", r, sizeof(r));
     check(c, n > 0 && strcmp(r, "OK") == 0, "z0 on the GPU", r);
+
+    /* A ^C that loses the race to another stop (here the GPU step it was
+     * sent right behind) is answered by that stop: its 68K one-shot must
+     * not stay armed and fire later as a stop nobody asked for. */
+    {
+        static const char stepThenIntr[] = "$s#73\x03";
+        if (send(c->fd, stepThenIntr, sizeof(stepThenIntr) - 1, 0) !=
+            (ssize_t)(sizeof(stepThenIntr) - 1))
+            c->failed++;
+    }
+    n = wait_stop(c, NULL, r, sizeof(r));
+    check(c, n > 0 && strncmp(r, "T05", 3) == 0, "GPU step wins the race with ^C (T05)", r);
+    if (send_packet(c, "c") < 0)
+        c->failed++;
+    check(c, expect_silence(c, 300, r, sizeof(r)),
+          "no stray stop reply after c (the lost ^C is disarmed)", r);
+    send(c->fd, "\x03", 1, 0);
+    n = wait_stop(c, NULL, r, sizeof(r));
+    check(c, n > 0 && strncmp(r, "T02", 3) == 0, "a fresh ^C still halts with T02", r);
 
     /* --- back to the 68K; continue, then ^C ------------------------- */
     monitor_hex("target 68k", pkt);
