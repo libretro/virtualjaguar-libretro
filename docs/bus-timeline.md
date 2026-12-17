@@ -88,16 +88,22 @@ holds the picture; Zoom widens the rows for a closer look.
   span; `len` is the span's extent and `busy` the clocks the master was billed
   inside it, so `busy` can be less than `len`.
 - `line` is the scanline (`VC >> 1`, so 0 to 1023 counted in halflines over
-  two) the span starts on.  A range keeps only spans that start on its lines.
-  Idle spans start again at each scanline, so every line of the range has a
-  span starting on it.
+  two) the span starts on.  A range keeps the part of each charge that falls
+  on its lines: a charge running into the range from the line before it, or
+  out of it into the line after, is cut at the range's edge, so `busy_clks`
+  counts only the range's own clocks.  Idle spans start again at each
+  scanline, so every line of the range has a span starting on it.
 - A charge whose master's clock was already at or past the end of the frame
   (a RISC ahead of the 68000 in the last slice) goes to the next frame, on
   that frame's scanline, and is never merged into this frame's spans.  The
   scanline of a charge ahead of the 68000 is the one it lands on once the
   68000 gets there.
-- At most 65,536 spans a frame are kept; past that they are counted in
-  `spans_dropped`, and their clocks still count in `busy_clks`.
+- At most 65,536 spans a frame are kept.  A frame that needs more has a
+  quarter of its spans joined into their row's previous span, across the
+  smallest gaps, each time it runs out (`spans_merged` counts them).  Every
+  billed clock still counts in `busy_clks` and shows in its row, and the idle
+  row never covers one; the short gaps inside a joined span read as that
+  span's, so its `busy` is less than its `len`.
 
 ## CSV
 
@@ -119,7 +125,7 @@ where the previous `retro_run` frame ended.
 {"frame":200,"frame_clks":442780,"first_line":0,"last_line":1023,"window_start":0,"window_clks":442780,
 "busy_clks":{"m68k":12514,"gpu":4822,"dsp":0,"blitter":36305,"op":62832,"refresh":3459,"idle":349731},
 "share_pct":{"m68k":2.83,"gpu":1.09,"dsp":0.00,"blitter":8.20,"op":14.19,"refresh":0.78,"idle":78.99},
-"spans_kept":2603,"spans_dropped":0,
+"spans_kept":2603,"spans_merged":0,
 "span_fields":["master","start","len","busy","line"],
 "spans":[
 ["idle",0,188,188,0],
@@ -136,7 +142,7 @@ where the previous `retro_run` frame ended.
 | `window_start`, `window_clks` | where the range starts in the frame, and how long it lasts, in clocks |
 | `busy_clks` | clocks billed to each master inside the range; `idle` is the range's uncovered clocks |
 | `share_pct` | `busy_clks` over `window_clks`, in percent, two decimals |
-| `spans_kept`, `spans_dropped` | spans listed below; spans over the cap |
+| `spans_kept`, `spans_merged` | spans listed below; spans joined into a neighbour to stay under the cap |
 | `span_fields` | the order of each span's fields |
 | `spans` | the spans, sorted by start |
 

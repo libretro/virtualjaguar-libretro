@@ -635,7 +635,7 @@ static int VJDbgBusGet(struct vj_debug_bus_frame *info,
       info->window_start = f->window_start;
       info->window_clks  = f->window_clks;
       info->nspans       = f->nspans;
-      info->dropped      = f->dropped;
+      info->merged       = f->merged;
       for (m = 0; m < VJ_DBG_BUS_MASTERS && m < BUSTL_MASTER_COUNT; m++)
          info->busy[m] = f->busy[m] > 0xFFFFFFFFu ? 0xFFFFFFFFu : (unsigned)f->busy[m];
    }

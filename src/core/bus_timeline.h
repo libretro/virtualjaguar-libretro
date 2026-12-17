@@ -29,11 +29,16 @@
  * but two masters' spans can overlap: the core does not arbitrate between
  * them inside a slice, it bills them.  Read a row per master.
  *
- * A charge at or ahead of the 68000's clock (a RISC past the 68000's slice,
- * or a charge queued behind its master's previous span) waits until the
- * 68000 passes it: only then are its scanline and its frame known.  One
- * whose own clock is at or past the frame's end is the next frame's, on
- * that frame's scanline; nothing is merged across the boundary.
+ * A charge still running at the 68000's clock (a RISC past the 68000's
+ * slice, a charge queued behind its master's previous span, a blit) waits
+ * until the 68000 passes its end: only then are its frame and the
+ * scanlines it covers known.  One whose own clock is at or past the frame's
+ * end is the next frame's, on that frame's scanlines; nothing is merged
+ * across the boundary.
+ *
+ * A scanline range counts the clocks on its lines: a charge is cut at each
+ * scanline start, and only its part on the range's lines is kept, so a span
+ * never reaches outside the range and busy[] counts only clocks inside it.
  *
  * So: it reads (almost) empty unless DRAM Timing is "enabled" or
  * "measured" (with the arbiter off nothing is charged), it is observation
@@ -42,8 +47,10 @@
  *
  * Memory is bounded: BUSTL_MAX_SPANS spans a frame, allocated while it is
  * on and freed when it is turned off.  A master's back-to-back charges
- * merge into one span (`busy` counts the clocks it really owned); spans past
- * the cap are counted in `dropped` and their clocks still count in busy[].
+ * merge into one span (`busy` counts the clocks it really owned).  When a
+ * frame needs more, a quarter of the spans are joined into their row's
+ * previous span across the smallest gaps (counted in `merged`): every
+ * billed clock still shows in its row, and the idle row never covers one.
  *
  * C89-clean.
  */
@@ -93,7 +100,8 @@ struct BusTlFrame
    uint32_t window_start;   /* clocks from frame start to the range's start */
    uint32_t window_clks;    /* clocks the range lasted this frame          */
    uint32_t nspans;         /* spans below, idle ones included             */
-   uint32_t dropped;        /* spans not kept: the frame went over the cap */
+   uint32_t merged;         /* spans joined into a neighbour to stay under
+                               the cap (their gaps read as the span's)     */
    uint64_t busy[BUSTL_MASTER_COUNT];   /* owned clocks in the range; [IDLE]
                                            is what no master used        */
    const struct BusTlSpan *spans;       /* by start clock                  */

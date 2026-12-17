@@ -184,7 +184,7 @@ struct vj_debug_bus_frame
    unsigned window_start;   /* clocks from frame start to the range's first halfline  */
    unsigned window_clks;    /* clocks the range lasted                                */
    unsigned nspans;      /* spans the frame has (idle ones included)                  */
-   unsigned dropped;     /* spans past the core's cap, not kept                       */
+   unsigned merged;      /* spans joined into a neighbour to stay under the core's cap   */
    unsigned busy[VJ_DBG_BUS_MASTERS];   /* clocks billed in the range; [IDLE] uncovered */
 };
 
