@@ -146,6 +146,75 @@ static long count_trace_rows(const char *path)
     return lines > 0 ? lines - 1 : 0;
 }
 
+/* An absolute spelling of PATH, with symlinks resolved, in OUT: the
+ * path's own when it exists, else its directory's plus its last part.
+ * Two spellings of one file ("t.csv", "./t.csv", a linked directory)
+ * then compare equal. */
+static void canon_path(const char *path, char *out, size_t max)
+{
+#ifdef _WIN32
+    if (!_fullpath(out, path, max))
+        snprintf(out, max, "%s", path);
+#else
+    const char *slash = strrchr(path, '/');
+    char *r = realpath(path, NULL);
+    char *dir;
+    size_t dl;
+
+    if (r)
+    {
+        snprintf(out, max, "%s", r);
+        free(r);
+        return;
+    }
+    dl = slash ? (size_t)(slash - path) : 0;
+    dir = (char *)malloc(dl + 2);
+    if (!dir)
+    {
+        snprintf(out, max, "%s", path);
+        return;
+    }
+    if (!slash)
+        strcpy(dir, ".");
+    else if (dl == 0)
+        strcpy(dir, "/");
+    else
+    {
+        memcpy(dir, path, dl);
+        dir[dl] = '\0';
+    }
+    r = realpath(dir, NULL);
+    free(dir);
+    if (r)
+    {
+        snprintf(out, max, "%s/%s", strcmp(r, "/") ? r : "",
+                 slash ? slash + 1 : path);
+        free(r);
+    }
+    else
+        snprintf(out, max, "%s", path);
+#endif
+}
+
+/* Nonzero when A and B name the same file, or would once created. */
+static int same_file(const char *a, const char *b)
+{
+    static char ca[4096], cb[4096];
+#ifndef _WIN32
+    struct stat sa, sb;
+    /* Two names of one existing file (a hard link included). */
+    if (stat(a, &sa) == 0 && stat(b, &sb) == 0)
+        return sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino;
+#endif
+    canon_path(a, ca, sizeof(ca));
+    canon_path(b, cb, sizeof(cb));
+#ifdef _WIN32
+    return _stricmp(ca, cb) == 0;
+#else
+    return strcmp(ca, cb) == 0;
+#endif
+}
+
 /* A whole decimal number in [lo, MAX_COUNT], nothing before or after it. */
 static int parse_count(const char *s, size_t len, long lo, unsigned *out)
 {
@@ -475,6 +544,7 @@ int main(int argc, char **argv)
     const char *out_path = NULL, *env_profile, *dram_timing = NULL;
     const char *itrace_path = NULL, *itrace_cpu = "both";
     char itrace_frames[32] = "";
+    unsigned itrace_start = 0, itrace_count = 0;
     char itrace_part[ITRACE_PATH_MAX + sizeof(ITRACE_PART_SUFFIX)];
     long itrace_rows = -1;
     const char *tmpdir;
@@ -577,8 +647,9 @@ int main(int argc, char **argv)
         {
             const char *colon = strchr(val, ':');
             if (!colon || strlen(val) >= sizeof(itrace_frames)
-                || !parse_count(val, (size_t)(colon - val), 1, NULL)
-                || !parse_count(colon + 1, strlen(colon + 1), 1, NULL))
+                || !parse_count(val, (size_t)(colon - val), 1, &itrace_start)
+                || !parse_count(colon + 1, strlen(colon + 1), 1,
+                                &itrace_count))
             {
                 fprintf(stderr, "vjbench: bad --instr-trace-frames '%s' (want "
                                 "START:COUNT, both from 1)\n", val);
@@ -652,45 +723,6 @@ int main(int argc, char **argv)
         setenv("VJ_BUS_PROFILE", profile_path, 1);
     }
 
-    /* The instruction trace, like the bus profile, is switched on from the
-     * environment before the core reads its options.  Default window: the
-     * first measured frame. */
-    if (itrace_path)
-    {
-        struct stat st;
-        /* Only a plain file can be replaced, and only a plain file tells
-         * a whole trace from a partial one (by the core's rename). */
-#ifdef _WIN32
-        if (stat(itrace_path, &st) == 0 && !(st.st_mode & S_IFREG))
-#else
-        if (lstat(itrace_path, &st) == 0 && !S_ISREG(st.st_mode))
-#endif
-        {
-            fprintf(stderr, "vjbench: --instr-trace '%s' is not a plain "
-                            "file\n", itrace_path);
-            goto fail;
-        }
-        snprintf(itrace_part, sizeof(itrace_part), "%s%s", itrace_path,
-                 ITRACE_PART_SUFFIX);
-        if ((remove(itrace_path) != 0 && errno != ENOENT)
-            || (remove(itrace_part) != 0 && errno != ENOENT))
-        {
-            fprintf(stderr, "vjbench: cannot replace '%s'\n", itrace_path);
-            goto fail;
-        }
-        if (!strchr(itrace_frames, ':'))
-            snprintf(itrace_frames, sizeof(itrace_frames), "%u:1",
-                     warmup + 1);
-        if (setenv("VJ_INSTR_TRACE", itrace_path, 1) != 0
-            || setenv("VJ_INSTR_TRACE_CPU", itrace_cpu, 1) != 0
-            || setenv("VJ_INSTR_TRACE_FRAMES", itrace_frames, 1) != 0)
-        {
-            fprintf(stderr, "vjbench: cannot pass the instruction trace "
-                            "settings to the core\n");
-            goto fail;
-        }
-    }
-
     /* stdout carries the JSON and nothing else, and stays empty with
      * --out: the harness would announce a restored state there. */
     cfg.quiet = 1;
@@ -715,6 +747,87 @@ int main(int argc, char **argv)
         if (own_profile)
             remove(profile_path);
         return 2;
+    }
+
+    /* The instruction trace, like the bus profile, is switched on from the
+     * environment before the core reads its options (at load, below).
+     * Default window: the first measured frame. */
+    if (itrace_path)
+    {
+        struct stat st;
+        const char *taken[5], *what[5];
+        unsigned n_taken = 0, k;
+
+        /* An explicit window must end inside the run: frames after the
+         * last one never run, and the trace would hold none of them. */
+        if (itrace_count
+            && (unsigned long)itrace_start + itrace_count - 1
+               > (unsigned long)warmup + cfg.frames)
+        {
+            fprintf(stderr, "vjbench: --instr-trace-frames %s ends after "
+                            "the run's last frame (%lu: %u warmup + %u "
+                            "measured)\n", itrace_frames,
+                    (unsigned long)warmup + cfg.frames, warmup, cfg.frames);
+            if (own_profile)
+                remove(profile_path);
+            return 2;
+        }
+
+        /* The trace (and the .part file it is written to) replaces what
+         * is at its path: it must not be one of the run's inputs or its
+         * other outputs.  Checked before anything is removed. */
+        snprintf(itrace_part, sizeof(itrace_part), "%s%s", itrace_path,
+                 ITRACE_PART_SUFFIX);
+        taken[n_taken] = cfg.core_path;       what[n_taken++] = "the core";
+        taken[n_taken] = cfg.rom_path;        what[n_taken++] = "the ROM";
+        taken[n_taken] = cfg.load_state_path; what[n_taken++] = "--load-state";
+        taken[n_taken] = out_path;            what[n_taken++] = "--out";
+        taken[n_taken] = profile_path;        what[n_taken++] = "the bus profile";
+        for (k = 0; k < n_taken; k++)
+        {
+            if (!taken[k] || !taken[k][0])
+                continue;
+            if (same_file(itrace_path, taken[k])
+                || same_file(itrace_part, taken[k]))
+            {
+                fprintf(stderr, "vjbench: --instr-trace '%s' (written via "
+                                "'%s') is the same file as %s '%s'\n",
+                        itrace_path, itrace_part, what[k], taken[k]);
+                if (own_profile)
+                    remove(profile_path);
+                return 2;
+            }
+        }
+
+        /* Only a plain file can be replaced, and only a plain file tells
+         * a whole trace from a partial one (by the core's rename). */
+#ifdef _WIN32
+        if (stat(itrace_path, &st) == 0 && !(st.st_mode & S_IFREG))
+#else
+        if (lstat(itrace_path, &st) == 0 && !S_ISREG(st.st_mode))
+#endif
+        {
+            fprintf(stderr, "vjbench: --instr-trace '%s' is not a plain "
+                            "file\n", itrace_path);
+            goto fail;
+        }
+        if ((remove(itrace_path) != 0 && errno != ENOENT)
+            || (remove(itrace_part) != 0 && errno != ENOENT))
+        {
+            fprintf(stderr, "vjbench: cannot replace '%s'\n", itrace_path);
+            goto fail;
+        }
+        if (!strchr(itrace_frames, ':'))
+            snprintf(itrace_frames, sizeof(itrace_frames), "%u:1",
+                     warmup + 1);
+        if (setenv("VJ_INSTR_TRACE", itrace_path, 1) != 0
+            || setenv("VJ_INSTR_TRACE_CPU", itrace_cpu, 1) != 0
+            || setenv("VJ_INSTR_TRACE_FRAMES", itrace_frames, 1) != 0)
+        {
+            fprintf(stderr, "vjbench: cannot pass the instruction trace "
+                            "settings to the core\n");
+            goto fail;
+        }
     }
 
     /* Bus numbers are zero without DRAM Timing: default it on. */

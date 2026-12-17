@@ -13,8 +13,10 @@
 #   (d) a ROM the core rejects gives a non-zero exit and no JSON;
 #   (e) --instr-trace writes a CSV for the first measured frame and reports
 #       its row count under "instr_trace" (docs/instruction-trace.md); a
-#       path the core cannot take, or one that is not a plain file, is
-#       refused without touching it, and a trace the core could not write,
+#       path the core cannot take, one that is not a plain file, one that
+#       (or whose .part file) is an input or another output of the run, and
+#       a window that ends after the run's last frame are refused without
+#       touching anything, and a trace the core could not write,
 #       or could not finish writing (a file that fills up), fails the run.
 #
 # Works with a plain `make` core and with a TEST_EXPORTS=1 core.
@@ -272,6 +274,57 @@ for r in rows:
         sys.exit("FAIL: wait column does not add up: %r" % r)
 print("vjbench_test: instr_trace ok, %d GPU rows in frame 6" % len(rows))
 PY
+
+# A trace path that names one of the run's inputs or outputs (itself, or
+# through its .part file, in any spelling) is refused before anything is
+# removed.  Copies only: a regression must not eat the repo's ROM.
+cp "$ROM" "$WORK/rom.j64"
+cp "$ROM" "$WORK/rp.part"
+ROMSUM="$(cksum < "$ROM")"
+echo keep > "$WORK/o.json"
+for CASE in "rom:$WORK/rom.j64:$WORK/rom.j64" \
+            "spelled:$WORK/rom.j64:$WORK/./rom.j64" \
+            "part:$WORK/rp.part:$WORK/rp" \
+            "out:$WORK/rom.j64:$WORK/o.json"; do
+    IFS=: read -r NAME CROM TPATH <<< "$CASE"
+    if "$BENCH" "$CORE" "$CROM" --frames 3 --out "$WORK/o.json" \
+            --instr-trace "$TPATH" > "$WORK/coll.json" 2> "$WORK/coll.err"; then
+        echo "FAIL: vjbench accepted a trace path that collides ($NAME)" >&2
+        exit 1
+    fi
+    if ! grep -q "is the same file as" "$WORK/coll.err" \
+            || [ "$(cksum < "$WORK/rom.j64")" != "$ROMSUM" ] \
+            || [ "$(cksum < "$WORK/rp.part")" != "$ROMSUM" ] \
+            || [ "$(cat "$WORK/o.json")" != keep ] || [ -s "$WORK/coll.json" ]; then
+        echo "FAIL: a colliding trace path ($NAME) was not refused cleanly" >&2
+        cat "$WORK/coll.err" >&2
+        exit 1
+    fi
+done
+
+# A window that ends after the run's last frame (warmup + frames) is
+# refused; one that ends on it runs.
+if "$BENCH" "$CORE" "$ROM" --warmup 5 --frames 3 --instr-trace "$WORK/w.csv" \
+        --instr-trace-frames 8:2 > "$WORK/w.json" 2> "$WORK/w.err"; then
+    echo "FAIL: vjbench accepted a trace window past the end of the run" >&2
+    exit 1
+fi
+if ! grep -q "ends after the run's last frame" "$WORK/w.err" || [ -s "$WORK/w.json" ]; then
+    echo "FAIL: no clear message for a trace window past the run" >&2
+    cat "$WORK/w.err" >&2
+    exit 1
+fi
+"$BENCH" "$CORE" "$ROM" --warmup 5 --frames 3 --instr-trace "$WORK/w.csv" \
+    --instr-trace-cpu gpu --instr-trace-frames 7:2 > "$WORK/w.json" 2> "$WORK/w.err" || {
+    echo "FAIL: vjbench refused a trace window ending on the run's last frame" >&2
+    cat "$WORK/w.err" >&2
+    exit 1
+}
+if ! grep -q '"frames":"7:2"' "$WORK/w.json" \
+        || [ "$(cut -d, -f2 "$WORK/w.csv" | sed 1d | sort -u | tr '\n' ' ')" != "7 8 " ]; then
+    echo "FAIL: the window 7:2 did not trace frames 7 and 8" >&2
+    exit 1
+fi
 
 # A trace path the core cannot take is refused before an existing file of
 # that name is touched.

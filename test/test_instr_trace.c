@@ -16,7 +16,8 @@
  * between score and mem, the wall-time stall as the loop charged it at a
  * non-stock RISC clock scale, a counter reset mid-window, the disassembly
  * (movei shows its immediate, not a late-written Rn), the row cap (also
- * filled exactly by a frame's last instruction), an idempotent reconfigure, the
+ * filled exactly by a frame's last instruction), clock and cycles values
+ * past 2^32 printed whole, an idempotent reconfigure, the
  * option/env parsers, an unwritable path, and a destination that stops
  * taking data (the trace stops, reports itself incomplete, counts no row
  * of the failed flush as written, and leaves no file at the path, only
@@ -492,6 +493,36 @@ int main(void)
       }
    }
 #endif
+
+   /* ---- 64-bit cycle stamps print whole ------------------------------- */
+   /* The clock column counts charged cycles since the window opened and
+    * the cycles column is base + wait: both pass 2^32 on a long trace,
+    * which a cast to a 32-bit unsigned long (Windows) would wrap. */
+   instr_trace_shutdown();
+   logbuf[0] = '\0';
+   CHECK(instr_trace_configure(ITRACE_MASK_GPU, path, 0, 1, 0, log_line),
+         "configure a one-frame window for the 64-bit stamps");
+   instr_trace_frame_begin();
+   for (r = 0; r < 3; r++)
+   {
+      /* 3e9 base + 2e9 core stall = 5e9 cycles each */
+      instr big = { OP(0, 1, 2), 0, 3000000000u, 0, 2000000000u,
+                    0, 0, 0, 0, 0, 0, 0 };
+      run_gpu(0xF03000 + 2 * (uint32_t)r, &big);
+   }
+   instr_trace_frame_end();
+   CHECK(instr_trace_status() == ITRACE_STATUS_COMPLETE, "64-bit trace complete");
+   CHECK(read_csv(path) && nrows == 3, "3 rows back (%d)", nrows);
+   if (nrows == 3)
+   {
+      CHECK(!strcmp(cell(0, "cycles"), "5000000000"),
+            "cycles past 2^32 printed whole: %s", cell(0, "cycles"));
+      CHECK(!strcmp(cell(1, "clock"), "5000000000")
+            && !strcmp(cell(2, "clock"), "10000000000"),
+            "clock past 2^32 printed whole: %s, %s", cell(1, "clock"),
+            cell(2, "clock"));
+   }
+   instr_trace_shutdown();
 
    /* ---- shutdown restarts the frame count --------------------------------- */
    instr_trace_shutdown();

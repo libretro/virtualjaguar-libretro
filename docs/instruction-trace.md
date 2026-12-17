@@ -53,9 +53,9 @@ test/tools/vjbench ./virtualjaguar_libretro.so game.j64 \
 
 | Flag | Meaning |
 |---|---|
-| `--instr-trace FILE` | Write the trace to `FILE`, a plain file or a new one (at most 1023 bytes; the run fails if the core writes no whole trace there) |
+| `--instr-trace FILE` | Write the trace to `FILE`, a plain file or a new one (at most 1023 bytes; the run fails if the core writes no whole trace there). Neither `FILE` nor `FILE.part` may be the core, the ROM, the `--load-state` file, the `--out` file or the bus profile, in any spelling; such a path is refused before anything is removed |
 | `--instr-trace-cpu C` | `gpu`, `dsp` or `both` (default `both`) |
-| `--instr-trace-frames S:N` | `N` frames from frame `S` (default: the first measured frame, `warmup+1:1`) |
+| `--instr-trace-frames S:N` | `N` frames from frame `S` (default: the first measured frame, `warmup+1:1`). The window must end by the run's last frame, `warmup + frames`; one that ends later is refused |
 
 The JSON report then has `"instr_trace":{"file":...,"cpu":...,"frames":"S:N","rows":N}`.
 `vjbench` sets `virtualjaguar_dram_timing=measured` by default, so the
@@ -127,7 +127,19 @@ slices, not cycle by cycle.  Use `clock` and `vc` to line them up.
 
 ## Limits
 
-- **No 68000 trace.**  Only the GPU and the DSP are traced.
+- **No 68000 trace.**  Only the GPU and the DSP are traced.  The 68000
+  runs in the UAE interpreter, which has no pipeline stall counters to
+  read a "why" from; its waits come from the bus arbiter instead.  A 68000
+  trace with the same columns is a follow-up (tracked under epic #1315),
+  not part of issue #1323.
+- **The window is set in frames, not cycles.**  To look at a cycle range,
+  trace the frames that hold it and filter the rows on `clock` (the
+  processor's charged cycles since the window started) or `vc`.  An
+  in-core cycle window would only save file space, since the frames
+  around it run either way; it is a follow-up (epic #1315).
+- **A window that never opens** (the game is unloaded before its first
+  frame) leaves a file with the header and no rows.  `vjbench` refuses
+  such a window up front.
 - **The delay slot has no row of its own.**  The emulator runs a taken
   branch's delay-slot instruction inside the branch, so its cost is in the
   branch row's `branch` column.

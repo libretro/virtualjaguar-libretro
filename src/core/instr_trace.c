@@ -140,6 +140,23 @@ static const char *mask_name(unsigned mask)
    return (mask & ITRACE_MASK_GPU) ? "GPU" : "DSP";
 }
 
+/* Decimal text of a 64-bit count, exact on every host: C89 has no %llu,
+ * and `unsigned long` is 32-bit under Windows, so a cast to it would wrap
+ * a long trace's clock.  buf holds at least ITRACE_U64_CHARS bytes. */
+#define ITRACE_U64_CHARS 21
+static const char *u64_dec(uint64_t v, char *buf)
+{
+   char *p = buf + ITRACE_U64_CHARS - 1;
+
+   *p = '\0';
+   do
+   {
+      *--p = (char)('0' + (int)(v % 10u));
+      v /= 10u;
+   } while (v);
+   return p;
+}
+
 /* Disassembly without the "$addr: word  " prefix the shared
  * disassembler puts in front, with runs of spaces folded to one. */
 static void disasm(const itrace_rec *r, char *out, size_t max)
@@ -203,7 +220,7 @@ static int it_path_is_special(const char *path)
 static void it_flush(void)
 {
    unsigned i, k;
-   char text[96], reason[64];
+   char text[96], reason[64], clk[ITRACE_U64_CHARS], cyc[ITRACE_U64_CHARS];
 
    if (it_file && !it_write_failed)
    {
@@ -224,13 +241,13 @@ static void it_flush(void)
                rl = sizeof(reason) - 1;
          }
          fprintf(it_file,
-                 "%s,%lu,%u,%lu,%06lX,%04X,\"%s\",%06lX,%08lX,%lu,%lu,%lu,%s",
+                 "%s,%lu,%u,%s,%06lX,%04X,\"%s\",%06lX,%08lX,%s,%lu,%lu,%s",
                  r->cpu == ITRACE_CPU_GPU ? "gpu" : "dsp",
                  (unsigned long)r->frame, (unsigned)r->vc,
-                 (unsigned long)r->clock, (unsigned long)r->pc,
+                 u64_dec(r->clock, clk), (unsigned long)r->pc,
                  (unsigned)r->opcode, text, (unsigned long)r->next_pc,
                  (unsigned long)r->rn,
-                 (unsigned long)r->base + (unsigned long)r->wait,
+                 u64_dec((uint64_t)r->base + r->wait, cyc),
                  (unsigned long)r->base, (unsigned long)r->wait,
                  reason[0] ? reason : "-");
          for (k = 0; k < P__N; k++)
@@ -261,6 +278,10 @@ static void it_disarm(void)
  * unchanged option does not restart a finished window. */
 static void it_finish(void)
 {
+   char n_rows[ITRACE_U64_CHARS], n_gpu[ITRACE_U64_CHARS];
+   char n_dsp[ITRACE_U64_CHARS], n_written[ITRACE_U64_CHARS];
+   char n_dropped[ITRACE_U64_CHARS];
+
    it_disarm();
    if (!it_file)
       return;
@@ -281,17 +302,17 @@ static void it_finish(void)
    if (it_write_failed)
       snprintf(it_line, sizeof(it_line),
                "[itrace] writing %s failed: the trace is incomplete "
-               "(%lu instructions recorded, GPU %lu, DSP %lu; %lu known "
-               "written, to %s)", it_path, (unsigned long)it_rows,
-               (unsigned long)it_cpu_rows[ITRACE_CPU_GPU],
-               (unsigned long)it_cpu_rows[ITRACE_CPU_DSP],
-               (unsigned long)it_written, it_part);
+               "(%s instructions recorded, GPU %s, DSP %s; %s known "
+               "written, to %s)", it_path, u64_dec(it_rows, n_rows),
+               u64_dec(it_cpu_rows[ITRACE_CPU_GPU], n_gpu),
+               u64_dec(it_cpu_rows[ITRACE_CPU_DSP], n_dsp),
+               u64_dec(it_written, n_written), it_part);
    else
       snprintf(it_line, sizeof(it_line),
-               "[itrace] wrote %lu instructions (GPU %lu, DSP %lu) to %s",
-               (unsigned long)it_rows,
-               (unsigned long)it_cpu_rows[ITRACE_CPU_GPU],
-               (unsigned long)it_cpu_rows[ITRACE_CPU_DSP], it_path);
+               "[itrace] wrote %s instructions (GPU %s, DSP %s) to %s",
+               u64_dec(it_rows, n_rows),
+               u64_dec(it_cpu_rows[ITRACE_CPU_GPU], n_gpu),
+               u64_dec(it_cpu_rows[ITRACE_CPU_DSP], n_dsp), it_path);
    it_emit();
    if (it_rows >= it_max && !it_cap_logged)
    {
@@ -307,9 +328,9 @@ static void it_finish(void)
    if (it_dropped)
    {
       snprintf(it_line, sizeof(it_line),
-               "[itrace] row cap %lu reached: %lu more instructions in "
+               "[itrace] row cap %lu reached: %s more instructions in "
                "the window were not recorded", (unsigned long)it_max,
-               (unsigned long)it_dropped);
+               u64_dec(it_dropped, n_dropped));
       it_emit();
    }
 }
