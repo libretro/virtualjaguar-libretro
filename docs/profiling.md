@@ -464,6 +464,12 @@ program loaded there at that moment.
   before any RISC clock scaling (at the stock scale a RISC tick is a system
   clock).  An interlock wait lands on the instruction that waited, which is
   usually the one *using* a slow result, not the load that produced it.
+- **Delay slots count.** A taken GPU/DSP `jump` or `jr` runs the
+  instruction in its delay slot inside the branch, out of sight of the
+  exec loop; the branch handlers count it at its own address.  Its stall
+  ticks are its own, and the slot's issue tick that the timing models
+  charge to the branch is taken off the branch too, so a branch's stall
+  ticks are only its interlock wait and its pipeline refill.
 - **Wait loops dominate.** A GPU that spins on a semaphore spends most of
   its instructions on two addresses (on `yarc.j64` one `jr` is ~99% of the
   GPU's instructions).  That is accurate, and is the reason the idle-loop
@@ -487,9 +493,11 @@ The hooks are one line each: `M68KInstructionHook()` in
 and the DSP loops in `src/jerry/dsp.c`: `DSPExecTimed()` (the timing-model
 loop) and the instrumented copy of the plain loop, `DSPExecUntimedArmed`
 (`dsp_exec_untimed.h`), which `DSPExec()` picks while the profiler counts,
-as it does for a GDB breakpoint.  So with the profiler off, the plain DSP
-loop carries nothing for it, and the 68K and GPU loops carry one
-never-taken branch each.  Measured with cachegrind (`frame_hash_ab`,
+as it does for a GDB breakpoint.  Delay slots are counted by the taken
+branch of the GPU and DSP `jump`/`jr` handlers (`HOTSPOT_RISC_SLOT`).  So
+with the profiler off, the plain DSP loop carries nothing for it, the 68K
+and GPU loops carry one never-taken branch each, and a taken `jump`/`jr`
+one more.  Measured with cachegrind (`frame_hash_ab`,
 `jagniccc.j64`, 400 frames, profiler off): +0.75% instructions in all,
 all of it the GPU loop's branch (`GPUExec` +1.8%); the plain DSP loop is
 unchanged to the instruction.  Unit test: `test/test_hotspot` (in `make test`);

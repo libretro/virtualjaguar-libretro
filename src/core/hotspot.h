@@ -9,6 +9,16 @@
  * processor with their share of the window's instructions (and of its
  * stalls) to the frontend log and/or a JSON file, then starts a new window.
  *
+ * Branch delay slots: a taken GPU/DSP jump or jr runs the instruction in
+ * its delay slot inline, inside the branch's own handler, so the exec
+ * loops' hooks never see it.  The handlers report it through
+ * HOTSPOT_RISC_SLOT() instead: it is counted at its own PC, with the stall
+ * ticks charged while it ran, and those ticks -- and the slot's own issue
+ * ticks, which the timing models charge to the branch -- are taken off the
+ * branch's stall ticks when the branch's own hook runs.  A branch's stall
+ * ticks are therefore only its own (interlock, refill); totals are
+ * unchanged.
+ *
  * Storage:
  *   - GPU local RAM (4 KB) and DSP local RAM (8 KB) are small, so their
  *     even PCs index a flat array directly: one slot per 16-bit word.
@@ -92,6 +102,14 @@ void hotspot_shutdown(void);
 /* Out-of-line bodies behind the macros below. */
 void hotspot_m68k(uint32_t pc);
 void hotspot_risc(int proc, uint32_t pc, uint32_t stall_ticks);
+/* A delay-slot instruction a taken branch ran inline (see the top of this
+ * file).  span: stall ticks charged from just before the slot's interlock
+ * check to just after it ran, any nested delay slot included.  issue:
+ * ticks the timing model charges the branch for the slot's own issue (0
+ * when it charges none).  span + issue comes off the stall ticks of the
+ * instruction that owns the slot -- the enclosing branch, or an outer
+ * slot that is itself a taken branch. */
+void hotspot_risc_slot(int proc, uint32_t pc, uint32_t span, uint32_t issue);
 
 /* Close a frame: report and reset when the window is full. */
 void hotspot_end_frame(void);
@@ -108,6 +126,9 @@ const char *hotspot_region_name(uint32_t addr);
    do { if (hotspotActive) hotspot_m68k((uint32_t)(pc)); } while (0)
 #define HOTSPOT_RISC_PC(proc, pc, stall) \
    do { if (hotspotActive) hotspot_risc((proc), (uint32_t)(pc), (uint32_t)(stall)); } while (0)
+#define HOTSPOT_RISC_SLOT(proc, pc, span, issue) \
+   do { if (hotspotActive) hotspot_risc_slot((proc), (uint32_t)(pc), \
+                                             (uint32_t)(span), (uint32_t)(issue)); } while (0)
 #define HOTSPOT_END_FRAME() \
    do { if (hotspotEnabled) hotspot_end_frame(); } while (0)
 

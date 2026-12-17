@@ -3066,6 +3066,7 @@ INLINE static void dsp_opcode_jump(void)
 		uint32_t delayed_pc = RM;
 		uint16_t ds_opcode;
 		uint32_t ds_index;
+		uint32_t ds_pc;
 		/* The delay slot is the second instruction behind such a store,
 		 * past the retire window: commit the switch before it runs. */
 		if (dspFlagsRetireDelay)
@@ -3088,9 +3089,14 @@ INLINE static void dsp_opcode_jump(void)
 		dsp_slot_check(ds_index);
 		dsp_opcode_first_parameter  = (ds_opcode >> 5) & 0x1F;
 		dsp_opcode_second_parameter = ds_opcode & 0x1F;
+		ds_pc = dsp_pc;
 		dsp_pc += 2;
 		dsp_exec_opcode_count++;
 		dsp_executeOpcode(ds_index);
+		/* Hot-spot profiler (hotspot.h): the exec loop never sees the
+		 * slot; nothing charges stalls here.  One never-taken branch
+		 * when off. */
+		HOTSPOT_RISC_SLOT(HOTSPOT_DSP, ds_pc, 0u, 0u);
 		dsp_pc = delayed_pc;
 		/* Refilling the pipeline from the branch target costs enough
 		 * cycles that a D_FLAGS store the delay slot just issued reaches
@@ -3112,6 +3118,7 @@ INLINE static void dsp_opcode_jr(void)
 		int32_t delayed_pc = dsp_pc + (offset * 2);
 		uint16_t ds_opcode;
 		uint32_t ds_index;
+		uint32_t ds_pc;
 		dsp_jr_taken++;			/* idle-skip exit-branch check (#952) */
 		/* Same retire-window commits as dsp_opcode_jump. */
 		if (dspFlagsRetireDelay)
@@ -3133,9 +3140,14 @@ INLINE static void dsp_opcode_jr(void)
 		dsp_slot_check(ds_index);
 		dsp_opcode_first_parameter  = (ds_opcode >> 5) & 0x1F;
 		dsp_opcode_second_parameter = ds_opcode & 0x1F;
+		ds_pc = dsp_pc;
 		dsp_pc += 2;
 		dsp_exec_opcode_count++;
 		dsp_executeOpcode(ds_index);
+		/* Hot-spot profiler (hotspot.h): the exec loop never sees the
+		 * slot; nothing charges stalls here.  One never-taken branch
+		 * when off. */
+		HOTSPOT_RISC_SLOT(HOTSPOT_DSP, ds_pc, 0u, 0u);
 		dsp_pc = delayed_pc;
 		/* Same branch-target pipeline refill as dsp_opcode_jump. */
 		dsp_flags_redirect();
@@ -4947,6 +4959,7 @@ static void dsp_opcode_jump_t(void)
 		uint32_t delayed_pc = RM;
 		uint16_t ds_opcode;
 		uint32_t ds_index;
+		uint32_t ds_pc, ds_stall0;
 		int dsTimed = (dsp_mem_timed == 2);
 
 		if (dspFlagsRetireDelay)
@@ -4965,11 +4978,21 @@ static void dsp_opcode_jump_t(void)
 		dsp_slot_check(ds_index);
 		dsp_opcode_first_parameter  = (ds_opcode >> 5) & 0x1F;
 		dsp_opcode_second_parameter = ds_opcode & 0x1F;
+		/* For the hot-spot profiler: where the slot is and the stall
+		 * ticks charged before it. */
+		ds_pc = dsp_pc;
+		ds_stall0 = dsp_bus_stall + dsp_pipe_core_stall;
 		dsp_pc += 2;
 		dsp_exec_opcode_count++;
 		if (dsTimed)
 			DSPPipeCheckUse(ds_index);
 		dsp_executeOpcodeT(ds_index);
+		/* Hot-spot profiler: the slot at its own PC with its own stalls;
+		 * its issue tick, charged to the branch below, is not the
+		 * branch's stall either. */
+		HOTSPOT_RISC_SLOT(HOTSPOT_DSP, ds_pc,
+		                  dsp_bus_stall + dsp_pipe_core_stall - ds_stall0,
+		                  dsTimed ? 1u : 0u);
 		if (dsTimed)
 		{
 			dsp_pipe_core_stall += 1u + 2u;
@@ -4993,6 +5016,7 @@ static void dsp_opcode_jr_t(void)
 		int32_t delayed_pc = dsp_pc + (offset * 2);
 		uint16_t ds_opcode;
 		uint32_t ds_index;
+		uint32_t ds_pc, ds_stall0;
 		int dsTimed = (dsp_mem_timed == 2);
 
 		if (dspFlagsRetireDelay)
@@ -5011,11 +5035,21 @@ static void dsp_opcode_jr_t(void)
 		dsp_slot_check(ds_index);
 		dsp_opcode_first_parameter  = (ds_opcode >> 5) & 0x1F;
 		dsp_opcode_second_parameter = ds_opcode & 0x1F;
+		/* For the hot-spot profiler: where the slot is and the stall
+		 * ticks charged before it. */
+		ds_pc = dsp_pc;
+		ds_stall0 = dsp_bus_stall + dsp_pipe_core_stall;
 		dsp_pc += 2;
 		dsp_exec_opcode_count++;
 		if (dsTimed)
 			DSPPipeCheckUse(ds_index);
 		dsp_executeOpcodeT(ds_index);
+		/* Hot-spot profiler: the slot at its own PC with its own stalls;
+		 * its issue tick, charged to the branch below, is not the
+		 * branch's stall either. */
+		HOTSPOT_RISC_SLOT(HOTSPOT_DSP, ds_pc,
+		                  dsp_bus_stall + dsp_pipe_core_stall - ds_stall0,
+		                  dsTimed ? 1u : 0u);
 		if (dsTimed)
 		{
 			dsp_pipe_core_stall += 1u + 3u;

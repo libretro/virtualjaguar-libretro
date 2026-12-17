@@ -26,6 +26,7 @@
       FindRomIdentifier;
       FindVerifiedRomVariant;
       busArbiter;
+      hotspot*;
       riscClockScalePct;
       gpuPCSample;
       m68kPCSample;

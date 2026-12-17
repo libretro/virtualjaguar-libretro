@@ -17,6 +17,7 @@
 #include <stdarg.h>
 #include <stdbool.h>
 #include "../libretro-common/include/libretro.h"
+#include "../src/core/hotspot.h"
 
 #ifdef __APPLE__
 #define CORE_FILENAME "virtualjaguar_libretro.dylib"
@@ -704,6 +705,117 @@ static void test_jump(void)
    else FAIL("jump: R0=%u (expected 19)", REG(0));
 }
 
+/* Hot-spot profiler (#1314): a taken jr/jump runs its delay slot inline,
+ * inside the branch handler, where the exec loop's hook never sees it --
+ * so the slot must be counted by the handler, at its own PC.  Optional:
+ * SKIPs on a core that does not export the profiler. */
+struct VJSettingsPrefix {          /* see test/test_gpu_interleave.c */
+   bool hardwareTypeNTSC;
+   bool useJaguarBIOS;
+   bool useFastBlitter;
+   bool blitterTiming;
+   bool gpuPipelineTiming;
+};
+static struct VJSettingsPrefix *p_vjs;
+static void (*p_GPUPipeTimingReset)(void);
+static int (*p_hotspot_configure)(const struct HotspotConfig *, hotspot_log_t);
+static void (*p_hotspot_shutdown)(void);
+static uint64_t (*p_hotspot_count)(int, uint32_t, uint64_t *);
+
+static int hotspot_on(void)
+{
+   struct HotspotConfig hc;
+
+   if (!p_hotspot_configure || !p_hotspot_shutdown || !p_hotspot_count)
+      return 0;
+   memset(&hc, 0, sizeof(hc));
+   hc.out_mask = HOTSPOT_OUT_LOG;           /* no log callback: no output */
+   return p_hotspot_configure(&hc, NULL);
+}
+
+static void test_hotspot_delay_slots(void)
+{
+   uint64_t body, br, slot;
+
+   printf("\n--- hot-spot profiler: delay slots ---\n");
+   if (!hotspot_on())
+   {
+      printf("  SKIP: core does not export the hot-spot profiler\n");
+      return;
+   }
+
+   /* jr loop: addq r2 / jr -> body / addq r1 in the slot. */
+   prep();
+   gw16(0x100, OP_ADDQ(1, 2));
+   gw16(0x102, OP_JR(0, -2));
+   gw16(0x104, OP_ADDQ(1, 1));
+   run(200);
+   body = p_hotspot_count(HOTSPOT_GPU, GPU_RAM_BASE + 0x100, NULL);
+   br   = p_hotspot_count(HOTSPOT_GPU, GPU_RAM_BASE + 0x102, NULL);
+   slot = p_hotspot_count(HOTSPOT_GPU, GPU_RAM_BASE + 0x104, NULL);
+   if (REG(1) > 0 && slot == REG(1) && br == REG(1) && body == REG(2))
+      PASS("jr: slot counted %llu times = its addq ran %u times",
+           (unsigned long long)slot, REG(1));
+   else
+      FAIL("jr: body %llu br %llu slot %llu, r1=%u r2=%u", (unsigned long long)body,
+           (unsigned long long)br, (unsigned long long)slot, REG(1), REG(2));
+   p_hotspot_shutdown();
+
+   /* jump loop through a register, the slot again an addq. */
+   hotspot_on();
+   prep();
+   gwmovei(0x100, GPU_RAM_BASE + 0x106, 10);
+   gw16(0x106, OP_ADDQ(1, 2));
+   gw16(0x108, OP_JUMP(0, 10));
+   gw16(0x10A, OP_ADDQ(1, 1));
+   run(200);
+   br   = p_hotspot_count(HOTSPOT_GPU, GPU_RAM_BASE + 0x108, NULL);
+   slot = p_hotspot_count(HOTSPOT_GPU, GPU_RAM_BASE + 0x10A, NULL);
+   if (REG(1) > 0 && slot == REG(1) && br == REG(1))
+      PASS("jump: slot counted %llu times = its addq ran %u times",
+           (unsigned long long)slot, REG(1));
+   else
+      FAIL("jump: br %llu slot %llu, r1=%u", (unsigned long long)br,
+           (unsigned long long)slot, REG(1));
+   p_hotspot_shutdown();
+
+   /* Under the pipeline model a taken jr costs 3 dead refill ticks (R13):
+    * the slot's own issue ticks and stalls are not the branch's. */
+   if (!p_vjs)
+   {
+      printf("  SKIP: pipeline-timed case (core does not export vjs)\n");
+      return;
+   }
+   p_vjs->gpuPipelineTiming = true;
+   if (p_GPUPipeTimingReset)
+      p_GPUPipeTimingReset();
+   hotspot_on();
+   prep();
+   gw16(0x100, OP_ADDQ(1, 2));
+   gw16(0x102, OP_JR(0, -2));
+   gw16(0x104, OP_ADDQ(1, 1));
+   run(200);
+   {
+      uint64_t br_stall, slot_stall;
+
+      br   = p_hotspot_count(HOTSPOT_GPU, GPU_RAM_BASE + 0x102, &br_stall);
+      slot = p_hotspot_count(HOTSPOT_GPU, GPU_RAM_BASE + 0x104, &slot_stall);
+      if (REG(1) > 0 && slot == REG(1) && br == REG(1) && br_stall == 3u * br)
+         PASS("timed jr: slot counted %llu times, branch charged only its "
+              "refill (%llu ticks)", (unsigned long long)slot,
+              (unsigned long long)br_stall);
+      else
+         FAIL("timed jr: br %llu (stall %llu, expected 3 each) slot %llu "
+              "(stall %llu), r1=%u", (unsigned long long)br,
+              (unsigned long long)br_stall, (unsigned long long)slot,
+              (unsigned long long)slot_stall, REG(1));
+   }
+   p_hotspot_shutdown();
+   p_vjs->gpuPipelineTiming = false;
+   if (p_GPUPipeTimingReset)
+      p_GPUPipeTimingReset();
+}
+
 static void test_nop(void)
 {
    printf("\n--- NOP ---\n");
@@ -1214,6 +1326,13 @@ int main(int argc, char *argv[])
    p_GPUSetFlags  = (void (*)(uint32_t))dlsym(handle, "GPUSetFlags");
    p_GPUUpdateRegisterBanks = (void (*)(void))dlsym(handle, "GPUUpdateRegisterBanks");
    p_GPUSetIRQLine = (void (*)(int, int))dlsym(handle, "GPUSetIRQLine");
+   p_hotspot_configure = (int (*)(const struct HotspotConfig *, hotspot_log_t))
+                         dlsym(handle, "hotspot_configure");
+   p_hotspot_shutdown  = (void (*)(void))dlsym(handle, "hotspot_shutdown");
+   p_vjs               = (struct VJSettingsPrefix *)dlsym(handle, "vjs");
+   p_GPUPipeTimingReset = (void (*)(void))dlsym(handle, "GPUPipeTimingReset");
+   p_hotspot_count     = (uint64_t (*)(int, uint32_t, uint64_t *))
+                         dlsym(handle, "hotspot_count");
 
    p_hwHazards      = (uint32_t *)dlsym(handle, "hwHazards");
    p_gpu_pc         = dlsym(handle, "gpu_pc");
@@ -1300,6 +1419,7 @@ int main(int argc, char *argv[])
    /* Control flow */
    test_jr();
    test_jump();
+   test_hotspot_delay_slots();
 
    /* GPU-specific */
    test_sat8();

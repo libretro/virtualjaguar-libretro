@@ -95,6 +95,9 @@ struct hs_table
    uint64_t  stall_total;
    uint64_t  untracked;
    uint64_t  untracked_stall;
+   /* Stall ticks a delay slot (or nested slots) already took from the
+    * instruction now running, to come off its own charge (RISCs only). */
+   uint32_t  slot_pending;
 };
 
 struct hs_entry
@@ -230,6 +233,7 @@ static void hs_clear_tables(void)
       if (t->hash_stall)
          memset(t->hash_stall, 0, n * sizeof(uint64_t));
       t->total = t->stall_total = t->untracked = t->untracked_stall = 0;
+      t->slot_pending = 0;
    }
 }
 
@@ -272,12 +276,12 @@ void hotspot_m68k(uint32_t pc)
    hs_hash_add(t, pc & 0x00FFFFFFu, 0);
 }
 
-/* Even local-RAM PCs index the flat array; odd ones (a jump can land a
- * RISC on one) would share their word's slot there, so they go to the
- * hash under their exact address. */
-void hotspot_risc(int proc, uint32_t pc, uint32_t stall_ticks)
+/* One RISC instruction at pc, charged stall_ticks.  Even local-RAM PCs
+ * index the flat array; odd ones (a jump can land a RISC on one) would
+ * share their word's slot there, so they go to the hash under their exact
+ * address. */
+static void hs_risc_add(struct hs_table *t, uint32_t pc, uint32_t stall_ticks)
 {
-   struct hs_table *t = &tables[proc];
    uint32_t off = pc - t->local_base;
 
    t->total++;
@@ -289,6 +293,28 @@ void hotspot_risc(int proc, uint32_t pc, uint32_t stall_ticks)
       return;
    }
    hs_hash_add(t, pc, stall_ticks);
+}
+
+void hotspot_risc(int proc, uint32_t pc, uint32_t stall_ticks)
+{
+   struct hs_table *t = &tables[proc];
+   uint32_t taken = t->slot_pending;
+
+   /* Ticks its delay slot already accounted for are not this branch's. */
+   t->slot_pending = 0;
+   hs_risc_add(t, pc, stall_ticks > taken ? stall_ticks - taken : 0u);
+}
+
+void hotspot_risc_slot(int proc, uint32_t pc, uint32_t span, uint32_t issue)
+{
+   struct hs_table *t = &tables[proc];
+   uint32_t nested = t->slot_pending;
+
+   /* span includes whatever a nested slot (this slot itself a taken
+    * branch) already took; the owner of this slot gives up all of span
+    * plus the issue ticks it was charged for this slot. */
+   hs_risc_add(t, pc, span > nested ? span - nested : 0u);
+   t->slot_pending = span + issue;
 }
 
 uint64_t hotspot_count(int proc, uint32_t pc, uint64_t *stall_ticks)

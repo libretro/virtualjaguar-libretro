@@ -6,11 +6,14 @@
  * full hash spills into "untracked" without losing the total; region names;
  * the JSON report (window numbering, top-N order with the lower address
  * first on a tie, shares); the log lines; a repeated request keeps the run;
- * shutdown reports the partial window as final; odd RISC PCs are kept
- * apart from the even word they sit in.  On POSIX: the report's temporary
- * file never writes through a symlink planted under its name, leaves no
- * temporary file behind, and a report that cannot be put in place leaves
- * what was at the path alone.
+ * shutdown reports the partial window as final.
+ *
+ * Also: odd RISC PCs are kept apart from the even word they sit in; a
+ * branch's delay slot (HOTSPOT_RISC_SLOT) is counted at its own PC and its
+ * stall ticks come off the branch's, nested slots included; on POSIX, the
+ * report's temporary file never writes through a symlink planted under its
+ * name, leaves no temporary file behind, and a report that cannot be put
+ * in place leaves what was at the path alone.
  *
  * Links hotspot.c directly (like test_bus_profile).
  */
@@ -340,6 +343,46 @@ int main(void)
               "odd PC reported at its own address");
     }
     free(doc);
+
+    /* Delay slots: counted at their own PC; their stall ticks, and the
+     * issue ticks the model charges the branch for them, come off the
+     * branch's charge. */
+    check(hotspot_count(HOTSPOT_GPU, 0xF03100, NULL) == 0, "new window");
+    HOTSPOT_RISC_SLOT(HOTSPOT_GPU, 0xF03102, 2, 1);   /* jr's slot     */
+    HOTSPOT_RISC_PC(HOTSPOT_GPU, 0xF03100, 6);         /* jr: 3 own     */
+    check(hotspot_count(HOTSPOT_GPU, 0xF03102, &stall) == 1 && stall == 2,
+          "delay slot counted with its own stalls");
+    check(hotspot_count(HOTSPOT_GPU, 0xF03100, &stall) == 1 && stall == 3,
+          "branch keeps only its own stalls");
+    /* jump B (own 4) -> slot J, itself a taken jump (own 1 + refill 2)
+     * -> slot X (1 stall, 1 issue charged by J). */
+    HOTSPOT_RISC_SLOT(HOTSPOT_GPU, 0xF03300, 1, 1);   /* X             */
+    HOTSPOT_RISC_SLOT(HOTSPOT_GPU, 0xF03202, 1 + 1 + 1 + 2, 1); /* J   */
+    HOTSPOT_RISC_PC(HOTSPOT_GPU, 0xF03200, 4 + 5 + 1); /* B             */
+    HOTSPOT_RISC_PC(HOTSPOT_GPU, 0xF03400, 7);         /* next, no slot */
+    check(hotspot_count(HOTSPOT_GPU, 0xF03300, &stall) == 1 && stall == 1,
+          "nested slot: its own stall");
+    check(hotspot_count(HOTSPOT_GPU, 0xF03202, &stall) == 1 && stall == 3,
+          "slot that is a branch: its own stall and refill");
+    check(hotspot_count(HOTSPOT_GPU, 0xF03200, &stall) == 1 && stall == 4,
+          "outer branch: its own stall");
+    check(hotspot_count(HOTSPOT_GPU, 0xF03400, &stall) == 1 && stall == 7,
+          "nothing carried to the next instruction");
+    HOTSPOT_RISC_SLOT(HOTSPOT_DSP, 0xF1B202, 0, 0);
+    HOTSPOT_RISC_PC(HOTSPOT_DSP, 0xF1B200, 0);
+    check(hotspot_count(HOTSPOT_DSP, 0xF1B202, NULL) == 1
+          && hotspot_count(HOTSPOT_DSP, 0xF1B200, NULL) == 1,
+          "untimed DSP slot counted");
+    end_frames(1);
+    doc = slurp(path);
+    {
+        const char *g = doc ? proc_obj(doc, "gpu") : NULL;
+        check(g && num_after(g, "instructions") == 6.0
+              && num_after(g, "stall_ticks") == 2.0 + 3.0 + 1.0 + 3.0 + 4.0 + 7.0,
+              "slots in the totals; stall total is the sum of the parts");
+    }
+    free(doc);
+    hotspot_shutdown();
 
 #ifdef HS_TEST_POSIX
     {

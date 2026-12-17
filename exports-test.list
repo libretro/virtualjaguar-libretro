@@ -23,6 +23,7 @@ _jagMemSpace
 _FindRomIdentifier
 _FindVerifiedRomVariant
 _busArbiter
+_hotspot*
 _riscClockScalePct
 _gpuPCSample
 _m68kPCSample
