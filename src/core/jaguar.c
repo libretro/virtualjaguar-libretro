@@ -38,6 +38,7 @@
 #include "m68000/cpudefs.h"   /* regs.remainingCycles — 68K DRAM self-cost */
 #include "bus_arbiter.h"
 #include "bus_profile.h"
+#include "perf_advisor.h"
 #include "memtrack.h"
 #include "jaggd.h"
 #include "nvmbios.h"
@@ -369,6 +370,11 @@ uint32_t m68kPCSample[0x2000];
 uint32_t gpuPCSample[0x2000];
 uint32_t m68kPCSampleIdx = 0;
 
+/* 68000 instructions executed, for the performance adviser
+ * (perf_advisor.h).  Bumped once per instruction in M68KInstructionHook;
+ * the emulation never reads it.  Wraps; readers take differences. */
+uint32_t m68kInsnCount = 0;
+
 // Breakpoint on memory access vars (exported)
 bool bpmActive = false;
 uint32_t bpmAddress1;
@@ -385,6 +391,8 @@ void M68KInstructionHook(void)
     * instead, because this hook runs once per emulated 68K instruction
     * and a cross-TU call is not free at that rate. */
    uint32_t m68kPC = regs.pc;
+
+   m68kInsnCount++;
 
    // For tracebacks...
    pcQueue[pcQPtr] = m68kPC;
@@ -505,7 +513,10 @@ static int m68kBusNoCharge = 0;
 #define M68K_BUS_CHARGE(addr, naccesses) \
    do { \
       if (busArbiter.enabled && !m68kBusNoCharge) \
+      { \
          regs.remainingCycles -= (int32_t)bus_arbiter_m68k_access((addr), (naccesses), m68kClockScalePct); \
+         PERFADV_M68K_BUS(naccesses); \
+      } \
       VJT_BUS_M68K((addr), (naccesses), m68kBusNoCharge); \
    } while (0)
 
@@ -1461,6 +1472,9 @@ void HalflineCallback(void)
       BUSPROF_HALFLINE(vc & 0x7FF, 0,
             USEC_TO_RISC_CYCLES(JaguarGetHalflinePeriodUs()));
    }
+   /* Performance adviser: which processors were running on this
+    * halfline (a sample per halfline, read only). */
+   PERFADV_HALFLINE(regs.stopped != 0, GPUIsRunning(), DSPIsRunning() ? 1 : 0);
    VJT_BUS_HALFLINE((uint32_t)vc);
 
    /* Blitter bus-time window decays with real time: a blit finishes on

@@ -1355,7 +1355,7 @@ $(CORE_DIR)/libretro.o: $(VERSION_H)
 
 clean:
 	rm -f $(TARGET) $(TARGET_NRO) $(OBJECTS) $(BUILD_CONFIG_STAMP) $(LEGACY_LINK_MODE_STAMP) \
-		test/test_cheat test/test_event_queue test/test_blitter_simd test/test_bus_profile \
+		test/test_cheat test/test_event_queue test/test_blitter_simd test/test_bus_profile test/test_perf_advisor \
 		test/test_dsp_mac40 test/test_m68k_ops test/test_m68k_irq_ssp test/test_m68k_prefetch test/test_gpu_ops test/test_gpu_interleave test/test_mmult test/test_tom_readback test/test_jerry_readback \
 		test/test_dsp_ops test/test_dsp_unit test/test_hle_bios \
 		test/test_subsystem_init test/test_subsystem_timeline \
@@ -1433,7 +1433,7 @@ test: export VJ_EXPECT_BUILD := $(shell ./scripts/build-id.sh)
 # invocations get different values.
 test: EEPROM_GEN_TOOL := /tmp/vj_gen_eeprom_test_rom_$(shell echo $$PPID)
 test: EEPROM_FIXTURE := /tmp/vj_eeprom_lifecycle_$(shell echo $$PPID).j64
-test: test/test_dram_timing test/test_bus_profile test/test_almanac_timing test/tools/vjbench test/test_cheat test/test_event_queue test/test_jlink test/test_jlink_tcp test/test_jlink_discover test/test_voicechat test/test_jlink_netpacket test/test_voicemodem_netpacket test/test_voice_netpacket test/test_uart_loopback test/test_jlink_negotiate test/test_blitter_simd test/test_dsp_mac40 test/test_titledb test/test_titlehook test/test_biosdb test/tools/test_gdbstub_proto \
+test: test/test_dram_timing test/test_bus_profile test/test_perf_advisor test/test_almanac_timing test/tools/vjbench test/test_cheat test/test_event_queue test/test_jlink test/test_jlink_tcp test/test_jlink_discover test/test_voicechat test/test_jlink_netpacket test/test_voicemodem_netpacket test/test_voice_netpacket test/test_uart_loopback test/test_jlink_negotiate test/test_blitter_simd test/test_dsp_mac40 test/test_titledb test/test_titlehook test/test_biosdb test/tools/test_gdbstub_proto \
 		$(TARGET) test/test_m68k_ops test/test_m68k_irq_ssp test/test_m68k_prefetch test/test_gpu_ops test/test_gpu_interleave test/test_mmult test/test_tom_readback test/test_jerry_readback test/test_dsp_ops \
 		test/test_dsp_unit test/test_hle_bios test/test_subsystem_init \
 		test/test_subsystem_timeline test/test_irq_cascade test/test_boot_patterns \
@@ -1478,6 +1478,7 @@ test: test/test_dram_timing test/test_bus_profile test/test_almanac_timing test/
 	@bash test/tools/simd_matrix_check.sh
 	./test/test_dram_timing
 	./test/test_bus_profile
+	./test/test_perf_advisor
 	./test/test_almanac_timing
 	./test/test_cheat
 	./test/test_event_queue
@@ -2728,6 +2729,9 @@ test/test_dram_timing: test/test_dram_timing.c src/core/bus_arbiter.c src/core/b
 test/test_bus_profile: test/test_bus_profile.c src/core/bus_arbiter.c src/core/bus_arbiter.h src/core/bus_profile.c src/core/bus_profile.h
 	$(CC) -O2 -Wall -std=c99 -o $@ test/test_bus_profile.c src/core/bus_arbiter.c src/core/bus_profile.c
 
+test/test_perf_advisor: test/test_perf_advisor.c src/core/perf_advisor.c src/core/perf_advisor.h src/core/bus_profile.h src/core/risc_pipe_counters.h
+	$(CC) -O2 -Wall -std=c99 -o $@ test/test_perf_advisor.c src/core/perf_advisor.c -lm
+
 test/test_almanac_timing: test/test_almanac_timing.c test/almanac_timing.h src/core/bus_arbiter.c src/core/bus_arbiter.h src/core/bus_profile.c src/core/bus_profile.h src/core/event.h src/core/jaguar.h
 	$(CC) -O2 -Wall -std=c99 $(INCFLAGS) -o $@ test/test_almanac_timing.c src/core/bus_arbiter.c src/core/bus_profile.c
 
@@ -2751,10 +2755,12 @@ test/test_pit_clock_rate: test/test_pit_clock_rate.c \
 # core's own -DINLINE="inline".  log.h's vj_log_cb is stubbed in the test.
 test/test_blitter_mmio: test/test_blitter_mmio.c src/tom/blitter_mmio.c \
 		src/core/bus_profile.c src/core/bus_profile.h \
+		src/core/perf_advisor.c src/core/perf_advisor.h \
 		src/tom/blitter_internal.h src/tom/blitter.h src/core/vjag_memory.h \
 		src/core/settings.h src/core/log.h
 	$(CC) -O2 -Wall -std=c99 -DINLINE=inline $(INCFLAGS) \
-		-o $@ test/test_blitter_mmio.c src/tom/blitter_mmio.c src/core/bus_profile.c
+		-o $@ test/test_blitter_mmio.c src/tom/blitter_mmio.c src/core/bus_profile.c \
+		src/core/perf_advisor.c
 
 test/test_tom_visible_window: test/test_tom_visible_window.c src/tom/tom.c \
 		src/tom/tom.h src/core/vjag_memory.h src/core/settings.h

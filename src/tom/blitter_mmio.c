@@ -8,6 +8,7 @@
 #include <string.h>
 #include "bus_arbiter.h"
 #include "../core/bus_profile.h"
+#include "../core/perf_advisor.h"
 #include "../m68000/cpudefs.h"   /* regs.remainingCycles: measured-mode blit stall */
 extern uint32_t m68kClockScalePct;   /* jaguar.c: the 68K clock scale */
 extern int JaguarM68KSliceActive(void);   /* jaguar.c: inside m68k_execute() */
@@ -607,6 +608,18 @@ void BlitterWriteWord(uint32_t offset, uint16_t data, uint32_t who/*=UNKNOWN*/)
    BlitterWriteByte(offset + 0, data >> 8, who);
    BlitterWriteByte(offset + 1, data & 0xFF, who);
 
+   /* Performance adviser: blit setup traffic.  A 68000 bus cycle moves
+    * 16 bits, so each word it writes is one; a GPU/DSP long arrives here
+    * as two words and counts once (the high word). */
+   if (perfAdvisorActive)
+   {
+      if (who == M68K)
+         perf_advisor_blit_write(PERFADV_MASTER_M68K);
+      else if ((who == GPU || who == DSP) && !(offset & 2))
+         perf_advisor_blit_write(who == GPU ? PERFADV_MASTER_GPU
+                                            : PERFADV_MASTER_DSP);
+   }
+
    if ((offset & 0xFF) == 0x3A)
    {
       /* Compute the bus time BEFORE dispatch: the engines update their
@@ -693,6 +706,10 @@ void BlitterWriteWord(uint32_t offset, uint16_t data, uint32_t who/*=UNKNOWN*/)
        * it needs the duration whatever the Blitter Timing option says. */
       if (vjs.blitterTiming || busArbiter.measured)
          busClks = BlitDurationSysclks();
+      /* Performance adviser: the blit and its bus time in the current
+       * model, whatever the timing options say (read only). */
+      if (perfAdvisorActive)
+         perf_advisor_blit(BlitDurationSysclks());
 
       /* Texture dump (issue #369): capture the register-described
        * source window BEFORE dispatch, engine-independently.  Read-only
