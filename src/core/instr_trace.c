@@ -154,15 +154,18 @@ static const char *mask_name(unsigned mask)
 #define ITRACE_U64_CHARS 21
 static const char *u64_dec(uint64_t v, char *buf)
 {
-   char *p = buf + ITRACE_U64_CHARS - 1;
+   char rev[ITRACE_U64_CHARS - 1]; /* 2^64 - 1 has 20 digits */
+   int n = 0, i;
 
-   *p = '\0';
    do
    {
-      *--p = (char)('0' + (int)(v % 10u));
+      rev[n++] = (char)('0' + (int)(v % 10u));
       v /= 10u;
    } while (v);
-   return p;
+   for (i = 0; i < n; i++)
+      buf[i] = rev[n - 1 - i];
+   buf[n] = '\0';
+   return buf;
 }
 
 /* Disassembly without the "$addr: word  " prefix the shared
