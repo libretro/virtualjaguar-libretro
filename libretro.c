@@ -3750,7 +3750,7 @@ static void check_variables(void)
       if (bp_env && bp_env[0] && strlen(bp_env) < sizeof(bp_path))
       {
          bp_mask |= BUSPROF_OUT_JSON;
-         strcpy(bp_path, bp_env);
+         snprintf(bp_path, sizeof(bp_path), "%s", bp_env);
       }
       else if (bp_mask & BUSPROF_OUT_JSON)
       {
@@ -3818,7 +3818,7 @@ static void check_variables(void)
       if (hs_env && hs_env[0] && strlen(hs_env) < sizeof(hs_path))
       {
          hc.out_mask |= HOTSPOT_OUT_JSON;
-         strcpy(hs_path, hs_env);
+         snprintf(hs_path, sizeof(hs_path), "%s", hs_env);
       }
       else if (hc.out_mask & HOTSPOT_OUT_JSON)
       {

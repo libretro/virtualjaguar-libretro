@@ -760,7 +760,7 @@ int hotspot_configure(const struct HotspotConfig *cfg, hotspot_log_t log_fn)
    req = c;
    req_path[0] = '\0';
    if (c.out_mask & HOTSPOT_OUT_JSON)
-      strcpy(req_path, path);
+      snprintf(req_path, sizeof(req_path), "%s", path);
    req.json_path = req_path;
 
    if (!hs_alloc_tables())
@@ -773,7 +773,7 @@ int hotspot_configure(const struct HotspotConfig *cfg, hotspot_log_t log_fn)
    out_mask = c.out_mask;
    json_path[0] = '\0';
    if (out_mask & HOTSPOT_OUT_JSON)
-      strcpy(json_path, path);
+      snprintf(json_path, sizeof(json_path), "%s", path);
    win_period = c.frames ? c.frames : HOTSPOT_DEFAULT_FRAMES;
    skip_frames = c.skip;
    top_n = c.top_n ? c.top_n : HOTSPOT_DEFAULT_TOP;
