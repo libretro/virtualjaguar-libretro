@@ -92,7 +92,8 @@ The summary object has `"summary":true`, `frames`, `avg_frame_clks`,
 - An accounting of the emulator's model, not a logic-analyser capture.
 - `worst_line` covers the per-halfline charges (OP, refresh, RISC); blitter
   holds are per frame only.
-- No on-screen overlay yet.
+- No on-screen overlay yet.  For where in the frame the bus time went (spans
+  per master, per scanline) see the [bus timeline](bus-timeline.md).
 
 ## Credit
 
