@@ -484,6 +484,28 @@ static int peek_clipped(unsigned addr, unsigned char *dst, unsigned n)
     return dbg->peek(addr, dst, n) == (int)n;
 }
 
+/* Reads n instruction bytes the way a processor fetches them: the 24-bit
+ * bus wraps, so bytes past $FFFFFF come from $000000 on.  For `dis` only;
+ * `mem` refuses a range that leaves the bus instead.  Returns 1 if the
+ * core read every byte. */
+static int peek_wrapped(unsigned addr, unsigned char *dst, unsigned n)
+{
+    unsigned first;
+    int ok;
+
+    addr &= BUS_ADDR_MASK;
+    first = BUS_ADDR_MASK + 1u - addr;
+    if (first >= n)
+        return dbg->peek(addr, dst, n) == (int)n;
+    ok = dbg->peek(addr, dst, first) == (int)first;
+    if (dbg->peek(0, dst + first, n - first) != (int)(n - first))
+    {
+        memset(dst + first, 0, n - first);
+        ok = 0;
+    }
+    return ok;
+}
+
 static unsigned peek16(unsigned addr)
 {
     unsigned char b[2];
@@ -841,7 +863,8 @@ static int cmd_dis(int argc, char **argv)
         text[0] = '\0';
         if (cpu == VJ_DBG_TARGET_M68K)
         {
-            peek_clipped(addr, bytes, sizeof(bytes));
+            if (!peek_wrapped(addr, bytes, sizeof(bytes)))
+                memset(bytes, 0, sizeof(bytes));
             len = vj_m68k_disasm(bytes, addr, text, (int)sizeof(text));
         }
         else
@@ -856,7 +879,10 @@ static int cmd_dis(int argc, char **argv)
                 memmove(text, t, strlen(t) + 1);
             t = text;
             squeeze_spaces(text);
-            peek_clipped(addr, bytes, len);
+            if (len > sizeof(bytes))
+                len = 2;
+            if (!peek_wrapped(addr, bytes, len))
+                memset(bytes, 0, len);
         }
         if (len < 2 || len > 10)
             len = 2;
@@ -1304,8 +1330,12 @@ static int cmd_pad(int argc, char **argv)
         }
     }
     pad_mask[port] = mask;
-    /* Frames that start from now on: the one in progress (if halted) keeps
-     * reading the new state too, it has not polled yet or polls again. */
+    /* One rule, halted or not: the hold covers the frames that START from
+     * now on, frame current_frame + 1 through current_frame + FRAMES.
+     * Between frames current_frame is the last frame run; halted, it is
+     * the frame in progress, which polled its input in retro_run() before
+     * any processor ran (libretro.c update_input) and so never sees the
+     * change.  Either way a FRAMES hold is exactly FRAMES polls. */
     pad_until[port] = frames ? cfg.current_frame + frames : 0;
     begin_ok("pad");
     jb_printf(",\"port\":%u,\"buttons\":[", port);
@@ -1320,7 +1350,8 @@ static int cmd_pad(int argc, char **argv)
     }
     jb_printf("]");
     if (frames)
-        jb_printf(",\"frames\":%u,\"through_frame\":%u", frames, pad_until[port]);
+        jb_printf(",\"frames\":%u,\"from_frame\":%u,\"through_frame\":%u",
+                  frames, cfg.current_frame + 1u, pad_until[port]);
     else
         jb_printf(",\"frames\":null");
     emit();

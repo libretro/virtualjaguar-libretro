@@ -124,7 +124,7 @@ command:
 | `hw` | A few decoded Tom, Jerry, GPU, DSP and blitter registers | `tom`, `gpu`, `dsp`, `blitter`, `jerry` ([below](#hw)) |
 | `advise` | Bus profiler numbers for the last finished frame | [below](#advise) |
 | `shot FILE` | Save the last presented frame: `.png` gives PNG, anything else PPM (P6) | `file`, `format`, `width`, `height`, `fb_hash` |
-| `pad PORT BUTTONS [FRAMES]` | Hold buttons on pad 0 or 1 from the next frame on | `port`, `buttons`, and `frames`, `through_frame` when FRAMES is given |
+| `pad PORT BUTTONS [FRAMES]` | Hold buttons on pad 0 or 1 from the next frame on | `port`, `buttons`, and `frames`, `from_frame`, `through_frame` when FRAMES is given |
 | `help` | List commands | `commands`, `cpus`, `numbers`, `doc` |
 | `quit` (`exit`) | End the session (also at end of input) | `frame` |
 
@@ -163,8 +163,11 @@ frames that start from now on.  `BUTTONS` are joined with `+` or `,`
 (`a+up`), or `none` to release; names as `--press`: `up down left right a b c
 pause option 0`-`6`.  With `FRAMES` the buttons are released after that many
 frames, without it they stay held.  `pad 0 b 5` after frame 39 presses B in
-frames 40-44, the same as `vjbench --press 40:b:5`.  `--press` events still
-apply alongside.
+frames 40-44, the same as `vjbench --press 40:b:5`.  The rule is the same while
+halted: the frame in progress read its input before any processor ran, so the
+hold starts with the next frame (`pad 0 b 5` halted in frame 40 holds 41-45,
+`from_frame` and `through_frame` in the reply).  `--press` events still apply
+alongside.
 
 ### Poke policy
 
@@ -190,12 +193,15 @@ rule refused it.
   `gourd`, `lfu`, `inner`, `outer`, A1/A2 `base`, `flags`, `bpp`, `pixel`,
   `engine`).  The blitter's own registers are not read: reading them on the
   bus would close the blit's busy window.
-- `jerry`: `jint` (the interrupt control register).  UART, EEPROM and joystick
-  registers are not read because reading them has side effects.
+- `jerry`: `jint` (the interrupt control register).
 
-`mem` on I/O space reads through the same debugger path as `hw`; avoid
-`$F10030`-`$F10037` (UART) and the joystick and EEPROM ranges, whose reads have
-side effects.
+`mem` and `dis` read through `vj_debug_iface::peek` / `disasm_risc`, which never
+change the machine.  The few registers whose live read has a side effect
+(UART `ASIDATA`/`ASISTAT` at `$F10030`, the joystick at `$F14000`, the EEPROM
+strobes, the GameDrive SPI data register, and BUTCH's `DSCNTRL` at `$DFFF04` on
+the 16-bit path) are answered from side-effect-free copies of the same state:
+`mem F10030 2` shows the waiting byte without draining it.  `dis` follows the
+24-bit bus across `$FFFFFF` to `$000000`, as the processors' fetches do.
 
 ### advise
 
@@ -208,7 +214,11 @@ as the bus profiler's JSONL line, [`bus-profiler.md`](bus-profiler.md)),
 
 `advice` is an empty list and `adviser` is `"none"` for now: the bus adviser
 (#1308) plugs in at `advise_hook()` in `test/tools/vjagent.c` (marked
-`TODO(#1308)`), which receives the same frame and appends its findings.
+`TODO(#1308)`), which receives the same frame and appends its findings.  The
+per-field metrics (68000/GPU/DSP instruction and stall counts, blits per field
+and clocks per blit, OP objects per line), the cost-ranked hints with their
+estimated savings, and the log/JSON/vjbench outputs belong to that adviser
+(PR #1316) and arrive in this reply when it lands, not here.
 
 ## Determinism
 

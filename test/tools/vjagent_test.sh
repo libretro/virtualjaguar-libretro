@@ -66,6 +66,15 @@ VJ_BUS_PROFILE="$WORK/bench.jsonl" test/tools/vjbench "$CORE" "$ROM" \
 VJ_BUS_PROFILE="$WORK/bench_press.jsonl" test/tools/vjbench "$CORE" "$ROM" \
     --warmup 0 --frames 120 --press 40:b:5 > /dev/null 2> "$WORK/bench.err" || {
     echo "FAIL: vjbench --press exited non-zero" >&2; cat "$WORK/bench.err" >&2; exit 1; }
+# A hold issued while halted inside a frame covers the frames that start
+# after it, exactly FRAMES of them: 41-45 for `pad 0 b 5` halted in frame 40
+# (and not 40-45, which is what --press 41:b:6 would look like at its end).
+VJ_BUS_PROFILE="$WORK/bench_press41.jsonl" test/tools/vjbench "$CORE" "$ROM" \
+    --warmup 0 --frames 120 --press 41:b:5 > /dev/null 2> "$WORK/bench.err" || {
+    echo "FAIL: vjbench --press 41 exited non-zero" >&2; cat "$WORK/bench.err" >&2; exit 1; }
+VJ_BUS_PROFILE="$WORK/bench_press41x6.jsonl" test/tools/vjbench "$CORE" "$ROM" \
+    --warmup 0 --frames 120 --press 41:b:6 > /dev/null 2> "$WORK/bench.err" || {
+    echo "FAIL: vjbench --press 41:b:6 exited non-zero" >&2; cat "$WORK/bench.err" >&2; exit 1; }
 
 VJ_BUS_PROFILE="$WORK/bench_blit.jsonl" test/tools/vjbench "$CORE" "$ROM" \
     --warmup 0 --frames 120 --option virtualjaguar_dram_timing=enabled \
@@ -338,6 +347,37 @@ s.cmd("run 81")
 s.close()
 expect(profile(prof) == bench_press,
        "pad 0 b 5 after frame 39 differs from vjbench --press 40:b:5")
+
+prof = os.path.join(work, "pad_halted.jsonl")
+s = Session(prof)
+s.cmd("run 39")
+d = s.cmd("step m68k")
+expect(d["halted"], "step m68k did not halt inside frame 40: %r" % d)
+d = s.cmd("pad 0 b 5")
+expect(d.get("from_frame") == 41 and d.get("through_frame") == 45,
+       "pad 0 b 5 halted in frame 40 should hold 41-45: %r" % d)
+s.cmd("run 81")
+s.close()
+halted_prof = profile(prof)
+expect(halted_prof == profile(os.path.join(work, "bench_press41.jsonl")),
+       "pad 0 b 5 halted in frame 40 differs from vjbench --press 41:b:5")
+expect(halted_prof != profile(os.path.join(work, "bench_press41x6.jsonl")),
+       "pad 0 b 5 halted in frame 40 held one frame too many")
+
+# dis follows the 24-bit bus across $FFFFFF: the line after $FFFFFE is at
+# $000000 and its bytes are what mem reads there.
+s = Session(os.path.join(work, "wrap.jsonl"))
+s.cmd("write 000000 4E71")
+d = s.cmd("dis m68k FFFFFE 2")
+expect(d["ok"] and [l["addr"] for l in d["lines"]] == ["FFFFFE", "000000"],
+       "dis across the end of the bus: %r" % d)
+m = s.cmd("mem 000000 2")
+expect(d["lines"][1]["bytes"] == m["hex"] and d["lines"][1]["text"].startswith("nop"),
+       "dis at $000000 after the wrap: %r / %r" % (d, m))
+d = s.cmd("dis gpu FFFFFE 2")
+expect(d["ok"] and d["lines"][1]["addr"] == "000000",
+       "RISC dis across the end of the bus: %r" % d)
+s.close()
 
 # The blitter's registers read through the debugger while blits run, with
 # the older (non-measured) DRAM timing and Blitter Timing on: a peek must
