@@ -73,6 +73,7 @@
       CDIntf*;
       CDTrace*;
       CrashDetect*;
+      crashDetectPollWatch;
       BusHazard*;
       joystickReadCount;
       BUTCH*;

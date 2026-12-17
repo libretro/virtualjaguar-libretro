@@ -33,7 +33,14 @@ enum
    BUS_HAZARD_KINDS
 };
 enum { CD_DL_STOPPED = 0, CD_DL_NO_ISSUE, CD_DL_STOP_INSN, CD_DL_SPIN, CD_DL_PROGRESS };
-struct CrashDetectSpin { uint32_t anchor; unsigned streak; unsigned outside; int state; };
+#define CD_DL_POLL_MAX 4
+struct CrashDetectSpin
+{
+   uint32_t anchor; unsigned streak; unsigned outside; int state;
+   uint32_t poll_addr[CD_DL_POLL_MAX]; uint32_t poll_val[CD_DL_POLL_MAX];
+   unsigned poll_n; unsigned poll_more; int poll_changed;
+};
+#define M68K_REG_PC 16   /* src/m68000/m68kinterface.h */
 
 static void (*reset_fn)(void);
 static void (*risc_fn)(uint32_t, uint32_t, unsigned, int);
@@ -57,6 +64,17 @@ static void (*tom_exec_halfline)(uint16_t, int);
 static int (*tom_op_line_active)(void);
 static void (*gpu_set_flags)(uint32_t);
 static uint8_t *tom_ram;
+static void (*poll_note)(struct CrashDetectSpin *, uint32_t, uint32_t, uint32_t);
+static void (*cd_init)(void);
+static void (*cd_reset)(void);
+static void (*cd_tick)(const uint32_t *, unsigned, unsigned);
+static unsigned (*cd_fires)(void);
+static int *poll_watch;
+static void (*m68k_set_reg)(int, unsigned int);
+static uint32_t *pc_queue;
+static uint32_t *pc_qptr;
+static uint8_t **main_ram;
+static uint32_t (*jaguar_read_long)(uint32_t, uint32_t);
 
 static unsigned fails;
 
@@ -339,6 +357,121 @@ static void spin_cases(void)
       fprintf(stderr, "FAIL: STOP: state %d streak %u\n", s.state, s.streak);
       fails++;
    }
+
+   /* What a spinning loop reads (#1318 review): kept from inside the
+    * window only, a new value marks it changed, the table caps. */
+   memset(&s, 0, sizeof(s));
+   s.state = CD_DL_PROGRESS;
+   spin_fn(&s, 1, 1, 0, 0x4000);
+   spin_fn(&s, 1, 1, 0, 0x4004);
+   poll_note(&s, 0x4002, 0x1000, 7);
+   poll_note(&s, 0x4002, 0x1000, 7);
+   poll_note(&s, 0x9000, 0x2000, 1);   /* an interrupt handler's read */
+   if (s.poll_n != 1 || s.poll_addr[0] != 0x1000 || s.poll_val[0] != 7 || s.poll_changed)
+   {
+      fprintf(stderr, "FAIL: poll note: n %u addr %X val %u changed %d\n",
+              s.poll_n, (unsigned)s.poll_addr[0], (unsigned)s.poll_val[0], s.poll_changed);
+      fails++;
+   }
+   poll_note(&s, 0x4002, 0x1000, 8);
+   if (!s.poll_changed || s.poll_val[0] != 8)
+   {
+      fprintf(stderr, "FAIL: poll change not seen\n");
+      fails++;
+   }
+   for (i = 0; i < 6; i++)
+      poll_note(&s, 0x4002, 0x3000 + i * 4, 0);
+   if (s.poll_n != CD_DL_POLL_MAX || s.poll_more != 6 - (CD_DL_POLL_MAX - 1))
+   {
+      fprintf(stderr, "FAIL: poll table cap: n %u more %u\n", s.poll_n, s.poll_more);
+      fails++;
+   }
+   /* Leaving the window (progress) forgets it all. */
+   for (i = 0; i < 4; i++)
+      spin_fn(&s, 1, 1, 0, 0x8000 + i * 0x1000);
+   if (s.poll_n || s.poll_changed)
+   {
+      fprintf(stderr, "FAIL: poll table kept after progress: n %u\n", s.poll_n);
+      fails++;
+   }
+   /* Not spinning: nothing kept. */
+   memset(&s, 0, sizeof(s));
+   spin_fn(&s, 0, 0, 0, 0xF03000);
+   poll_note(&s, 0xF03000, 0x1000, 1);
+   if (s.poll_n)
+   {
+      fprintf(stderr, "FAIL: poll kept while stopped\n");
+      fails++;
+   }
+}
+
+/* The whole deadlock report through CrashDetectFrameTick, with the 68000
+ * spinning at $4000 and the GPU and DSP stopped (never started), on a
+ * frozen picture.  Each frame the loop reads DRAM $1000 through the real
+ * 68000 read path.  A value that never changes is a deadlock; one an
+ * interrupt keeps bumping (a frame counter) is a healthy wait and must not
+ * be reported (#1318 review). */
+static unsigned run_deadlock(int bump, unsigned frames, uint16_t *seen)
+{
+   static const uint32_t fb[64];
+   unsigned f;
+   uint16_t v;
+   int watched = 0;
+
+   (*main_ram)[0x1000] = 0x12;
+   (*main_ram)[0x1001] = 0x34;
+   m68k_set_reg(M68K_REG_PC, 0x4000);
+   cd_reset();
+   for (f = 0; f < frames; f++)
+   {
+      pc_queue[(*pc_qptr - 1) & 0x3FF] = 0x4000;   /* instruction running */
+      v = (uint16_t)m68k_read16(0x1000);
+      if (seen && v != (((*main_ram)[0x1000] << 8) | (*main_ram)[0x1001]))
+         *seen = v;                                /* value differs: bug */
+      if (*poll_watch)
+         watched = 1;
+      if (bump)
+         (*main_ram)[0x1001]++;
+      cd_tick(fb, 8, 8);
+   }
+   if (!watched && cd_fires() == 0 && !bump)
+   {
+      fprintf(stderr, "FAIL: deadlock watch never armed\n");
+      fails++;
+   }
+   return cd_fires();
+}
+
+static void deadlock_cases(void)
+{
+   uint16_t bad = 0;
+   unsigned n;
+
+   cd_init();
+   n = run_deadlock(0, 400, &bad);
+   if (n != 1 || bad)
+   {
+      fprintf(stderr, "FAIL: deadlock, value fixed: %u report(s), want 1 (read error %04X)\n", n, bad);
+      fails++;
+   }
+   n = run_deadlock(1, 900, &bad);
+   if (n != 0 || bad)
+   {
+      fprintf(stderr, "FAIL: healthy wait on a moving counter: %u report(s), want 0\n", n);
+      fails++;
+   }
+   /* A GPU read made through the watch returns what the plain read does. */
+   *poll_watch = 1;
+   (*main_ram)[0x2000] = 0xAB;
+   (*main_ram)[0x2003] = 0xCD;
+   if (jaguar_read_long(0x2000, GPU) != ((uint32_t)0xAB << 24 | (((*main_ram)[0x2001]) << 16)
+                                         | ((*main_ram)[0x2002] << 8) | 0xCD))
+   {
+      fprintf(stderr, "FAIL: GPU read through the poll watch\n");
+      fails++;
+   }
+   *poll_watch = 0;
+   cd_reset();
 }
 
 #define SYM(var, name) \
@@ -381,11 +514,23 @@ int main(int argc, char **argv)
    SYM(tom_op_line_active, "TOMOPLineActive");
    SYM(gpu_set_flags, "GPUSetFlags");
    SYM(tom_ram, "tomRam8");
+   SYM(poll_note, "CrashDetectPollNote");
+   SYM(cd_init, "CrashDetectInit");
+   SYM(cd_reset, "CrashDetectReset");
+   SYM(cd_tick, "CrashDetectFrameTick");
+   SYM(cd_fires, "CrashDetectDeadlockFires");
+   SYM(poll_watch, "crashDetectPollWatch");
+   SYM(m68k_set_reg, "m68k_set_reg");
+   SYM(pc_queue, "pcQueue");
+   SYM(pc_qptr, "pcQPtr");
+   SYM(main_ram, "jaguarMainRAM");
+   SYM(jaguar_read_long, "JaguarReadLong");
 
    bus_cases();
    pad_cases();
    display_cases();
    spin_cases();
+   deadlock_cases();
    *hw_hazards = 0;
 
    if (fails)

@@ -129,15 +129,42 @@ enum
    CD_DL_SPIN,          /* running, sampled PC held in one small window */
    CD_DL_PROGRESS       /* running somewhere else: making progress */
 };
+#define CD_DL_POLL_MAX 4
 struct CrashDetectSpin
 {
    uint32_t anchor;     /* the window's PC */
    unsigned streak;     /* frames without progress so far */
    unsigned outside;    /* samples outside the window in this streak */
    int      state;      /* CD_DL_* of the last frame */
+   /* What a CD_DL_SPIN loop reads (CrashDetectPollNote), recorded only in
+    * the last frames before a report: the first CD_DL_POLL_MAX addresses
+    * and the last value each returned. */
+   uint32_t poll_addr[CD_DL_POLL_MAX];
+   uint32_t poll_val[CD_DL_POLL_MAX];
+   unsigned poll_n;     /* entries used */
+   unsigned poll_more;  /* further addresses read, not kept */
+   int      poll_changed; /* a recorded address returned a new value */
 };
 int CrashDetectSpinFrame(struct CrashDetectSpin *s, int running, int issued,
                          int stopped_insn, uint32_t pc);
+/* A data read val = [addr] made at pc by the processor s tracks.  Kept
+ * only while s is in CD_DL_SPIN and pc is inside its window (a read by an
+ * interrupt handler is not the loop's).  A loop whose read returns a new
+ * value is waiting on something that moves (a timer, a counter an
+ * interrupt bumps), not deadlocked: poll_changed is set. */
+void CrashDetectPollNote(struct CrashDetectSpin *s, uint32_t pc,
+                         uint32_t addr, uint32_t val);
+
+/* Nonzero while the deadlock report watches what the stuck processors
+ * read (the last frames before it would fire).  The bus read paths in
+ * src/core/jaguar.c then pass every 68000 data read and every GPU/DSP
+ * read that leaves its chip to CrashDetectPollRead, with the value read.
+ * Diagnostic only; one branch on this global when clear. */
+extern int crashDetectPollWatch;
+void CrashDetectPollRead(uint32_t who, uint32_t addr, unsigned size, uint32_t val);
+/* Deadlock reports since the last CrashDetectReset (tests; counted before
+ * the log throttle). */
+unsigned CrashDetectDeadlockFires(void);
 
 /* Per-frame hook -- call once at the END of JaguarExecuteNew so all
  * subsystems have been advanced.  fb may be NULL if no framebuffer

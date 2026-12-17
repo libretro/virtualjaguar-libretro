@@ -140,6 +140,11 @@ static uint32_t inframe_blit_outer(uint32_t b_count)
  * caught at the frame edge) counts as spinning, not progressing. */
 #define DEADLOCK_FRAMES    300
 #define DL_SPIN_SPAN       64u
+/* For the last DL_WATCH_FRAMES of that window the report watches what the
+ * spinning processors read (crashDetectPollWatch): the addresses go in the
+ * line, and a read that returns a new value means the loop waits on
+ * something that moves, so it is not a deadlock. */
+#define DL_WATCH_FRAMES    60
 
 /* Halfline expectation per frame: 524 NTSC, 624 PAL.  Anomaly band is +/- 4. */
 
@@ -211,6 +216,8 @@ static unsigned dl_fb_frames;      /* frames the picture has not changed */
 static uint32_t dl_last_joy_reads;
 static uint32_t dl_last_cd_drains;
 static int      dl_fired;          /* reported; re-armed by any progress */
+static unsigned dl_fires;          /* reports since the last reset (tests) */
+int             crashDetectPollWatch; /* see crash_detect.h */
 static unsigned last_log_deadlock;
 
 /* Emulated time at the last reset, so "cycle N" counts from load/reset
@@ -648,6 +655,77 @@ void BusHazardFrameTick(void)
 
 /* ---------- deadlock report (#1310) ---------- */
 
+static void dl_poll_clear(struct CrashDetectSpin *s)
+{
+   s->poll_n = 0;
+   s->poll_more = 0;
+   s->poll_changed = 0;
+}
+
+void CrashDetectPollNote(struct CrashDetectSpin *s, uint32_t pc,
+                         uint32_t addr, uint32_t val)
+{
+   unsigned i;
+   uint32_t d;
+
+   if (s->state != CD_DL_SPIN)
+      return;
+   d = (pc > s->anchor) ? pc - s->anchor : s->anchor - pc;
+   if (d > DL_SPIN_SPAN)
+      return;               /* not the loop: an interrupt handler, say */
+   for (i = 0; i < s->poll_n; i++)
+   {
+      if (s->poll_addr[i] == addr)
+      {
+         if (s->poll_val[i] != val)
+         {
+            s->poll_val[i] = val;
+            s->poll_changed = 1;
+         }
+         return;
+      }
+   }
+   if (s->poll_n < CD_DL_POLL_MAX)
+   {
+      s->poll_addr[s->poll_n] = addr;
+      s->poll_val[s->poll_n] = val;
+      s->poll_n++;
+   }
+   else
+      s->poll_more++;
+}
+
+void CrashDetectPollRead(uint32_t who, uint32_t addr, unsigned size, uint32_t val)
+{
+   uint32_t pc;
+
+   addr &= PC_ALIAS_MASK;
+   switch (who)
+   {
+      case M68K:
+         /* Instruction start; the instruction's own words (opcode and
+          * extension words, 10 bytes at most on the 68000) and the next
+          * opcode are fetches through the same read path. */
+         pc = pcQueue[(pcQPtr - 1) & 0x3FF] & PC_ALIAS_MASK;
+         if (addr + 2 >= pc && addr < pc + 12)
+            return;
+         CrashDetectPollNote(&dl_m68k, pc, addr, val);
+         break;
+      case GPU:
+      case DSP:
+         /* Code running outside local RAM: the opcode fetch (word at the
+          * PC) and MOVEI's immediate (words at the PC and PC + 2), as in
+          * the cartridge-read hazard check. */
+         pc = ((who == GPU) ? GPUGetPC() : DSPGetPC()) & PC_ALIAS_MASK;
+         if (size == 2 && (addr == pc || addr == pc + 2))
+            return;
+         CrashDetectPollNote((who == GPU) ? &dl_gpu : &dl_dsp, pc, addr, val);
+         break;
+      default:
+         break;
+   }
+}
+
 int CrashDetectSpinFrame(struct CrashDetectSpin *s, int running, int issued,
                          int stopped_insn, uint32_t pc)
 {
@@ -666,6 +744,7 @@ int CrashDetectSpinFrame(struct CrashDetectSpin *s, int running, int issued,
          s->streak = 0;
          s->outside = 0;
       }
+      dl_poll_clear(s);
       s->state = state;
       s->anchor = pc;
       s->streak++;
@@ -679,6 +758,7 @@ int CrashDetectSpinFrame(struct CrashDetectSpin *s, int running, int issued,
       s->anchor = pc;
       s->streak = 1;
       s->outside = 0;
+      dl_poll_clear(s);
       return 1;
    }
    d = (pc > s->anchor) ? pc - s->anchor : s->anchor - pc;
@@ -691,11 +771,42 @@ int CrashDetectSpinFrame(struct CrashDetectSpin *s, int running, int issued,
          s->anchor = pc;
          s->streak = 0;
          s->outside = 0;
+         dl_poll_clear(s);
          return 0;
       }
    }
    s->streak++;
    return 1;
+}
+
+/* What a spinning processor was seen to read: ", polls $A=$V, $B=$W" (the
+ * values did not change while watched), or that no read was seen. */
+static void dl_describe_polls(char *out, const struct CrashDetectSpin *s, int risc)
+{
+   unsigned i;
+
+   if (s->poll_n == 0)
+   {
+      strcat(out, risc
+             ? ", no read seen on the bus (polls its own local RAM or registers)"
+             : ", no data read seen (a branch-to-self or similar)");
+      return;
+   }
+   strcat(out, ", polls");
+   for (i = 0; i < s->poll_n; i++)
+   {
+      char item[32];
+      sprintf(item, "%s $%06X=$%X", i ? "," : "", (unsigned)s->poll_addr[i],
+              (unsigned)s->poll_val[i]);
+      strcat(out, item);
+   }
+   if (s->poll_more)
+   {
+      char item[32];
+      sprintf(item, " and %u more", s->poll_more);
+      strcat(out, item);
+   }
+   strcat(out, " (unchanged)");
 }
 
 static void dl_describe(char *out, const char *name, const struct CrashDetectSpin *s,
@@ -721,6 +832,7 @@ static void dl_describe(char *out, const char *name, const struct CrashDetectSpi
          else
             sprintf(out, "%s pc=$%06X running, semaphore/poll loop near $%06X",
                     name, (unsigned)pc, (unsigned)s->anchor);
+         dl_describe_polls(out, s, risc);
          break;
    }
 }
@@ -730,7 +842,11 @@ static void dl_rearm(void)
    dl_m68k.streak = dl_gpu.streak = dl_dsp.streak = 0;
    dl_m68k.outside = dl_gpu.outside = dl_dsp.outside = 0;
    dl_m68k.state = dl_gpu.state = dl_dsp.state = CD_DL_PROGRESS;
+   dl_poll_clear(&dl_m68k);
+   dl_poll_clear(&dl_gpu);
+   dl_poll_clear(&dl_dsp);
    dl_fired = 0;
+   crashDetectPollWatch = 0;
 }
 
 /* One frame of the deadlock report.  Picture frozen AND no processor
@@ -745,11 +861,16 @@ static void deadlock_frame(const uint32_t *fb, uint32_t fb_hash_now,
    int idle;
    unsigned shortest;
    uint32_t cd_starts, cd_dones, cd_drains;
-   char m68k_s[128], gpu_s[128], dsp_s[128];
+   char m68k_s[320], gpu_s[320], dsp_s[320];
 
    idle  = CrashDetectSpinFrame(&dl_m68k, 1, 1, (int)m68k_is_stopped(), m68k_pc);
    idle &= CrashDetectSpinFrame(&dl_gpu, gpu_running, gpu_issued, 0, gpu_pc_now);
    idle &= CrashDetectSpinFrame(&dl_dsp, dsp_running, dsp_issued, 0, dsp_pc_now);
+
+   /* A watched loop read a value that changed (a timer, a frame counter an
+    * interrupt handler bumps): it waits on something that moves. */
+   if (dl_m68k.poll_changed || dl_gpu.poll_changed || dl_dsp.poll_changed)
+      idle = 0;
 
    if (joystickReadCount != dl_last_joy_reads)
    {
@@ -782,9 +903,16 @@ static void deadlock_frame(const uint32_t *fb, uint32_t fb_hash_now,
    shortest = dl_m68k.streak;
    if (dl_gpu.streak < shortest) shortest = dl_gpu.streak;
    if (dl_dsp.streak < shortest) shortest = dl_dsp.streak;
-   if (dl_fired || shortest < DEADLOCK_FRAMES || dl_fb_frames < DEADLOCK_FRAMES)
+   if (dl_fired)
+      return;
+   if (shortest + DL_WATCH_FRAMES >= DEADLOCK_FRAMES
+       && dl_fb_frames + DL_WATCH_FRAMES >= DEADLOCK_FRAMES)
+      crashDetectPollWatch = 1;
+   if (shortest < DEADLOCK_FRAMES || dl_fb_frames < DEADLOCK_FRAMES)
       return;
    dl_fired = 1;
+   dl_fires++;
+   crashDetectPollWatch = 0;   /* one report; stop watching until re-armed */
    if (!may_log(&last_log_deadlock))
       return;
 
@@ -843,6 +971,8 @@ void CrashDetectReset(void)
    dl_last_joy_reads = joystickReadCount;
    dl_last_cd_drains = 0;
    dl_fired = 0;
+   dl_fires = 0;
+   crashDetectPollWatch = 0;
    last_log_deadlock = 0;
    clock_base_us = JaguarClockUs();
    BusHazardReset();
@@ -930,6 +1060,11 @@ void CrashDetectNoteBlit(uint32_t b_count, uint32_t b_cmd, uint32_t a1_base,
            pc_canonical(dsp_pc), (int)DSPIsRunning(),
            (unsigned)(m68k_get_reg(NULL, M68K_REG_PC) & PC_ALIAS_MASK));
    VJExtEmit(VJ_EVT_CRASH_WATCHDOG, frame_no + 1, b_count, 0, 0, "inframe_hang");
+}
+
+unsigned CrashDetectDeadlockFires(void)
+{
+   return dl_fires;
 }
 
 void CrashDetectSetMode(int mode)

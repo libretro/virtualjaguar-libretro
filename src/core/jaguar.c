@@ -557,8 +557,32 @@ static void M68KGPURAMSyncRead(unsigned int address, unsigned int length)
       DSPSyncToM68K();
 }
 
+/* Deadlock report watch (crash_detect.c, crashDetectPollWatch): while it
+ * is set, a 68000 read is made through m68k_poll_read, which does the very
+ * same read and hands address and value to the watchdog.  m68kPollIn keeps
+ * the inner read (and a long's two word halves) from being counted again.
+ * Disassembler reads are not the program's and are left out. */
+static int m68kPollIn = 0;
+
+static unsigned int m68k_poll_read(unsigned int address, unsigned size)
+{
+   unsigned int v;
+   m68kPollIn = 1;
+   v = (size == 1) ? m68k_read_memory_8(address)
+     : (size == 2) ? m68k_read_memory_16(address)
+     : m68k_read_memory_32(address);
+   m68kPollIn = 0;
+   CrashDetectPollRead(M68K, address & 0x00FFFFFF, size, v);
+   return v;
+}
+
+#define M68K_POLL_WATCH(address, size) \
+   do { if (crashDetectPollWatch && !m68kPollIn && !m68kBusNoCharge) \
+           return m68k_poll_read((address), (size)); } while (0)
+
 unsigned int m68k_read_memory_8(unsigned int address)
 {
+   M68K_POLL_WATCH(address, 1);
 #ifdef ALPINE_FUNCTIONS
    /* GDB stub (issue #652): rides this pre-existing memory-breakpoint
     * gate rather than adding a new one. bpmActive/bpmAddress1 are owned
@@ -615,6 +639,7 @@ void gpu_dump_registers(void);
 
 unsigned int m68k_read_memory_16(unsigned int address)
 {
+   M68K_POLL_WATCH(address, 2);
 #ifdef ALPINE_FUNCTIONS
    /* GDB stub (issue #652): see m68k_read_memory_8 above. isWrite=0. */
    if (bpmActive)
@@ -666,6 +691,7 @@ unsigned int m68k_read_memory_16(unsigned int address)
 
 unsigned int m68k_read_memory_32(unsigned int address)
 {
+   M68K_POLL_WATCH(address, 4);
 #ifdef ALPINE_FUNCTIONS
    /* GDB stub (issue #652): see m68k_read_memory_8 above. isWrite=0. */
    if (bpmActive)
@@ -1078,8 +1104,30 @@ unsigned int m68k_read_disassembler_32(unsigned int address)
    do { if (hwHazards && ((who) == GPU || (who) == DSP)) \
            BusHazardRiscAccess((who), (addr), (size), (write)); } while (0)
 
+/* Deadlock report watch, GPU/DSP side: see m68k_poll_read.  Reads that
+ * stay inside the GPU or DSP (its local RAM, its own registers) never
+ * reach these functions and are not seen. */
+static int riscPollIn = 0;
+
+static uint32_t jaguar_poll_read(uint32_t offset, uint32_t who, unsigned size)
+{
+   uint32_t v;
+   riscPollIn = 1;
+   v = (size == 1) ? JaguarReadByte(offset, who)
+     : (size == 2) ? JaguarReadWord(offset, who)
+     : JaguarReadLong(offset, who);
+   riscPollIn = 0;
+   CrashDetectPollRead(who, offset & 0xFFFFFF, size, v);
+   return v;
+}
+
+#define RISC_POLL_WATCH(offset, who, size) \
+   do { if (crashDetectPollWatch && !riscPollIn && ((who) == GPU || (who) == DSP)) \
+           return jaguar_poll_read((offset), (who), (size)); } while (0)
+
 uint8_t JaguarReadByte(uint32_t offset, uint32_t who)
 {
+   RISC_POLL_WATCH(offset, who, 1);
    /* Mask BEFORE the watch check -- a caller passing an address with
     * upper bits set must still compare against the real 24-bit bus
     * address a watch range was defined against.  The memo hook sits
@@ -1116,6 +1164,7 @@ uint8_t JaguarReadByte(uint32_t offset, uint32_t who)
 
 uint16_t JaguarReadWord(uint32_t offset, uint32_t who)
 {
+   RISC_POLL_WATCH(offset, who, 2);
    /* Mask before the watch check -- see JaguarReadByte. */
    offset &= 0xFFFFFF;
    VJT_WATCH_RD(offset, 0, who);
@@ -1257,6 +1306,7 @@ void JaguarWriteWord(uint32_t offset, uint16_t data, uint32_t who)
 uint32_t JaguarReadLong(uint32_t offset, uint32_t who)
 {
    uint32_t addr = offset & 0xFFFFFF;
+   RISC_POLL_WATCH(offset, who, 4);
    /* OP bus occupancy: every 32-bit read the object processor makes is
     * half a phrase; page-mode phrase cost is 2 system clocks (OP
     * streaming is sequential -> page hits), so charge 1 clock per long.

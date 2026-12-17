@@ -63,6 +63,7 @@ _CDROM*
 _CDIntf*
 _CDTrace*
 _CrashDetect*
+_crashDetectPollWatch
 _BusHazard*
 _joystickReadCount
 _BUTCH*

@@ -58,8 +58,8 @@ is worth a line in any log. `src/core/crash_detect.c` `deadlock_frame`, `CrashDe
 
 ```
 [CRASH-DETECT] deadlock: Deadlock at cycle 133276765 frame=301: no processor made progress for 300 frames and the
-picture is frozen; 68K pc=$001000 running, semaphore/poll loop near $001000; GPU pc=$F03000 stopped (GO clear);
-DSP pc=$F1B000 stopped (GO clear); blitter idle
+picture is frozen; 68K pc=$001000 running, semaphore/poll loop near $001000, no data read seen (a branch-to-self or
+similar); GPU pc=$F03000 stopped (GO clear); DSP pc=$F1B000 stopped (GO clear); blitter idle
 ```
 
 (one line in the log; wrapped here.)
@@ -72,16 +72,26 @@ of the 68000, GPU and DSP has made progress. Per processor, sampled at each fram
 | `stopped (GO clear)` | GPU/DSP not running. |
 | `running, no instruction issued (waits on the bus or single-step)` | Flagged running, zero opcodes this frame (the `gpu_wedge` / `dsp_wedge` predicate). |
 | `STOP, waits on an interrupt` | 68000 halted in STOP. |
-| `running, semaphore/poll loop near $X` | The frame-end PC stays within 64 bytes of `$X`. Up to a quarter of the samples may fall outside (an interrupt handler caught at the frame edge). GPU/DSP also print `imask`. |
+| `running, semaphore/poll loop near $X` | The frame-end PC stays within 64 bytes of `$X`. Up to a quarter of the samples may fall outside (an interrupt handler caught at the frame edge). GPU/DSP also print `imask`. Then what the loop reads (below). |
+
+What a poll loop waits on: for the last 60 frames before the report would fire, the watchdog watches the reads the
+spinning processors make (`crashDetectPollWatch`; `m68k_read_memory_*` and `JaguarRead*` hand it address and value,
+the read itself unchanged). Reads made from inside the loop's 64-byte window are kept, the loop's own instruction
+fetches left out, so an interrupt handler's reads do not count. The line then says `polls $ADDR=$VALUE (unchanged)`
+for up to four addresses (`and N more` past that), or that no read was seen. A loop that reads a value that changes
+(a timer, a frame counter an interrupt bumps) is waiting on something that moves, not deadlocked: that is progress
+and re-arms the report. Every 68000 data read is seen. A GPU or DSP read is seen only when it leaves the chip (DRAM,
+cartridge, the other chip): a loop on its own local RAM or registers says `no read seen on the bus (polls its own
+local RAM or registers)`, and is still taken for a deadlock, so a healthy GPU/DSP wait on its own RAM through 300
+frozen frames with no other progress can still be reported.
 
 Any other sample is progress and re-arms the report. So does a read of JOYSTICK/JOYBUTS by the program (68000, GPU or DSP; debugger and disassembler reads do not count) (a title
 waiting on the player is not deadlocked) and, for CD titles, a moving CD FIFO. The blitter is reported `hung` when a
 never-ending blit holds it (`BlitterIsHung()`), else `idle`. A DSP playing audio keeps moving its PC, so a deadlock
-with live audio is reported as `video_stall`, not as a deadlock. What a poll loop waits on (which address it reads)
-is not known to the watchdog. The PC tells you where to look.
+with live audio is reported as `video_stall`, not as a deadlock.
 
-Verified on the synthetic raw binary from `test/tools/test_upload_illegal_park` (68000 parked on `BRA.S *` at
-`$1000`, GPU and DSP stopped): the line above. Quiet on `yarc.j64` and `jagniccc.j64`.
+The synthetic raw binary from `test/tools/test_upload_illegal_park` (68000 parked on `BRA.S *` at `$1000`, GPU and
+DSP stopped) gives the line above. Quiet on `yarc.j64` and `jagniccc.j64`.
 
 ## Tests
 
