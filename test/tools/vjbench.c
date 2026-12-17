@@ -121,16 +121,23 @@ static void usage(void)
 }
 
 /* Move this run's file `from` to `to`, replacing what was there.  When
- * `from` was never written (the adviser made no report), `to` is removed
- * so an earlier run's report does not pass for this one's.  rename()
- * does not replace an existing file on every platform: retry once after
- * removing it.  1 on success. */
+ * `from` is missing or empty (the adviser made no report), it is removed
+ * and so is `to`, so an earlier run's report does not pass for this
+ * one's.  rename() does not replace an existing file on every platform:
+ * retry once after removing it.  1 on success. */
 static int replace_file(const char *from, const char *to)
 {
     FILE *fp = fopen(from, "rb");
+    int empty;
     if (!fp)
         return remove(to) == 0 || errno == ENOENT;
+    empty = fgetc(fp) == EOF;
     fclose(fp);
+    if (empty)
+    {
+        remove(from);
+        return remove(to) == 0 || errno == ENOENT;
+    }
     if (rename(from, to) == 0)
         return 1;
     if (remove(to) != 0 && errno != ENOENT)
@@ -747,8 +754,10 @@ int main(int argc, char **argv)
             goto fail;
         }
         close(fd);
-        /* The core creates it; none left if it never does. */
-        remove(advisor_path);
+        /* Kept, not removed: the core reopens this file of ours with
+         * fopen("w"), so no other process can put a symlink in its place
+         * between the two.  Left empty, it means the core wrote no
+         * report. */
         own_advisor = 1;
         setenv("VJ_ADVISOR", advisor_path, 1);
     }
@@ -874,15 +883,13 @@ int main(int argc, char **argv)
         if (!read_advisor_report(advisor_path, &advisor_line))
             fprintf(stderr, "vjbench: the adviser wrote no complete report "
                             "(\"advisor\" is null)\n");
-        if (advisor_dest[0] && !replace_file(advisor_path, advisor_dest))
-        {
-            fprintf(stderr, "vjbench: cannot replace the adviser report "
-                            "at '%s'\n", advisor_dest);
-            goto fail;
-        }
+        /* A caller's VJ_ADVISOR file is replaced only after the JSON has
+         * been written (below): a run whose --out fails keeps it. */
         if (!advisor_dest[0])
+        {
             remove(advisor_path);
-        own_advisor = 0;
+            own_advisor = 0;
+        }
     }
 
     for (i = 0; i < cfg.frames; i++)
@@ -898,7 +905,7 @@ int main(int argc, char **argv)
     if (!out)
     {
         fprintf(stderr, "vjbench: cannot write '%s'\n", out_path);
-        return 1;
+        goto fail;
     }
     game_seconds = (double)cfg.frames / refresh_hz;
     fprintf(out, "{\"schema_version\":%d,\n", VJBENCH_SCHEMA_VERSION);
@@ -960,11 +967,22 @@ int main(int argc, char **argv)
             percentile(sorted, cfg.frames, 0.50),
             percentile(sorted, cfg.frames, 0.95), ms_worst,
             ms_sum > 0.0 ? (double)cfg.frames * 1000.0 / ms_sum : 0.0);
-    if (out_path && fclose(out) != 0)
+    if (out_path ? fclose(out) != 0 : fflush(out) != 0 || ferror(out))
     {
-        fprintf(stderr, "vjbench: error writing '%s'\n", out_path);
-        return 1;
+        fprintf(stderr, "vjbench: error writing '%s'\n",
+                out_path ? out_path : "stdout");
+        goto fail;
     }
+    if (own_advisor && !replace_file(advisor_path, advisor_dest))
+    {
+        fprintf(stderr, "vjbench: cannot replace the adviser report "
+                        "at '%s'\n", advisor_dest);
+        /* No JSON on failure: take back the file just written. */
+        if (out_path)
+            remove(out_path);
+        goto fail;
+    }
+    own_advisor = 0;
     free(ms);
     free(sorted);
     free(hargv);

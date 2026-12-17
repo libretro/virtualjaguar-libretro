@@ -126,8 +126,12 @@ them.  Hints are ranked by cost per field, highest first.
 | `gpu_blit_wait` | The GPU waited for running blits > 10% of the field | That wait | That wait (upper bound) | [`bus-profiler.md`](bus-profiler.md) `blit_gpu_wait` |
 | `op_bus` | The Object Processor held the bus > 35% of the field | Its hold | Not estimated: it depends on the display list | [`jtrm-object-processor.md`](jtrm-object-processor.md) |
 
-Every saving is an upper bound (`"saving_kind":"upper_bound"`): what the
-field would gain if that cost went away completely.  It is not a promise.
+Every estimated saving is an upper bound (`"saving_kind":"upper_bound"`):
+what the field would gain if that cost went away completely.  It is not a
+promise.  `op_bus` is the one hint with no estimate
+(`"saving_kind":"not_estimated"`, `saving_ms_per_field` 0, `(not estimated)`
+in the log): what a shorter display list saves depends on the list, and the
+adviser does not model that, so read its 0 as "unknown", not "free".
 For `m68k_bus_wait` in particular, the saving is the 68000's own bus time.
 This core's model does not credit that time to the other masters, so check
 the gain on hardware.

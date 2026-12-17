@@ -317,6 +317,25 @@ if not full or bench.get("advisor") != full[0]:
     sys.exit("FAIL: VJ_ADVISOR file and \"advisor\" disagree")
 PY
 
+# A run whose --out cannot be written fails and keeps the report already
+# at VJ_ADVISOR: it is replaced only after the JSON is out.
+cp "$WORK/adv/report.jsonl" "$WORK/adv-before.jsonl"
+if VJ_ADVISOR="$WORK/adv/report.jsonl" "$BENCH" "$CORE" "$ROM" --warmup 5 \
+        --frames 10 --out "$WORK/no-such-dir/out.json" \
+        2> "$WORK/adv-out.err"; then
+    echo "FAIL: vjbench exited 0 with an unwritable --out (VJ_ADVISOR)" >&2
+    exit 1
+fi
+if ! cmp -s "$WORK/adv/report.jsonl" "$WORK/adv-before.jsonl"; then
+    echo "FAIL: a run whose --out failed replaced the adviser report" >&2
+    exit 1
+fi
+if [ "$(ls -A "$WORK/adv")" != "report.jsonl" ]; then
+    echo "FAIL: temp files left beside VJ_ADVISOR after a failed --out:" \
+        "$(ls -A "$WORK/adv")" >&2
+    exit 1
+fi
+
 # A VJ_ADVISOR path too long for the temp file beside it is refused
 # (exit 2, no JSON), never silently swapped for another destination.
 LONGP="$WORK/adv/$(printf 'x%.0s' $(seq 1 1010))"
