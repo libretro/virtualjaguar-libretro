@@ -35,6 +35,7 @@ core and with a `TEST_EXPORTS=1` core alike.
 | `--load-state FILE` | Restore a save state right after the ROM loads |
 | `--bios` | Boot through the BIOS instead of HLE |
 | `--system-dir DIR` | Where the BIOS is looked up (default `/tmp`) |
+| `--hotspots N` | Also run the core's hot-spot profiler and add its report, with the top `N` (1-64) addresses per processor, as `hotspots` (see below) |
 
 `--press` frame numbers count from the first frame of the run, **warmup
 included**: frame 1 is the first frame the core runs.  Every frame number in
@@ -170,6 +171,21 @@ the 68000 as `risc_hold`).  Holds are charged when they happen and paid by
 the 68000 a little later, so `m68k_stalled_pct` need not equal the sum of
 the holds.
 
+`hotspots` (only with `--hotspots N`, or with `VJ_HOTSPOT_PROFILE` set):
+the hot-spot profiler's report ([`profiling.md`](profiling.md#hot-spot-profiler--which-pcs-each-processor-runs-1314)),
+copied in as the core wrote it.  The tool sets `VJ_HOTSPOT_SKIP` to the
+warmup and `VJ_HOTSPOT_FRAMES` to `--frames`, so its one window is exactly
+the measured frames: `hotspots.window.first_frame` is `warmup_frames + 1`
+and `hotspots.window.frames` is `frames`.  It is deterministic like the rest
+of the object, and it changes no other number (the profiler switches the
+RISC idle-loop fast-forward off, which is bit-exact).
+
+| Key | Type | Meaning |
+|---|---|---|
+| `hotspots.window` | object | `index`, `first_frame`, `last_frame`, `frames`, `final` |
+| `hotspots.top_n` | integer | Addresses listed per processor |
+| `hotspots.processors.m68k` / `.gpu` / `.dsp` | object | `instructions`, `stall_ticks`, `distinct_pcs`, `untracked`, `untracked_stall_ticks`, `regions`, `top`, `top_stalls`; each `top` entry has `pc`, `addr`, `region`, `count`, `pct`, `stall_ticks`, `stall_pct` |
+
 `host` (not deterministic):
 
 | Key | Type | Meaning |
@@ -198,14 +214,16 @@ The time the tool itself spends hashing each frame is subtracted.
   one pixel every frame reads the full refresh rate.
 - If `VJ_BUS_PROFILE` is already set, the tool writes the profile there and
   leaves the file in place, with all frames in it, warmup included.
-  Otherwise it uses a temporary file and removes it.
+  Otherwise it uses a temporary file and removes it.  `VJ_HOTSPOT_PROFILE`
+  works the same way for the hot-spot report (and turns it on).
 
 ## Test
 
 `test/tools/vjbench_test.sh [core]` runs the tool on `test/roms/yarc.j64` and
 checks the schema, that `bus.m68k_stalled_pct` is above 0, that two runs are
-byte-identical once `host` is removed, and that a rejected ROM gives a
-non-zero exit and no JSON.  `make test` runs it.
+byte-identical once `host` is removed, that a rejected ROM gives a
+non-zero exit and no JSON, and that `--hotspots` adds a deterministic
+`hotspots` report for the measured frames without changing anything else.  `make test` runs it.
 
 ## Credit
 
