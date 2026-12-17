@@ -28,6 +28,7 @@ static const char bt_rw_chars[5] = { 'R', 'W', 'F', 'B', '-' };
 struct BusTraceRec
 {
    uint64_t tick;          /* when the master issued it (ready)         */
+   uint64_t frame_tick;    /* the first system clock of its frame       */
    uint32_t frame;
    uint32_t addr;
    uint32_t data;
@@ -227,13 +228,16 @@ static void bt_close(const char *how)
 
 static void bt_write(const struct BusTraceRec *r, long seq)
 {
-   long ready = (long)(r->tick >= bt_frame_tick ? r->tick - bt_frame_tick : 0u);
+   /* From the start of the record's own frame, which for a pre-roll line
+    * can be an earlier one than the frame being run. */
+   long ready = (long)(r->tick >= r->frame_tick ? r->tick - r->frame_tick
+                                                : 0u);
    const char *page = r->page == BT_PAGE_HIT ? "hit"
                     : r->page == BT_PAGE_MISS ? "miss" : "-";
    unsigned long c = (unsigned long)r->charge_x100;
 
-   if (r->tick < bt_frame_tick)
-      ready = -(long)(bt_frame_tick - r->tick);
+   if (r->tick < r->frame_tick)
+      ready = -(long)(r->frame_tick - r->tick);
    fprintf(bt_file, "%ld %lu %ld %s %c %06lx ", seq, (unsigned long)r->frame,
            ready, bt_master_names[r->master], bt_rw_chars[r->rw],
            (unsigned long)r->addr);
@@ -342,8 +346,8 @@ static void bt_record(struct BusTraceRec *r)
       bt_emit(r);
       return;
    }
-   if (r->frame == bt_spec.frame && r->tick >= bt_frame_tick
-       && r->tick - bt_frame_tick < bt_spec.clk)
+   if (r->frame == bt_spec.frame && r->tick >= r->frame_tick
+       && r->tick - r->frame_tick < bt_spec.clk)
       return;   /* before the start clock */
    if (!bt_spec.window)
    {
@@ -412,6 +416,7 @@ void bus_trace_access(int master, int rw, uint32_t addr, uint32_t data,
       return;
    r.tick = bt_now(master);
    r.frame = bt_frame;
+   r.frame_tick = bt_frame_tick;
    r.addr = addr;
    r.data = data;
    r.master = (uint8_t)master;
@@ -457,6 +462,7 @@ static void bt_event(int master, int rw, uint32_t addr, uint32_t data,
       return;
    r.tick = bt_now(master);
    r.frame = bt_frame;
+   r.frame_tick = bt_frame_tick;
    r.addr = addr & 0xFFFFFFu;
    r.data = data;
    r.charge_x100 = clks * 100u;

@@ -283,6 +283,33 @@ int main(void)
     else
         check(0, "the trigger trace file was written");
 
+    /* Pre-roll from an earlier frame keeps that frame's times (#1319
+     * review): ready counts from the start of the record's own frame. */
+    now = 1000;
+    bus_trace_configure("2@gpudsp:10", path, count_errors);
+    now = 1100;
+    bus_trace_access(BT_GPU, BT_READ, 0x010000, 1, 4);       /* frame 1   */
+    now = 2000;
+    bus_trace_end_frame();                                    /* frame 2   */
+    now = 2100;
+    bus_trace_access(BT_GPU, BT_READ, 0x011000, 2, 4);
+    now = 2105;
+    bus_trace_access(BT_DSP, BT_READ, 0x020000, 3, 4);       /* trigger   */
+    bus_trace_access(BT_OP, BT_READ, 0x030000, 4, 4);
+    check(bus_trace_lines() == 2 && busTraceActive == 0,
+          "the cross-frame trigger trace ran");
+    if (slurp(path, buf, sizeof(buf)))
+    {
+        check(strstr(buf, "\n-2 1 100 GPU R 010000 00000001 4 0.00 100 100 miss\n")
+              != NULL,
+              "a pre-roll line from an earlier frame counts from that frame");
+        check(strstr(buf, "\n-1 2 100 GPU R 011000") != NULL
+              && strstr(buf, "\n0 2 105 DSP R 020000") != NULL,
+              "lines of the trigger's frame count from its start");
+    }
+    else
+        check(0, "the cross-frame trigger trace file was written");
+
     /* A trigger that never comes: the pre-roll is not written. */
     now = 0;
     bus_trace_configure("3@gpudsp", path, count_errors);
