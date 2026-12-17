@@ -1,7 +1,7 @@
 {
     "version": "@VERSION@",
     "description": "Atari Jaguar and Jaguar CD emulator",
-    "homepage": "https://jaguar.provenance-emu.com/",
+    "homepage": "https://virtualjaguar.org/",
     "license": "GPL-3.0-only",
     "architecture": {
         "64bit": {

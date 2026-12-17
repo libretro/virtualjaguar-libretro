@@ -192,7 +192,7 @@ struct Actions {
 // `recentCount`, `discCount` and `toolCount` are the app's current sizes.  Returns false for Cmd::None / unknown.
 bool dispatch(Cmd cmd, int arg, Actions& a, int recentCount, int discCount, int toolCount = 0);
 
-constexpr const char* kWebsiteUrl = "https://jaguar.provenance-emu.com";
+constexpr const char* kWebsiteUrl = "https://virtualjaguar.org";
 constexpr const char* kIssuesUrl = "https://github.com/libretro/virtualjaguar-libretro/issues";
 
 // ---- recent games -----------------------------------------------------------------------------

@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Convert budboot.s (rmac/jagasm syntax) to GNU as (m68k) input.
+"""Convert budboot.asm (rmac/jagasm syntax) to GNU as (m68k) input.
 
 GNU as accepts Motorola operand syntax with --register-prefix-optional, so
 only the directives, number literals, comments and local labels are
 translated.  The instructions themselves pass through untouched.  The .org
 is dropped: build.sh links the object at $E00000 instead.
 
-Usage: rmac2gas.py budboot.s > budboot.gas.s
+Usage: rmac2gas.py budboot.asm > budboot.gas.s
 """
 import re, sys
 
