@@ -779,6 +779,17 @@ int CrashDetectSpinFrame(struct CrashDetectSpin *s, int running, int issued,
    return 1;
 }
 
+#define DL_DESC_MAX 320
+
+/* strcat into one of deadlock_frame's DL_DESC_MAX line buffers, bounded. */
+static void dl_cat(char *out, const char *s)
+{
+   size_t n = strlen(out);
+
+   if (n + 1 < DL_DESC_MAX)
+      snprintf(out + n, DL_DESC_MAX - n, "%s", s);
+}
+
 /* What a spinning processor was seen to read: ", polls $A=$V, $B=$W" (the
  * values did not change while watched), or that no read was seen. */
 static void dl_describe_polls(char *out, const struct CrashDetectSpin *s, int risc)
@@ -787,26 +798,26 @@ static void dl_describe_polls(char *out, const struct CrashDetectSpin *s, int ri
 
    if (s->poll_n == 0)
    {
-      strcat(out, risc
+      dl_cat(out, risc
              ? ", no read seen on the bus (polls its own local RAM or registers)"
              : ", no data read seen (a branch-to-self or similar)");
       return;
    }
-   strcat(out, ", polls");
+   dl_cat(out, ", polls");
    for (i = 0; i < s->poll_n; i++)
    {
       char item[32];
       sprintf(item, "%s $%06X=$%X", i ? "," : "", (unsigned)s->poll_addr[i],
               (unsigned)s->poll_val[i]);
-      strcat(out, item);
+      dl_cat(out, item);
    }
    if (s->poll_more)
    {
       char item[32];
       sprintf(item, " and %u more", s->poll_more);
-      strcat(out, item);
+      dl_cat(out, item);
    }
-   strcat(out, " (unchanged)");
+   dl_cat(out, " (unchanged)");
 }
 
 static void dl_describe(char *out, const char *name, const struct CrashDetectSpin *s,
@@ -861,7 +872,7 @@ static void deadlock_frame(const uint32_t *fb, uint32_t fb_hash_now,
    int idle;
    unsigned shortest;
    uint32_t cd_starts, cd_dones, cd_drains;
-   char m68k_s[320], gpu_s[320], dsp_s[320];
+   char m68k_s[DL_DESC_MAX], gpu_s[DL_DESC_MAX], dsp_s[DL_DESC_MAX];
 
    idle  = CrashDetectSpinFrame(&dl_m68k, 1, 1, (int)m68k_is_stopped(), m68k_pc);
    idle &= CrashDetectSpinFrame(&dl_gpu, gpu_running, gpu_issued, 0, gpu_pc_now);
