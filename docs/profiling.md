@@ -469,8 +469,9 @@ program loaded there at that moment.
 ### How it is stored, and what it costs when on
 
 GPU local RAM (4 KB) and DSP local RAM (8 KB) are counted in flat arrays,
-one slot per 16-bit word.  GPU/DSP addresses outside local RAM go to a
-2048-entry hash per RISC, and the 68000's 24-bit space to a 32768-entry hash
+one slot per 16-bit word.  GPU/DSP addresses outside local RAM, and odd
+addresses (a jump can land a RISC on one), go to a 2048-entry hash per RISC
+under their exact address, and the 68000's 24-bit space to a 32768-entry hash
 of exact addresses (about 0.9 MB in all, allocated only while profiling).  An
 address that finds no free slot within 32 probes is counted as `untracked`.
 Each counted instruction costs an increment or a short hash probe, plus a

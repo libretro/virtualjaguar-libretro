@@ -6,7 +6,8 @@
  * full hash spills into "untracked" without losing the total; region names;
  * the JSON report (window numbering, top-N order with the lower address
  * first on a tie, shares); the log lines; a repeated request keeps the run;
- * shutdown reports the partial window as final.
+ * shutdown reports the partial window as final; odd RISC PCs are kept
+ * apart from the even word they sit in.
  *
  * Links hotspot.c directly (like test_bus_profile).
  */
@@ -273,6 +274,39 @@ int main(void)
     hc.json_path = "";
     check(hotspot_configure(&hc, NULL) == 0 && !hotspotEnabled,
           "JSON without a path stays off");
+
+    /* Odd local-RAM PCs (a jump can land a RISC on one) are not folded
+     * into the even word before them. */
+    remove(path);
+    memset(&hc, 0, sizeof(hc));
+    hc.out_mask  = HOTSPOT_OUT_JSON;
+    hc.json_path = path;
+    hc.frames    = 1;
+    check(hotspot_configure(&hc, NULL) == 1, "configure (odd PCs)");
+    for (i = 0; i < 3; i++)
+        HOTSPOT_RISC_PC(HOTSPOT_DSP, 0xF1B100, 4);
+    for (i = 0; i < 2; i++)
+        HOTSPOT_RISC_PC(HOTSPOT_DSP, 0xF1B101, 1);
+    HOTSPOT_RISC_PC(HOTSPOT_GPU, 0xF03201, 0);
+    check(hotspot_count(HOTSPOT_DSP, 0xF1B100, &stall) == 3 && stall == 12,
+          "even DSP PC keeps its own count");
+    check(hotspot_count(HOTSPOT_DSP, 0xF1B101, &stall) == 2 && stall == 2,
+          "odd DSP PC counted apart");
+    check(hotspot_count(HOTSPOT_GPU, 0xF03201, NULL) == 1
+          && hotspot_count(HOTSPOT_GPU, 0xF03200, NULL) == 0,
+          "odd GPU PC counted apart");
+    end_frames(1);
+    doc = slurp(path);
+    {
+        const char *dsp = doc ? proc_obj(doc, "dsp") : NULL;
+        check(dsp && num_after(dsp, "distinct_pcs") == 2.0
+              && num_after(dsp, "DSP RAM") == 5.0
+              && strstr(dsp, "\"pc\":\"0xF1B101\",\"addr\":15839489,"
+                             "\"region\":\"DSP RAM\",\"count\":2") != NULL
+              && strstr(dsp, "\"pc\":\"0xF1B100\"") != NULL,
+              "odd PC reported at its own address");
+    }
+    free(doc);
 
     remove(path);
     printf("%s: %d failure(s)\n", fails ? "FAIL" : "OK", fails);

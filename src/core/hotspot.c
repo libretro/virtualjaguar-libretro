@@ -240,6 +240,9 @@ void hotspot_m68k(uint32_t pc)
    hs_hash_add(t, pc & 0x00FFFFFFu, 0);
 }
 
+/* Even local-RAM PCs index the flat array; odd ones (a jump can land a
+ * RISC on one) would share their word's slot there, so they go to the
+ * hash under their exact address. */
 void hotspot_risc(int proc, uint32_t pc, uint32_t stall_ticks)
 {
    struct hs_table *t = &tables[proc];
@@ -247,7 +250,7 @@ void hotspot_risc(int proc, uint32_t pc, uint32_t stall_ticks)
 
    t->total++;
    t->stall_total += stall_ticks;
-   if (off < t->local_size)
+   if (off < t->local_size && !(off & 1u))
    {
       t->local_count[off >> 1]++;
       t->local_stall[off >> 1] += stall_ticks;
@@ -270,7 +273,7 @@ uint64_t hotspot_count(int proc, uint32_t pc, uint64_t *stall_ticks)
    if (proc == HOTSPOT_M68K)
       pc &= 0x00FFFFFFu;
    off = pc - t->local_base;
-   if (off < t->local_size)
+   if (off < t->local_size && !(off & 1u))
    {
       if (stall_ticks)
          *stall_ticks = t->local_stall[off >> 1];

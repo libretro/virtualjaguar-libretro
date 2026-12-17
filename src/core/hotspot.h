@@ -10,10 +10,11 @@
  * stalls) to the frontend log and/or a JSON file, then starts a new window.
  *
  * Storage:
- *   - GPU local RAM (4 KB) and DSP local RAM (8 KB) are small, so their PCs
- *     index a flat array directly: one slot per 16-bit word.
- *   - GPU/DSP code outside local RAM (main DRAM, cart) goes to a small
- *     open-addressed hash per RISC.
+ *   - GPU local RAM (4 KB) and DSP local RAM (8 KB) are small, so their
+ *     even PCs index a flat array directly: one slot per 16-bit word.
+ *   - GPU/DSP code outside local RAM (main DRAM, cart), and any odd PC
+ *     (a RISC can be sent to one by a jump), goes to a small
+ *     open-addressed hash per RISC, keyed by exact PC.
  *   - The 68000's 24-bit space goes to a larger open-addressed hash keyed
  *     by exact PC.
  *   A PC that finds no free hash slot within a few probes is counted as
