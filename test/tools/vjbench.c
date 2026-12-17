@@ -614,6 +614,14 @@ int main(int argc, char **argv)
                         "and/or --timeline-json\n");
         return 2;
     }
+    /* One file for both: the JSON would overwrite the CSV, and both
+     * would still pass for written. */
+    if (tl_csv && tl_json && !strcmp(tl_csv, tl_json))
+    {
+        fprintf(stderr, "vjbench: --timeline-csv and --timeline-json name "
+                        "the same file\n");
+        return 2;
+    }
     if (tl_frame)
     {
         char num[16];

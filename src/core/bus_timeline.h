@@ -79,7 +79,10 @@ enum BusTlMaster
 
 #define BUSTL_MAX_SPANS 65536u   /* recorded spans a frame (idle ones not counted) */
 #define BUSTL_MAX_LINE  1023u    /* VC is an 11-bit halfline counter: lines 0-1023 */
-#define BUSTL_MERGE_GAP 2u       /* a master's charges this close merge into one span */
+#define BUSTL_MERGE_GAP 2u       /* a master's charges this close merge into one span
+                                    (on one scanline: a span never crosses a line's start) */
+#define BUSTL_PEND_MAX  4096u    /* charges past the 68000's clock that each keep their
+                                    own place while they wait for it */
 
 struct BusTlSpan
 {
@@ -100,8 +103,10 @@ struct BusTlFrame
    uint32_t window_start;   /* clocks from frame start to the range's start */
    uint32_t window_clks;    /* clocks the range lasted this frame          */
    uint32_t nspans;         /* spans below, idle ones included             */
-   uint32_t merged;         /* spans joined into a neighbour to stay under
-                               the cap (their gaps read as the span's)     */
+   uint32_t merged;         /* joins that cost a charge its exact place:
+                               spans joined into a neighbour to stay under
+                               the cap (their gaps read as the span's), and
+                               charges joined past BUSTL_PEND_MAX waiting  */
    uint64_t busy[BUSTL_MASTER_COUNT];   /* owned clocks in the range; [IDLE]
                                            is what no master used        */
    const struct BusTlSpan *spans;       /* by start clock                  */

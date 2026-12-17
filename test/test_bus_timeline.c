@@ -133,6 +133,17 @@ static uint32_t sum_len(const struct BusTlFrame *f, int master)
     return n;
 }
 
+/* Clocks `master` was billed on scanline `line`. */
+static uint32_t busy_on_line(const struct BusTlFrame *f, int master,
+                             unsigned line)
+{
+    uint32_t i, n = 0;
+    for (i = 0; i < f->nspans; i++)
+        if (f->spans[i].master == master && f->spans[i].line == line)
+            n += f->spans[i].busy;
+    return n;
+}
+
 static int file_lines(const char *path, const char *needle, int *matches)
 {
     char line[512];
@@ -163,7 +174,7 @@ int main(void)
     struct BusTlRequest req;
     const char *csv = "test_bus_timeline.tmp.csv";
     const char *json = "test_bus_timeline.tmp.json";
-    uint32_t a0, a1, a2, i, sum;
+    uint32_t a0, a1, a2, i, sum, nq;
     int lines, matches;
 
     bus_arbiter_init();
@@ -598,9 +609,10 @@ int main(void)
           && f->merged == 0,
           "overbill: a long wait for the 68000 loses nothing");
 
-    /* A full queue joins waiting charges; it settles none early.  The
-     * oldest waiting charge, a GPU's whose own clock is the frame's end,
-     * still goes to the next frame with 100 68K charges queued behind it. */
+    /* Waiting charges are joined, never settled early.  The oldest
+     * waiting charge, a GPU's whose own clock is the frame's end, still
+     * goes to the next frame with 100 68K charges queued behind it (back
+     * to back, so they wait as one). */
     clk_now = 31700.0;                       /* rel 100                  */
     clk_ahead_master = BUSTL_GPU;
     clk_ahead = 10.0;
@@ -613,19 +625,20 @@ int main(void)
     f = bus_timeline_last();
     check(f && f->busy[BUSTL_GPU] == 0 && f->busy[BUSTL_M68K] == 800
           && span_is(find_span(f, BUSTL_M68K, 0), 100, 800, 800, 0),
-          "queue full: the oldest charge, at the end, is not settled into the frame");
+          "waiting: the oldest charge, at the end, is not settled into the frame");
     clk_now = 31810.0;
     BUSTL_END_FRAME();
     f = bus_timeline_last();
     check(f && f->busy[BUSTL_GPU] == 5 && f->busy[BUSTL_M68K] == 0
           && span_is(find_span(f, BUSTL_GPU, 0), 0, 5, 5, 0),
-          "queue full: it opens the next frame");
+          "waiting: it opens the next frame");
 
     /* Charges each at their own clock, all past the end, more than the
      * queue holds: joined while they wait, all go to the next frame. */
+    nq = BUSTL_PEND_MAX + 6u;
     clk_now = 31900.0;                       /* rel 90                   */
     clk_ahead_master = BUSTL_GPU;
-    for (i = 0; i < 70; i++)
+    for (i = 0; i < nq; i++)
     {
         clk_ahead = 10.0 + 6.0 * i;
         BUSTL_ACCESS(BUSTL_GPU, 500);        /* 100 + 6i, 5 clocks each  */
@@ -635,33 +648,35 @@ int main(void)
     BUSTL_END_FRAME();                       /* the frame ends at 100    */
     f = bus_timeline_last();
     check(f && f->busy[BUSTL_GPU] == 0, "queue full, all past the end: none in this frame");
-    clk_now = 32400.0;
+    clk_now = 31910.0 + 6.0 * nq + 100.0;
     BUSTL_END_FRAME();
     f = bus_timeline_last();
-    check(f && f->busy[BUSTL_GPU] == 350 && find_span(f, BUSTL_GPU, 0)
+    check(f && f->busy[BUSTL_GPU] == 5u * nq && find_span(f, BUSTL_GPU, 0)
           && find_span(f, BUSTL_GPU, 0)->start == 0 && well_formed(f) && idle_disjoint(f),
           "queue full, all past the end: all in the next frame");
+    check(f && f->merged > 0,
+          "queue full: charges joined across a gap are counted as merged");
 
     /* The same across the end: joined charges on both sides of it are cut
      * there, and no clock is lost or counted twice. */
-    clk_now = 32460.0;                       /* rel 60                   */
+    clk_now += 60.0;                         /* rel 60                   */
     clk_ahead_master = BUSTL_GPU;
-    for (i = 0; i < 70; i++)
+    for (i = 0; i < nq; i++)
     {
         clk_ahead = 10.0 + 6.0 * i;
         BUSTL_ACCESS(BUSTL_GPU, 500);        /* 70 + 6i                  */
     }
     clk_ahead_master = -1;
-    clk_now = 32600.0;
+    clk_now += 140.0;
     BUSTL_END_FRAME();                       /* the frame ends at 200    */
     f = bus_timeline_last();
     sum = f ? (uint32_t)f->busy[BUSTL_GPU] : 0;
-    check(f && sum > 0 && sum < 350 && well_formed(f) && idle_disjoint(f),
+    check(f && sum > 0 && sum < 5u * nq && well_formed(f) && idle_disjoint(f),
           "queue full, across the end: part in this frame");
-    clk_now = 33000.0;
+    clk_now += 6.0 * nq + 100.0;
     BUSTL_END_FRAME();
     f = bus_timeline_last();
-    check(f && sum + f->busy[BUSTL_GPU] == 350 && well_formed(f),
+    check(f && sum + f->busy[BUSTL_GPU] == 5u * nq && well_formed(f),
           "queue full, across the end: the rest in the next, nothing lost");
 
     /* A range counts only its own clocks: a charge that runs into it from
@@ -705,6 +720,64 @@ int main(void)
           && span_is(find_span(f, BUSTL_GPU, 0), 100, 100, 100, 1)
           && f->busy[BUSTL_IDLE] == 0,
           "range edge: a charge across the whole range counts the range only");
+
+    /* A charge across a scanline's start is two spans, one a line: the
+     * second line's span starts on its first clock. */
+    bus_timeline_debug(1, 0, BUSTL_MAX_LINE);   /* whole frame: restarts */
+    clk_now = 50000.0;
+    BUSTL_BEGIN_FRAME();
+    BUSTL_HALFLINE(0);                       /* line 0 at 0              */
+    clk_now = 50090.0;
+    BUSTL_ACCESS(BUSTL_DSP, 2000);           /* 90..110                  */
+    clk_now = 50100.0;
+    BUSTL_HALFLINE(2);                       /* line 1 at 100            */
+    clk_now = 50200.0;
+    BUSTL_END_FRAME();
+    f = bus_timeline_last();
+    check(f && count_master(f, BUSTL_DSP) == 2
+          && span_is(find_span(f, BUSTL_DSP, 0), 90, 10, 10, 0)
+          && span_is(find_span(f, BUSTL_DSP, 1), 100, 10, 10, 1)
+          && well_formed(f),
+          "line split: a charge across a line's start is not merged back into one span");
+
+    /* Many separate charges past the 68000's clock (more than the queue
+     * used to hold) on both sides of a scanline's start: each keeps its
+     * place, so each line is billed exactly its own. */
+    BUSTL_HALFLINE(0);                       /* line 0 at 0              */
+    clk_ahead_master = BUSTL_GPU;
+    for (i = 0; i < 1000; i++)
+    {
+        clk_ahead = 10.0 + 2.0 * i;
+        BUSTL_ACCESS(BUSTL_GPU, 100);        /* 1 clock at 10 + 2i       */
+    }
+    clk_ahead_master = -1;
+    clk_now = 51200.0;
+    BUSTL_HALFLINE(2);                       /* line 1 at 1000           */
+    clk_now = 53200.0;
+    BUSTL_END_FRAME();
+    f = bus_timeline_last();
+    check(f && f->busy[BUSTL_GPU] == 1000
+          && busy_on_line(f, BUSTL_GPU, 0) == 495
+          && busy_on_line(f, BUSTL_GPU, 1) == 505 && f->merged == 0,
+          "waiting charges: each line billed its own clocks");
+    check(f && count_master(f, BUSTL_GPU) == 2
+          && span_is(find_span(f, BUSTL_GPU, 0), 10, 989, 495, 0)
+          && span_is(find_span(f, BUSTL_GPU, 1), 1000, 1009, 505, 1),
+          "waiting charges: line 1's span starts on its first charge");
+
+    /* Fractional measured waits add up over a frame: 100 accesses of 2.83
+     * clocks are 283 clocks, not 100 rounded to 3. */
+    BUSTL_HALFLINE(0);
+    for (i = 0; i < 100; i++)
+    {
+        clk_now = 53200.0 + 10.0 * i;
+        BUSTL_ACCESS(BUSTL_M68K, 283);
+    }
+    clk_now = 55200.0;
+    BUSTL_END_FRAME();
+    f = bus_timeline_last();
+    check(f && f->busy[BUSTL_M68K] == 283 && well_formed(f),
+          "fractions: hundredths carry from access to access");
 
     /* ---- off again ---------------------------------------------------- */
     bus_timeline_shutdown();

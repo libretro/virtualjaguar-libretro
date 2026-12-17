@@ -203,7 +203,8 @@ for BAD in "--frames 12abc" "--frames" "--press" "--load-state" \
            "--timeline-frame 5" "--timeline-csv $WORK/x.csv" \
            "--timeline-frame 5 --timeline-csv" \
            "--timeline-frame 5 --timeline-json $WORK/x.json --timeline-lines 9:3" \
-           "--timeline-frame 5 --timeline-json $WORK/x.json --timeline-lines 9"; do
+           "--timeline-frame 5 --timeline-json $WORK/x.json --timeline-lines 9" \
+           "--timeline-frame 5 --timeline-csv $WORK/x.tl --timeline-json $WORK/x.tl"; do
     # $BAD deliberately unquoted: it is a flag plus an optional value.
     if "$BENCH" "$CORE" "$ROM" $BAD > "$WORK/arg.json" 2> "$WORK/arg.err"; then
         echo "FAIL: vjbench accepted '$BAD'" >&2

@@ -2728,16 +2728,16 @@ test/tools/test_cart_probe_video: test/tools/test_cart_probe_video.c test/tools/
 BUS_TIMELINE_SRC := src/core/bus_timeline.c
 
 test/test_dram_timing: test/test_dram_timing.c src/core/bus_arbiter.c src/core/bus_arbiter.h src/core/bus_profile.c src/core/bus_profile.h $(BUS_TIMELINE_SRC)
-	$(CC) -O2 -Wall -std=c99 -o $@ test/test_dram_timing.c src/core/bus_arbiter.c src/core/bus_profile.c $(BUS_TIMELINE_SRC)
+	$(CC) -O2 -Wall -std=c99 $(INCFLAGS) -o $@ test/test_dram_timing.c src/core/bus_arbiter.c src/core/bus_profile.c $(BUS_TIMELINE_SRC)
 
 test/test_bus_profile: test/test_bus_profile.c src/core/bus_arbiter.c src/core/bus_arbiter.h src/core/bus_profile.c src/core/bus_profile.h $(BUS_TIMELINE_SRC)
-	$(CC) -O2 -Wall -std=c99 -o $@ test/test_bus_profile.c src/core/bus_arbiter.c src/core/bus_profile.c $(BUS_TIMELINE_SRC)
+	$(CC) -O2 -Wall -std=c99 $(INCFLAGS) -o $@ test/test_bus_profile.c src/core/bus_arbiter.c src/core/bus_profile.c $(BUS_TIMELINE_SRC)
 
 test/test_almanac_timing: test/test_almanac_timing.c test/almanac_timing.h src/core/bus_arbiter.c src/core/bus_arbiter.h src/core/bus_profile.c src/core/bus_profile.h src/core/event.h src/core/jaguar.h $(BUS_TIMELINE_SRC)
 	$(CC) -O2 -Wall -std=c99 $(INCFLAGS) -o $@ test/test_almanac_timing.c src/core/bus_arbiter.c src/core/bus_profile.c $(BUS_TIMELINE_SRC)
 
 test/test_bus_timeline: test/test_bus_timeline.c src/core/bus_arbiter.c src/core/bus_arbiter.h src/core/bus_profile.c src/core/bus_profile.h src/core/bus_timeline.c src/core/bus_timeline.h
-	$(CC) -O2 -Wall -std=c99 -o $@ test/test_bus_timeline.c src/core/bus_arbiter.c src/core/bus_profile.c src/core/bus_timeline.c
+	$(CC) -O2 -Wall -std=c99 $(INCFLAGS) -o $@ test/test_bus_timeline.c src/core/bus_arbiter.c src/core/bus_profile.c src/core/bus_timeline.c
 
 test/tools/netlink_game: test/tools/netlink_game.c test/harness/harness.c test/harness/harness.h
 	$(CC) -O2 -Wall -std=c99 $(INCFLAGS) -Itest \

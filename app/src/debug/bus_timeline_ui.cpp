@@ -264,8 +264,9 @@ void busTimelineToolDraw() {
                 if (fr.info.merged)
                     ui::coloredWrapped(ui::vec4(ui::pal().warning),
                                        "Over the core's span limit: nearby spans of a row were joined, so short gaps "
-                                       "between them read as busy, not idle (every billed clock still counts). Narrow "
-                                       "the scanline range for full detail.");
+                                       "between them read as busy, not idle, and a joined span's clocks may sit a little "
+                                       "off their exact place (every billed clock still counts). Narrow the scanline "
+                                       "range for full detail.");
                 if (fr.info.window_clks == 0)
                     ImGui::TextDisabled("The range has no scanlines in this frame.");
                 else

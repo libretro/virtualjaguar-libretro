@@ -84,9 +84,13 @@ holds the picture; Zoom widens the rows for a closer look.
   copy loop during boot, say) shows over 100% on its own, with its last span
   running past the end of the frame.  That is the model's accounting, shown as
   it is.
-- A master's back-to-back charges (2 clocks apart or less) merge into one
-  span; `len` is the span's extent and `busy` the clocks the master was billed
-  inside it, so `busy` can be less than `len`.
+- A master's back-to-back charges (2 clocks apart or less) on one scanline
+  merge into one span; `len` is the span's extent and `busy` the clocks the
+  master was billed inside it, so `busy` can be less than `len`.  A span never
+  runs on into the next scanline: a charge across a line's start is cut there.
+- Measured waits come in hundredths of a clock; whole clocks are billed and
+  the rest carried to the master's next access, as the arbiter carries them,
+  so a frame's `busy_clks` add up to what was charged.
 - `line` is the scanline (`VC >> 1`, so 0 to 1023 counted in halflines over
   two) the span starts on.  A range keeps the part of each charge that falls
   on its lines: a charge running into the range from the line before it, or
@@ -104,6 +108,11 @@ holds the picture; Zoom widens the rows for a closer look.
   billed clock still counts in `busy_clks` and shows in its row, and the idle
   row never covers one; the short gaps inside a joined span read as that
   span's, so its `busy` is less than its `len`.
+- A charge past the 68000's clock waits for it (its frame and scanline are
+  known only then), each in its own place, up to 4,096 waiting at once.  Past
+  that, two of a row's neighbouring waiting charges are joined: back-to-back
+  ones lose nothing; any other join keeps every clock but not where each was
+  billed, and counts in `spans_merged` too.
 
 ## CSV
 
@@ -142,7 +151,7 @@ where the previous `retro_run` frame ended.
 | `window_start`, `window_clks` | where the range starts in the frame, and how long it lasts, in clocks |
 | `busy_clks` | clocks billed to each master inside the range; `idle` is the range's uncovered clocks |
 | `share_pct` | `busy_clks` over `window_clks`, in percent, two decimals |
-| `spans_kept`, `spans_merged` | spans listed below; spans joined into a neighbour to stay under the cap |
+| `spans_kept`, `spans_merged` | spans listed below; joins that cost a span its exact place (spans joined into a neighbour to stay under the cap, waiting charges joined past 4,096) |
 | `span_fields` | the order of each span's fields |
 | `spans` | the spans, sorted by start |
 
