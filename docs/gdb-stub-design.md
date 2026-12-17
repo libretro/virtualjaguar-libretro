@@ -713,7 +713,12 @@ from how this document originally described them:
   raw pokes (like `m68k_set_reg`), not simulated MMIO writes, specifically
   so that GDB setting PC or FLAGS does not also trigger a G_CTRL/D_CTRL-
   style side effect (e.g. toggling GPUGO) as a surprise side effect of a
-  register-inspection action.
+  register-inspection action. The FLAGS pair is the one exception to
+  "raw": the RISC keeps the live N/C/Z bits outside the flags word, so
+  `GPUGetFlags`/`DSPGetFlags` merge them in, and `GPUSetFlags`/
+  `DSPSetFlags` load them and re-select the register bank as a host
+  G_FLAGS/D_FLAGS write would -- still with no interrupt-latch clear, no
+  interrupt dispatch, and IMASK taken as written.
 - **The RISC disassembler is genuinely shared, not just "not duplicated
   in spirit."** `src/debug/gdbdisasm.h` is a header-only module included
   by both `src/debug/gdbtarget.c` (`monitor disasm`, live) and

@@ -10,7 +10,9 @@
  * the GPU, and that a raw ^C (0x03) halts a running machine with T02 --
  * also when it shares a pump pass with a step, or follows a packet the
  * client abandoned part-way -- and that a step of a 68K in STOP (which
- * never reaches its instruction hook) is still answered.
+ * never reaches its instruction hook) is still answered. A 'P' of the
+ * GPU's and the DSP's FLAGS re-selects the register bank (REGPAGE) and
+ * sets the N/C/Z the RISC branches on (risc_flags_via_P).
  *
  * The app's debug interface (vj_debug_iface.h) is attached alongside the
  * socket client, as a frontend with its debugger open would be: an app
@@ -282,6 +284,91 @@ static int connect_stub(int port)
     return fd;
 }
 
+/* A single-register P write of FLAGS (register $21) on the current RISC
+ * target must act as a flags write: REGPAGE re-selects the register
+ * bank R0-R31 name, and N/C/Z are the condition codes the RISC branches
+ * on, not only bits of a stored word.  The RISC is halted on `at`, with
+ * a nop at at+2.  Each condition is checked with a one-instruction jr
+ * written at `at`: taken (delay slot executed inline) lands on at+6,
+ * not taken on at+2.  Everything touched is put back. */
+static void risc_flags_via_P(step_ctx *c, const char *who, unsigned at)
+{
+    static const struct { unsigned bits; unsigned op; int taken; const char *what; } t[] = {
+        { 1u, 0xd442u, 1, "Z set: jr EQ taken" },
+        { 0u, 0xd442u, 0, "Z clear: jr EQ not taken" },
+        { 2u, 0xd448u, 1, "C set: jr CS taken" },
+        { 0u, 0xd448u, 0, "C clear: jr CS not taken" },
+        { 4u, 0xd458u, 1, "N set: jr MI taken" },
+        { 0u, 0xd458u, 0, "N clear: jr MI not taken" }
+    };
+    char r[256], pkt[128], what[160], want[16], f0[16], r0[16], op0[16];
+    unsigned flags0 = 0, base;
+    size_t i;
+    int n;
+
+    n = cmd(c, "p21", f0, sizeof(f0));
+    check(c, n == 8 && sscanf(f0, "%8x", &flags0) == 1, "p21 reads the flags", f0);
+    base = flags0 & ~(0x4000u | 0x8u | 0x7u);   /* REGPAGE, IMASK, N/C/Z off */
+    n = cmd(c, "p0", r0, sizeof(r0));
+    snprintf(pkt, sizeof(pkt), "m%x,2", at);
+    n = cmd(c, pkt, op0, sizeof(op0));
+
+    /* --- REGPAGE switches the bank R0 names ------------------------- */
+    n = cmd(c, "P0=11111111", r, sizeof(r));
+    snprintf(pkt, sizeof(pkt), "P21=%08x", base | 0x4000u);
+    n = cmd(c, pkt, r, sizeof(r));
+    snprintf(what, sizeof(what), "%s: P21 with REGPAGE set", who);
+    check(c, n > 0 && strcmp(r, "OK") == 0, what, r);
+    n = cmd(c, "P0=22222222", r, sizeof(r));
+    n = cmd(c, "p0", r, sizeof(r));
+    snprintf(what, sizeof(what), "%s: P0 in bank 1 reads back", who);
+    check(c, n > 0 && strcmp(r, "22222222") == 0, what, r);
+    snprintf(pkt, sizeof(pkt), "P21=%08x", base);
+    n = cmd(c, pkt, r, sizeof(r));
+    n = cmd(c, "p0", r, sizeof(r));
+    snprintf(what, sizeof(what), "%s: P21 clearing REGPAGE selects bank 0 (R0 = 11111111)", who);
+    check(c, n > 0 && strcmp(r, "11111111") == 0, what, r);
+    snprintf(pkt, sizeof(pkt), "P21=%08x", base | 0x4000u);
+    n = cmd(c, pkt, r, sizeof(r));
+    n = cmd(c, "p0", r, sizeof(r));
+    snprintf(what, sizeof(what), "%s: P21 setting REGPAGE selects bank 1 (R0 = 22222222)", who);
+    check(c, n > 0 && strcmp(r, "22222222") == 0, what, r);
+    snprintf(pkt, sizeof(pkt), "P21=%08x", base);
+    n = cmd(c, pkt, r, sizeof(r));
+    snprintf(pkt, sizeof(pkt), "P0=%s", r0);
+    n = cmd(c, pkt, r, sizeof(r));
+
+    /* --- N/C/Z written by P are the ones the RISC branches on -------- */
+    for (i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
+        snprintf(pkt, sizeof(pkt), "M%x,2:%04x", at, t[i].op);
+        n = cmd(c, pkt, r, sizeof(r));
+        snprintf(pkt, sizeof(pkt), "P20=%08x", at);
+        n = cmd(c, pkt, r, sizeof(r));
+        snprintf(pkt, sizeof(pkt), "P21=%08x", base | t[i].bits);
+        n = cmd(c, pkt, r, sizeof(r));
+        n = cmd(c, "p21", r, sizeof(r));
+        snprintf(want, sizeof(want), "%08x", base | t[i].bits);
+        snprintf(what, sizeof(what), "%s: p21 reads back the P21 write (%s)", who, t[i].what);
+        check(c, n > 0 && strcmp(r, want) == 0, what, r);
+        n = wait_stop(c, "s", r, sizeof(r));
+        n = cmd(c, "p20", r, sizeof(r));
+        snprintf(want, sizeof(want), "%08x", t[i].taken ? at + 6 : at + 2);
+        snprintf(what, sizeof(what), "%s: P21 then s, %s", who, t[i].what);
+        check(c, n > 0 && strcmp(r, want) == 0, what, r);
+    }
+
+    snprintf(pkt, sizeof(pkt), "M%x,2:%s", at, op0);
+    n = cmd(c, pkt, r, sizeof(r));
+    snprintf(pkt, sizeof(pkt), "P20=%08x", at);
+    n = cmd(c, pkt, r, sizeof(r));
+    snprintf(pkt, sizeof(pkt), "P21=%s", f0);
+    n = cmd(c, pkt, r, sizeof(r));
+    n = cmd(c, "p20", r, sizeof(r));
+    snprintf(want, sizeof(want), "%08x", at);
+    snprintf(what, sizeof(what), "%s: pc and code put back", who);
+    check(c, n > 0 && strcmp(r, want) == 0, what, r);
+}
+
 static void session(step_ctx *c)
 {
     char r[4096], pkt[512], g[512];
@@ -421,6 +508,40 @@ static void session(step_ctx *c)
     check(c, n > 0 && strcmp(r, "00f03006") == 0, "GPU breakpoint hit", r);
     n = cmd(c, "z0,f03006,2", r, sizeof(r));
     check(c, n > 0 && strcmp(r, "OK") == 0, "z0 on the GPU", r);
+
+    /* --- P writes of FLAGS on the GPU, then the DSP ------------------- */
+    risc_flags_via_P(c, "GPU", 0xf03006u);
+    /* The 68K starts the DSP (D_PC, D_CTRL) and goes back to its bra.s *
+     * loop: $1030 move.l #$F1B000,D_PC; move.l #1,D_CTRL; jmp $101A.
+     * DSP: $F1B000 nop, nop, jr T,*, nop. */
+    monitor_hex("target 68k", pkt);
+    n = cmd(c, pkt, r, sizeof(r));
+    n = cmd(c, "M1030,1a:23fc00f1b00000f1a110" "23fc0000000100f1a114" "4ef90000101a",
+            r, sizeof(r));
+    check(c, n > 0 && strcmp(r, "OK") == 0, "M writes the DSP start code", r);
+    n = cmd(c, "Mf1b000,8:e400e400d7e0e400", r, sizeof(r));
+    check(c, n > 0 && strcmp(r, "OK") == 0, "M writes the DSP program", r);
+    n = cmd(c, "P11=00001030", r, sizeof(r));
+    check(c, n > 0 && strcmp(r, "OK") == 0, "P11 to the DSP start code", r);
+    monitor_hex("target dsp", pkt);
+    n = cmd(c, pkt, r, sizeof(r));
+    check(c, n > 0 && strcmp(r, "OK") == 0, "monitor target dsp", r);
+    n = wait_stop(c, "s", r, sizeof(r));
+    check(c, n > 0 && strncmp(r, "T05", 3) == 0, "s on the DSP target stops", r);
+    n = cmd(c, "p20", r, sizeof(r));
+    check(c, n > 0 && strcmp(r, "00f1b000") == 0, "DSP halted on its first instruction", r);
+    risc_flags_via_P(c, "DSP", 0xf1b000u);
+    monitor_hex("target gpu", pkt);
+    n = cmd(c, pkt, r, sizeof(r));
+    check(c, n > 0 && strcmp(r, "OK") == 0, "monitor target gpu (after the DSP)", r);
+    n = cmd(c, "p20", r, sizeof(r));
+    check(c, n > 0 && strcmp(r, "00f03006") == 0, "GPU still halted on its jr T,*", r);
+    /* Halt the machine in the GPU again (one step of jr T,*), as it was
+     * before the DSP block: the ^C race below is decided by which
+     * processor the last halt left mid-timeslice. */
+    n = wait_stop(c, "s", r, sizeof(r));
+    n = cmd(c, "p20", r, sizeof(r));
+    check(c, n > 0 && strcmp(r, "00f03006") == 0, "GPU s of jr T,* stays put", r);
 
     /* A ^C that loses the race to another stop (here the GPU step it was
      * sent right behind) is answered by that stop: its 68K one-shot must
