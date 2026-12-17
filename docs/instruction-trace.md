@@ -56,7 +56,11 @@ The JSON report then has `"instr_trace":{"file":...,"cpu":...,"frames":"S:N","ro
 `mem` column is filled there.
 
 The core logs `[itrace] recording ...` when the window starts and
-`[itrace] wrote N instructions (GPU a, DSP b) to FILE` when it ends.
+`[itrace] wrote N instructions (GPU a, DSP b) to FILE` when it ends.  If
+the file stops taking data (a full disk, say), the trace stops at the end
+of that frame and logs `[itrace] writing FILE failed: the trace is
+incomplete ...` instead.  A file that cannot even take its header is
+refused up front, like one that cannot be opened.
 
 ## The reasons need the timing model
 

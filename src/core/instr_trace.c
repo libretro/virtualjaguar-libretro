@@ -88,6 +88,7 @@ static instr_trace_log_t  it_log;
 static int                it_configured;   /* a configuration is held  */
 static int                it_done;         /* its window is over       */
 static int                it_cap_logged;
+static int                it_write_failed; /* a write, flush or close failed */
 static unsigned           it_mask;
 static char               it_path[1024];
 static uint32_t           it_start_arg;    /* as given (0 = next)      */
@@ -188,7 +189,9 @@ static void it_flush(void)
             fprintf(it_file, ",%lu", (unsigned long)r->part[k]);
          fputc('\n', it_file);
       }
-      fflush(it_file);
+      /* The stream's error flag catches any failed write above. */
+      if (fflush(it_file) != 0 || ferror(it_file))
+         it_write_failed = 1;
    }
    it_rows += it_n;
    it_n = 0;
@@ -210,13 +213,22 @@ static void it_finish(void)
    if (!it_file)
       return;
    it_flush();
-   fclose(it_file);
+   if (fclose(it_file) != 0)
+      it_write_failed = 1;
    it_file = NULL;
-   snprintf(it_line, sizeof(it_line),
-            "[itrace] wrote %lu instructions (GPU %lu, DSP %lu) to %s",
-            (unsigned long)it_rows,
-            (unsigned long)it_cpu_rows[ITRACE_CPU_GPU],
-            (unsigned long)it_cpu_rows[ITRACE_CPU_DSP], it_path);
+   if (it_write_failed)
+      snprintf(it_line, sizeof(it_line),
+               "[itrace] writing %s failed: the trace is incomplete "
+               "(%lu instructions recorded, GPU %lu, DSP %lu, not all "
+               "written)", it_path, (unsigned long)it_rows,
+               (unsigned long)it_cpu_rows[ITRACE_CPU_GPU],
+               (unsigned long)it_cpu_rows[ITRACE_CPU_DSP]);
+   else
+      snprintf(it_line, sizeof(it_line),
+               "[itrace] wrote %lu instructions (GPU %lu, DSP %lu) to %s",
+               (unsigned long)it_rows,
+               (unsigned long)it_cpu_rows[ITRACE_CPU_GPU],
+               (unsigned long)it_cpu_rows[ITRACE_CPU_DSP], it_path);
    it_emit();
    if (it_dropped)
    {
@@ -263,6 +275,17 @@ int instr_trace_configure(unsigned cpu_mask, const char *path,
    it_stop();
    it_buf = (itrace_rec *)malloc(ITRACE_BUF_RECORDS * sizeof(itrace_rec));
    it_file = it_buf ? fopen(path, "w") : NULL;
+   /* The header goes out at once, so a destination that takes no data
+    * (a full disk) is refused here, like one that cannot be opened. */
+   if (it_file
+       && (fputs("cpu,frame,vc,clock,pc,opcode,disasm,next_pc,rn,cycles,base,"
+                 "wait,reason,score,raw,port,flags,extra,mem,branch,other\n",
+                 it_file) == EOF
+           || fflush(it_file) != 0))
+   {
+      fclose(it_file);
+      it_file = NULL;
+   }
    if (!it_file)
    {
       free(it_buf);
@@ -281,13 +304,11 @@ int instr_trace_configure(unsigned cpu_mask, const char *path,
    it_rows      = 0;
    it_dropped   = 0;
    it_cap_logged = 0;
+   it_write_failed = 0;
    it_cpu_rows[ITRACE_CPU_GPU] = 0;
    it_cpu_rows[ITRACE_CPU_DSP] = 0;
    it_configured = 1;
    it_done       = 0;
-   fputs("cpu,frame,vc,clock,pc,opcode,disasm,next_pc,rn,cycles,base,"
-         "wait,reason,score,raw,port,flags,extra,mem,branch,other\n", it_file);
-   fflush(it_file);
    snprintf(it_line, sizeof(it_line),
             "[itrace] recording %s instructions, frames %lu-%lu, to %s",
             mask_name(cpu_mask), (unsigned long)it_start,
@@ -341,7 +362,10 @@ void instr_trace_frame_end(void)
       return;
    if (it_n)
       it_flush();
-   if (it_frame >= it_start && it_frame - it_start + 1 >= it_count)
+   /* The window is over, or the file stopped taking data: stop paying
+    * for records nobody can read, and say so. */
+   if ((it_frame >= it_start && it_frame - it_start + 1 >= it_count)
+       || it_write_failed)
    {
       it_finish();
       it_done = 1;

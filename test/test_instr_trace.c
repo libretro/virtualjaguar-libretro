@@ -15,14 +15,22 @@
  * other) and that the parts add up to the wait, the external-load split
  * between score and mem, a counter reset mid-window, the disassembly
  * (movei shows its immediate, not a late-written Rn), the row cap, an idempotent reconfigure, the
- * option/env parsers, and an unwritable path.
+ * option/env parsers, an unwritable path, and a destination that stops
+ * taking data (the trace stops and reports itself incomplete).
  *
  * The real hooks in gpu.c/dsp.c are covered by test_instr_trace_core.c.
  */
+#if !defined(_WIN32) && !defined(_XOPEN_SOURCE)
+#define _XOPEN_SOURCE 600   /* getrlimit, SIGXFSZ under -std=c99 */
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
+#ifndef _WIN32
+#include <signal.h>
+#include <sys/resource.h>
+#endif
 
 #include "../src/core/instr_trace.h"
 
@@ -300,6 +308,53 @@ int main(void)
    instr_trace_frame_begin();
    CHECK(!instrTraceGPU, "nothing armed after a refused configure");
    instr_trace_frame_end();
+
+#ifndef _WIN32
+   /* ---- a destination that takes no data: refused at the header ---------- */
+   {
+      FILE *probe = fopen("/dev/full", "w");
+      if (probe)
+      {
+         fclose(probe);
+         logbuf[0] = '\0';
+         CHECK(!instr_trace_configure(ITRACE_MASK_GPU, "/dev/full", 0, 1, 0, log_line),
+               "a full device is refused when the header cannot be written");
+         CHECK(strstr(logbuf, "cannot write the instruction trace to /dev/full") != NULL,
+               "and that is logged: %s", logbuf);
+      }
+   }
+
+   /* ---- a destination that fills up mid-trace ---------------------------- */
+   {
+      struct rlimit old, lim;
+      if (getrlimit(RLIMIT_FSIZE, &old) == 0)
+      {
+         signal(SIGXFSZ, SIG_IGN);   /* a write past the limit fails (EFBIG) */
+         lim = old;
+         lim.rlim_cur = 300;         /* the header fits, ten rows do not */
+         CHECK(setrlimit(RLIMIT_FSIZE, &lim) == 0, "limit the file size");
+         logbuf[0] = '\0';
+         CHECK(instr_trace_configure(ITRACE_MASK_GPU, path, 0, 3, 0, log_line),
+               "configure a 3-frame window on a file that will fill");
+         instr_trace_frame_begin();
+         CHECK(instrTraceGPU, "armed");
+         for (r = 0; r < 10; r++)
+         {
+            instr add = { OP(0, 1, 2), 0, 1, 0, 0, 0, 0, 0, 0, 0, 0 };
+            run_gpu(0xF03000 + 2 * (uint32_t)r, &add);
+         }
+         instr_trace_frame_end();
+         CHECK(setrlimit(RLIMIT_FSIZE, &old) == 0, "restore the file size limit");
+         CHECK(!instrTraceGPU, "a failed write ends the trace at the frame's end");
+         CHECK(strstr(logbuf, "failed: the trace is incomplete (10 instructions") != NULL
+               && strstr(logbuf, "[itrace] wrote ") == NULL,
+               "reported as incomplete, not as written: %s", logbuf);
+         instr_trace_frame_begin();
+         CHECK(!instrTraceGPU, "the rest of the window is not recorded");
+         instr_trace_frame_end();
+      }
+   }
+#endif
 
    /* ---- shutdown restarts the frame count --------------------------------- */
    instr_trace_shutdown();
