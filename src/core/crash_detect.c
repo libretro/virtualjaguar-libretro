@@ -437,7 +437,7 @@ static uint32_t bh_seen[BH_SEEN_MAX];  /* proc<<28 | kind<<24 | pc */
 static unsigned bh_seen_count;
 static unsigned bh_count[BUS_HAZARD_KINDS];
 
-/* DSP long store to DRAM waiting for an external load. */
+/* DSP long store waiting for an external load. */
 static int      bh_dsp_store_pending;
 static uint32_t bh_dsp_store_pc;
 static uint32_t bh_dsp_store_addr;
@@ -529,12 +529,12 @@ unsigned BusHazardCount(unsigned kind)
    return kind < BUS_HAZARD_KINDS ? bh_count[kind] : 0;
 }
 
-/* A DSP long store to DRAM no external load followed. */
+/* A DSP long store no external load followed. */
 static void bh_dsp_store_lost(const char *after)
 {
    char what[256];
    bh_dsp_store_pending = 0;
-   sprintf(what, "long store to DRAM ($%06X) %s: JERRY's 16-bit bus can "
+   sprintf(what, "long store to $%06X %s: JERRY's 16-bit bus can "
            "write the second word with the first word's data "
            "(UNCONFIRMED: #1310; cf. HBW GPU/DSP #7)",
            (unsigned)bh_dsp_store_addr, after);
@@ -568,9 +568,11 @@ void BusHazardRiscAccess(uint32_t who, uint32_t addr, unsigned size, int write)
                return;
             bh_dsp_store_lost("followed by another external store, not a load");
          }
-         /* Only a store that reaches DRAM: JaguarWriteLong discards
-          * $200000-$7FFFFF, so nothing is written there. */
-         if (size == 4 && addr <= BH_DRAM_HI)
+         /* Every long store that leaves JERRY on its 16-bit bus: DRAM,
+          * cartridge space and TOM (HBW GPU/DSP #7 names no region).
+          * Not $200000-$7FFFFF: JaguarWriteLong discards it there, so
+          * nothing is written. */
+         if (size == 4 && (addr <= BH_DRAM_HI || addr >= BH_CART_LO))
          {
             bh_dsp_store_pending = 1;
             bh_dsp_store_pc = bh_pc(DSP);
@@ -729,7 +731,7 @@ void CrashDetectPollNote(struct CrashDetectSpin *s, uint32_t pc,
       s->poll_n++;
    }
    else
-      s->poll_more++;
+      s->poll_more = 1;     /* past the table: not kept, so not counted */
 }
 
 void CrashDetectPollRead(uint32_t who, uint32_t addr, unsigned size, uint32_t val)
@@ -847,10 +849,17 @@ static void dl_describe_polls(char *out, const struct CrashDetectSpin *s, int ri
               (unsigned)s->poll_val[i]);
       dl_cat(out, item);
    }
-   if (s->poll_n - shown + s->poll_more)
+   if (s->poll_more)
+   {
+      /* At least one address past the table, how many is not known. */
+      char item[32];
+      sprintf(item, " and over %u more", s->poll_n - shown);
+      dl_cat(out, item);
+   }
+   else if (s->poll_n > shown)
    {
       char item[32];
-      sprintf(item, " and %u more", s->poll_n - shown + s->poll_more);
+      sprintf(item, " and %u more", s->poll_n - shown);
       dl_cat(out, item);
    }
    dl_cat(out, " (unchanged)");

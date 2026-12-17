@@ -75,6 +75,7 @@
       CrashDetect*;
       crashDetectPollWatch;
       BusHazard*;
+      vj_log_cb;
       joystickReadCount;
       BUTCH*;
       GetRamPtr;

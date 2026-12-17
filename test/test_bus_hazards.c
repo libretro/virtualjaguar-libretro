@@ -16,6 +16,7 @@
 #include <stdio.h>
 #include <stdint.h>
 #include <string.h>
+#include <stdarg.h>
 #include <dlfcn.h>
 
 /* src/core/vjag_memory.h */
@@ -82,6 +83,8 @@ static void (*gpu_write_word)(uint32_t, uint16_t, uint32_t);
 static void (*dsp_write_long)(uint32_t, uint32_t, uint32_t);
 static void (*state_loaded)(void);
 static unsigned int (*m68k_fetch16)(unsigned int);
+typedef void (*log_fn_t)(int, const char *, ...);   /* retro_log_printf_t */
+static log_fn_t *log_cb;
 
 static unsigned fails;
 
@@ -162,13 +165,29 @@ static void bus_cases(void)
    tick_fn();
    expect("split halves, JERRY space", BUS_HAZARD_DSP_LONG_STORE, 2);
 
-   /* A long store outside DRAM (TOM registers) is not checked. */
+   /* A long store to TOM or cartridge space crosses JERRY's 16-bit bus
+    * too (#1318 review, round 5): checked like DRAM.  Its two word halves
+    * (JaguarWriteLong splits a long outside DRAM) are the same store. */
    dsp_insn(0xF1B050);
    risc_fn(DSP, 0xF02114, 4, 1);
+   risc_fn(DSP, 0xF02114, 2, 1);
+   risc_fn(DSP, 0xF02116, 2, 1);
    tick_fn();
-   expect("store to TOM", BUS_HAZARD_DSP_LONG_STORE, 2);
+   expect("store to TOM", BUS_HAZARD_DSP_LONG_STORE, 3);
+   dsp_insn(0xF1B046);
+   risc_fn(DSP, 0x800100, 4, 1);
+   risc_fn(DSP, 0x800100, 2, 1);
+   risc_fn(DSP, 0x800102, 2, 1);
+   dsp_insn(0xF1B048);
+   risc_fn(DSP, 0x800104, 4, 1);
+   expect("cartridge store then store", BUS_HAZARD_DSP_LONG_STORE, 4);
+   /* the second one, then a load: legal */
+   dsp_insn(0xF1B04A);
+   risc_fn(DSP, 0x800200, 2, 0);
+   tick_fn();
+   expect("cartridge store then load", BUS_HAZARD_DSP_LONG_STORE, 4);
 
-   /* Nor one to unpopulated $200000-$7FFFFF: JaguarWriteLong discards it,
+   /* Not one to unpopulated $200000-$7FFFFF: JaguarWriteLong discards it,
     * nothing reaches DRAM (#1318 review). */
    dsp_insn(0xF1B054);
    risc_fn(DSP, 0x300000, 4, 1);
@@ -178,12 +197,12 @@ static void bus_cases(void)
    dsp_insn(0xF1B058);
    risc_fn(DSP, 0x200000, 4, 1);
    tick_fn();
-   expect("store to unpopulated space", BUS_HAZARD_DSP_LONG_STORE, 2);
+   expect("store to unpopulated space", BUS_HAZARD_DSP_LONG_STORE, 4);
    /* The last DRAM long still counts. */
    dsp_insn(0xF1B05A);
    risc_fn(DSP, 0x1FFFFC, 4, 1);
    tick_fn();
-   expect("store to the last DRAM long", BUS_HAZARD_DSP_LONG_STORE, 3);
+   expect("store to the last DRAM long", BUS_HAZARD_DSP_LONG_STORE, 5);
 
    /* A savestate loaded after a long store: the store belongs to the run
     * before the load, nothing is reported for it (#1318 review). */
@@ -191,7 +210,7 @@ static void bus_cases(void)
    risc_fn(DSP, 0x001100, 4, 1);
    state_loaded();
    tick_fn();
-   expect("store, then savestate load", BUS_HAZARD_DSP_LONG_STORE, 3);
+   expect("store, then savestate load", BUS_HAZARD_DSP_LONG_STORE, 5);
 
    /* DSP DMAEN: any external access. */
    dsp_set_flags(0x8000);
@@ -516,9 +535,17 @@ static void spin_cases(void)
    for (i = 0; i < 40; i++)
       poll_note(&s, 0x4002, 0x3000 + i * 4, 0);
    /* 0x1000, 0x3100 and 0x3000.. already kept: 40 + 2 addresses */
-   if (s.poll_n != CD_DL_POLL_MAX || s.poll_more != 40 + 2 - CD_DL_POLL_MAX)
+   if (s.poll_n != CD_DL_POLL_MAX || s.poll_more != 1)
    {
       fprintf(stderr, "FAIL: poll table cap: n %u more %u\n", s.poll_n, s.poll_more);
+      fails++;
+   }
+   /* Past the table: a flag, not a count of reads (#1318 review, round 5). */
+   for (i = 0; i < 10; i++)
+      poll_note(&s, 0x4002, 0x3100 + 0x400, 0);
+   if (s.poll_more != 1)
+   {
+      fprintf(stderr, "FAIL: repeated read past the table counted: more %u\n", s.poll_more);
       fails++;
    }
    /* Leaving the window (progress) forgets it all. */
@@ -597,6 +624,52 @@ static void want_fires(const char *name, unsigned want)
       fprintf(stderr, "FAIL: %s: %u deadlock report(s), want %u\n", name, cd_fires(), want);
       fails++;
    }
+}
+
+/* The deadlock line, captured through the core's log callback. */
+static char dl_line[1024];
+
+static void capture_log(int level, const char *fmt, ...)
+{
+   va_list ap;
+   (void)level;
+   if (strncmp(fmt, "[CRASH-DETECT] deadlock", 23) != 0)
+      return;
+   va_start(ap, fmt);
+   vsnprintf(dl_line, sizeof(dl_line), fmt, ap);
+   va_end(ap);
+}
+
+/* A loop reading more addresses than the table keeps (#1318 review,
+ * round 5): 32 kept, then one more address read five times a frame.  The
+ * line must not count those reads as addresses: "and over 28 more", not
+ * "and 328 more". */
+static void poll_overflow_case(void)
+{
+   static const uint32_t fb[64];
+   unsigned f, i;
+
+   *log_cb = capture_log;
+   dl_line[0] = 0;
+   m68k_set_reg(M68K_REG_PC, 0x4000);
+   cd_reset();
+   for (f = 0; f < 400; f++)
+   {
+      pc_queue[(*pc_qptr - 1) & 0x3FF] = 0x4000;
+      for (i = 0; i < 32; i++)
+         (void)m68k_read16(0x5000 + i * 2);
+      for (i = 0; i < 5; i++)
+         (void)m68k_read16(0x5100);
+      cd_tick(fb, 8, 8);
+   }
+   *log_cb = NULL;
+   want_fires("33 polled addresses", 1);
+   if (!strstr(dl_line, "polls $005000=$") || !strstr(dl_line, " and over 28 more (unchanged)"))
+   {
+      fprintf(stderr, "FAIL: poll overflow line: %s\n", dl_line);
+      fails++;
+   }
+   cd_reset();
 }
 
 static void deadlock_cases(void)
@@ -731,6 +804,7 @@ int main(int argc, char **argv)
    SYM(dsp_write_long, "DSPWriteLong");
    SYM(state_loaded, "CrashDetectStateLoaded");
    SYM(m68k_fetch16, "m68k_fetch_16");
+   SYM(log_cb, "vj_log_cb");
 
    bus_cases();
    pad_cases();
@@ -738,6 +812,7 @@ int main(int argc, char **argv)
    dmaen_write_cases();
    spin_cases();
    deadlock_cases();
+   poll_overflow_case();
    *hw_hazards = 0;
 
    if (fails)

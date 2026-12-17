@@ -98,7 +98,7 @@ int CrashDetectBlitNeverEnds(uint32_t b_count, uint32_t dst_flags, uint32_t dst_
  * The list, each check's source and its status: docs/hw-hazards.md. */
 enum
 {
-   BUS_HAZARD_DSP_LONG_STORE = 0, /* DSP long store to DRAM, no external load after it */
+   BUS_HAZARD_DSP_LONG_STORE = 0, /* DSP long store off JERRY, no external load after it */
    BUS_HAZARD_68K_GFLAGS,         /* 68000 read of G_FLAGS ($F02100) */
    BUS_HAZARD_BUSHI_ACTIVE,       /* blit with BUSHI started during active display */
    BUS_HAZARD_GPU_DMAEN_ACTIVE,   /* GPU external access, DMAEN set, display active */
@@ -161,7 +161,7 @@ struct CrashDetectSpin
    uint32_t poll_addr[CD_DL_POLL_MAX];
    uint32_t poll_val[CD_DL_POLL_MAX];
    unsigned poll_n;     /* entries used */
-   unsigned poll_more;  /* further addresses read, not kept */
+   unsigned poll_more;  /* 1: an address past the table was read (not kept) */
    int      poll_changed; /* a recorded address returned a new value */
 };
 int CrashDetectSpinFrame(struct CrashDetectSpin *s, int running, int issued,

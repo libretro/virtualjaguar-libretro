@@ -29,10 +29,11 @@ GameDrive calls that the cartridge hangs on are listed in `docs/jgd-interface-no
 Line format:
 
 ```
-[hazard] DSP $F1B1C4 cycle=26994367: long store to DRAM ($001000) followed by another external store, ...
+[hazard] DSP $F1B1C4 cycle=26994367: long store to $001000 followed by another external store, ...
 ```
 
-`cycle` = emulated system clocks since the last load or reset (`JaguarClockUs()`). The PC is the instruction that
+`cycle` = emulated system clocks since the game was loaded or last reset (`JaguarClockUs()`). Loading a savestate
+does not restart it, so lines stay in order, as `frame=` in the deadlock report does. The PC is the instruction that
 made the access. The 68000 PC is the instruction start from `pcQueue`.
 
 **All bus checks are warn-only in both Warn and Strict.** None of them changes what the emulated machine does, so
@@ -42,7 +43,7 @@ three modes. Strict changes `jagniccc` through the existing DSP flags check only
 
 | # | Check | When it fires | Source | Status |
 |---|---|---|---|---|
-| 1 | DSP long store to DRAM with no load after it | A DSP 32-bit store to DRAM (`$000000-$1FFFFF`; `$200000-$7FFFFF` is unpopulated and `JaguarWriteLong` discards a write there), and the DSP's next access outside JERRY is another store, or no external access follows before the end of the frame. A load clears it. Stores to TOM or cartridge space and JERRY's own space are not checked. | Issue #1310 ("second word written with the first word's data"). Related but not the same: HBW GPU/DSP #7 (DSP external write must follow an external read that completes; intermittent), `docs/jtrm-errata.md` section C. The PDF was not available to check the exact wording. | **Unconfirmed**, warn only. The model writes both words correctly. |
+| 1 | DSP long store with no load after it | A DSP 32-bit store outside JERRY: DRAM (`$000000-$1FFFFF`), cartridge space and TOM (`$800000` up; neither source limits the failure to DRAM). Then the DSP's next access outside JERRY is another store, or no external access follows before the end of the frame. A load clears it. Not checked: JERRY's own space, and `$200000-$7FFFFF` (unpopulated; `JaguarWriteLong` discards a write there). | Issue #1310 ("second word written with the first word's data"). Related but not the same: HBW GPU/DSP #7 (DSP external write must follow an external read that completes; intermittent), `docs/jtrm-errata.md` section C. The PDF was not available to check the exact wording. | **Unconfirmed**, warn only. The model writes both words correctly. |
 | 2 | DSP DRAM load never waited for | Not implemented: **follow-up**. | Issue #1310 | **Out of scope for this change.** The core completes every DSP external load inside the LOAD instruction, so no load is ever outstanding outside the optional timing model. "Never waited for" means the destination register is never read before it is overwritten or the DSP stops, so the check needs, after each external DRAM load, the registers every following instruction reads and writes. `DSPExec` dispatches through a computed-goto table and a `switch` (`src/jerry/dsp.c`, the audio-critical hot path), so there is no handler table to swap while the option is on: any hook there costs a branch per DSP instruction with the option Off too. Follow-up: a second, hazard-checking copy of the dispatch loop selected once per `DSPExec` call when the option is on, with a per-opcode table of which of `Rn`/`Rm` each instruction reads and writes, logging through `bus_hazard` (processor, PC, cycle) and covered in `test/test_bus_hazards.c`. No Atari document found that describes the failure. |
 | 3 | 68000 read of G_FLAGS | A 68000 byte or word read (longs come as two words) of `$F02100-$F02103`. Disassembler and debugger reads are left out (`m68kBusNoCharge`). | Issue #1310 ("hung test consoles"). Nothing in `docs/jtrm-*.md` or the errata. | **Unconfirmed**, warn only. |
 | 4a | Blit with BUSHI during active display | `B_CMD` bit 29 (BUSHI; JTRM v8 p.75, `docs/jtrm-blitter.md`) set when a blit starts while the OP is inside its `[VDB, VDE)` window (`TOMOPLineActive()`, worked out for every halfline, odd ones included, although the OP pass runs on even halflines only). | JTRM v8 TOM bug 24 (p.138): no master may outrank the Object Processor; HBW p.2 #5: horizontal black stripes; SWR PDF p.63: BUSHI should not be used. Errata A3. | Documented hardware bug, **not modeled** (`blitter.c` "Missing: BUSHI"): warn only. |
@@ -87,7 +88,9 @@ reads do not count. Instruction fetches are left out: the 68000's go through `m6
 data read next to the code still counts; for the GPU/DSP, a word read at the PC or PC + 2 (opcode, MOVEI immediate).
 The first 32 addresses are watched for a change; the line names the first four, `polls $ADDR=$VALUE (unchanged)`
 (`and N more` past that), or says that no read was seen. A loop reading more than 32 different addresses has the
-rest counted, not watched. A loop that reads a value that changes
+rest neither watched nor counted: the line then says `and over 28 more`. A GPU/DSP data read of the two words after
+the reading instruction looks the same as a fetch and is left out too (only code reading its own next instruction
+words, as data, does that; check 5 has the same limit). A loop that reads a value that changes
 (a timer, a frame counter an interrupt bumps) is waiting on something that moves, not deadlocked: that is progress
 and re-arms the report. Every 68000 data read is seen. A GPU or DSP read is seen only when it leaves the chip (DRAM,
 cartridge, the other chip): a loop on its own local RAM or registers says `no read seen on the bus (polls its own
@@ -109,4 +112,5 @@ option-off case, once-per-place logging, the display-active flag on odd halfline
 `VDB`/`VDE` and `TOMExecHalfline`, so the BUSHI and GPU DMAEN active-display branches are covered too), the DMAEN-setting write to `G_FLAGS` and
 `D_FLAGS` through the real register write paths (68000, GPU and debugger writers, inside and outside the window), and the
 deadlock progress tracker: a changing fifth polled address, a data read next to the loop's code (and the same word
-fetched as code), a fired report re-armed by a savestate load, and skipped frames after a frozen picture.
+fetched as code), a fired report re-armed by a savestate load, skipped frames after a frozen picture, and the line
+for a loop reading more than 32 addresses (captured through the log callback).
