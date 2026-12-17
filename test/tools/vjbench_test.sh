@@ -13,8 +13,9 @@
 #   (d) a ROM the core rejects gives a non-zero exit and no JSON;
 #   (e) --instr-trace writes a CSV for the first measured frame and reports
 #       its row count under "instr_trace" (docs/instruction-trace.md); a
-#       path the core cannot take is refused without touching the file, and
-#       a trace the core could not write fails the run.
+#       path the core cannot take, or one that is not a plain file, is
+#       refused without touching it, and a trace the core could not write,
+#       or could not finish writing (a file that fills up), fails the run.
 #
 # Works with a plain `make` core and with a TEST_EXPORTS=1 core.
 #
@@ -299,6 +300,37 @@ fi
 if ! grep -q "wrote no instruction trace" "$WORK/nodir.err" || [ -s "$WORK/nodir.json" ]; then
     echo "FAIL: no clear message for an unwritten trace" >&2
     cat "$WORK/nodir.err" >&2
+    exit 1
+fi
+
+# A trace the core stopped writing (the file filled up) fails the run: the
+# core leaves it at FILE.part and nothing at FILE, so a partial trace is
+# never counted as a whole one.  64 KB holds the header and some rows of
+# yarc's GPU frame, not all of them.
+if ( trap '' XFSZ; ulimit -f 64; "$BENCH" "$CORE" "$ROM" --warmup 5 --frames 3 \
+        --instr-trace "$WORK/full.csv" --instr-trace-cpu gpu \
+        > "$WORK/full.json" 2> "$WORK/full.err" ); then
+    echo "FAIL: vjbench exited 0 on a trace the core could not finish" >&2
+    exit 1
+fi
+if ! grep -q "instruction trace is incomplete" "$WORK/full.err" \
+        || [ -e "$WORK/full.csv" ] || [ ! -s "$WORK/full.csv.part" ] \
+        || [ -s "$WORK/full.json" ]; then
+    echo "FAIL: an incomplete trace was not reported as such" >&2
+    cat "$WORK/full.err" >&2
+    exit 1
+fi
+
+# A path that is not a plain file is refused and left alone.
+mkfifo "$WORK/fifo.csv"
+if "$BENCH" "$CORE" "$ROM" --frames 3 --instr-trace "$WORK/fifo.csv" \
+        > "$WORK/fifo.json" 2> "$WORK/fifo.err"; then
+    echo "FAIL: vjbench accepted a trace path that is not a plain file" >&2
+    exit 1
+fi
+if ! grep -q "is not a plain file" "$WORK/fifo.err" || [ ! -p "$WORK/fifo.csv" ]; then
+    echo "FAIL: a FIFO trace path was not refused, or was removed" >&2
+    cat "$WORK/fifo.err" >&2
     exit 1
 fi
 

@@ -54,10 +54,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <sys/types.h>
+#include <sys/stat.h>
 #include "../harness/harness.h"
 #include "../../libretro-common/include/libretro.h"
 #include "../../src/core/crc32.h"
-#include "../../src/core/instr_trace.h"   /* ITRACE_PATH_MAX only */
+#include "../../src/core/instr_trace.h"   /* ITRACE_PATH_MAX, _PART_SUFFIX */
 
 #define VJBENCH_SCHEMA_VERSION 1
 #define DRAM_TIMING_KEY "virtualjaguar_dram_timing"
@@ -127,7 +129,9 @@ static void usage(void)
 #define MAX_COUNT 100000000L
 
 /* Data rows of an instruction trace CSV (lines after the header), or -1
- * when the core wrote no file. */
+ * when there is no file.  The core writes the trace to PATH.part and
+ * renames it to PATH only once every row is written and the file closed
+ * without an error, so a file at PATH is a whole trace. */
 static long count_trace_rows(const char *path)
 {
     FILE *f = fopen(path, "r");
@@ -471,6 +475,7 @@ int main(int argc, char **argv)
     const char *out_path = NULL, *env_profile, *dram_timing = NULL;
     const char *itrace_path = NULL, *itrace_cpu = "both";
     char itrace_frames[32] = "";
+    char itrace_part[ITRACE_PATH_MAX + sizeof(ITRACE_PART_SUFFIX)];
     long itrace_rows = -1;
     const char *tmpdir;
     char profile_path[1024];
@@ -652,7 +657,23 @@ int main(int argc, char **argv)
      * first measured frame. */
     if (itrace_path)
     {
-        if (remove(itrace_path) != 0 && errno != ENOENT)
+        struct stat st;
+        /* Only a plain file can be replaced, and only a plain file tells
+         * a whole trace from a partial one (by the core's rename). */
+#ifdef _WIN32
+        if (stat(itrace_path, &st) == 0 && !(st.st_mode & S_IFREG))
+#else
+        if (lstat(itrace_path, &st) == 0 && !S_ISREG(st.st_mode))
+#endif
+        {
+            fprintf(stderr, "vjbench: --instr-trace '%s' is not a plain "
+                            "file\n", itrace_path);
+            goto fail;
+        }
+        snprintf(itrace_part, sizeof(itrace_part), "%s%s", itrace_path,
+                 ITRACE_PART_SUFFIX);
+        if ((remove(itrace_path) != 0 && errno != ENOENT)
+            || (remove(itrace_part) != 0 && errno != ENOENT))
         {
             fprintf(stderr, "vjbench: cannot replace '%s'\n", itrace_path);
             goto fail;
@@ -804,15 +825,24 @@ int main(int argc, char **argv)
     if (own_profile)
         remove(profile_path);
     /* The core closed the trace at unload too: count its rows.  A trace
-     * that was asked for and not written fails the run, rather than
-     * reporting "rows":-1 beside a benchmark that looks fine. */
+     * that was asked for and not written whole fails the run, rather than
+     * reporting a row count beside a benchmark that looks fine. */
     if (itrace_path)
     {
         itrace_rows = count_trace_rows(itrace_path);
         if (itrace_rows < 0)
         {
-            fprintf(stderr, "vjbench: the core wrote no instruction trace "
-                            "to '%s'\n", itrace_path);
+            FILE *partial = fopen(itrace_part, "r");
+            if (partial)
+            {
+                fclose(partial);
+                fprintf(stderr, "vjbench: the core's instruction trace is "
+                                "incomplete (writing it failed); the partial "
+                                "trace is '%s'\n", itrace_part);
+            }
+            else
+                fprintf(stderr, "vjbench: the core wrote no instruction "
+                                "trace to '%s'\n", itrace_path);
             goto fail;
         }
     }

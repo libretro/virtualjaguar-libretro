@@ -3128,36 +3128,39 @@ void GPUExec(int32_t cycles)
          }
       }
 
-      /* Instruction trace: one never-taken branch when off. */
-      if (traceSlice)
-         instr_trace_record(ITRACE_CPU_GPU, pcThis, gpu_pc, opcode,
-                            gpu_reg[opcode & 0x1F],
-                            index == 38 ? GPUTraceMoveiImm(pcThis, gpu_reg[opcode & 0x1F]) : 0u,
-                            (uint32_t)gpu_opcode_cycles[index],
-                            gpu_bus_stall, gpu_pipe_core_stall);
-
       /* Bus stalls are wall time (sysclks); the slice budget is in the
        * GPU's scaled cycle domain.  Convert so a DRAM wait costs the
        * same wall time at any RISC clock scale (bus_arbiter.h contract):
        * at 2x the budget holds twice the cycles per wall second, so the
        * same stall must consume twice the cycles.  Stock scale takes
-       * the identity branch — bit-exact pre-#318 behavior. */
+       * the identity -- bit-exact pre-#318 behavior. */
       /* gpu_pipe_core_stall is already in the GPU's own cycle domain
-       * (see the domain note at its declaration): deduct it unscaled
-       * in both branches.  Only gpu_bus_stall -- wall-time memory
-       * latency -- goes through the scale conversion. */
-      if (riscScale != 100u && gpu_bus_stall != 0)
+       * (see the domain note at its declaration): deduct it unscaled.
+       * Only gpu_bus_stall -- wall-time memory latency -- goes through
+       * the scale conversion. */
       {
-         uint32_t stall_scaled;
-         gpu_stall_scale_accum += gpu_bus_stall * riscScale;
-         stall_scaled = gpu_stall_scale_accum / 100u;
-         gpu_stall_scale_accum %= 100u;
-         cycles -= gpu_opcode_cycles[index] + (int32_t)stall_scaled
+         uint32_t stallCharged = gpu_bus_stall;
+         if (riscScale != 100u && gpu_bus_stall != 0)
+         {
+            gpu_stall_scale_accum += gpu_bus_stall * riscScale;
+            stallCharged = gpu_stall_scale_accum / 100u;
+            gpu_stall_scale_accum %= 100u;
+         }
+
+         /* Instruction trace: one never-taken branch when off.  It is
+          * given the stall as charged here, so its cycles match the
+          * slice deduction at any clock scale. */
+         if (traceSlice)
+            instr_trace_record(ITRACE_CPU_GPU, pcThis, gpu_pc, opcode,
+                               gpu_reg[opcode & 0x1F],
+                               index == 38 ? GPUTraceMoveiImm(pcThis, gpu_reg[opcode & 0x1F]) : 0u,
+                               (uint32_t)gpu_opcode_cycles[index],
+                               gpu_bus_stall, stallCharged,
+                               gpu_pipe_core_stall);
+
+         cycles -= gpu_opcode_cycles[index] + (int32_t)stallCharged
                  + (int32_t)gpu_pipe_core_stall;
       }
-      else
-         cycles -= gpu_opcode_cycles[index] + (int32_t)gpu_bus_stall
-                 + (int32_t)gpu_pipe_core_stall;
 
 #ifdef VJ_TRACE
       if (busyArmedSlice)

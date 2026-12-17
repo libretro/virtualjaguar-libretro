@@ -5,6 +5,10 @@
  *
  * C89-clean.
  */
+/* lstat() is POSIX, not ISO C: ask for it under a strict -std. */
+#if defined(__unix__) && defined(__STRICT_ANSI__) && !defined(_XOPEN_SOURCE)
+#define _XOPEN_SOURCE 600
+#endif
 #include "instr_trace.h"
 
 #include <stdio.h>
@@ -12,6 +16,16 @@
 #include <string.h>
 
 #include "../debug/gdbdisasm.h"
+
+#if defined(__unix__) || defined(__APPLE__)
+#include <sys/types.h>
+#include <sys/stat.h>
+#define ITRACE_HAVE_POSIX_STAT 1
+#elif defined(_WIN32)
+#include <sys/types.h>
+#include <sys/stat.h>
+#define ITRACE_HAVE_WIN32_STAT 1
+#endif
 
 /* The pipeline model's stall counters (gpu.c, dsp.c).  Monotonic since
  * the processor's last reset; the trace reads their change across each
@@ -89,14 +103,21 @@ static int                it_configured;   /* a configuration is held  */
 static int                it_done;         /* its window is over       */
 static int                it_cap_logged;
 static int                it_write_failed; /* a write, flush or close failed */
+static int                it_status;       /* ITRACE_STATUS_*, kept across
+                                            * it_stop for instr_trace_status */
 static unsigned           it_mask;
 static char               it_path[ITRACE_PATH_MAX];
+/* Where the rows go until the file is complete (it_path + ".part"),
+ * or it_path itself when it_direct is set. */
+static char               it_part[ITRACE_PATH_MAX + sizeof(ITRACE_PART_SUFFIX)];
+static int                it_direct;       /* writing in place: no rename */
 static uint32_t           it_start_arg;    /* as given (0 = next)      */
 static uint32_t           it_start;        /* resolved first frame     */
 static uint32_t           it_count;
 static uint32_t           it_max;
 static uint32_t           it_frame;
-static uint64_t           it_rows;
+static uint64_t           it_rows;         /* recorded and handed to it_flush */
+static uint64_t           it_written;      /* in the file: flushed without error */
 static uint64_t           it_dropped;
 static uint64_t           it_cpu_rows[ITRACE_CPU_COUNT];
 static uint64_t           it_clock[ITRACE_CPU_COUNT];
@@ -104,7 +125,7 @@ static uint64_t           it_last[ITRACE_CPU_COUNT][K__N];
 static int                it_cpu_armed[ITRACE_CPU_COUNT];
 
 /* Log lines are built in this buffer by each caller (no varargs). */
-static char it_line[1280];
+static char it_line[2 * ITRACE_PATH_MAX + 512];
 
 static void it_emit(void)
 {
@@ -152,12 +173,39 @@ static void disasm(const itrace_rec *r, char *out, size_t max)
    out[n] = '\0';
 }
 
+static void it_disarm(void);
+
+/* Nonzero when the path exists and is not a plain file (a device such as
+ * /dev/null, a FIFO, a symlink, a directory): such a path is written in
+ * place, as given, and never removed or renamed over. */
+static int it_path_is_special(const char *path)
+{
+#if defined(ITRACE_HAVE_POSIX_STAT)
+   struct stat st;
+   if (lstat(path, &st) != 0)
+      return 0;
+   return !S_ISREG(st.st_mode);
+#elif defined(ITRACE_HAVE_WIN32_STAT)
+   struct _stat st;
+   if (_stat(path, &st) != 0)
+      return 0;
+   return !(st.st_mode & _S_IFREG);
+#else
+   (void)path;
+   return 0;
+#endif
+}
+
+/* Format and write the buffered records.  Once a write has failed the
+ * file is not written to again: its content past the last good flush is
+ * unknown, so those rows, and every row after them, are recorded but not
+ * counted as written, and the processors are disarmed at once. */
 static void it_flush(void)
 {
    unsigned i, k;
    char text[96], reason[64];
 
-   if (it_file)
+   if (it_file && !it_write_failed)
    {
       for (i = 0; i < it_n; i++)
       {
@@ -192,9 +240,13 @@ static void it_flush(void)
       /* The stream's error flag catches any failed write above. */
       if (fflush(it_file) != 0 || ferror(it_file))
          it_write_failed = 1;
+      else
+         it_written += it_n;
    }
    it_rows += it_n;
    it_n = 0;
+   if (it_write_failed)
+      it_disarm();
 }
 
 static void it_disarm(void)
@@ -216,13 +268,24 @@ static void it_finish(void)
    if (fclose(it_file) != 0)
       it_write_failed = 1;
    it_file = NULL;
+   /* Only a whole trace takes the name the caller asked for.  remove()
+    * first: rename() does not replace an existing file on Windows. */
+   if (!it_write_failed && !it_direct)
+   {
+      remove(it_path);
+      if (rename(it_part, it_path) != 0)
+         it_write_failed = 1;
+   }
+   it_status = it_write_failed ? ITRACE_STATUS_FAILED
+                               : ITRACE_STATUS_COMPLETE;
    if (it_write_failed)
       snprintf(it_line, sizeof(it_line),
                "[itrace] writing %s failed: the trace is incomplete "
-               "(%lu instructions recorded, GPU %lu, DSP %lu, not all "
-               "written)", it_path, (unsigned long)it_rows,
+               "(%lu instructions recorded, GPU %lu, DSP %lu; %lu known "
+               "written, to %s)", it_path, (unsigned long)it_rows,
                (unsigned long)it_cpu_rows[ITRACE_CPU_GPU],
-               (unsigned long)it_cpu_rows[ITRACE_CPU_DSP]);
+               (unsigned long)it_cpu_rows[ITRACE_CPU_DSP],
+               (unsigned long)it_written, it_part);
    else
       snprintf(it_line, sizeof(it_line),
                "[itrace] wrote %lu instructions (GPU %lu, DSP %lu) to %s",
@@ -276,6 +339,8 @@ int instr_trace_configure(unsigned cpu_mask, const char *path,
    if (!cpu_mask || !path[0] || strlen(path) >= sizeof(it_path))
    {
       it_stop();
+      if (cpu_mask && path[0])
+         it_status = ITRACE_STATUS_FAILED;
       return path[0] == '\0' || cpu_mask == 0;
    }
    if (it_configured && cpu_mask == it_mask && !strcmp(path, it_path)
@@ -284,8 +349,11 @@ int instr_trace_configure(unsigned cpu_mask, const char *path,
       return 1;
 
    it_stop();
+   it_direct = it_path_is_special(path);
+   snprintf(it_part, sizeof(it_part), "%s%s", path,
+            it_direct ? "" : ITRACE_PART_SUFFIX);
    it_buf = (itrace_rec *)malloc(ITRACE_BUF_RECORDS * sizeof(itrace_rec));
-   it_file = it_buf ? fopen(path, "w") : NULL;
+   it_file = it_buf ? fopen(it_part, "w") : NULL;
    /* The header goes out at once, so a destination that takes no data
     * (a full disk) is refused here, like one that cannot be opened. */
    if (it_file
@@ -296,23 +364,32 @@ int instr_trace_configure(unsigned cpu_mask, const char *path,
    {
       fclose(it_file);
       it_file = NULL;
+      if (!it_direct)
+         remove(it_part);
    }
    if (!it_file)
    {
       free(it_buf);
       it_buf = NULL;
+      it_status = ITRACE_STATUS_FAILED;
       snprintf(it_line, sizeof(it_line),
                "[itrace] cannot write the instruction trace to %s", path);
       it_emit();
       return 0;
    }
    snprintf(it_path, sizeof(it_path), "%s", path);
+   /* The trace replaces the file: an earlier one must not be mistaken
+    * for this one if this one never completes. */
+   if (!it_direct)
+      remove(it_path);
+   it_status    = ITRACE_STATUS_RECORDING;
    it_mask      = cpu_mask;
    it_start_arg = start_frame;
    it_start     = start_frame ? start_frame : it_frame + 1;
    it_count     = frames;
    it_max       = max_rows;
    it_rows      = 0;
+   it_written   = 0;
    it_dropped   = 0;
    it_cap_logged = 0;
    it_write_failed = 0;
@@ -397,10 +474,11 @@ void instr_trace_shutdown(void)
 
 void instr_trace_record(unsigned cpu, uint32_t pc, uint32_t next_pc,
                         uint16_t opcode, uint32_t rn, uint32_t imm,
-                        uint32_t base, uint32_t bus, uint32_t core)
+                        uint32_t base, uint32_t bus, uint32_t bus_charged,
+                        uint32_t core)
 {
    itrace_rec *r;
-   uint32_t d[K__N], wait, known;
+   uint32_t d[K__N], wait, known, ext_wall, ext, score;
    unsigned k;
 
    if (cpu >= ITRACE_CPU_COUNT || !it_cpu_armed[cpu] || !it_buf)
@@ -447,18 +525,31 @@ void instr_trace_record(unsigned cpu, uint32_t pc, uint32_t next_pc,
    r->cpu     = (uint8_t)cpu;
    r->vc      = (uint16_t)(((unsigned)tomRam8[0x06] << 8) | tomRam8[0x07]);
    r->base    = base;
-   wait       = bus + core;
+   /* What the exec loop charged: the wall-time stall in the processor's
+    * cycles, plus the core stall. */
+   wait       = bus_charged + core;
    r->wait    = wait;
-   r->part[P_SCORE] = d[K_SCORE];
+   /* The wall-time stall is external bus/memory, plus a score-board
+    * wait on an external load's data, which the model charges there and
+    * counts in `score` too (ext_wall of it).  At a non-stock RISC clock
+    * scale the loop charged bus_charged for the bus cycles: split that
+    * in the same proportion, so score and mem are in charged cycles like
+    * every other column and still add up to the wait. */
+   ext_wall = bus < d[K_SCORE_EXT] ? bus : d[K_SCORE_EXT];
+   if (bus_charged == bus)
+      ext = ext_wall;
+   else if (bus)
+      ext = (uint32_t)(((uint64_t)ext_wall * bus_charged + bus / 2u) / bus);
+   else
+      ext = 0;
+   score = d[K_SCORE] >= ext_wall ? d[K_SCORE] - ext_wall + ext : ext;
+   r->part[P_SCORE] = score;
    r->part[P_RAW]   = d[K_RAW];
    r->part[P_PORT]  = d[K_PORT];
    r->part[P_FLAGS] = d[K_FLAGS];
    r->part[P_EXTRA] = d[K_EXTRA];
-   /* The wall-time stall is external bus/memory, less a score-board
-    * wait on an external load's data, which the model charges there
-    * too and which is already in `score`. */
-   r->part[P_MEM]   = bus > d[K_SCORE_EXT] ? bus - d[K_SCORE_EXT] : 0;
-   known = d[K_SCORE] + d[K_RAW] + d[K_PORT] + d[K_FLAGS] + d[K_EXTRA]
+   r->part[P_MEM]   = bus_charged - ext;
+   known = score + d[K_RAW] + d[K_PORT] + d[K_FLAGS] + d[K_EXTRA]
          + r->part[P_MEM];
    /* Everything else the model charged.  On a jump/jr that is the
     * taken branch's delay-slot instruction and pipeline refill (the
@@ -533,7 +624,17 @@ uint64_t instr_trace_rows(void)
    return it_rows + it_n;
 }
 
+uint64_t instr_trace_rows_written(void)
+{
+   return it_written;
+}
+
 uint64_t instr_trace_dropped(void)
 {
    return it_dropped;
+}
+
+int instr_trace_status(void)
+{
+   return it_status;
 }

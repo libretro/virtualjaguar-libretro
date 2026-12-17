@@ -13,11 +13,14 @@
  * Covers: the window (start frame, length, nothing before or after),
  * each reason column (score, raw, port, flags, extra, mem, branch,
  * other) and that the parts add up to the wait, the external-load split
- * between score and mem, a counter reset mid-window, the disassembly
+ * between score and mem, the wall-time stall as the loop charged it at a
+ * non-stock RISC clock scale, a counter reset mid-window, the disassembly
  * (movei shows its immediate, not a late-written Rn), the row cap (also
  * filled exactly by a frame's last instruction), an idempotent reconfigure, the
  * option/env parsers, an unwritable path, and a destination that stops
- * taking data (the trace stops and reports itself incomplete).
+ * taking data (the trace stops, reports itself incomplete, counts no row
+ * of the failed flush as written, and leaves no file at the path, only
+ * path.part; a complete trace is renamed to the path).
  *
  * The real hooks in gpu.c/dsp.c are covered by test_instr_trace_core.c.
  */
@@ -31,6 +34,7 @@
 #ifndef _WIN32
 #include <signal.h>
 #include <sys/resource.h>
+#include <sys/stat.h>
 #endif
 
 #include "../src/core/instr_trace.h"
@@ -122,7 +126,9 @@ typedef struct
    uint32_t imm;              /* movei's immediate (0 for the rest) */
 } instr;
 
-static void run_gpu(uint32_t pc, const instr *in)
+/* bus_charged: the wall-time stall as the exec loop charged it (bus
+ * itself at the stock clock scale). */
+static void run_gpu_charged(uint32_t pc, const instr *in, uint32_t bus_charged)
 {
    gpu_pipe_stall_score     += in->score;
    gpu_pipe_stall_score_ext += in->score_ext;
@@ -131,7 +137,21 @@ static void run_gpu(uint32_t pc, const instr *in)
    gpu_pipe_stall_flags     += in->flags;
    gpu_pipe_stall_extra     += in->extra;
    instr_trace_record(ITRACE_CPU_GPU, pc, pc + 2, in->op, in->rn, in->imm,
-                      in->base, in->bus, in->core);
+                      in->base, in->bus, bus_charged, in->core);
+}
+
+static void run_gpu(uint32_t pc, const instr *in)
+{
+   run_gpu_charged(pc, in, in->bus);
+}
+
+static int exists(const char *p)
+{
+   FILE *f = fopen(p, "r");
+   if (!f)
+      return 0;
+   fclose(f);
+   return 1;
 }
 
 static void check_sums(void)
@@ -152,6 +172,7 @@ static void check_sums(void)
 int main(void)
 {
    const char *path = "/tmp/vj_test_instr_trace.csv";
+   const char *part = "/tmp/vj_test_instr_trace.csv.part";
    uint32_t s, c;
    int r;
 
@@ -171,8 +192,20 @@ int main(void)
 
    /* ---- a two-frame window starting at frame 3 ------------------------ */
    instr_trace_shutdown();
+   CHECK(instr_trace_status() == ITRACE_STATUS_NONE, "no trace yet");
+   {
+      FILE *stale = fopen(path, "w");      /* an earlier run's trace */
+      if (stale)
+      {
+         fputs("stale\n", stale);
+         fclose(stale);
+      }
+   }
    CHECK(instr_trace_configure(ITRACE_MASK_GPU, path, 3, 2, 0, log_line),
          "configure");
+   CHECK(instr_trace_status() == ITRACE_STATUS_RECORDING, "recording");
+   CHECK(!exists(path) && exists(part),
+         "the earlier file is gone; rows go to path.part while recording");
    CHECK(strstr(logbuf, "recording GPU instructions, frames 3-4") != NULL,
          "start line logged: %s", logbuf);
    instr_trace_frame_begin();                       /* frame 1 */
@@ -216,7 +249,7 @@ int main(void)
       run_gpu(0xF03112, &jr);
       run_gpu(0xF03114, &local);
       /* A DSP instruction while only the GPU is traced: no row. */
-      instr_trace_record(ITRACE_CPU_DSP, 0xF1B000, 0xF1B002, OP(0, 1, 2), 0, 0, 1, 0, 0);
+      instr_trace_record(ITRACE_CPU_DSP, 0xF1B000, 0xF1B002, OP(0, 1, 2), 0, 0, 1, 0, 0, 0);
    }
    instr_trace_frame_end();
    CHECK(instrTraceGPU, "still armed between the window's frames");
@@ -232,6 +265,10 @@ int main(void)
    CHECK(!instrTraceGPU, "disarmed after the last frame");
    CHECK(strstr(logbuf, "wrote 10 instructions (GPU 10, DSP 0)") != NULL,
          "summary logged: %s", logbuf);
+   CHECK(instr_trace_status() == ITRACE_STATUS_COMPLETE && exists(path) && !exists(part),
+         "complete: renamed from path.part to the path");
+   CHECK(instr_trace_rows() == 10 && instr_trace_rows_written() == 10,
+         "10 rows recorded and written");
    instr_trace_frame_begin();                       /* frame 5 */
    CHECK(!instrTraceGPU, "frame 5 is after the window");
    instr_trace_frame_end();
@@ -282,12 +319,50 @@ int main(void)
    CHECK(!instrTraceGPU, "and does not restart a finished window");
    instr_trace_frame_end();
 
+   /* ---- a non-stock RISC clock scale ------------------------------------
+    * The loop charges the wall-time stall rescaled (bus_charged): every
+    * cycle column is in those charged cycles, and the score-board wait on
+    * an external load's data, which is part of the bus stall, is rescaled
+    * in the same proportion. */
+   CHECK(instr_trace_configure(ITRACE_MASK_GPU, path, 0, 1, 0, log_line),
+         "configure a window for the scaled clock");
+   instr_trace_frame_begin();
+   {
+      /*                op             rn base bus core  sc sce raw port fl ex */
+      instr sext  = { OP(41, 9, 10),   0, 1,   8,  0,    5, 5,  0,  0,  0, 0 };
+      instr mem1  = { OP(41, 9, 11),   0, 1,   1,  1,    0, 0,  1,  0,  0, 0 };
+      instr add   = { OP(0, 1, 2),     0, 1,   0,  0,    0, 0,  0,  0,  0, 0 };
+      run_gpu_charged(0xF03100, &sext, 16);        /* 200%: 8 sysclks = 16 */
+      run_gpu_charged(0xF03102, &sext, 4);         /*  50%: 8 sysclks = 4  */
+      run_gpu_charged(0xF03104, &mem1, 0);         /*  25%: 1 sysclk, 0 yet */
+      run_gpu_charged(0xF03106, &add, 0);
+   }
+   instr_trace_frame_end();
+   CHECK(read_csv(path) && nrows == 4, "4 scaled rows (got %d)", nrows);
+   check_sums();
+   if (nrows == 4)
+   {
+      CHECK(num(0, "wait") == 16 && num(0, "cycles") == 17 && num(0, "score") == 10
+            && num(0, "mem") == 6,
+            "200%%: wait 16 = score 10 + mem 6 (%ld %ld %ld)",
+            num(0, "wait"), num(0, "score"), num(0, "mem"));
+      CHECK(num(1, "wait") == 4 && num(1, "score") == 3 && num(1, "mem") == 1,
+            "50%%: wait 4 = score 3 + mem 1 (%ld %ld %ld)",
+            num(1, "wait"), num(1, "score"), num(1, "mem"));
+      CHECK(num(2, "wait") == 1 && num(2, "raw") == 1 && num(2, "mem") == 0,
+            "25%%: a 1-sysclk stall charged 0 cycles shows no mem (%ld %ld)",
+            num(2, "wait"), num(2, "mem"));
+      CHECK(num(1, "clock") == 17 && num(2, "clock") == 22 && num(3, "clock") == 24,
+            "clock adds the charged cycles (%ld %ld %ld)",
+            num(1, "clock"), num(2, "clock"), num(3, "clock"));
+   }
+
    /* ---- start 0 = the next frame; the row cap ----------------------------- */
    logbuf[0] = '\0';
    CHECK(instr_trace_configure(ITRACE_MASK_GPU | ITRACE_MASK_DSP, path, 0, 1, 3, log_line),
          "configure next frame, cap 3");
-   CHECK(strstr(logbuf, "frames 7-7") != NULL, "start 0 resolves to the next frame: %s", logbuf);
-   instr_trace_frame_begin();                       /* frame 7 */
+   CHECK(strstr(logbuf, "frames 8-8") != NULL, "start 0 resolves to the next frame: %s", logbuf);
+   instr_trace_frame_begin();                       /* frame 8 */
    CHECK(instrTraceGPU && instrTraceDSP, "both armed");
    for (r = 0; r < 5; r++)
    {
@@ -333,17 +408,23 @@ int main(void)
    instr_trace_frame_end();
 
 #ifndef _WIN32
-   /* ---- a destination that takes no data: refused at the header ---------- */
+   /* ---- a path that is not a plain file is written in place ------------- */
    {
-      FILE *probe = fopen("/dev/full", "w");
-      if (probe)
+      struct stat st;
+      if (stat("/dev/null", &st) == 0 && S_ISCHR(st.st_mode))
       {
-         fclose(probe);
+         instr add = { OP(0, 1, 2), 0, 1, 0, 0, 0, 0, 0, 0, 0, 0 };
          logbuf[0] = '\0';
-         CHECK(!instr_trace_configure(ITRACE_MASK_GPU, "/dev/full", 0, 1, 0, log_line),
-               "a full device is refused when the header cannot be written");
-         CHECK(strstr(logbuf, "cannot write the instruction trace to /dev/full") != NULL,
-               "and that is logged: %s", logbuf);
+         CHECK(instr_trace_configure(ITRACE_MASK_GPU, "/dev/null", 0, 1, 0, log_line),
+               "a device path is taken");
+         instr_trace_frame_begin();
+         run_gpu(0xF03000, &add);
+         instr_trace_frame_end();
+         CHECK(instr_trace_status() == ITRACE_STATUS_COMPLETE
+               && strstr(logbuf, "wrote 1 instructions (GPU 1, DSP 0) to /dev/null") != NULL,
+               "and written in place: %s", logbuf);
+         CHECK(stat("/dev/null", &st) == 0 && S_ISCHR(st.st_mode) && !exists("/dev/null.part"),
+               "never removed or renamed over, and no .part beside it");
       }
    }
 
@@ -354,13 +435,23 @@ int main(void)
       {
          signal(SIGXFSZ, SIG_IGN);   /* a write past the limit fails (EFBIG) */
          lim = old;
-         lim.rlim_cur = 300;         /* the header fits, ten rows do not */
+         lim.rlim_cur = 300;         /* header + two rows fit, ten more do not */
          CHECK(setrlimit(RLIMIT_FSIZE, &lim) == 0, "limit the file size");
          logbuf[0] = '\0';
          CHECK(instr_trace_configure(ITRACE_MASK_GPU, path, 0, 3, 0, log_line),
                "configure a 3-frame window on a file that will fill");
          instr_trace_frame_begin();
          CHECK(instrTraceGPU, "armed");
+         for (r = 0; r < 2; r++)
+         {
+            instr add = { OP(0, 1, 2), 0, 1, 0, 0, 0, 0, 0, 0, 0, 0 };
+            run_gpu(0xF03000 + 2 * (uint32_t)r, &add);
+         }
+         instr_trace_frame_end();
+         CHECK(instr_trace_rows_written() == 2, "the first frame's 2 rows are written (%lu)",
+               (unsigned long)instr_trace_rows_written());
+         instr_trace_frame_begin();
+         CHECK(instrTraceGPU, "still armed");
          for (r = 0; r < 10; r++)
          {
             instr add = { OP(0, 1, 2), 0, 1, 0, 0, 0, 0, 0, 0, 0, 0 };
@@ -369,12 +460,35 @@ int main(void)
          instr_trace_frame_end();
          CHECK(setrlimit(RLIMIT_FSIZE, &old) == 0, "restore the file size limit");
          CHECK(!instrTraceGPU, "a failed write ends the trace at the frame's end");
-         CHECK(strstr(logbuf, "failed: the trace is incomplete (10 instructions") != NULL
+         CHECK(instr_trace_rows() == 12 && instr_trace_rows_written() == 2,
+               "12 recorded, only the 2 of the good flush counted as written (%lu, %lu)",
+               (unsigned long)instr_trace_rows(), (unsigned long)instr_trace_rows_written());
+         CHECK(strstr(logbuf, "failed: the trace is incomplete (12 instructions recorded") != NULL
+               && strstr(logbuf, "2 known written, to /tmp/vj_test_instr_trace.csv.part)") != NULL
                && strstr(logbuf, "[itrace] wrote ") == NULL,
                "reported as incomplete, not as written: %s", logbuf);
+         CHECK(instr_trace_status() == ITRACE_STATUS_FAILED, "status: failed");
+         CHECK(!exists(path) && exists(part),
+               "no file at the path; the partial trace is left at path.part");
          instr_trace_frame_begin();
          CHECK(!instrTraceGPU, "the rest of the window is not recorded");
          instr_trace_frame_end();
+         instr_trace_shutdown();
+         CHECK(instr_trace_status() == ITRACE_STATUS_FAILED,
+               "the status outlives shutdown (unloading the game)");
+         remove(part);
+
+         /* A file that cannot take the header: refused, nothing left. */
+         lim.rlim_cur = 20;
+         CHECK(setrlimit(RLIMIT_FSIZE, &lim) == 0, "limit the file size to 20 bytes");
+         logbuf[0] = '\0';
+         CHECK(!instr_trace_configure(ITRACE_MASK_GPU, path, 0, 1, 0, log_line),
+               "a file that cannot take the header is refused");
+         CHECK(setrlimit(RLIMIT_FSIZE, &old) == 0, "restore the file size limit");
+         CHECK(strstr(logbuf, "cannot write the instruction trace to") != NULL
+               && instr_trace_status() == ITRACE_STATUS_FAILED
+               && !exists(path) && !exists(part),
+               "logged, failed, and no file left behind: %s", logbuf);
       }
    }
 #endif
@@ -388,6 +502,7 @@ int main(void)
    instr_trace_shutdown();
 
    remove(path);
+   remove(part);
    printf("=== %d passed, %d failed ===\n", passes, fails);
    return fails ? 1 : 0;
 }

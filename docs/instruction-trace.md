@@ -25,6 +25,12 @@ or the system directory if the frontend gives no save directory.  Each new
 window replaces the file.  For another window, set the option to Off and
 then on again.
 
+While the window runs, rows go to `FILE.part`.  The core renames it to
+`FILE` only after every row is written and the file is closed without an
+error, so a file at `FILE` is always a whole trace.  A path that exists and
+is not a plain file (`/dev/null`, a FIFO, a symlink) is written in place
+instead, with no `.part` and no rename.
+
 ### Environment (scripts)
 
 The environment takes precedence over the option, and can pick the window:
@@ -47,7 +53,7 @@ test/tools/vjbench ./virtualjaguar_libretro.so game.j64 \
 
 | Flag | Meaning |
 |---|---|
-| `--instr-trace FILE` | Write the trace to `FILE` (at most 1023 bytes; the run fails if the core writes no trace there) |
+| `--instr-trace FILE` | Write the trace to `FILE`, a plain file or a new one (at most 1023 bytes; the run fails if the core writes no whole trace there) |
 | `--instr-trace-cpu C` | `gpu`, `dsp` or `both` (default `both`) |
 | `--instr-trace-frames S:N` | `N` frames from frame `S` (default: the first measured frame, `warmup+1:1`) |
 
@@ -59,8 +65,11 @@ The core logs `[itrace] recording ...` when the window starts and
 `[itrace] wrote N instructions (GPU a, DSP b) to FILE` when it ends.  If
 the file stops taking data (a full disk, say), the trace stops at the end
 of that frame and logs `[itrace] writing FILE failed: the trace is
-incomplete ...` instead.  A file that cannot even take its header is
-refused up front, like one that cannot be opened.
+incomplete (N instructions recorded, ...; M known written, to FILE.part)`
+instead.  `M` counts only the rows of writes that succeeded.  The partial
+trace stays at `FILE.part` and nothing is left at `FILE`, so `vjbench`
+fails the run.  A file that cannot even take its header is refused up
+front, like one that cannot be opened.
 
 ## The reasons need the timing model
 
@@ -83,7 +92,7 @@ classification.  It has no timing model of its own.
 | `cpu` | `gpu` or `dsp` |
 | `frame` | Frame number (1 = first frame after the game loads) |
 | `vc` | TOM's VC register when the instruction ran (half-lines, raw, field bit included) |
-| `clock` | Cycles this processor has spent since the window started, before this instruction |
+| `clock` | Cycles this processor has been charged since the window started, before this instruction |
 | `pc` | Address of the instruction (hex) |
 | `opcode` | Instruction word (hex) |
 | `disasm` | Disassembly (shared with the GDB stub); `movei` shows the immediate it ran, even when `rn` differs (an external load's late write-back landed on the same register) |
@@ -91,7 +100,7 @@ classification.  It has no timing model of its own.
 | `rn` | Value of the destination register (`Rn`) after the instruction |
 | `cycles` | `base + wait` |
 | `base` | Cycles from the opcode table (DSP with pipeline timing on: 1 issue cycle) |
-| `wait` | Cycles the instruction waited: the model's core stall plus bus stall |
+| `wait` | Cycles the instruction waited: the model's core stall plus bus stall, as charged (see below) |
 | `reason` | Non-zero parts below, joined with `+`, or `-` |
 | `score` | Scoreboard: reads a register whose load or divide result has not arrived yet |
 | `raw` | Reads the register the previous instruction wrote (ALU result-use interlock) |
@@ -102,7 +111,16 @@ classification.  It has no timing model of its own.
 | `branch` | On a `jump`/`jr`: the delay-slot instruction and the pipeline refill |
 | `other` | Anything else the model charged (for example the local-RAM load engine being busy) |
 
-The eight part columns add up to `wait`.  Rows are written in execution
+The eight part columns add up to `wait`.  Every cycle column (`clock`,
+`cycles`, `base`, `wait` and the parts) is in the processor's own cycles,
+as the execution loop charged them against its time slice.  At the stock
+RISC clock scale a bus or memory wait costs the same number of system
+clocks and processor cycles.  At another scale the loop rescales that
+wall-time wait into processor cycles (twice as many at 200%), and the
+trace shows the rescaled value: `mem`, and the part of `score` that waited
+on an external load's data, are split from it in the same proportion.
+
+Rows are written in execution
 order per processor.  When both processors are traced, GPU and DSP rows of
 one frame are interleaved in the order the emulator ran them, which is in
 slices, not cycle by cycle.  Use `clock` and `vc` to line them up.
@@ -124,8 +142,6 @@ slices, not cycle by cycle.  Use `clock` and `vc` to line them up.
   Turn run-ahead off while tracing.
 - **A GPU or DSP reset during the window** zeroes the counters.  The
   instruction right after the reset may show the wrong reason.
-- **Mixed clocks at a non-stock RISC clock scale.**  `mem` is in system
-  clocks; the other columns are in the processor's own cycles.
 - **Row cap.**  The trace stops at 1,000,000 rows (about 100 bytes each)
   unless `VJ_INSTR_TRACE_MAX` says otherwise, and logs how many
   instructions were left out.  A busy GPU can fill this in 3 frames.

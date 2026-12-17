@@ -22,6 +22,13 @@
  *   - an external load followed by an instruction that overwrites its
  *     destination (issue #811, the load data lands last) logs the value
  *     the register really holds afterwards, on every loop;
+ *   - at a non-stock RISC clock scale the rows add up to the cycles the
+ *     loop charged against its slice (the wall-time bus stall rescaled),
+ *     on the GPU and on the DSP's timed loop;
+ *   - with idle skip on, a traced idle loop is not fast-forwarded: its
+ *     rows account for the whole slice (GPU loop, DSP armed untimed loop;
+ *     the DSP's does not rest on the GDB idle gate, which
+ *     VJ_GDB_STUB_DISABLE_IDLE_GATE removes);
  *   - a load that fails after the options opened the trace (a disc that
  *     will not open) closes it again.
  */
@@ -46,13 +53,23 @@
 #define CORE_FILENAME "virtualjaguar_libretro.so"
 #endif
 
-/* Leading fields of VJSettings (stable order, see test_gpu_interleave.c). */
+/* Leading fields of VJSettings (stable order, see test_gpu_interleave.c
+ * and src/core/settings.h), up to riscIdleSkip. */
 struct VJSettingsPrefix {
    bool hardwareTypeNTSC;
    bool useJaguarBIOS;
    bool useFastBlitter;
    bool blitterTiming;
    bool gpuPipelineTiming;
+   bool blitterTimingGpu;
+   int32_t joyport;
+   bool hardwareTypeAlpine;
+   uint32_t frameSkip;
+   uint32_t biosType;
+   uint32_t cdBiosType;
+   uint32_t cdBootMode;
+   uint32_t cdReadSpeed;
+   bool riscIdleSkip;
 };
 
 #define GPU_CTRL_ADDR  0xF02114
@@ -109,6 +126,9 @@ static uint32_t *p_dsp_reg_bank_0;
 static struct VJSettingsPrefix *p_vjs;
 static int *p_instrTraceGPU;
 static int *p_instrTraceDSP;
+static uint32_t *p_riscClockScalePct;
+static void (*p_GPUClockScaleReset)(void);
+static void (*p_DSPClockScaleReset)(void);
 
 /* The model's counters, in the trace's column order. */
 static const char *const KINDS[5] = { "score", "raw", "port", "flags", "extra" };
@@ -239,6 +259,30 @@ static void build_late_wb(uint32_t ctrl_addr)
    emit(OP_STORE(5, 6));
 }
 
+/* The late write-back program's loads, then a jr-to-itself loop that
+ * never halts: the slice ends when its budget runs out. */
+#define OP_JR_SELF OP_JR(0, 0x1F)                  /* jr T,-1: to itself */
+static void build_loads_then_loop(void)
+{
+   prog_n = 0;
+   ninstr = 0;
+   emit_movei(1, LATE_WB_ADDR);
+   emit(OP_LOAD(1, 2));
+   emit(OP_ADD(2, 4));                             /* waits on the load data */
+   emit(OP_LOAD(1, 3));
+   emit(OP_MOVEQ(1, 5));
+   emit(OP_JR_SELF);
+   emit(OP_NOP);                                   /* its delay slot */
+}
+
+static void build_idle_loop(void)
+{
+   prog_n = 0;
+   ninstr = 0;
+   emit(OP_JR_SELF);
+   emit(OP_NOP);
+}
+
 /* ---- CSV ----------------------------------------------------------------- */
 #define NCOL 21
 static const char *const COLS[NCOL] = {
@@ -246,7 +290,8 @@ static const char *const COLS[NCOL] = {
    "cycles", "base", "wait", "reason", "score", "raw", "port", "flags",
    "extra", "mem", "branch", "other"
 };
-static char rows[256][NCOL][48];
+#define MAX_ROWS 1024
+static char rows[MAX_ROWS][NCOL][48];
 static int  nrows;
 
 static int col(const char *n)
@@ -265,7 +310,7 @@ static void read_csv(const char *path)
    nrows = 0;
    if (!f) { CHECK(0, "cannot read %s", path); return; }
    if (!fgets(line, sizeof(line), f)) { fclose(f); return; }   /* header */
-   while (nrows < 256 && fgets(line, sizeof(line), f))
+   while (nrows < MAX_ROWS && fgets(line, sizeof(line), f))
    {
       const char *p = line;
       int c = 0, inq = 0;
@@ -439,6 +484,52 @@ static void traced(unsigned mask, const char *path, void (*fn)(void), int *armed
    remove(path);
 }
 
+/* The rows of a slice of `budget` cycles that ran until the budget was
+ * spent: the loop stops after the instruction that takes it to zero or
+ * below, so the cycles before the last row fall short of the budget and
+ * the last row reaches it -- if the rows are what the loop charged. */
+static void check_slice_total(const char *what, long budget)
+{
+   long before_last, total;
+   if (nrows < 2)
+   {
+      CHECK(0, "%s: rows recorded (%d)", what, nrows);
+      return;
+   }
+   before_last = num(nrows - 1, "clock");
+   total = before_last + num(nrows - 1, "cycles");
+   CHECK(before_last < budget && total >= budget,
+         "%s: rows add up to the slice: %ld < %ld <= %ld (%d rows)",
+         what, before_last, budget, total, nrows);
+}
+
+/* A slice of `budget` cycles on a program that never halts. */
+static long g_budget;
+static void gpu_slice(void)
+{
+   p_GPUWriteLong(GPU_PC_ADDR, GPU_RAM_BASE + PROG_OFF, 1);
+   p_GPUWriteLong(GPU_CTRL_ADDR, 1, 1);
+   p_GPUExec((int32_t)g_budget);
+}
+static void dsp_slice(void)
+{
+   p_DSPWriteLong(DSP_PC_ADDR, DSP_RAM_BASE + PROG_OFF, 1);
+   p_DSPWriteLong(DSP_CTRL_ADDR, 1, 1);
+   p_DSPExec((int32_t)g_budget);
+}
+
+/* mem column of every row, from the last read_csv. */
+static long g_mem[MAX_ROWS], g_score[MAX_ROWS];
+static void keep_mem(void)
+{
+   int r;
+   for (r = 0; r < nrows; r++)
+   {
+      g_mem[r] = num(r, "mem");
+      g_score[r] = num(r, "score");
+   }
+}
+
 #define LOAD(sym) do { *(void **)&p_##sym = dlsym(h, #sym); \
    if (!p_##sym) { fprintf(stderr, "Missing: %s (build with TEST_EXPORTS=1)\n", #sym); return 1; } } while (0)
 
@@ -465,6 +556,7 @@ int main(void)
    LOAD(instr_trace_configure); LOAD(instr_trace_frame_begin); LOAD(instr_trace_frame_end);
    LOAD(gpu_reg_bank_0); LOAD(dsp_reg_bank_0); LOAD(vjs);
    LOAD(instrTraceGPU); LOAD(instrTraceDSP);
+   LOAD(riscClockScalePct); LOAD(GPUClockScaleReset); LOAD(DSPClockScaleReset);
    for (k = 0; k < 5; k++)
    {
       char name[64];
@@ -554,6 +646,97 @@ int main(void)
          traced(ITRACE_MASK_DSP, "/tmp/vj_itrace_core_dsp_lw.csv", dsp_go, p_instrTraceDSP);
          check_late_wb("dsp", DSP_RAM_BASE, p_dsp_reg_bank_0[2], p_dsp_reg_bank_0[3]);
       }
+   }
+
+   /* ---- a non-stock RISC clock scale: rows = what the loop charged ------- */
+   {
+      int pct, n100 = 0, ok, r, sawext;
+      g_budget = 300;
+      p_vjs->gpuPipelineTiming = true;
+      build_loads_then_loop();
+      for (k = 0; k < 2; k++)
+      {
+         const char *cpu = k ? "dsp" : "gpu";
+         for (pct = 100; pct <= 200; pct += 100)
+         {
+            char what[64], path[96];
+            snprintf(what, sizeof(what), "%s at %d%% clock", cpu, pct);
+            /* A new path per run: the same settings again are a no-op. */
+            snprintf(path, sizeof(path), "/tmp/vj_itrace_core_scale_%s_%d.csv", cpu, pct);
+            printf("-- %s, Pipeline Timing on, loads then a loop\n", what);
+            *p_riscClockScalePct = (uint32_t)pct;
+            if (k)
+            {
+               dsp_prep();
+               p_DSPClockScaleReset();
+               p_DSPWriteLong(LATE_WB_ADDR, LATE_WB_DATA, 1);
+               traced(ITRACE_MASK_DSP, path, dsp_slice, p_instrTraceDSP);
+            }
+            else
+            {
+               gpu_prep();
+               p_GPUClockScaleReset();
+               p_GPUWriteLong(LATE_WB_ADDR, LATE_WB_DATA, 1);
+               traced(ITRACE_MASK_GPU, path, gpu_slice, p_instrTraceGPU);
+            }
+            check_slice_total(what, g_budget);
+            for (r = 0, ok = 1; r < nrows; r++)
+            {
+               long parts = num(r, "score") + num(r, "raw") + num(r, "port")
+                          + num(r, "flags") + num(r, "extra") + num(r, "mem")
+                          + num(r, "branch") + num(r, "other");
+               if (num(r, "cycles") != num(r, "base") + num(r, "wait")
+                   || parts != num(r, "wait"))
+                  ok = 0;
+            }
+            CHECK(ok, "%s: cycles = base + wait = base + parts", what);
+            if (pct == 100)
+            {
+               keep_mem();
+               n100 = nrows;
+            }
+            else
+            {
+               /* The first rows are the same instructions at both scales:
+                * the wall-time part of each wait doubles, nothing else.
+                * The add after the load waits only on the load's data,
+                * which is wall time (charged through the bus stall). */
+               for (r = 0, ok = 1, sawext = 0; r < 6 && r < nrows && r < n100; r++)
+               {
+                  if (num(r, "mem") != 2 * g_mem[r]) ok = 0;
+                  if (num(r, "score") < g_score[r]) ok = 0;
+                  if (g_score[r] > 0 && num(r, "score") == 2 * g_score[r]) sawext = 1;
+               }
+               CHECK(sawext, "%s: the wait on an external load's data is charged "
+                     "twice the stock clock's cycles", what);
+               CHECK(ok, "%s: mem doubles, no part shrinks", what);
+            }
+         }
+      }
+      *p_riscClockScalePct = 100;
+      p_GPUClockScaleReset();
+      p_DSPClockScaleReset();
+      p_GPUReset();
+      p_DSPReset();
+   }
+
+   /* ---- idle skip on: a traced idle loop is not fast-forwarded ------------ */
+   {
+      g_budget = 600;
+      p_vjs->gpuPipelineTiming = false;
+      p_vjs->riscIdleSkip = true;
+      build_idle_loop();
+      printf("-- idle skip on, GPU idle loop traced\n");
+      gpu_prep();
+      traced(ITRACE_MASK_GPU, "/tmp/vj_itrace_core_idle.csv", gpu_slice, p_instrTraceGPU);
+      check_slice_total("gpu idle loop", g_budget);
+      printf("-- idle skip on, DSP idle loop traced (armed untimed loop)\n");
+      dsp_prep();
+      traced(ITRACE_MASK_DSP, "/tmp/vj_itrace_core_idle_dsp.csv", dsp_slice, p_instrTraceDSP);
+      check_slice_total("dsp idle loop", g_budget);
+      p_vjs->riscIdleSkip = false;
+      p_GPUReset();
+      p_DSPReset();
    }
 
    p_retro_unload_game();

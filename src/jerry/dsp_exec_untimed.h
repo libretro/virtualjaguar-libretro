@@ -104,6 +104,14 @@ static DSP_NOINLINE void DSP_UNTIMED_NAME(int32_t cycles)
 	if (vjtrace_armed || vjtrace_nwatch)
 		idleSkipActive = 0;
 #endif
+#if DSP_UNTIMED_GDB
+	/* The instruction trace records every instruction; the fast-forward
+	 * skips them (bit-exact, so turning it off changes nothing else).
+	 * DSPExec() sends every traced untimed slice here.  Not tied to the
+	 * GDB gate below, which VJ_GDB_STUB_DISABLE_IDLE_GATE removes. */
+	if (instrTraceDSP)
+		idleSkipActive = 0;
+#endif
 #if DSP_UNTIMED_GDB && !defined(VJ_GDB_STUB_DISABLE_IDLE_GATE)
 	/* GDB stub (issue #652): DSPIdleLoopProbe() extrapolates the PC
 	 * forward over many idle-loop iterations without visiting each one,
@@ -265,7 +273,7 @@ static DSP_NOINLINE void DSP_UNTIMED_NAME(int32_t cycles)
 			instr_trace_record(ITRACE_CPU_DSP, pcThis, dsp_pc, opcode,
 			                   dsp_reg[opcode & 0x1F],
 			                   index == 38 ? DSPTraceMoveiImm(pcThis, dsp_reg[opcode & 0x1F]) : 0u,
-			                   (uint32_t)dsp_opcode_cycles[index], 0, 0);
+			                   (uint32_t)dsp_opcode_cycles[index], 0, 0, 0);
 #endif
 
 		/* Idle-loop fast-forward (issue #569).  A taken `jr` that landed

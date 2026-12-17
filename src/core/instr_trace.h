@@ -28,7 +28,12 @@
  * Output: CSV, one row per instruction, columns in
  * docs/instruction-trace.md.  Records go to a fixed-size buffer that is
  * formatted and written out when it fills and at the end of each frame,
- * so memory is bounded; the number of rows is capped too.
+ * so memory is bounded; the number of rows is capped too.  The rows are
+ * written to PATH.part and renamed to PATH only once the file has been
+ * written and closed without an error, so a file at PATH is always a
+ * whole trace; one that stopped taking data is left at PATH.part.  A
+ * PATH that exists and is not a plain file (/dev/null, a FIFO, a
+ * symlink) is written in place instead and never removed or renamed.
  *
  * C89-clean.
  */
@@ -55,6 +60,19 @@ enum
  * (instr_trace_configure, VJ_INSTR_TRACE; vjbench checks it up front). */
 #define ITRACE_PATH_MAX 1024
 
+/* Appended to the path while the trace is being written. */
+#define ITRACE_PART_SUFFIX ".part"
+
+/* instr_trace_status() */
+enum
+{
+   ITRACE_STATUS_NONE = 0,   /* no trace started since the module loaded */
+   ITRACE_STATUS_RECORDING,  /* the file is open                          */
+   ITRACE_STATUS_COMPLETE,   /* written, closed and renamed to its path   */
+   ITRACE_STATUS_FAILED      /* could not open, or a write, flush, close
+                              * or the rename failed: no file at the path */
+};
+
 /* Rows written before the trace stops by itself, when the caller gives
  * no cap.  About 100 bytes a row. */
 #define ITRACE_DEFAULT_MAX_ROWS 1000000u
@@ -69,7 +87,9 @@ typedef void (*instr_trace_log_t)(const char *line);
 
 /* Start, change or (cpu_mask == 0 or path empty) stop tracing.
  *   cpu_mask     ITRACE_MASK_GPU | ITRACE_MASK_DSP
- *   path         CSV file, truncated when the trace (re)starts
+ *   path         CSV file; removed when the trace (re)starts, written
+ *                as path.part, renamed to path when complete (a path
+ *                that is not a plain file is written in place)
  *   start_frame  first frame recorded, counted like instr_trace_frame()
  *                (the first retro_run after the last instr_trace_shutdown
  *                is frame 1); 0 = the next frame
@@ -102,12 +122,20 @@ void instr_trace_shutdown(void);
  *                load's late write-back can land on the same register);
  *                ignored for every other opcode
  *   base         its issue cycles without any stall
- *   bus          stall charged as wall time (external bus/memory, and
- *                a score-board wait on an external load's data)
- *   core         stall charged in the processor's own cycles */
+ *   bus          the model's wall-time stall in system clocks (external
+ *                bus/memory, and a score-board wait on an external
+ *                load's data)
+ *   bus_charged  that stall as the exec loop charged it against the
+ *                slice, in the processor's own cycles (equal to bus at
+ *                the stock RISC clock scale; otherwise rescaled through
+ *                the loop's fractional accumulator)
+ *   core         stall charged in the processor's own cycles
+ * Every cycle column of the row (cycles, wait, clock and the parts) is
+ * in the processor's own cycles as charged: wait = bus_charged + core. */
 void instr_trace_record(unsigned cpu, uint32_t pc, uint32_t next_pc,
                         uint16_t opcode, uint32_t rn, uint32_t imm,
-                        uint32_t base, uint32_t bus, uint32_t core);
+                        uint32_t base, uint32_t bus, uint32_t bus_charged,
+                        uint32_t core);
 
 /* "gpu", "dsp", "both" -> mask; 0 for anything else. */
 unsigned instr_trace_parse_cpu(const char *s);
@@ -116,10 +144,20 @@ unsigned instr_trace_parse_cpu(const char *s);
 int instr_trace_parse_window(const char *s, uint32_t *start,
                              uint32_t *count);
 
-/* Rows written / instructions not recorded because the cap was hit,
- * since the trace last started.  For tests and tools. */
+/* Since the trace last started: instructions recorded (buffered ones
+ * included; what the row cap counts), rows the file is known to hold
+ * (those of every flush that succeeded; none of a failed flush counts,
+ * and none after it), and instructions not recorded because the cap was
+ * hit.  For tests and tools. */
 uint64_t instr_trace_rows(void);
+uint64_t instr_trace_rows_written(void);
 uint64_t instr_trace_dropped(void);
+
+/* ITRACE_STATUS_* of the last trace started.  Kept across
+ * instr_trace_shutdown() (unloading the game), so a tool can ask after
+ * the run; the next instr_trace_configure() that starts a trace resets
+ * it. */
+int instr_trace_status(void);
 
 #ifdef __cplusplus
 }

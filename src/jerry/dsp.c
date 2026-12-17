@@ -5214,14 +5214,27 @@ static DSP_NOINLINE void DSPExecTimed(int32_t cycles)
 			ldxArmed = DSPLoadOverwritePeek(&ldxVal, &ldxPc);
 			dsp_ldx_slot = NULL;
 		}
-		if (traceSlice)   /* instruction trace: one never-taken branch when off */
+		/* Model hook: timed slice deduction. */
+		if (traceSlice)
+		{
+			/* Instruction trace: one never-taken branch when off.  The
+			 * stalls are read before DSPTimedCharge() clears them, and
+			 * the trace is given what it charged, so its cycles match
+			 * the slice deduction at any clock scale. */
+			uint32_t base = pipeTiming ? 1u : (uint32_t)dsp_opcode_cycles[index];
+			uint32_t bus  = dsp_bus_stall;
+			/* DSPTimedCharge() charges the core stall only under the
+			 * pipeline model (none accrues without it). */
+			uint32_t core = pipeTiming ? dsp_pipe_core_stall : 0u;
+			int32_t  cost = DSPTimedCharge(index, riscScale);
+			cycles -= cost;
 			instr_trace_record(ITRACE_CPU_DSP, pcThis, dsp_pc, opcode,
 			                   dsp_reg[opcode & 0x1F],
 			                   index == 38 ? DSPTraceMoveiImm(pcThis, dsp_reg[opcode & 0x1F]) : 0u,
-			                   pipeTiming ? 1u : (uint32_t)dsp_opcode_cycles[index],
-			                   dsp_bus_stall, dsp_pipe_core_stall);
-		/* Model hook: timed slice deduction. */
-		cycles -= DSPTimedCharge(index, riscScale);
+			                   base, bus, (uint32_t)cost - base - core, core);
+		}
+		else
+			cycles -= DSPTimedCharge(index, riscScale);
 
 		/* D_FLAGS retire -- see DSPExec. */
 		if (dspFlagsRetireDelay)
