@@ -685,8 +685,17 @@ SourceHit SourceListing::match(const uint8_t* mem, size_t before, size_t after, 
         auto to = std::upper_bound(from, looseIndex_.end(), std::make_pair(key, UINT32_MAX));
         bucket(from, to);
     }
-    for (uint32_t ci : wild_)
-        if (codes_[ci].location != addr) consider(ci);
+    // Codes with no known byte of their own (a table of `dc.l label`) agree with any memory, so they are bounded the
+    // same way: past kMaxPlaces of them only the address settles a match.
+    unsigned nWild = 0;
+    for (uint32_t ci : wild_) {
+        if (codes_[ci].location == addr) continue;   // compared above
+        if (nWild++ == kMaxPlaces) {
+            h.more = true;
+            break;
+        }
+        consider(ci);
+    }
     if (best < kMinScore || all.n == 0) return h;
     h.score = best;
     h.candidates = all.n;

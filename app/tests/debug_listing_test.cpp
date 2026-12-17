@@ -620,6 +620,26 @@ static void testRepeatedCode() {
     CHECK(bounded);
 }
 
+// Codex: a large table of relocated longs (`dc.l label`, listed as xxxxxxxx) has no known byte to index, so each of its
+// codes agrees with any memory. They are compared at most kMaxPlaces times per instruction too, the listing's own
+// address first, and a search cut short reports `more`.
+static void testWildTable() {
+    const unsigned copies = 5000;
+    std::string text;
+    for (unsigned i = 0; i < copies; i++) text += row(i + 1, (long)i * 4, "xxxxxxxx", ' ', "\tdc.l\tlabel");
+    SourceListing l;
+    CHECK(parse(l, text, "wild.lst") == ListingParse::Ok && l.codes().size() == copies);
+    const Bytes mem = {0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC, 0xDE, 0xF0};
+    SourceHit h = l.match(mem.data(), 0, mem.size(), 0x900000);
+    CHECK(h.more && h.examined <= SourceListing::kMaxPlaces + 1);
+    std::vector<CodeRow> rows;
+    for (uint32_t a = 0; a < 64 * 4; a += 4) rows.push_back({0x900000 + a, "1234 5678"});
+    const std::vector<SourceHit> hits = l.matchRows(rows);
+    bool bounded = hits.size() == rows.size();
+    for (const SourceHit& r : hits) bounded = bounded && r.more && r.examined <= SourceListing::kMaxPlaces + 1;
+    CHECK(bounded);
+}
+
 // Qodo: the 68000's disassembly wraps from $FFFFFE to 0; the rows on either side are still one run of memory.
 static void testBusWrap() {
     SourceListing l;
@@ -721,6 +741,7 @@ int main() {
     testRows();
     testLimits();
     testRepeatedCode();
+    testWildTable();
     testBusWrap();
     testShorterCode();
     testStore();
