@@ -14,7 +14,7 @@
  * each reason column (score, raw, port, flags, extra, mem, branch,
  * other) and that the parts add up to the wait, the external-load split
  * between score and mem, a counter reset mid-window, the disassembly
- * (movei immediate from Rn), the row cap, an idempotent reconfigure, the
+ * (movei shows its immediate, not a late-written Rn), the row cap, an idempotent reconfigure, the
  * option/env parsers, and an unwritable path.
  *
  * The real hooks in gpu.c/dsp.c are covered by test_instr_trace_core.c.
@@ -110,6 +110,7 @@ typedef struct
    uint32_t rn;
    uint32_t base, bus, core;
    uint32_t score, score_ext, raw, port, flags, extra;
+   uint32_t imm;              /* movei's immediate (0 for the rest) */
 } instr;
 
 static void run_gpu(uint32_t pc, const instr *in)
@@ -120,7 +121,7 @@ static void run_gpu(uint32_t pc, const instr *in)
    gpu_pipe_stall_port      += in->port;
    gpu_pipe_stall_flags     += in->flags;
    gpu_pipe_stall_extra     += in->extra;
-   instr_trace_record(ITRACE_CPU_GPU, pc, pc + 2, in->op, in->rn,
+   instr_trace_record(ITRACE_CPU_GPU, pc, pc + 2, in->op, in->rn, in->imm,
                       in->base, in->bus, in->core);
 }
 
@@ -178,7 +179,7 @@ int main(void)
    CHECK(instrTraceGPU && !instrTraceDSP, "frame 3: GPU armed, DSP not");
    tomRam8[6] = 0x00; tomRam8[7] = 0x2A;            /* VC = 42 */
    {
-      /*                op                rn          base bus core  sc sce raw port fl ex */
+      /*                op                rn          base bus core  sc sce raw port fl ex imm */
       instr add   = { OP(0, 1, 2),        5,          1,   0,  0,    0, 0,  0,  0,  0, 0 };
       instr raw   = { OP(0, 2, 3),        7,          1,   0,  2,    0, 0,  2,  0,  0, 0 };
       instr port  = { OP(4, 5, 6),        0,          1,   0,  1,    0, 0,  0,  1,  0, 0 };
@@ -188,7 +189,10 @@ int main(void)
       instr sext  = { OP(41, 9, 10),      0,          1,   8,  0,    5, 5,  0,  0,  0, 0 };
       /* DIV quotient (core-time score) on an indexed load (+2 extra) */
       instr score = { OP(43, 1, 11),      0,          1,   0,  6,    4, 0,  0,  0,  0, 2 };
-      instr movei = { OP(38, 0, 5),       0x00F03000, 3,   0,  2,    0, 0,  0,  0,  0, 2 };
+      /* movei whose register an external load's late write-back then
+       * replaced (issue #811): rn is the register, the disassembly the
+       * immediate that ran */
+      instr movei = { OP(38, 0, 5),       0x12345678, 3,   0,  2,    0, 0,  0,  0,  0, 2, 0x00F03000 };
       /* taken jr: delay slot + refill, unclassified -> branch */
       instr jr    = { OP(53, 0x1F, 0),    0,          1,   0,  4,    0, 0,  0,  0,  0, 0 };
       /* local-RAM engine busy: unclassified, not a branch -> other */
@@ -203,7 +207,7 @@ int main(void)
       run_gpu(0xF03112, &jr);
       run_gpu(0xF03114, &local);
       /* A DSP instruction while only the GPU is traced: no row. */
-      instr_trace_record(ITRACE_CPU_DSP, 0xF1B000, 0xF1B002, OP(0, 1, 2), 0, 1, 0, 0);
+      instr_trace_record(ITRACE_CPU_DSP, 0xF1B000, 0xF1B002, OP(0, 1, 2), 0, 0, 1, 0, 0);
    }
    instr_trace_frame_end();
    CHECK(instrTraceGPU, "still armed between the window's frames");
@@ -249,8 +253,10 @@ int main(void)
             cell(4, "reason"), num(4, "score"), num(4, "mem"));
       CHECK(!strcmp(cell(5, "reason"), "score+extra") && num(5, "score") == 4
             && num(5, "extra") == 2 && num(5, "mem") == 0, "row 5: core score + extra");
-      CHECK(!strcmp(cell(6, "disasm"), "movei #$00F03000, r5"),
-            "row 6 movei disasm '%s'", cell(6, "disasm"));
+      CHECK(!strcmp(cell(6, "disasm"), "movei #$00F03000, r5")
+            && !strcmp(cell(6, "rn"), "12345678"),
+            "row 6 movei: disasm '%s' shows the immediate, rn %s the register",
+            cell(6, "disasm"), cell(6, "rn"));
       CHECK(!strcmp(cell(6, "reason"), "extra") && num(6, "cycles") == 5, "row 6: movei");
       CHECK(!strcmp(cell(7, "reason"), "branch") && num(7, "branch") == 4
             && num(7, "other") == 0, "row 7: taken jr -> branch");

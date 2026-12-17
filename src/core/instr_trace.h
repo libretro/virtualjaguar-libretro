@@ -93,13 +93,17 @@ void instr_trace_shutdown(void);
  *                target; its delay-slot instruction is folded into it)
  *   opcode       the instruction word
  *   rn           the field-2 register after it ran
+ *   imm          movei only: the immediate it executed, which the
+ *                disassembly shows (rn is not always it: an external
+ *                load's late write-back can land on the same register);
+ *                ignored for every other opcode
  *   base         its issue cycles without any stall
  *   bus          stall charged as wall time (external bus/memory, and
  *                a score-board wait on an external load's data)
  *   core         stall charged in the processor's own cycles */
 void instr_trace_record(unsigned cpu, uint32_t pc, uint32_t next_pc,
-                        uint16_t opcode, uint32_t rn, uint32_t base,
-                        uint32_t bus, uint32_t core);
+                        uint16_t opcode, uint32_t rn, uint32_t imm,
+                        uint32_t base, uint32_t bus, uint32_t core);
 
 /* "gpu", "dsp", "both" -> mask; 0 for anything else. */
 unsigned instr_trace_parse_cpu(const char *s);

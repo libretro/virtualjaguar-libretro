@@ -68,6 +68,7 @@ typedef struct
    uint32_t pc;
    uint32_t next_pc;
    uint32_t rn;
+   uint32_t imm;            /* movei's immediate, for the disassembly */
    uint32_t base;
    uint32_t wait;
    uint32_t part[P__N];
@@ -129,8 +130,8 @@ static void disasm(const itrace_rec *r, char *out, size_t max)
    GDBDisasmOne(r->cpu == ITRACE_CPU_GPU ? GDBDisasmGPUMnemonics
                                          : GDBDisasmDSPMnemonics,
                  (unsigned)(r->pc & 0xFFFFFF), r->opcode,
-                 (unsigned short)(r->rn & 0xFFFF),
-                 (unsigned short)(r->rn >> 16), tmp, (int)sizeof(tmp) - 1);
+                 (unsigned short)(r->imm & 0xFFFF),
+                 (unsigned short)(r->imm >> 16), tmp, (int)sizeof(tmp) - 1);
    tmp[sizeof(tmp) - 1] = '\0';
    s = strstr(tmp, ": ");
    s = s ? s + 2 : tmp;
@@ -359,8 +360,8 @@ void instr_trace_shutdown(void)
 }
 
 void instr_trace_record(unsigned cpu, uint32_t pc, uint32_t next_pc,
-                        uint16_t opcode, uint32_t rn, uint32_t base,
-                        uint32_t bus, uint32_t core)
+                        uint16_t opcode, uint32_t rn, uint32_t imm,
+                        uint32_t base, uint32_t bus, uint32_t core)
 {
    itrace_rec *r;
    uint32_t d[K__N], wait, known;
@@ -405,6 +406,7 @@ void instr_trace_record(unsigned cpu, uint32_t pc, uint32_t next_pc,
    r->pc      = pc;
    r->next_pc = next_pc;
    r->rn      = rn;
+   r->imm     = imm;
    r->opcode  = opcode;
    r->cpu     = (uint8_t)cpu;
    r->vc      = (uint16_t)(((unsigned)tomRam8[0x06] << 8) | tomRam8[0x07]);

@@ -82,7 +82,7 @@ classification.  It has no timing model of its own.
 | `clock` | Cycles this processor has spent since the window started, before this instruction |
 | `pc` | Address of the instruction (hex) |
 | `opcode` | Instruction word (hex) |
-| `disasm` | Disassembly (shared with the GDB stub) |
+| `disasm` | Disassembly (shared with the GDB stub); `movei` shows the immediate it ran, even when `rn` differs (an external load's late write-back landed on the same register) |
 | `next_pc` | PC after the instruction; differs from `pc+2` on a taken branch (`movei`: `pc+6`) |
 | `rn` | Value of the destination register (`Rn`) after the instruction |
 | `cycles` | `base + wait` |

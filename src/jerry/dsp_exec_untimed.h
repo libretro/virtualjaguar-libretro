@@ -264,6 +264,7 @@ static DSP_NOINLINE void DSP_UNTIMED_NAME(int32_t cycles)
 		if (instrTraceDSP)
 			instr_trace_record(ITRACE_CPU_DSP, pcThis, dsp_pc, opcode,
 			                   dsp_reg[opcode & 0x1F],
+			                   index == 38 ? DSPTraceMoveiImm(pcThis, dsp_reg[opcode & 0x1F]) : 0u,
 			                   (uint32_t)dsp_opcode_cycles[index], 0, 0);
 #endif
 

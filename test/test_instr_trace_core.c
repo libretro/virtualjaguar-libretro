@@ -211,7 +211,7 @@ static void build(uint32_t ctrl_addr)
  * moveq's row must say so (rn is "the register after the instruction"). */
 #define LATE_WB_ADDR 0x00004000u
 #define LATE_WB_DATA 0x12345678u
-static int i_lw_moveq;
+static int i_lw_moveq, i_lw_movei;
 
 static void build_late_wb(uint32_t ctrl_addr)
 {
@@ -220,6 +220,8 @@ static void build_late_wb(uint32_t ctrl_addr)
    emit_movei(1, LATE_WB_ADDR);
    emit(OP_LOAD(1, 2));                            /* external load into r2 */
    i_lw_moveq = ninstr; emit(OP_MOVEQ(7, 2));      /* overwrites it at once */
+   emit(OP_LOAD(1, 3));                            /* the same with a movei: */
+   i_lw_movei = ninstr; emit_movei(3, 0x00ABCDEF); /* r3 ends up the load data */
    emit_movei(5, ctrl_addr);
    emit(OP_MOVEQ(0, 6));
    emit(OP_STORE(5, 6));
@@ -346,7 +348,8 @@ static void check_hazards(const char *cpu, uint32_t base, uint64_t *const ctr[5]
    }
 }
 
-static void check_late_wb(const char *cpu, uint32_t base, uint32_t r2_after)
+static void check_late_wb(const char *cpu, uint32_t base, uint32_t r2_after,
+                          uint32_t r3_after)
 {
    int r = row_of(base, i_lw_moveq);
    CHECK(r2_after == LATE_WB_DATA,
@@ -355,6 +358,13 @@ static void check_late_wb(const char *cpu, uint32_t base, uint32_t r2_after)
    CHECK(r >= 0 && strtoul(cell(r, "rn"), NULL, 16) == r2_after,
          "%s: the moveq's rn is the register after the late write-back "
          "(rn=%s, r2=%08X)", cpu, r >= 0 ? cell(r, "rn") : "", (unsigned)r2_after);
+   r = row_of(base, i_lw_movei);
+   CHECK(r3_after == LATE_WB_DATA && r >= 0
+         && strtoul(cell(r, "rn"), NULL, 16) == r3_after
+         && !strcmp(cell(r, "disasm"), "movei #$00ABCDEF, r3"),
+         "%s: a movei the load data overwrote shows the immediate it ran "
+         "('%s', rn=%s)", cpu, r >= 0 ? cell(r, "disasm") : "",
+         r >= 0 ? cell(r, "rn") : "");
 }
 
 /* ---- running ---------------------------------------------------------- */
@@ -525,12 +535,12 @@ int main(void)
          gpu_prep();
          p_GPUWriteLong(LATE_WB_ADDR, LATE_WB_DATA, 1);
          traced(ITRACE_MASK_GPU, "/tmp/vj_itrace_core_gpu_lw.csv", gpu_go, p_instrTraceGPU);
-         check_late_wb("gpu", GPU_RAM_BASE, p_gpu_reg_bank_0[2]);
+         check_late_wb("gpu", GPU_RAM_BASE, p_gpu_reg_bank_0[2], p_gpu_reg_bank_0[3]);
          build_late_wb(DSP_CTRL_ADDR);
          dsp_prep();
          p_DSPWriteLong(LATE_WB_ADDR, LATE_WB_DATA, 1);
          traced(ITRACE_MASK_DSP, "/tmp/vj_itrace_core_dsp_lw.csv", dsp_go, p_instrTraceDSP);
-         check_late_wb("dsp", DSP_RAM_BASE, p_dsp_reg_bank_0[2]);
+         check_late_wb("dsp", DSP_RAM_BASE, p_dsp_reg_bank_0[2], p_dsp_reg_bank_0[3]);
       }
    }
 

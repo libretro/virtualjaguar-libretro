@@ -2752,6 +2752,32 @@ static int32_t DSPIdleLoopProbe(int32_t cycles, uint32_t head, uint32_t jrAddr)
 	return cycles;
 }
 
+/* Instruction trace (instr_trace.h): the 32-bit immediate the movei at
+ * `pc` executed, for the row's disassembly.  Rn after the instruction is
+ * usually that value, but not when an external load's late write-back
+ * (issue #811, see dsp_ldx_slot) landed on the same register.  Read the
+ * way dsp_opcode_movei does, without its side effects: from local RAM,
+ * or main DRAM as JaguarReadWord maps it; anywhere else, keep `rn`.
+ * Called only while tracing. */
+static uint32_t DSPTraceMoveiImm(uint32_t pc, uint32_t rn)
+{
+	uint32_t a = pc + 2;
+
+	if (a >= DSP_WORK_RAM_BASE && a <= DSP_WORK_RAM_BASE + 0x1FFC)
+	{
+		a -= DSP_WORK_RAM_BASE;
+		return ((uint32_t)dsp_ram_8[a] << 8) | (uint32_t)dsp_ram_8[a + 1]
+		     | ((uint32_t)dsp_ram_8[a + 2] << 24) | ((uint32_t)dsp_ram_8[a + 3] << 16);
+	}
+	a &= 0xFFFFFF;
+	if (a <= 0x7FFFFC && jaguarMainRAM)
+		return ((uint32_t)jaguarMainRAM[a & 0x1FFFFF] << 8)
+		     | (uint32_t)jaguarMainRAM[(a + 1) & 0x1FFFFF]
+		     | ((uint32_t)jaguarMainRAM[(a + 2) & 0x1FFFFF] << 24)
+		     | ((uint32_t)jaguarMainRAM[(a + 3) & 0x1FFFFF] << 16);
+	return rn;
+}
+
 /* DSP execution core */
 
 static DSP_NOINLINE void DSPExecTimed(int32_t cycles);
@@ -5191,6 +5217,7 @@ static DSP_NOINLINE void DSPExecTimed(int32_t cycles)
 		if (traceSlice)   /* instruction trace: one never-taken branch when off */
 			instr_trace_record(ITRACE_CPU_DSP, pcThis, dsp_pc, opcode,
 			                   dsp_reg[opcode & 0x1F],
+			                   index == 38 ? DSPTraceMoveiImm(pcThis, dsp_reg[opcode & 0x1F]) : 0u,
 			                   pipeTiming ? 1u : (uint32_t)dsp_opcode_cycles[index],
 			                   dsp_bus_stall, dsp_pipe_core_stall);
 		/* Model hook: timed slice deduction. */
