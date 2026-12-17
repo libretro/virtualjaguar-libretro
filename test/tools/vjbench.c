@@ -43,7 +43,11 @@
  * usage error.
  */
 
-/* mkstemp()/setenv() are POSIX; glibc hides them under -std=c99. */
+/* mkstemp()/setenv() are POSIX and realpath() is XSI; glibc hides them
+ * under -std=c99. _XOPEN_SOURCE 700 also sets _POSIX_C_SOURCE 200809L. */
+#if !defined(__APPLE__) && !defined(_WIN32) && !defined(_XOPEN_SOURCE)
+#define _XOPEN_SOURCE 700
+#endif
 #if !defined(__APPLE__) && !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L
 #endif
@@ -551,7 +555,7 @@ int main(int argc, char **argv)
     char profile_path[1024];
     char core_name[128], core_version[128];
     char **hargv;
-    double *ms, *sorted;
+    double *ms = NULL, *sorted = NULL;
     double refresh_hz, ms_sum = 0.0, ms_worst = 0.0, game_seconds;
     uint64_t prev_hash = 0;
     uint32_t rom_crc = 0;
@@ -560,12 +564,13 @@ int main(int argc, char **argv)
     unsigned unique = 0, runs = 0, run_len = 0, run_worst = 0;
     int have_prev = 0, own_profile = 0, hargc = 0, positionals = 0, a, fd;
     FILE *out;
+    int rc = 0;
 
     /* Take our own flags out before the harness sees argv: it skips flags
      * it does not know but would read their values as positionals. */
     hargv = (char **)calloc((size_t)argc + 1, sizeof(char *));
     if (!hargv)
-        return 1;
+        { rc = 1; goto done; }
     hargv[hargc++] = argv[0];
     for (a = 1; a < argc; a++)
     {
@@ -574,7 +579,7 @@ int main(int argc, char **argv)
         if (!strcmp(arg, "--help") || !strcmp(arg, "-h"))
         {
             usage();
-            return 0;
+            { rc = 0; goto done; }
         }
         if (!strcmp(arg, "--bios"))
         {
@@ -588,7 +593,7 @@ int main(int argc, char **argv)
             {
                 fprintf(stderr, "vjbench: unexpected argument '%s'\n", arg);
                 usage();
-                return 2;
+                { rc = 2; goto done; }
             }
             hargv[hargc++] = argv[a];
             continue;
@@ -605,13 +610,13 @@ int main(int argc, char **argv)
         {
             fprintf(stderr, "vjbench: unknown option '%s'\n", arg);
             usage();
-            return 2;
+            { rc = 2; goto done; }
         }
         if (a + 1 >= argc)
         {
             fprintf(stderr, "vjbench: %s needs a value\n", arg);
             usage();
-            return 2;
+            { rc = 2; goto done; }
         }
         val = argv[++a];
         if (!strcmp(arg, "--out"))
@@ -627,7 +632,7 @@ int main(int argc, char **argv)
             {
                 fprintf(stderr, "vjbench: bad --instr-trace path (want 1 to "
                                 "%d bytes)\n", ITRACE_PATH_MAX - 1);
-                return 2;
+                { rc = 2; goto done; }
             }
             itrace_path = val;
             continue;
@@ -638,7 +643,7 @@ int main(int argc, char **argv)
             {
                 fprintf(stderr, "vjbench: bad --instr-trace-cpu '%s' (want "
                                 "gpu, dsp or both)\n", val);
-                return 2;
+                { rc = 2; goto done; }
             }
             itrace_cpu = val;
             continue;
@@ -653,7 +658,7 @@ int main(int argc, char **argv)
             {
                 fprintf(stderr, "vjbench: bad --instr-trace-frames '%s' (want "
                                 "START:COUNT, both from 1)\n", val);
-                return 2;
+                { rc = 2; goto done; }
             }
             strcpy(itrace_frames, val);
             continue;
@@ -663,7 +668,7 @@ int main(int argc, char **argv)
             if (!parse_count(val, strlen(val), 0, &warmup))
             {
                 fprintf(stderr, "vjbench: bad --warmup '%s'\n", val);
-                return 2;
+                { rc = 2; goto done; }
             }
             continue;
         }
@@ -671,7 +676,7 @@ int main(int argc, char **argv)
             && !parse_count(val, strlen(val), 1, NULL))
         {
             fprintf(stderr, "vjbench: bad --frames '%s'\n", val);
-            return 2;
+            { rc = 2; goto done; }
         }
         if (!strcmp(arg, "--press"))
         {
@@ -679,7 +684,7 @@ int main(int argc, char **argv)
             {
                 fprintf(stderr, "vjbench: bad --press '%s' (want "
                                 "FRAME:BUTTON[:HOLD])\n", val);
-                return 2;
+                { rc = 2; goto done; }
             }
             if (num_press < MAX_PRESS)
                 press[num_press++] = val;
@@ -708,7 +713,7 @@ int main(int argc, char **argv)
                                 "'%s') is the same file as the bus profile "
                                 "'%s'\n", itrace_path, itrace_part,
                         profile_path);
-                return 2;
+                { rc = 2; goto done; }
             }
         }
         /* A file left there by an earlier run must not be read back as
@@ -717,7 +722,7 @@ int main(int argc, char **argv)
         {
             fprintf(stderr, "vjbench: cannot replace the bus profile at "
                             "'%s'\n", profile_path);
-            return 1;
+            { rc = 1; goto done; }
         }
     }
     else
@@ -732,7 +737,7 @@ int main(int argc, char **argv)
         {
             fprintf(stderr, "vjbench: cannot create a temp file in %s\n",
                     tmpdir);
-            return 1;
+            { rc = 1; goto done; }
         }
         close(fd);
         own_profile = 1;
@@ -755,14 +760,14 @@ int main(int argc, char **argv)
         usage();
         if (own_profile)
             remove(profile_path);
-        return 2;
+        { rc = 2; goto done; }
     }
     if (cfg.frames == 0)
     {
         fprintf(stderr, "vjbench: --frames must be at least 1\n");
         if (own_profile)
             remove(profile_path);
-        return 2;
+        { rc = 2; goto done; }
     }
 
     /* The instruction trace, like the bus profile, is switched on from the
@@ -786,7 +791,7 @@ int main(int argc, char **argv)
                     (unsigned long)warmup + cfg.frames, warmup, cfg.frames);
             if (own_profile)
                 remove(profile_path);
-            return 2;
+            { rc = 2; goto done; }
         }
 
         /* The trace (and the .part file it is written to) replaces what
@@ -811,7 +816,7 @@ int main(int argc, char **argv)
                         itrace_path, itrace_part, what[k], taken[k]);
                 if (own_profile)
                     remove(profile_path);
-                return 2;
+                { rc = 2; goto done; }
             }
         }
 
@@ -989,7 +994,7 @@ int main(int argc, char **argv)
     if (!out)
     {
         fprintf(stderr, "vjbench: cannot write '%s'\n", out_path);
-        return 1;
+        { rc = 1; goto done; }
     }
     game_seconds = (double)cfg.frames / refresh_hz;
     fprintf(out, "{\"schema_version\":%d,\n", VJBENCH_SCHEMA_VERSION);
@@ -1061,15 +1066,19 @@ int main(int argc, char **argv)
     if (out_path && fclose(out) != 0)
     {
         fprintf(stderr, "vjbench: error writing '%s'\n", out_path);
-        return 1;
+        rc = 1;
     }
-    free(ms);
-    free(sorted);
-    free(hargv);
-    return 0;
+    goto done;
 
 fail:
     if (own_profile)
         remove(profile_path);
-    return 1;
+    rc = 1;
+done:
+    /* Every exit frees what main allocated, so a sanitizer build with
+     * leak checking reports the exit code the caller expects. */
+    free(ms);
+    free(sorted);
+    free(hargv);
+    return rc;
 }
