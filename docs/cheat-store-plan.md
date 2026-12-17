@@ -3,7 +3,7 @@
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** CI converts pinned community C cheat sources into per-cartridge `.cht` packs served from
-`jaguar.provenance-emu.com/cheats/`, and the desktop app installs them from a "Community cheats"
+`virtualjaguar.org/cheats/`, and the desktop app installs them from a "Community cheats"
 section of the Cheats window (#1071).
 
 **Architecture:** `tools/cheat-import/build_packs.py` drives the existing `convert.py` over every
@@ -201,7 +201,7 @@ Not committed code; the controller runs it.
 - `enum class PackState { NoGame, Disc, DownloadsOff, Checking, NotOffered, Offered, Installed, UpdateAvailable, NoLongerOffered, EditedLocally };`
 - `class CheatStore { std::function<bool(const std::string& url, size_t maxBytes, std::string& body, std::string& err)> fetch; std::function<void(std::function<void()>)> run; std::function<bool()> downloadsAllowed; std::function<int64_t()> now; void setDir(const std::string& communityDir); void setBaseUrl(const std::string&); void windowOpened(uint32_t crc, Config& cfg); void checkNow(); bool install(uint32_t crc); bool remove(uint32_t crc, CheatManager&); void pump(CheatManager&); PackState state(uint32_t crc) const; const PackMeta* offered(uint32_t crc) const; const PackMeta* installed(uint32_t crc) const; const std::string& status() const; void stop(); };`
 - `PackMeta` also carries `std::vector<std::string> messages;` (manifest `messages`, kept in the sidecar).
-- Constants: manifest cap 256 KiB, pack cap 64 KiB, interval 6 h in `cheats.community.checked`, base `https://jaguar.provenance-emu.com/cheats/`, override `cheats.community.url`. Storage `<data>/cheats/community/{manifest.json, packs/<CRC>.cht, packs/<CRC>.json}` via `writeFileAtomic`.
+- Constants: manifest cap 256 KiB, pack cap 64 KiB, interval 6 h in `cheats.community.checked`, base `https://virtualjaguar.org/cheats/`, override `cheats.community.url`. Storage `<data>/cheats/community/{manifest.json, packs/<CRC>.cht, packs/<CRC>.json}` via `writeFileAtomic`.
 
 - [ ] **Step 1: Failing tests** (map-backed `fetch`, inline `run`): `testManifestParse` (good; format 2; bad sha hex skipped; truncated; `..` in file); `testInstallVerify` (sha mismatch, byte mismatch, guard for other CRC, missing guard, no cheats, 404 → nothing written, status set; success → both files, `communitySet()` all off); `testStates` (Offered, Installed, UpdateAvailable when manifest sha changes, NoLongerOffered, EditedLocally, Disc never fetches, downloads off never calls `fetch`, hardcore still installs); `testRetryGate` (second `windowOpened` within 6 h no fetch; `checkNow()` fetches; failed fetch doesn't update `checked` or the cache); `testOfflineAfterInstall` (fetch always fails → installed pack + sidecar credits still available).
 - [ ] **Step 2:** FAIL. **Step 3:** implement. **Step 4:** PASS. **Step 5:** commit `feat(app): community cheat store service`.

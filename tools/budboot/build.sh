@@ -1,5 +1,5 @@
 #!/bin/sh
-# Rebuild src/bios/budboot/budboot.c from src/bios/budboot/budboot.s.
+# Rebuild src/bios/budboot/budboot.c from src/bios/budboot/budboot.asm.
 #
 # Upstream builds budboot with its own assembler (jagasm -fr).  This script
 # uses GNU binutils for m68k instead, which every Linux distribution ships
@@ -13,7 +13,7 @@ set -eu
 PREFIX="${M68K_PREFIX:-m68k-linux-gnu-}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
-SRC="$ROOT/src/bios/budboot/budboot.s"
+SRC="$ROOT/src/bios/budboot/budboot.asm"
 OUT="$ROOT/src/bios/budboot/budboot.c"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT

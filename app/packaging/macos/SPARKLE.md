@@ -43,7 +43,7 @@ direct artifacts independently of the existing managed artifacts.
    from the public URL and validates release immutability, asset digest,
    EdDSA signature, Developer ID signature, stapled ticket and channel.
    Publish the resulting candidate to
-   `https://jaguar.provenance-emu.com/updates/macos/<channel>/appcast.xml`
+   `https://virtualjaguar.org/updates/macos/<channel>/appcast.xml`
    only after that validation succeeds. The script itself writes to stdout.
 
 Before enabling either feed, qualify two consecutive fixture releases on
