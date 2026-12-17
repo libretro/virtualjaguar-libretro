@@ -229,7 +229,7 @@ From `vjbench ... test/roms/yarc.j64 --warmup 40 --bus-trace 50000@41`
 | `addr` | 24-bit bus address (hex) |
 | `data` | The data read or written (hex, as many digits as the size).  A blit: its command register.  A refresh: the refresh cycles |
 | `size` | Bytes: 1, 2 or 4; 0 for a blit or a refresh |
-| `charge` | System clocks the timing model charged for it (two decimals): the 68000's wait states over a plain bus cycle; the GPU's or DSP's external access cost; the object processor's 1 per long plus its row-miss penalty; a blit's bus hold; a refresh's hold |
+| `charge` | System clocks the timing model charged for it (two decimals): the 68000's wait states over a plain bus cycle; the GPU's or DSP's external access cost; the object processor's 1 per long plus its row-miss penalty; a blit's bus time; a refresh's hold |
 | `start`, `done` | When the bus cycle started and ended, same clock as `ready` |
 | `page` | `hit` or `miss` from the page observer ([Event counters](#event-counters)); `-` for ROM, I/O, local RAM, blits and refreshes |
 
@@ -254,8 +254,11 @@ What the times can and cannot tell you:
   of that halfline's fetches at the same `ready`.
 - **A blit** is one line when it starts, with its destination base address
   (A1, or A2 when it writes through A2); its `charge` and `done` are the
-  hold it billed for the whole blit.  The blitter's own reads and writes
-  are not traced one by one.
+  bus time the model gives the whole blit (its duration, 0 unless Blitter
+  Timing is on or DRAM Timing is `measured`).  That is not what it billed
+  the 68000, which the profile's `blit_hold` counts and which a cap on the
+  68000's debt can cut.  The blitter's own reads and writes are not traced
+  one by one.
 - **Refresh** is one line per halfline that charged refresh cycles.
 - Only bus accesses: GPU and DSP local RAM and registers, and the 68000's
   internal cycles, are not in the file.  Run-ahead and rewind rerun frames,
