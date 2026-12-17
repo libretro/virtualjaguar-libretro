@@ -3526,7 +3526,7 @@ tools/jagcd/jagcd-chd-check: tools/jagcd/jagcd-chd-check.c $(SOURCES_LIBCHDR)
 # variable, so it lives outside the TEST_EXPORTS=1 branch and runs against
 # a plain `make` core as well as the wide-ABI one `make test` builds.
 test/tools/vjbench: test/tools/vjbench.c src/core/crc32.c src/core/crc32.h \
-		test/harness/harness.c test/harness/harness.h
+		src/core/instr_trace.h test/harness/harness.c test/harness/harness.h
 	$(CC) -O2 -Wall -std=c99 $(INCFLAGS) \
 		-o $@ test/tools/vjbench.c test/harness/harness.c \
 		src/core/crc32.c \

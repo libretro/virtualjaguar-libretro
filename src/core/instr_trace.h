@@ -51,6 +51,10 @@ enum
 #define ITRACE_MASK_GPU (1u << ITRACE_CPU_GPU)
 #define ITRACE_MASK_DSP (1u << ITRACE_CPU_DSP)
 
+/* Longest trace path the core takes, in bytes with the terminating NUL
+ * (instr_trace_configure, VJ_INSTR_TRACE; vjbench checks it up front). */
+#define ITRACE_PATH_MAX 1024
+
 /* Rows written before the trace stops by itself, when the caller gives
  * no cap.  About 100 bytes a row. */
 #define ITRACE_DEFAULT_MAX_ROWS 1000000u

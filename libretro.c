@@ -3390,7 +3390,7 @@ static void check_instr_trace(void)
    const char *env = getenv("VJ_INSTR_TRACE");
    const char *e;
    const char *dir = NULL;
-   char path[1024];
+   char path[ITRACE_PATH_MAX];
 
    path[0] = '\0';
    var.key = "virtualjaguar_instr_trace";

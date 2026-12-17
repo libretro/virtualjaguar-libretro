@@ -57,6 +57,7 @@
 #include "../harness/harness.h"
 #include "../../libretro-common/include/libretro.h"
 #include "../../src/core/crc32.h"
+#include "../../src/core/instr_trace.h"   /* ITRACE_PATH_MAX only */
 
 #define VJBENCH_SCHEMA_VERSION 1
 #define DRAM_TIMING_KEY "virtualjaguar_dram_timing"
@@ -125,7 +126,6 @@ static void usage(void)
  * still add up inside an unsigned. */
 #define MAX_COUNT 100000000L
 
-/* A whole decimal number in [lo, MAX_COUNT], nothing before or after it. */
 /* Data rows of an instruction trace CSV (lines after the header), or -1
  * when the core wrote no file. */
 static long count_trace_rows(const char *path)
@@ -142,6 +142,7 @@ static long count_trace_rows(const char *path)
     return lines > 0 ? lines - 1 : 0;
 }
 
+/* A whole decimal number in [lo, MAX_COUNT], nothing before or after it. */
 static int parse_count(const char *s, size_t len, long lo, unsigned *out)
 {
     long v = 0;
@@ -545,6 +546,14 @@ int main(int argc, char **argv)
         }
         if (!strcmp(arg, "--instr-trace"))
         {
+            /* The core ignores a path it cannot hold; refuse it here,
+             * before an existing file of that name is replaced. */
+            if (!val[0] || strlen(val) >= ITRACE_PATH_MAX)
+            {
+                fprintf(stderr, "vjbench: bad --instr-trace path (want 1 to "
+                                "%d bytes)\n", ITRACE_PATH_MAX - 1);
+                return 2;
+            }
             itrace_path = val;
             continue;
         }
@@ -651,9 +660,14 @@ int main(int argc, char **argv)
         if (!strchr(itrace_frames, ':'))
             snprintf(itrace_frames, sizeof(itrace_frames), "%u:1",
                      warmup + 1);
-        setenv("VJ_INSTR_TRACE", itrace_path, 1);
-        setenv("VJ_INSTR_TRACE_CPU", itrace_cpu, 1);
-        setenv("VJ_INSTR_TRACE_FRAMES", itrace_frames, 1);
+        if (setenv("VJ_INSTR_TRACE", itrace_path, 1) != 0
+            || setenv("VJ_INSTR_TRACE_CPU", itrace_cpu, 1) != 0
+            || setenv("VJ_INSTR_TRACE_FRAMES", itrace_frames, 1) != 0)
+        {
+            fprintf(stderr, "vjbench: cannot pass the instruction trace "
+                            "settings to the core\n");
+            goto fail;
+        }
     }
 
     /* stdout carries the JSON and nothing else, and stays empty with
@@ -789,9 +803,19 @@ int main(int argc, char **argv)
         goto fail;
     if (own_profile)
         remove(profile_path);
-    /* The core closed the trace at unload too: count its rows. */
+    /* The core closed the trace at unload too: count its rows.  A trace
+     * that was asked for and not written fails the run, rather than
+     * reporting "rows":-1 beside a benchmark that looks fine. */
     if (itrace_path)
+    {
         itrace_rows = count_trace_rows(itrace_path);
+        if (itrace_rows < 0)
+        {
+            fprintf(stderr, "vjbench: the core wrote no instruction trace "
+                            "to '%s'\n", itrace_path);
+            goto fail;
+        }
+    }
 
     for (i = 0; i < cfg.frames; i++)
     {

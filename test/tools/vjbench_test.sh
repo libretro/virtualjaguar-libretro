@@ -12,7 +12,9 @@
 #       the "host" object (wall-clock numbers) is removed;
 #   (d) a ROM the core rejects gives a non-zero exit and no JSON;
 #   (e) --instr-trace writes a CSV for the first measured frame and reports
-#       its row count under "instr_trace" (docs/instruction-trace.md).
+#       its row count under "instr_trace" (docs/instruction-trace.md); a
+#       path the core cannot take is refused without touching the file, and
+#       a trace the core could not write fails the run.
 #
 # Works with a plain `make` core and with a TEST_EXPORTS=1 core.
 #
@@ -269,5 +271,35 @@ for r in rows:
         sys.exit("FAIL: wait column does not add up: %r" % r)
 print("vjbench_test: instr_trace ok, %d GPU rows in frame 6" % len(rows))
 PY
+
+# A trace path the core cannot take is refused before an existing file of
+# that name is touched.
+LONG="$WORK"
+for _ in 1 2 3 4 5; do
+    LONG="$LONG/$(printf 'd%.0s' $(seq 1 200))"
+done
+mkdir -p "$LONG"
+echo keep > "$LONG/t.csv"
+if "$BENCH" "$CORE" "$ROM" --frames 3 --instr-trace "$LONG/t.csv" \
+        > "$WORK/long.json" 2> "$WORK/long.err"; then
+    echo "FAIL: vjbench accepted a trace path longer than the core takes" >&2
+    exit 1
+fi
+if [ "$(cat "$LONG/t.csv")" != keep ] || [ -s "$WORK/long.json" ]; then
+    echo "FAIL: a refused trace path still replaced the file or printed JSON" >&2
+    exit 1
+fi
+
+# A trace the core could not write fails the run instead of "rows":-1.
+if "$BENCH" "$CORE" "$ROM" --frames 3 --instr-trace "$WORK/no-such-dir/t.csv" \
+        > "$WORK/nodir.json" 2> "$WORK/nodir.err"; then
+    echo "FAIL: vjbench exited 0 although the core wrote no trace" >&2
+    exit 1
+fi
+if ! grep -q "wrote no instruction trace" "$WORK/nodir.err" || [ -s "$WORK/nodir.json" ]; then
+    echo "FAIL: no clear message for an unwritten trace" >&2
+    cat "$WORK/nodir.err" >&2
+    exit 1
+fi
 
 echo "vjbench_test: PASS"

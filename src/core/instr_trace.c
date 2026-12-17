@@ -90,7 +90,7 @@ static int                it_done;         /* its window is over       */
 static int                it_cap_logged;
 static int                it_write_failed; /* a write, flush or close failed */
 static unsigned           it_mask;
-static char               it_path[1024];
+static char               it_path[ITRACE_PATH_MAX];
 static uint32_t           it_start_arg;    /* as given (0 = next)      */
 static uint32_t           it_start;        /* resolved first frame     */
 static uint32_t           it_count;

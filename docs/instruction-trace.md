@@ -47,7 +47,7 @@ test/tools/vjbench ./virtualjaguar_libretro.so game.j64 \
 
 | Flag | Meaning |
 |---|---|
-| `--instr-trace FILE` | Write the trace to `FILE` |
+| `--instr-trace FILE` | Write the trace to `FILE` (at most 1023 bytes; the run fails if the core writes no trace there) |
 | `--instr-trace-cpu C` | `gpu`, `dsp` or `both` (default `both`) |
 | `--instr-trace-frames S:N` | `N` frames from frame `S` (default: the first measured frame, `warmup+1:1`) |
 
