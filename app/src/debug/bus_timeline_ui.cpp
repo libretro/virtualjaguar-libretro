@@ -68,10 +68,14 @@ void drawTimeline(const bustl::Frame& fr) {
     const float plotH = rulerH + nrows * (rowH + gap) + ImGui::GetStyle().ScrollbarSize + gap;
     const float labelW = ui::em(5.5f);
 
-    // Labels.
-    ImGui::BeginChild("##labels", ImVec2(labelW, plotH), ImGuiChildFlags_None, ImGuiWindowFlags_NoScrollbar);
+    // Labels.  A child without a border gets no window padding and the bordered plot child does: start the labels
+    // as far down as the plot's rows, so each sits level with its row.
+    const float padY = ImGui::GetStyle().WindowPadding.y;
+    ImGui::BeginChild("##labels", ImVec2(labelW, plotH), ImGuiChildFlags_None,
+                      ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     {
         ImDrawList* dl = ImGui::GetWindowDrawList();
+        ImGui::SetCursorPosY(padY);
         const ImVec2 p = ImGui::GetCursorScreenPos();
         for (unsigned m = 0; m < nrows; m++) {
             const float y = p.y + rulerH + m * (rowH + gap);
@@ -79,7 +83,7 @@ void drawTimeline(const bustl::Frame& fr) {
             dl->AddText(ImVec2(p.x + ui::em(0.8f), y + (rowH - ImGui::GetFontSize()) * 0.5f),
                         ImGui::GetColorU32(ImGuiCol_Text), bustl::masterName(m));
         }
-        ImGui::Dummy(ImVec2(labelW, plotH));
+        ImGui::Dummy(ImVec2(labelW, std::max(0.0f, plotH - padY)));
     }
     ImGui::EndChild();
     ImGui::SameLine(0, 0);

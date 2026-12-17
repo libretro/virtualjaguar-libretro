@@ -69,7 +69,7 @@ private:
     bool epochSet_ = false;
     uint64_t epochSeen_ = 0;
     bool have_ = false;
-    uint64_t lastSerial_ = 0;
+    uint64_t lastChanged_ = 0;   // ViewBuffer::changed of the contents adopted (0: none)
     Frame frame_;
 };
 

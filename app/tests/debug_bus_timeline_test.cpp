@@ -128,6 +128,55 @@ static void testRefusedAndNewCore() {
     CHECK(CountingIface::offCore() == 0);
 }
 
+// The core holds the same frame while the refreshes go on (paused, or the window draws faster than frames come):
+// the refills read only its header, the published contents do not change, and the window's draws copy nothing.
+static void testUnchangedFrame() {
+    CountingIface::reset();
+    UiFixture f;
+    bustl::Feed feed;
+    feed.setRecording(f.s, true, 0, 1023);
+    frame(f, 1);
+    feed.update(f.s, false);
+    CHECK(feed.haveFrame() && feed.frame().info.frame == 1 && feed.frame().spans.size() == 20);
+    const unsigned reads = f.mock.busSpanReads;
+    CHECK(reads == 1);
+
+    // Its own request beside the feed's, to watch what a draw would copy.
+    ViewRequest r;
+    r.kind = ViewRequest::Kind::BusTimeline;
+    r.since = 77;
+    const DebugViews::Id id = f.s.views().set(DebugViews::kNoId, r);
+    f.s.requestRefresh();
+    f.fill();
+    ViewBuffer b;
+    CHECK(f.s.views().readChanged(id, 0, b) && b.ok && b.busSpans.size() == 20);
+    const uint64_t changed = b.changed;
+    CHECK(changed == b.serial);
+    const unsigned reads2 = f.mock.busSpanReads;
+
+    // Same frame, new spans behind its back: a refill that only compares headers keeps the published ones.
+    f.mock.busSpans[0].len = 39;
+    for (int i = 0; i < 5; i++) {
+        f.s.requestRefresh();
+        f.fill();
+        feed.update(f.s, false);
+    }
+    CHECK(f.mock.busSpanReads == reads2);                          // no fill read the spans again
+    ViewBuffer c;
+    CHECK(!f.s.views().readChanged(id, changed, c) && c.busSpans.empty());   // a draw: nothing copied
+    CHECK(f.s.views().serialOf(id) == f.s.refreshSerial());         // still refreshed (pending() settles)
+    CHECK(!f.s.views().pending(f.s.refreshSerial()));
+    CHECK(feed.frame().spans[0].len == 40);
+
+    // A new frame: read once, adopted once.
+    frame(f, 2);
+    CHECK(f.mock.busSpanReads == reads2 + 2);                      // the feed's request and ours
+    feed.update(f.s, false);
+    CHECK(feed.frame().info.frame == 2);
+    CHECK(f.s.views().readChanged(id, changed, c) && c.busFrame.frame == 2 && c.changed != changed);
+    f.s.views().clear(id);
+}
+
 // A core built before the timeline: its struct ends before bus_timeline_get.
 static void testOldCore() {
     CountingIface::reset();
@@ -148,6 +197,7 @@ int main() {
     testNames();
     testLifecycle();
     testRefusedAndNewCore();
+    testUnchangedFrame();
     testOldCore();
     std::printf("debug_bus_timeline: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;

@@ -129,6 +129,7 @@ public:
     unsigned busFirst = 0, busLast = 0, busEnables = 0;
     bool busEnableFails = false;
     bool busHaveFrame = false;
+    unsigned busSpanReads = 0;                           // bus_timeline_get() calls that copied spans out
     vj_debug_bus_frame busFrame{};
     std::vector<vj_debug_bus_span> busSpans;
     bool watchArmed = false;                             // the one watchpoint slot, as watch_set() left it
@@ -496,6 +497,7 @@ private:
         if (!m || !m->busOn || !m->busHaveFrame) return -1;
         if (info) *info = m->busFrame;
         int n = 0;
+        if (out) m->busSpanReads++;
         if (out)
             for (; n < max && n < (int)m->busSpans.size(); n++) out[n] = m->busSpans[(size_t)n];
         return n;

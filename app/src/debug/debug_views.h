@@ -48,6 +48,8 @@ struct ViewRequest {
 struct ViewBuffer {
     ViewRequest req;                    // the request this buffer answers (a window compares addr / since / target)
     uint64_t serial = 0;                // the refresh serial the fill ran under (0 = never filled)
+    uint64_t changed = 0;               // the serial its contents last changed at: a BusTimeline refill that finds the
+                                        // core's same recorded frame keeps the spans it has and this serial
     uint64_t epoch = 0;                 // DebugViews::epoch() at the fill; a content switch bumps it (read() then fails)
     unsigned frame = 0;                 // iface->frame_number() at the fill
     bool ok = false;                    // the iface answered every call
@@ -81,6 +83,9 @@ public:
     // Copies the front buffer.  False (and `out` untouched) when the id is unknown, never filled, or filled in an
     // older epoch.  Cheap: the mutex is held for the copy only.
     bool read(Id id, ViewBuffer& out) const;
+    // read(), but only when the front buffer's contents changed since `seen` (a ViewBuffer::changed adopted earlier):
+    // false, and nothing copied, while they are the same.  A window that keeps what it adopted copies each frame once.
+    bool readChanged(Id id, uint64_t seen, ViewBuffer& out) const;
     size_t count() const;                      // live requests (tests)
 
     // ---- emulation thread (inline: the same thread) -------------------------------------------
@@ -102,6 +107,7 @@ private:
     static bool equal(const ViewRequest& a, const ViewRequest& b);
     bool stale(const Slot& s, uint64_t serial, uint64_t ep) const { return s.front.serial != serial || s.front.epoch != ep; }
     static void fillOne(const vj_debug_iface* iface, const DisasmFn& dfn, ViewBuffer& b);
+    static bool sameBusFrame(const vj_debug_iface* iface, const vj_debug_bus_frame& had);
 
     mutable std::mutex mu_;
     std::map<Id, Slot> slots_;

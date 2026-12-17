@@ -64,7 +64,7 @@ void Feed::syncEpoch(DebugSession& s) {
     on_ = false;
     failed_ = false;
     have_ = false;
-    lastSerial_ = 0;
+    lastChanged_ = 0;
     frame_ = Frame();
     gen_++;
 }
@@ -80,7 +80,7 @@ void Feed::setRecording(DebugSession& s, bool want, unsigned first, unsigned las
         on_ = s.busTimelineEnable(true, first, last);
         failed_ = !on_;
         have_ = false;   // the old picture was another range (or a stopped recording)
-        lastSerial_ = 0;
+        lastChanged_ = 0;
         frame_ = Frame();
         gen_++;
     } else if (!want && on_) {
@@ -101,10 +101,11 @@ void Feed::update(DebugSession& s, bool frozen) {
     s.wakeViews();
 
     ViewBuffer b;
-    // Only an answer to the request we are on, a serial not seen yet, and a frame of the range we asked for.
-    if (!frozen && on_ && s.views().read(id_, b) && b.req.kind == ViewRequest::Kind::BusTimeline && b.req.since == gen_ &&
-        b.serial != lastSerial_) {
-        lastSerial_ = b.serial;
+    // Only an answer to the request we are on, contents not adopted yet (checked before anything is copied: an
+    // unchanged frame costs no copy however often the window draws), and a frame of the range we asked for.
+    if (!frozen && on_ && s.views().readChanged(id_, lastChanged_, b) && b.req.kind == ViewRequest::Kind::BusTimeline &&
+        b.req.since == gen_) {
+        lastChanged_ = b.changed;
         if (b.ok && b.busFrame.first_line == first_ && b.busFrame.last_line == last_) {
             frame_.info = b.busFrame;
             frame_.spans.swap(b.busSpans);
@@ -122,7 +123,7 @@ void Feed::release(DebugSession& s) {
         s.postCore([v, a] { v->clear(a); });
     }
     id_ = DebugViews::kNoId;
-    lastSerial_ = 0;
+    lastChanged_ = 0;
 }
 
 }  // namespace bustl
