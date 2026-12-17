@@ -459,8 +459,8 @@ conflicting enabled responses`. Work around it with `set architecture m68k` and
 - LLDB cannot disassemble Jaguar code and its higher-level stepping is meaningless here; only
   `si`, breakpoints and interrupt are real (see "Debugging with LLDB").
 - After #1326 the gdb walkthrough above was not re-run with a real m68k gdb (none was available);
-  what changed on the wire for gdb is the attach halt, Ctrl-C (`T02`), `swbreak:` in breakpoint stop
-  replies, and `p`/`P` single-register packets (gdb used `g`/`G` before). The packet-level behaviour
+  what changed on the wire for gdb is the attach halt, Ctrl-C (`T02`), `swbreak:` (`Z0`) or
+  `hwbreak:` (`Z1`) in breakpoint stop replies, and `p`/`P` single-register packets (gdb used `g`/`G` before). The packet-level behaviour
   is covered by `test/tools/test_gdbstub_step` in `make test`.
 - gdb ignores the stub's `vCont?` reply and drives `c`/`s` instead; this is harmless. A `vCont` that
   names different actions for different threads is treated as one action (step if any action is

@@ -786,6 +786,9 @@ TEST(stop_replies_name_signal_and_reason) {
     n = GDBFormatStopReply(GDB_STOP_BREAKPOINT, out, sizeof(out));
     out[n] = '\0';
     ASSERT_STR(out, "T05thread:1;swbreak:;");
+    n = GDBFormatStopReply(GDB_STOP_HW_BREAKPOINT, out, sizeof(out));
+    out[n] = '\0';
+    ASSERT_STR(out, "T05thread:1;hwbreak:;");
     n = GDBFormatStopReply(GDB_STOP_STEP, out, sizeof(out));
     out[n] = '\0';
     ASSERT_STR(out, "T05thread:1;");

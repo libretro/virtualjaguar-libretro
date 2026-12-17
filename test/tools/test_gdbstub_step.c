@@ -263,6 +263,19 @@ static void session(step_ctx *c)
     check(c, n > 0 && strcmp(r, "00000002") == 0, "d0 == 2 at the breakpoint", r);
     n = cmd(c, "z0,1006,2", r, sizeof(r));
     check(c, n > 0 && strcmp(r, "OK") == 0, "z0 removes it", r);
+    /* A Z1 (hardware) breakpoint is reported as one: hwbreak, not
+     * swbreak, so a client that asked for a hardware breakpoint sees the
+     * stop reason it set. */
+    n = cmd(c, "Z1,1010,2", r, sizeof(r));
+    check(c, n > 0 && strcmp(r, "OK") == 0, "Z1 at $1010", r);
+    n = wait_stop(c, "c", r, sizeof(r));
+    check(c, n > 0 && strstr(r, "T05") == r && strstr(r, "hwbreak:;") != NULL &&
+          strstr(r, "swbreak") == NULL,
+          "c stops at the Z1 breakpoint (T05 hwbreak)", r);
+    n = cmd(c, "p11", r, sizeof(r));
+    check(c, n > 0 && strcmp(r, "00001010") == 0, "hardware breakpoint pc is $1010", r);
+    n = cmd(c, "z1,1010,2", r, sizeof(r));
+    check(c, n > 0 && strcmp(r, "OK") == 0, "z1 removes it", r);
 
     /* --- GPU as the debugged target --------------------------------- */
     monitor_hex("target gpu", pkt);

@@ -54,6 +54,9 @@ int GDBEncodePacket(const char *payload, int len, char *out, int outMax);
 /* A client's ^C (a raw 0x03 byte outside any packet): halts the machine
  * between frames and is reported as SIGINT (T02), as gdb/lldb expect. */
 #define GDB_STOP_INTERRUPT  4
+/* An execution breakpoint set with Z1: reported with "hwbreak:;" where a
+ * Z0 one gets "swbreak:;". The debug-host API sees it as a breakpoint. */
+#define GDB_STOP_HW_BREAKPOINT 5
 
 /* Register numbers in the 68K target description / 'g' layout (and so
  * for 'p'/'P'): d0-d7 = 0-7, a0-a7 = 8-15, ps (SR) = 16, pc = 17. */
@@ -211,7 +214,8 @@ int GDBParseHexU32(const char *s, int len, unsigned int *out);
 int GDBSessionStepTarget(const struct GDBSession *s);
 
 /* Builds a stop reply ("T05thread:1;", "T02thread:1;" for ^C, with
- * "swbreak:;" on a breakpoint stop) for reason GDB_STOP_*. Returns its
+ * "swbreak:;" on a Z0 breakpoint stop and "hwbreak:;" on a Z1 one) for
+ * reason GDB_STOP_*. Returns its
  * length, or -1 if out is too small. Not NUL-terminated. */
 int GDBFormatStopReply(int reason, char *out, int outMax);
 

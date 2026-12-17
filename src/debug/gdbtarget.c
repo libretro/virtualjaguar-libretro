@@ -249,6 +249,8 @@ struct GDBBpTarget
 {
    unsigned int addr[GDB_MAX_BP];
    int used[GDB_MAX_BP];
+   /* Set by a Z1: the hit is reported as hwbreak, not swbreak. */
+   int hw[GDB_MAX_BP];
    int count;
    unsigned int cache[GDB_BP_CACHE_SIZE];
    /* Armed for exactly the next instruction on this processor -- used by
@@ -277,6 +279,22 @@ static void GDBRecomputeArmed(int target)
       gdbArmedDSP = n;
 }
 
+/* The stop reason for an armed execution breakpoint at pc: a Z1 is a
+ * hardware breakpoint as far as the client is concerned. Only run on a
+ * hit, which halts anyway. */
+static int GDBExecBpReason(const struct GDBBpTarget *t, unsigned int pc)
+{
+   int i;
+
+   for (i = 0; i < GDB_MAX_BP; i++)
+   {
+      if (t->used[i] && t->addr[i] == pc)
+         return t->hw[i] ? GDB_STOP_HW_BREAKPOINT : GDB_STOP_BREAKPOINT;
+   }
+
+   return GDB_STOP_BREAKPOINT;
+}
+
 int GDBCheckPC(int target, unsigned int pc)
 {
    struct GDBBpTarget *t;
@@ -299,7 +317,7 @@ int GDBCheckPC(int target, unsigned int pc)
    idx = (pc >> 1) & GDB_BP_CACHE_MASK;
    if (t->cache[idx] == pc)
    {
-      gdbLastReason[target] = GDB_STOP_BREAKPOINT;
+      gdbLastReason[target] = GDBExecBpReason(t, pc);
       return 1;
    }
 
@@ -308,7 +326,7 @@ int GDBCheckPC(int target, unsigned int pc)
       if (t->used[i] && t->addr[i] == pc)
       {
          t->cache[idx] = pc;
-         gdbLastReason[target] = GDB_STOP_BREAKPOINT;
+         gdbLastReason[target] = t->hw[i] ? GDB_STOP_HW_BREAKPOINT : GDB_STOP_BREAKPOINT;
          return 1;
       }
    }
@@ -316,7 +334,7 @@ int GDBCheckPC(int target, unsigned int pc)
    return 0;
 }
 
-static int GDBInsertExecBp(int target, unsigned int addr)
+static int GDBInsertExecBp(int target, unsigned int addr, int hw)
 {
    struct GDBBpTarget *t = &gdbBp[target];
    int i;
@@ -324,7 +342,10 @@ static int GDBInsertExecBp(int target, unsigned int addr)
    for (i = 0; i < GDB_MAX_BP; i++)
    {
       if (t->used[i] && t->addr[i] == addr)
-         return 0;   /* already armed: idempotent */
+      {
+         t->hw[i] = hw;   /* already armed: idempotent; the last Z names it */
+         return 0;
+      }
    }
 
    for (i = 0; i < GDB_MAX_BP; i++)
@@ -332,6 +353,7 @@ static int GDBInsertExecBp(int target, unsigned int addr)
       if (!t->used[i])
       {
          t->used[i] = 1;
+         t->hw[i]   = hw;
          t->addr[i] = addr;
          t->count++;
          GDBRecomputeArmed(target);
@@ -455,7 +477,7 @@ static int GDB68KInsertBreak(void *user, int type, unsigned int addr, unsigned i
    (void)user;
 
    if (type == GDB_BP_SOFTWARE || type == GDB_BP_HARDWARE)
-      return GDBInsertExecBp(GDB_TGT_68K, addr);
+      return GDBInsertExecBp(GDB_TGT_68K, addr, type == GDB_BP_HARDWARE);
    if (type == GDB_BP_WATCH_WR || type == GDB_BP_WATCH_RD || type == GDB_BP_WATCH_RW)
       return GDBInsertWatch(addr, type, kind);
 
@@ -485,7 +507,7 @@ static int GDBGpuInsertBreak(void *user, int type, unsigned int addr, unsigned i
    (void)user;
    (void)kind;
    if (type == GDB_BP_SOFTWARE || type == GDB_BP_HARDWARE)
-      return GDBInsertExecBp(GDB_TGT_GPU, addr);
+      return GDBInsertExecBp(GDB_TGT_GPU, addr, type == GDB_BP_HARDWARE);
    return -1;
 }
 
@@ -503,7 +525,7 @@ static int GDBDspInsertBreak(void *user, int type, unsigned int addr, unsigned i
    (void)user;
    (void)kind;
    if (type == GDB_BP_SOFTWARE || type == GDB_BP_HARDWARE)
-      return GDBInsertExecBp(GDB_TGT_DSP, addr);
+      return GDBInsertExecBp(GDB_TGT_DSP, addr, type == GDB_BP_HARDWARE);
    return -1;
 }
 
@@ -1301,7 +1323,7 @@ int GDBTargetBreakSet(int target, unsigned int addr)
    if (target < 0 || target >= GDB_NUM_TARGETS)
       return -1;
    GDBTargetEnsureTables();
-   return GDBInsertExecBp(target, addr);
+   return GDBInsertExecBp(target, addr, 0);
 }
 
 int GDBTargetBreakClear(int target, unsigned int addr)

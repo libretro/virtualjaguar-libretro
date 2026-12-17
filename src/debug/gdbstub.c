@@ -283,6 +283,8 @@ int GDBFormatStopReply(int reason, char *out, int outMax)
       text = "T02thread:1;";
    else if (reason == GDB_STOP_BREAKPOINT)
       text = "T05thread:1;swbreak:;";
+   else if (reason == GDB_STOP_HW_BREAKPOINT)
+      text = "T05thread:1;hwbreak:;";
    else
       text = "T05thread:1;";
 
