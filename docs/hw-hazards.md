@@ -1,0 +1,90 @@
+# Hardware hazard checks (`virtualjaguar_hw_hazards`)
+
+For homebrew developers. The option (Diagnostics, default **Off**) logs code that the Atari documentation, or
+reports from real consoles, call unreliable on hardware, which this core otherwise runs cleanly. **Warn** logs each
+place once and changes nothing. **Strict** also makes the RISC checks fail the way a console can (see the table).
+Leave it Off for playing games.
+
+Every line starts with `[hazard]`. A place is logged once per load or reset.
+
+## RISC checks (GPU and DSP)
+
+`src/tom/gpu.c` `gpu_slot_check` / `gpu_flags_redirect`, `src/jerry/dsp.c` `dsp_slot_check` /
+`dsp_flags_redirect`. Line format: `[hazard] GPU $PC: ...`.
+
+| Check | Source | Strict |
+|---|---|---|
+| G_FLAGS/D_FLAGS store in a taken jump's delay slot that switches the register bank | JTRM v8 p.140 ("Lies and Damned Lies": the interrupted instruction "may not get the correct register bank"); #1232, one NTSC console | the target runs once in the old bank, still masked |
+| Indexed load/store in a jump's delay slot with interrupts enabled | JTRM v8 p.140 (allegation; failure not described) | warn only |
+
+GameDrive calls that the cartridge hangs on are listed in `docs/jgd-interface-notes.md` (`src/core/jaggd.c`
+`JGDHazard`).
+
+## Bus checks (issue #1310)
+
+`src/core/crash_detect.c`, section "bus-level hardware hazard checks". The hooks are
+`src/core/jaguar.c` (`BUS_HAZARD_RISC` in `JaguarReadX` / `JaguarWriteX`; `BusHazardM68KRead` in
+`m68k_read_memory_8/16`) and `src/tom/blitter_mmio.c` (`BusHazardBlit` at blit dispatch). Line format:
+
+```
+[hazard] DSP $F1B1C4 cycle=26994367: long store to DRAM ($001000) followed by another external store, ...
+```
+
+`cycle` = emulated system clocks since the last load or reset (`JaguarClockUs()`). The PC is the instruction that
+made the access. The 68000 PC is the instruction start from `pcQueue`.
+
+**All bus checks are warn-only in both Warn and Strict.** None of them changes what the emulated machine does, so
+emulation output and determinism are identical with the option Off, Warn or Strict as far as these checks go
+(measured: per-frame video+audio hashes of `yarc.j64` and `jagniccc.j64`, 1200 frames, match `develop` in all
+three modes. Strict changes `jagniccc` through the existing DSP flags check only, the same as on `develop`).
+
+| # | Check | When it fires | Source | Status |
+|---|---|---|---|---|
+| 1 | DSP long store to DRAM with no load after it | A DSP 32-bit store to `$000000-$7FFFFF`, and the DSP's next access outside JERRY is another store, or no external access follows before the end of the frame. A load clears it. Stores to TOM or cartridge space and JERRY's own space are not checked. | Issue #1310 ("second word written with the first word's data"). Related but not the same: HBW GPU/DSP #7 (DSP external write must follow an external read that completes; intermittent), `docs/jtrm-errata.md` section C. The PDF was not available to check the exact wording. | **Unconfirmed**, warn only. The model writes both words correctly. |
+| 2 | DSP DRAM load never waited for | Not implemented. | Issue #1310 | **Not detectable from the model**: the core completes every DSP external load inside the LOAD instruction, so no load is ever outstanding outside the optional timing model. "Never waited for" means the destination register is never read before it is overwritten or the DSP stops. Telling that needs a register read/write trace in the DSP interpreter loop (`src/jerry/dsp.c`, the audio-critical hot path, which this change leaves alone). No Atari document found that describes the failure. |
+| 3 | 68000 read of G_FLAGS | A 68000 byte or word read (longs come as two words) of `$F02100-$F02103`. Disassembler and debugger reads are left out (`m68kBusNoCharge`). | Issue #1310 ("hung test consoles"). Nothing in `docs/jtrm-*.md` or the errata. | **Unconfirmed**, warn only. |
+| 4a | Blit with BUSHI during active display | `B_CMD` bit 29 (BUSHI; JTRM v8 p.75, `docs/jtrm-blitter.md`) set when a blit starts while the OP is inside its `[VDB, VDE)` window (`TOMOPLineActive()`, the last even halfline). | JTRM v8 TOM bug 24 (p.138): no master may outrank the Object Processor; HBW p.2 #5: horizontal black stripes; SWR PDF p.63: BUSHI should not be used. Errata A3. | Documented hardware bug, **not modeled** (`blitter.c` "Missing: BUSHI"): warn only. |
+| 4b | GPU load/store with DMAEN during active display | A GPU access outside its own RAM while `G_FLAGS` bit 15 (DMAEN) is set and the OP window is active. | JTRM v8 TOM bug 24 (p.138); HBW p.2 #5; SWR GPU p.45 (PDF p.47): must not be set. Errata A3. | Documented, not modeled: warn only. |
+| 4c | DSP load/store with DMAEN | A DSP access outside JERRY while `D_FLAGS` bit 15 is set, at any time (the DSP failure does not depend on the display). | HBW p.2 #4: an external load/store hangs the DSP until reset; SWR DSP p.81 (PDF p.83): must not be set. Errata section C. | Documented, not modeled: warn only. |
+| 5 | GPU/DSP data read of cartridge ROM during play | A GPU or DSP read of `$800000-$DFFEFF` once the 68000 has run outside the boot ROM (`$E00000-$E3FFFF`) for 60 frames in a row. Instruction fetches and MOVEI immediates (reads at the PC) are left out: those are code running from ROM (TOM bug 15, p.137, covers jumps there). CD titles are left out (`$800000` holds the CD BIOS cartridge). | Issue #1310. Nothing in `docs/jtrm-*.md` or the errata. | **Unconfirmed**, warn only. "During play" is a heuristic. |
+| 6 | Phrase-mode blit below 8bpp | At blit dispatch, the destination is in phrase mode with pixel size 1, 2 or 4 bpp and an inner count the first write does not finish (`BlitterNeverEnds`, shared with the crash watchdog's `inframe_hang never_ends=1`). | Blitter netlist `INNER.NET` (the inner counter's decrement is `dstxp[0]`), issue #800; `docs/agent/testing.md` (inframe_hang). | Modeled: the emulated blitter hangs until reset, as on hardware. The hazard line adds the processor and PC that started it. |
+
+Each (processor, kind, PC) is logged once; after 64 places one line says the rest are not logged.
+
+## Deadlock report (issue #1310)
+
+Part of the crash watchdog (`virtualjaguar_crash_detect`, default on), not of this option, because a frozen console
+is worth a line in any log. `src/core/crash_detect.c` `deadlock_frame`, `CrashDetectSpinFrame`.
+
+```
+[CRASH-DETECT] deadlock: Deadlock at cycle 133276765 frame=301: no processor made progress for 300 frames and the
+picture is frozen; 68K pc=$001000 running, semaphore/poll loop near $001000; GPU pc=$F03000 stopped (GO clear);
+DSP pc=$F1B000 stopped (GO clear); blitter idle
+```
+
+(one line in the log; wrapped here.)
+
+It fires once, when for 300 frames (the `video_stall` window) the sampled framebuffer hash has not changed AND none
+of the 68000, GPU and DSP has made progress. Per processor, sampled at each frame end:
+
+| State | Meaning |
+|---|---|
+| `stopped (GO clear)` | GPU/DSP not running. |
+| `running, no instruction issued (waits on the bus or single-step)` | Flagged running, zero opcodes this frame (the `gpu_wedge` / `dsp_wedge` predicate). |
+| `STOP, waits on an interrupt` | 68000 halted in STOP. |
+| `running, semaphore/poll loop near $X` | The frame-end PC stays within 64 bytes of `$X`. Up to a quarter of the samples may fall outside (an interrupt handler caught at the frame edge). GPU/DSP also print `imask`. |
+
+Any other sample is progress and re-arms the report. So does a read of JOYSTICK/JOYBUTS by any processor (a title
+waiting on the player is not deadlocked) and, for CD titles, a moving CD FIFO. The blitter is reported `hung` when a
+never-ending blit holds it (`BlitterIsHung()`), else `idle`. A DSP playing audio keeps moving its PC, so a deadlock
+with live audio is reported as `video_stall`, not as a deadlock. What a poll loop waits on (which address it reads)
+is not known to the watchdog. The PC tells you where to look.
+
+Verified on the synthetic raw binary from `test/tools/test_upload_illegal_park` (68000 parked on `BRA.S *` at
+`$1000`, GPU and DSP stopped): the line above. Quiet on `yarc.j64` and `jagniccc.j64`.
+
+## Tests
+
+`test/test_bus_hazards` (in `make test`): every bus check on its shape and on the legal shape next to it, the
+option-off case, once-per-place logging, and the deadlock progress tracker. Not covered by a test: the BUSHI and GPU
+DMAEN active-display branches (the unit test cannot put the OP inside its window without a loaded game).

@@ -80,6 +80,65 @@ int CrashDetectBlitIsAbsurd(uint32_t b_count);
  * unit test. */
 int CrashDetectBlitNeverEnds(uint32_t b_count, uint32_t dst_flags, uint32_t dst_x);
 
+/* ---- Bus-level hardware hazard checks (virtualjaguar_hw_hazards, #1310) ----
+ *
+ * The system-level counterpart of the RISC delay-slot checks in gpu.c /
+ * dsp.c: code shapes the Atari documentation (or console reports) call
+ * unreliable on a real console that this core otherwise runs cleanly.
+ * Every check is LOG ONLY, in 'warn' and 'strict' alike -- none of them
+ * changes what the emulated machine does.  Each (processor, kind, PC) is
+ * logged once:
+ *    [hazard] <proc> $PC cycle=N: <what>
+ * The list, each check's source and its status: docs/hw-hazards.md. */
+enum
+{
+   BUS_HAZARD_DSP_LONG_STORE = 0, /* DSP long store to DRAM, no external load after it */
+   BUS_HAZARD_68K_GFLAGS,         /* 68000 read of G_FLAGS ($F02100) */
+   BUS_HAZARD_BUSHI_ACTIVE,       /* blit with BUSHI started during active display */
+   BUS_HAZARD_GPU_DMAEN_ACTIVE,   /* GPU external access, DMAEN set, display active */
+   BUS_HAZARD_DSP_DMAEN,          /* DSP external access with DMAEN set */
+   BUS_HAZARD_RISC_CART_READ,     /* GPU/DSP data read of cartridge ROM after boot */
+   BUS_HAZARD_BLIT_NEVER_ENDS,    /* phrase-mode blit below 8bpp (never ends) */
+   BUS_HAZARD_KINDS
+};
+
+void BusHazardReset(void);
+/* A GPU or DSP access to anything outside its own chip, as it reaches
+ * JaguarReadX / JaguarWriteX (src/core/jaguar.c).  size 1, 2 or 4. */
+void BusHazardRiscAccess(uint32_t who, uint32_t addr, unsigned size, int write);
+/* A 68000 read in TOM space; pc = the reading instruction. */
+void BusHazardM68KRead(uint32_t addr, uint32_t pc);
+/* A blit about to start (B_CMD write); who = the writer.  dst_flags and
+ * dst_x as for CrashDetectNoteBlit. */
+void BusHazardBlit(uint32_t who, uint32_t b_cmd, uint32_t b_count,
+                   uint32_t dst_flags, uint32_t dst_x);
+/* End of a frame (called from CrashDetectFrameTick, whatever the watchdog
+ * mode). */
+void BusHazardFrameTick(void);
+/* Places logged so far of one kind since BusHazardReset (tests). */
+unsigned BusHazardCount(unsigned kind);
+
+/* Deadlock report (issue #1310): per-processor progress tracker, split out
+ * for the unit test.  Feed one frame's sample; returns 1 when this frame
+ * showed NO progress, 0 when it did.  s->state gets one of CD_DL_*. */
+enum
+{
+   CD_DL_STOPPED = 0,   /* GPU/DSP GO bit clear */
+   CD_DL_NO_ISSUE,      /* flagged running, no instruction issued */
+   CD_DL_STOP_INSN,     /* 68000 halted in STOP: waits on an interrupt */
+   CD_DL_SPIN,          /* running, sampled PC held in one small window */
+   CD_DL_PROGRESS       /* running somewhere else: making progress */
+};
+struct CrashDetectSpin
+{
+   uint32_t anchor;     /* the window's PC */
+   unsigned streak;     /* frames without progress so far */
+   unsigned outside;    /* samples outside the window in this streak */
+   int      state;      /* CD_DL_* of the last frame */
+};
+int CrashDetectSpinFrame(struct CrashDetectSpin *s, int running, int issued,
+                         int stopped_insn, uint32_t pc);
+
 /* Per-frame hook -- call once at the END of JaguarExecuteNew so all
  * subsystems have been advanced.  fb may be NULL if no framebuffer
  * is available this frame; the stall detector skips that frame. */

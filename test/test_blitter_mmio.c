@@ -46,6 +46,10 @@ void TexReplacePostBlit(void) {}
 void CrashDetectNoteBlit(uint32_t b_count, uint32_t b_cmd, uint32_t a1_base,
                          uint32_t dst_flags, uint32_t dst_x)
 { (void)b_count; (void)b_cmd; (void)a1_base; (void)dst_flags; (void)dst_x; }   /* inframe_hang (#740, #800) */
+uint32_t hwHazards = 0;                  /* hardware hazard checks off (#1310) */
+void BusHazardBlit(uint32_t who, uint32_t b_cmd, uint32_t b_count,
+                   uint32_t dst_flags, uint32_t dst_x)
+{ (void)who; (void)b_cmd; (void)b_count; (void)dst_flags; (void)dst_x; }
 
 /* Blitter bus-time model dependencies (vjs.blitterTiming stays 0 in the
  * stub settings above, so the timing path short-circuits; these only

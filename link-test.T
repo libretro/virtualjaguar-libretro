@@ -73,6 +73,8 @@
       CDIntf*;
       CDTrace*;
       CrashDetect*;
+      BusHazard*;
+      joystickReadCount;
       BUTCH*;
       GetRamPtr;
       bootConfig;

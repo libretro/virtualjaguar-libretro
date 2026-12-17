@@ -44,6 +44,7 @@
 #include "settings.h"
 #include "budboot/budboot.h"
 #include "tom.h"
+#include "crash_detect.h"  /* BusHazard* (virtualjaguar_hw_hazards) */
 #include "vjtrace.h"
 #ifdef VJ_TRACE
 #include "op.h"
@@ -595,7 +596,11 @@ unsigned int m68k_read_memory_8(unsigned int address)
    else if ((address >= 0xDFFF00) && (address <= 0xDFFFFF))
       return CDROMReadByte(address, UNKNOWN);
    else if ((address >= 0xF00000) && (address <= 0xF0FFFF))
+   {
+      if (hwHazards && !m68kBusNoCharge)
+         BusHazardM68KRead(address, pcQueue[(pcQPtr - 1) & 0x3FF]);
       return TOMReadByte(address, M68K);
+   }
    else if ((address >= 0xF10000) && (address <= 0xF1FFFF))
       return JERRYReadByte(address, M68K);
    else
@@ -647,7 +652,11 @@ unsigned int m68k_read_memory_16(unsigned int address)
    else if ((address >= 0xDFFF00) && (address <= 0xDFFFFE))
       return CDROMReadWord(address, M68K);
    else if ((address >= 0xF00000) && (address <= 0xF0FFFE))
+   {
+      if (hwHazards && !m68kBusNoCharge)
+         BusHazardM68KRead(address, pcQueue[(pcQPtr - 1) & 0x3FF]);
       return TOMReadWord(address, M68K);
+   }
    else if ((address >= 0xF10000) && (address <= 0xF1FFFE))
       return JERRYReadWord(address, M68K);
 
@@ -1057,6 +1066,13 @@ unsigned int m68k_read_disassembler_32(unsigned int address)
    return v;
 }
 
+/* Bus-level hardware hazard checks (virtualjaguar_hw_hazards, #1310):
+ * every GPU/DSP access that leaves its own chip passes here.  One branch
+ * on a global when the option is off. */
+#define BUS_HAZARD_RISC(who, addr, size, write) \
+   do { if (hwHazards && ((who) == GPU || (who) == DSP)) \
+           BusHazardRiscAccess((who), (addr), (size), (write)); } while (0)
+
 uint8_t JaguarReadByte(uint32_t offset, uint32_t who)
 {
    /* Mask BEFORE the watch check -- a caller passing an address with
@@ -1068,6 +1084,7 @@ uint8_t JaguarReadByte(uint32_t offset, uint32_t who)
    VJT_BUS_DSP(who, offset, 1);
    if (blitMemoRecording)
       BlitMemoNoteRead(offset, 1);
+   BUS_HAZARD_RISC(who, offset, 1, 0);
 
    // First 2M is mirrored in the $0 - $7FFFFF range
    if (offset < 0x800000)
@@ -1100,6 +1117,7 @@ uint16_t JaguarReadWord(uint32_t offset, uint32_t who)
    VJT_BUS_DSP(who, offset, 1);
    if (blitMemoRecording)
       BlitMemoNoteRead(offset, 2);
+   BUS_HAZARD_RISC(who, offset, 2, 0);
 
    // First 2M is mirrored in the $0 - $7FFFFF range
    if (offset < 0x800000)
@@ -1133,6 +1151,7 @@ void JaguarWriteByte(uint32_t offset, uint8_t data, uint32_t who)
    VJT_BUS_DSP(who, offset, 1);
    if (blitMemoMode)
       BlitMemoWriteHook(offset, 1, data);
+   BUS_HAZARD_RISC(who, offset, 1, 1);
 
    /* Only 2MB of DRAM is populated ($0-$1FFFFF; JTRM memory map and the
     * MiSTer core's address decode agree — $200000-$7FFFFF is unpopulated
@@ -1188,6 +1207,7 @@ void JaguarWriteWord(uint32_t offset, uint16_t data, uint32_t who)
    VJT_BUS_DSP(who, offset, 1);
    if (blitMemoMode)
       BlitMemoWriteHook(offset, 2, data);
+   BUS_HAZARD_RISC(who, offset, 2, 1);
 
    /* Unpopulated $200000-$7FFFFF: discard (see JaguarWriteByte). */
    if (offset <= 0x1FFFFE)
@@ -1241,6 +1261,7 @@ uint32_t JaguarReadLong(uint32_t offset, uint32_t who)
    VJT_BUS_OP(who, 1);
    if (addr < 0x800000)
    {
+      BUS_HAZARD_RISC(who, addr, 4, 0);
       VJT_BUS_DSP(who, addr, 2);
       /* Fast path: bypasses JaguarReadWord, so the watch check there
        * never sees this access -- check it here instead.  Use addr
@@ -1275,6 +1296,7 @@ void JaguarWriteLong(uint32_t offset, uint32_t data, uint32_t who)
    if (addr == 0xF1B274 && data != 0)
       LOG_DBG("[CDDA] DSP mailbox $F1B274 = %08X who=%u 68kpc=$%06X\n",
               data, who, m68k_get_reg(NULL, M68K_REG_PC));
+   BUS_HAZARD_RISC(who, addr, 4, 1);
    if (addr < 0x200000)
    {
       /* Fast path: bypasses JaguarWriteWord, so the watch check there

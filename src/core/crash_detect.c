@@ -10,9 +10,14 @@
 #include "../tom/shadowfb.h" /* shadowHiresActive + resolve counters */
 #include "settings.h"       /* bootConfig.isCDGame */
 #include "../m68000/m68kinterface.h" /* m68k_get_reg() for inframe_hang */
+#include "../tom/tom.h"     /* TOMOPLineActive() -- bus hazard checks */
+#include "../jerry/joystick.h" /* joystickReadCount -- deadlock report */
+#include "jaguar.h"         /* JaguarClockUs(), SYSTEM_CLOCK_RATE */
+#include <stdio.h>          /* sprintf -- deadlock report */
 #include <boolean.h>        /* project shim; bool / true / false */
 #include <stdint.h>
 #include <stddef.h>
+#include <string.h>         /* memset */
 
 /* External state we sample (see src/tom/gpu.c, src/jerry/dsp.c).
  * The IsRunning() functions come from the headers above; only the PC
@@ -29,6 +34,10 @@ extern uint32_t dsp_pc;
  * window.  User-visible hangs stay covered by video_stall regardless. */
 extern uint32_t gpu_exec_opcode_count;
 extern uint32_t dsp_exec_opcode_count;
+/* 68000 instruction-start ring (src/core/jaguar.c, M68KInstructionHook):
+ * the entry before pcQPtr is the instruction now executing. */
+extern uint32_t pcQueue[0x400];
+extern uint32_t pcQPtr;
 
 /* ---------- tunables ---------- */
 
@@ -124,6 +133,14 @@ static uint32_t inframe_blit_outer(uint32_t b_count)
    return (b_count >> 16) ? (b_count >> 16) : 0x10000u;
 }
 
+/* Deadlock report (issue #1310): every processor without progress AND the
+ * picture frozen for this many frames (same window as video_stall).  A
+ * processor whose frame-end PC stays within DL_SPIN_SPAN bytes of one place
+ * (outliers up to a quarter of the samples, e.g. an interrupt handler
+ * caught at the frame edge) counts as spinning, not progressing. */
+#define DEADLOCK_FRAMES    300
+#define DL_SPIN_SPAN       64u
+
 /* Halfline expectation per frame: 524 NTSC, 624 PAL.  Anomaly band is +/- 4. */
 
 /* Verbose-mode heartbeat: dump current state every N frames. */
@@ -187,6 +204,18 @@ static unsigned last_log_inframe_blit;
 
 static uint32_t gpu_go_pages[GPU_GO_PAGES_MAX];
 static unsigned gpu_go_page_count;
+
+/* Deadlock report state (issue #1310). */
+static struct CrashDetectSpin dl_m68k, dl_gpu, dl_dsp;
+static unsigned dl_fb_frames;      /* frames the picture has not changed */
+static uint32_t dl_last_joy_reads;
+static uint32_t dl_last_cd_drains;
+static int      dl_fired;          /* reported; re-armed by any progress */
+static unsigned last_log_deadlock;
+
+/* Emulated time at the last reset, so "cycle N" counts from load/reset
+ * (JaguarClockUs() runs from core init). */
+static double   clock_base_us;
 
 /* ---------- helpers ---------- */
 
@@ -372,6 +401,401 @@ static int may_log(unsigned *last_frame)
    return 1;
 }
 
+/* ---------- bus-level hardware hazard checks (#1310) ----------
+ *
+ * virtualjaguar_hw_hazards (default off).  System-level counterpart of the
+ * RISC delay-slot checks in gpu.c / dsp.c.  Every check here is LOG ONLY,
+ * in 'warn' and 'strict' alike: none changes what the emulated machine
+ * does, so the option cannot move emulation output or determinism.  Each
+ * (processor, kind, PC) is logged once, with the emulated cycle; once the
+ * table is full one line says the rest are not.  Sources and status of
+ * each check: docs/hw-hazards.md. */
+
+#define BH_SEEN_MAX        64
+#define BH_BOOT_GRACE      60       /* frames outside the boot ROM = "play" */
+#define BH_DMAEN           0x8000u  /* G_FLAGS / D_FLAGS bit 15 */
+#define BH_BUSHI           0x20000000u /* B_CMD bit 29 (JTRM v8 pp.73-75) */
+#define BH_GFLAGS_LO       0x00F02100u
+#define BH_GFLAGS_HI       0x00F02103u
+#define BH_JERRY_LO        0x00F10000u
+#define BH_JERRY_HI        0x00F1FFFFu
+#define BH_CART_LO         0x00800000u
+#define BH_CART_HI         0x00DFFEFFu  /* $DFFF00 up is the CD interface */
+#define BH_BOOT_LO         0x00E00000u
+#define BH_BOOT_HI         0x00E3FFFFu
+
+static uint32_t bh_seen[BH_SEEN_MAX];  /* proc<<28 | kind<<24 | pc */
+static unsigned bh_seen_count;
+static unsigned bh_count[BUS_HAZARD_KINDS];
+
+/* DSP long store to DRAM waiting for an external load. */
+static int      bh_dsp_store_pending;
+static uint32_t bh_dsp_store_pc;
+static uint32_t bh_dsp_store_addr;
+static uint32_t bh_dsp_store_ops;   /* dsp_exec_opcode_count at the store */
+
+/* "During play": the 68000 has been outside the boot ROM at
+ * BH_BOOT_GRACE consecutive frame ends. */
+static unsigned bh_boot_frames;
+static int      bh_play;
+
+static double emu_cycle(void)
+{
+   double us = JaguarClockUs() - clock_base_us;
+   if (us < 0.0)
+      us = 0.0;
+   return us * (double)SYSTEM_CLOCK_RATE / 1000000.0;
+}
+
+static const char *bh_proc_name(uint32_t who)
+{
+   switch (who)
+   {
+      case M68K:    return "68K";
+      case GPU:     return "GPU";
+      case DSP:     return "DSP";
+      case BLITTER: return "blitter";
+      default:      return "bus";
+   }
+}
+
+/* PC of the instruction now running on who.  The GPU/DSP interpreters
+ * advance the PC past an instruction before running it (also for the
+ * inline delay slot), so the access belongs to PC - 2. */
+static uint32_t bh_pc(uint32_t who)
+{
+   switch (who)
+   {
+      case M68K: return pcQueue[(pcQPtr - 1) & 0x3FF] & PC_ALIAS_MASK;
+      case GPU:  return (GPUGetPC() - 2) & PC_ALIAS_MASK;
+      case DSP:  return (DSPGetPC() - 2) & PC_ALIAS_MASK;
+      default:   return 0;
+   }
+}
+
+static void bus_hazard(uint32_t who, uint32_t pc, unsigned kind, const char *what)
+{
+   unsigned i;
+   uint32_t key = ((who & 0xFu) << 28) | ((kind & 0xFu) << 24) | (pc & PC_ALIAS_MASK);
+
+   for (i = 0; i < bh_seen_count && i < BH_SEEN_MAX; i++)
+      if (bh_seen[i] == key)
+         return;
+   if (bh_seen_count > BH_SEEN_MAX)
+      return;
+   if (bh_seen_count == BH_SEEN_MAX)
+   {
+      bh_seen_count++;
+      LOG_WRN("[hazard] bus: %u places logged; further ones are not\n", BH_SEEN_MAX);
+      return;
+   }
+   bh_seen[bh_seen_count++] = key;
+   if (kind < BUS_HAZARD_KINDS)
+      bh_count[kind]++;
+   LOG_WRN("[hazard] %s $%06X cycle=%.0f: %s\n", bh_proc_name(who),
+           (unsigned)(pc & PC_ALIAS_MASK), emu_cycle(), what);
+}
+
+void BusHazardReset(void)
+{
+   unsigned i;
+   bh_seen_count = 0;
+   for (i = 0; i < BUS_HAZARD_KINDS; i++)
+      bh_count[i] = 0;
+   bh_dsp_store_pending = 0;
+   bh_dsp_store_pc = 0;
+   bh_dsp_store_addr = 0;
+   bh_dsp_store_ops = 0;
+   bh_boot_frames = 0;
+   bh_play = 0;
+}
+
+unsigned BusHazardCount(unsigned kind)
+{
+   return kind < BUS_HAZARD_KINDS ? bh_count[kind] : 0;
+}
+
+/* A DSP long store to DRAM no external load followed. */
+static void bh_dsp_store_lost(const char *after)
+{
+   char what[256];
+   bh_dsp_store_pending = 0;
+   sprintf(what, "long store to DRAM ($%06X) %s: JERRY's 16-bit bus can "
+           "write the second word with the first word's data "
+           "(UNCONFIRMED: #1310; cf. HBW GPU/DSP #7)",
+           (unsigned)bh_dsp_store_addr, after);
+   bus_hazard(DSP, bh_dsp_store_pc, BUS_HAZARD_DSP_LONG_STORE, what);
+}
+
+void BusHazardRiscAccess(uint32_t who, uint32_t addr, unsigned size, int write)
+{
+   uint32_t pc_now;
+
+   if (hwHazards == HAZARDS_OFF)
+      return;
+   addr &= PC_ALIAS_MASK;
+
+   if (who == DSP)
+   {
+      /* JERRY's own registers and RAM are not the external bus. */
+      if (addr >= BH_JERRY_LO && addr <= BH_JERRY_HI)
+         return;
+      if (DSPGetFlags() & BH_DMAEN)
+         bus_hazard(DSP, bh_pc(DSP), BUS_HAZARD_DSP_DMAEN,
+                    "external load/store with D_FLAGS DMAEN set: the DSP can "
+                    "hang until reset (HBW p.2 #4; SWR p.81: must not be set)");
+      if (write)
+      {
+         if (bh_dsp_store_pending)
+         {
+            /* JaguarWriteLong splits a long outside DRAM into two word
+             * writes: the same instruction, not a second store. */
+            if (dsp_exec_opcode_count == bh_dsp_store_ops)
+               return;
+            bh_dsp_store_lost("followed by another external store, not a load");
+         }
+         if (size == 4 && addr < BH_CART_LO)
+         {
+            bh_dsp_store_pending = 1;
+            bh_dsp_store_pc = bh_pc(DSP);
+            bh_dsp_store_addr = addr;
+            bh_dsp_store_ops = dsp_exec_opcode_count;
+         }
+         return;
+      }
+      bh_dsp_store_pending = 0;
+   }
+   else if (who == GPU)
+   {
+      if ((GPUGetFlags() & BH_DMAEN) && TOMOPLineActive())
+         bus_hazard(GPU, bh_pc(GPU), BUS_HAZARD_GPU_DMAEN_ACTIVE,
+                    "external load/store with G_FLAGS DMAEN set during active "
+                    "display: no master may outrank the Object Processor "
+                    "(JTRM v8 TOM bug 24, p.138; HBW p.2 #5): horizontal black "
+                    "stripes");
+      if (write)
+         return;
+   }
+   else
+      return;
+
+   /* A GPU or DSP data read of cartridge ROM during play.  Instruction
+    * fetches (and MOVEI's immediate) read at the PC; those are code
+    * running from ROM, not data reads, and are left out.  CD titles keep
+    * the CD BIOS cartridge there and are left out too. */
+   if (!bh_play || bootConfig.isCDGame
+       || addr < BH_CART_LO || addr > BH_CART_HI)
+      return;
+   pc_now = ((who == GPU) ? GPUGetPC() : DSPGetPC()) & PC_ALIAS_MASK;
+   if (addr + 2 >= pc_now && addr <= pc_now + 4)
+      return;
+   {
+      char what[160];
+      sprintf(what, "data read of cartridge ROM ($%06X) during play "
+              "(UNCONFIRMED: #1310, no Atari document found)", (unsigned)addr);
+      bus_hazard(who, bh_pc(who), BUS_HAZARD_RISC_CART_READ, what);
+   }
+}
+
+void BusHazardM68KRead(uint32_t addr, uint32_t pc)
+{
+   if (hwHazards == HAZARDS_OFF)
+      return;
+   addr &= PC_ALIAS_MASK;
+   if (addr >= BH_GFLAGS_LO && addr <= BH_GFLAGS_HI)
+      bus_hazard(M68K, pc, BUS_HAZARD_68K_GFLAGS,
+                 "68000 read of G_FLAGS ($F02100), reported to hang consoles "
+                 "(UNCONFIRMED: #1310, no Atari document found)");
+}
+
+void BusHazardBlit(uint32_t who, uint32_t b_cmd, uint32_t b_count,
+                   uint32_t dst_flags, uint32_t dst_x)
+{
+   if (hwHazards == HAZARDS_OFF)
+      return;
+   if ((b_cmd & BH_BUSHI) && TOMOPLineActive())
+      bus_hazard(who, bh_pc(who), BUS_HAZARD_BUSHI_ACTIVE,
+                 "blit started with B_CMD BUSHI set during active display: no "
+                 "master may outrank the Object Processor (JTRM v8 TOM bug 24, "
+                 "p.138; HBW p.2 #5): horizontal black stripes");
+   if (CrashDetectBlitNeverEnds(b_count, dst_flags, dst_x))
+      bus_hazard(who, bh_pc(who), BUS_HAZARD_BLIT_NEVER_ENDS,
+                 "phrase-mode blit below 8bpp: the inner counter never "
+                 "decrements, the blit never ends and the blitter stays busy "
+                 "until reset (INNER.NET; #800)");
+}
+
+void BusHazardFrameTick(void)
+{
+   uint32_t pc;
+
+   if (hwHazards == HAZARDS_OFF)
+      return;
+   if (bh_dsp_store_pending)
+      bh_dsp_store_lost("with no external load after it by the end of the frame");
+   if (!bh_play)
+   {
+      pc = m68k_get_reg(NULL, M68K_REG_PC) & PC_ALIAS_MASK;
+      if (pc >= BH_BOOT_LO && pc <= BH_BOOT_HI)
+         bh_boot_frames = 0;
+      else if (++bh_boot_frames >= BH_BOOT_GRACE)
+         bh_play = 1;
+   }
+}
+
+/* ---------- deadlock report (#1310) ---------- */
+
+int CrashDetectSpinFrame(struct CrashDetectSpin *s, int running, int issued,
+                         int stopped_insn, uint32_t pc)
+{
+   int state;
+   uint32_t d;
+
+   state = stopped_insn ? CD_DL_STOP_INSN
+         : !running     ? CD_DL_STOPPED
+         : !issued      ? CD_DL_NO_ISSUE
+         : CD_DL_SPIN;
+
+   if (state != CD_DL_SPIN)
+   {
+      if (s->state != state)
+      {
+         s->streak = 0;
+         s->outside = 0;
+      }
+      s->state = state;
+      s->anchor = pc;
+      s->streak++;
+      return 1;
+   }
+
+   /* Running and issuing: spinning in one place, or progressing. */
+   if (s->state != CD_DL_SPIN || s->streak == 0)
+   {
+      s->state = CD_DL_SPIN;
+      s->anchor = pc;
+      s->streak = 1;
+      s->outside = 0;
+      return 1;
+   }
+   d = (pc > s->anchor) ? pc - s->anchor : s->anchor - pc;
+   if (d > DL_SPIN_SPAN)
+   {
+      s->outside++;
+      if (s->outside * 4 > s->streak)
+      {
+         s->state = CD_DL_PROGRESS;
+         s->anchor = pc;
+         s->streak = 0;
+         s->outside = 0;
+         return 0;
+      }
+   }
+   s->streak++;
+   return 1;
+}
+
+static void dl_describe(char *out, const char *name, const struct CrashDetectSpin *s,
+                        uint32_t pc, int risc, uint32_t flags)
+{
+   switch (s->state)
+   {
+      case CD_DL_STOPPED:
+         sprintf(out, "%s pc=$%06X stopped (GO clear)", name, (unsigned)pc);
+         break;
+      case CD_DL_NO_ISSUE:
+         sprintf(out, "%s pc=$%06X running, no instruction issued "
+                 "(waits on the bus or single-step)", name, (unsigned)pc);
+         break;
+      case CD_DL_STOP_INSN:
+         sprintf(out, "%s pc=$%06X STOP, waits on an interrupt", name, (unsigned)pc);
+         break;
+      default:
+         if (risc)
+            sprintf(out, "%s pc=$%06X running, semaphore/poll loop near $%06X "
+                    "(imask=%u)", name, (unsigned)pc, (unsigned)s->anchor,
+                    (unsigned)((flags >> 3) & 1u));
+         else
+            sprintf(out, "%s pc=$%06X running, semaphore/poll loop near $%06X",
+                    name, (unsigned)pc, (unsigned)s->anchor);
+         break;
+   }
+}
+
+static void dl_rearm(void)
+{
+   dl_m68k.streak = dl_gpu.streak = dl_dsp.streak = 0;
+   dl_m68k.outside = dl_gpu.outside = dl_dsp.outside = 0;
+   dl_m68k.state = dl_gpu.state = dl_dsp.state = CD_DL_PROGRESS;
+   dl_fired = 0;
+}
+
+/* One frame of the deadlock report.  Picture frozen AND no processor
+ * making progress for DEADLOCK_FRAMES: one line naming every processor's
+ * state.  A title polling the pads, or a CD transfer moving, is waiting
+ * on something outside the console and counts as progress. */
+static void deadlock_frame(const uint32_t *fb, uint32_t fb_hash_now,
+                           uint32_t m68k_pc, uint32_t gpu_pc_now, int gpu_running,
+                           int gpu_issued, uint32_t dsp_pc_now, int dsp_running,
+                           int dsp_issued)
+{
+   int idle;
+   unsigned shortest;
+   uint32_t cd_starts, cd_dones, cd_drains;
+   char m68k_s[128], gpu_s[128], dsp_s[128];
+
+   idle  = CrashDetectSpinFrame(&dl_m68k, 1, 1, (int)m68k_is_stopped(), m68k_pc);
+   idle &= CrashDetectSpinFrame(&dl_gpu, gpu_running, gpu_issued, 0, gpu_pc_now);
+   idle &= CrashDetectSpinFrame(&dl_dsp, dsp_running, dsp_issued, 0, dsp_pc_now);
+
+   if (joystickReadCount != dl_last_joy_reads)
+   {
+      dl_last_joy_reads = joystickReadCount;
+      idle = 0;
+   }
+   if (bootConfig.isCDGame)
+   {
+      CDROMDiagGetSeekWedgeState(&cd_starts, &cd_dones, &cd_drains);
+      if (cd_drains != dl_last_cd_drains)
+      {
+         dl_last_cd_drains = cd_drains;
+         idle = 0;
+      }
+   }
+   if (fb)
+   {
+      if (fb_hash_now == fb_hash_prev)
+         dl_fb_frames++;
+      else
+         dl_fb_frames = 0;
+   }
+
+   if (!idle || dl_fb_frames == 0)
+   {
+      dl_rearm();
+      return;
+   }
+
+   shortest = dl_m68k.streak;
+   if (dl_gpu.streak < shortest) shortest = dl_gpu.streak;
+   if (dl_dsp.streak < shortest) shortest = dl_dsp.streak;
+   if (dl_fired || shortest < DEADLOCK_FRAMES || dl_fb_frames < DEADLOCK_FRAMES)
+      return;
+   dl_fired = 1;
+   if (!may_log(&last_log_deadlock))
+      return;
+
+   dl_describe(m68k_s, "68K", &dl_m68k, m68k_pc, 0, 0);
+   dl_describe(gpu_s, "GPU", &dl_gpu, gpu_pc_now, 1, GPUGetFlags());
+   dl_describe(dsp_s, "DSP", &dl_dsp, dsp_pc_now, 1, DSPGetFlags());
+   LOG_ERR("[CRASH-DETECT] deadlock: Deadlock at cycle %.0f frame=%u: no "
+           "processor made progress for %u frames and the picture is frozen; "
+           "%s; %s; %s; blitter %s\n",
+           emu_cycle(), frame_no, shortest, m68k_s, gpu_s, dsp_s,
+           BlitterIsHung() ? "hung (never-ending blit, busy until reset)" : "idle");
+   VJExtEmit(VJ_EVT_CRASH_WATCHDOG, frame_no, m68k_pc, gpu_pc_now, 0, "deadlock");
+}
+
 /* ---------- public API ---------- */
 
 void CrashDetectInit(void)
@@ -408,6 +832,17 @@ void CrashDetectReset(void)
    last_log_gpu_go_full = 0;
    last_log_inframe_blit = 0;
    gpu_go_page_count = 0;
+   memset(&dl_m68k, 0, sizeof(dl_m68k));
+   memset(&dl_gpu, 0, sizeof(dl_gpu));
+   memset(&dl_dsp, 0, sizeof(dl_dsp));
+   dl_m68k.state = dl_gpu.state = dl_dsp.state = CD_DL_PROGRESS;
+   dl_fb_frames = 0;
+   dl_last_joy_reads = joystickReadCount;
+   dl_last_cd_drains = 0;
+   dl_fired = 0;
+   last_log_deadlock = 0;
+   clock_base_us = JaguarClockUs();
+   BusHazardReset();
 }
 
 void CrashDetectNoteGPUGo(uint32_t pc)
@@ -540,6 +975,8 @@ void CrashDetectFrameTick(const uint32_t *fb, unsigned w, unsigned h)
    uint8_t  cd_i2s_ctrl;
 
    if (!cd_initialized) return;
+   /* Hazard checks follow virtualjaguar_hw_hazards, not the watchdog mode. */
+   BusHazardFrameTick();
    if (cd_mode == CRASH_DETECT_OFF) return;
 
    frame_no++;
@@ -549,6 +986,15 @@ void CrashDetectFrameTick(const uint32_t *fb, unsigned w, unsigned h)
    gpu_running = GPUIsRunning();
    dsp_running = DSPIsRunning();
    cur_fb_hash = fb_hash(fb, w, h);
+
+   /* ---- Deadlock report (#1310).  Before the wedge blocks below, which
+    * advance last_*_opcount. */
+   deadlock_frame(fb, cur_fb_hash,
+                  m68k_get_reg(NULL, M68K_REG_PC) & PC_ALIAS_MASK,
+                  cur_gpu_pc, gpu_running,
+                  gpu_exec_opcode_count != last_gpu_opcount,
+                  cur_dsp_pc, dsp_running,
+                  dsp_exec_opcode_count != last_dsp_opcount);
 
    /* ---- GPU PC escape ---- */
    if (gpu_running && !gpu_pc_valid(cur_gpu_pc))

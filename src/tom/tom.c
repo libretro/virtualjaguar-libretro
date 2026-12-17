@@ -446,6 +446,11 @@ int32_t tomTimerCounter;
 static uint32_t tomRowsWrittenCur;
 static uint32_t tomRowsWrittenPrev;
 static uint32_t tomRowsWrittenLast;
+/* Whether the last even halfline TOMExecHalfline handled fell inside the
+ * OP's active window ([VDB, VDE), as clamped there).  Read only by the
+ * hardware hazard checks (TOMOPLineActive); never feeds emulation and is
+ * not savestated. */
+static int tomOPLineActive;
 uint16_t tom_jerry_int_pending, tom_timer_int_pending, tom_object_int_pending,
          tom_gpu_int_pending, tom_video_int_pending;
 
@@ -750,6 +755,14 @@ uint8_t TOMGetVideoMode(void)
 uint16_t TOMGetVDB(void)
 {
    return GET16(tomRam8, VDB);
+}
+
+/* Nonzero while the display is active: the last OP pass (even halfline)
+ * fell inside the OP's [VDB, VDE) window.  For the bus hazard checks
+ * (virtualjaguar_hw_hazards, issue #1310); diagnostic only. */
+int TOMOPLineActive(void)
+{
+   return tomOPLineActive;
 }
 
 uint16_t TOMGetHC(void)
@@ -1796,6 +1809,8 @@ void TOMExecHalfline(uint16_t halfline, bool render)
       }
    }
 
+   tomOPLineActive = (halfline >= startingHalfline) && (halfline < endingHalfline);
+
    if ((halfline >= startingHalfline) && (halfline < endingHalfline))
    {
       if (render)
@@ -2021,6 +2036,7 @@ void TOMReset(void)
    OPReset();
    BlitterReset();
    memset(tomRam8, 0x00, 0x4000);
+   tomOPLineActive = 0;
 
    if (vjs.hardwareTypeNTSC)
    {

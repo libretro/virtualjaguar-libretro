@@ -1,0 +1,279 @@
+/*
+ * test_bus_hazards.c -- bus-level hardware hazard checks and the deadlock
+ * progress tracker (issue #1310).
+ *
+ * Drives the BusHazard* entry points directly (the same calls
+ * src/core/jaguar.c and src/tom/blitter_mmio.c make) and counts the places
+ * logged, so each check is pinned on both sides: it fires on its shape and
+ * stays quiet on the nearby legal one, and nothing fires with the option
+ * off.  Second half: CrashDetectSpinFrame, the per-processor "no progress"
+ * classifier behind the "Deadlock at cycle N" line.
+ *
+ * Build: make TEST_EXPORTS=1 test/test_bus_hazards
+ * Run:   ./test/test_bus_hazards ./virtualjaguar_libretro.so
+ */
+
+#include <stdio.h>
+#include <stdint.h>
+#include <string.h>
+#include <dlfcn.h>
+
+/* src/core/vjag_memory.h */
+enum { UNKNOWN, JAGUAR, DSP, GPU, TOM, JERRY, M68K, BLITTER, OP, DEBUGGER };
+/* src/core/crash_detect.h */
+enum
+{
+   BUS_HAZARD_DSP_LONG_STORE = 0,
+   BUS_HAZARD_68K_GFLAGS,
+   BUS_HAZARD_BUSHI_ACTIVE,
+   BUS_HAZARD_GPU_DMAEN_ACTIVE,
+   BUS_HAZARD_DSP_DMAEN,
+   BUS_HAZARD_RISC_CART_READ,
+   BUS_HAZARD_BLIT_NEVER_ENDS,
+   BUS_HAZARD_KINDS
+};
+enum { CD_DL_STOPPED = 0, CD_DL_NO_ISSUE, CD_DL_STOP_INSN, CD_DL_SPIN, CD_DL_PROGRESS };
+struct CrashDetectSpin { uint32_t anchor; unsigned streak; unsigned outside; int state; };
+
+static void (*reset_fn)(void);
+static void (*risc_fn)(uint32_t, uint32_t, unsigned, int);
+static void (*m68k_fn)(uint32_t, uint32_t);
+static void (*blit_fn)(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);
+static void (*tick_fn)(void);
+static unsigned (*count_fn)(unsigned);
+static int (*spin_fn)(struct CrashDetectSpin *, int, int, int, uint32_t);
+static void (*dsp_set_pc)(uint32_t);
+static void (*gpu_set_pc)(uint32_t);
+static void (*dsp_set_flags)(uint32_t);
+static uint32_t *hw_hazards;
+static uint32_t *dsp_ops;
+
+static unsigned fails;
+
+static void expect(const char *name, unsigned kind, unsigned want)
+{
+   unsigned got = count_fn(kind);
+   if (got != want)
+   {
+      fprintf(stderr, "FAIL: %s: kind %u logged %u place(s), want %u\n", name, kind, got, want);
+      fails++;
+   }
+}
+
+/* One DSP instruction at pc (the interpreter has advanced past it). */
+static void dsp_insn(uint32_t pc)
+{
+   dsp_set_pc(pc + 2);
+   (*dsp_ops)++;
+}
+
+static void bus_cases(void)
+{
+   unsigned i;
+
+   /* Off: nothing, whatever the shapes. */
+   *hw_hazards = 0;
+   reset_fn();
+   dsp_insn(0xF1B000);
+   risc_fn(DSP, 0x001000, 4, 1);
+   tick_fn();
+   m68k_fn(0xF02100, 0x4000);
+   blit_fn(M68K, 0, 0x00010010, 0x10, 0);
+   for (i = 0; i < BUS_HAZARD_KINDS; i++)
+      expect("option off", i, 0);
+
+   *hw_hazards = 1;   /* HAZARDS_WARN */
+   reset_fn();
+
+   /* DSP long store to DRAM, then an external load: legal. */
+   dsp_insn(0xF1B010);
+   risc_fn(DSP, 0x001000, 4, 1);
+   dsp_insn(0xF1B012);
+   risc_fn(DSP, 0x002000, 4, 0);
+   tick_fn();
+   expect("long store then load", BUS_HAZARD_DSP_LONG_STORE, 0);
+
+   /* ... then another store: flagged at the first store. */
+   dsp_insn(0xF1B020);
+   risc_fn(DSP, 0x001000, 4, 1);
+   dsp_insn(0xF1B022);
+   risc_fn(DSP, 0x001004, 2, 1);
+   expect("long store then store", BUS_HAZARD_DSP_LONG_STORE, 1);
+   /* the word store left nothing pending */
+   tick_fn();
+   expect("word store pends nothing", BUS_HAZARD_DSP_LONG_STORE, 1);
+
+   /* ... and nothing after it before the frame ends. */
+   dsp_insn(0xF1B030);
+   risc_fn(DSP, 0x001000, 4, 1);
+   tick_fn();
+   expect("long store, frame ends", BUS_HAZARD_DSP_LONG_STORE, 2);
+
+   /* The same place again: logged once. */
+   dsp_insn(0xF1B030);
+   risc_fn(DSP, 0x001000, 4, 1);
+   tick_fn();
+   expect("same place once", BUS_HAZARD_DSP_LONG_STORE, 2);
+
+   /* JaguarWriteLong's two word halves (same instruction) are one store;
+    * JERRY's own space is not the external bus. */
+   dsp_insn(0xF1B040);
+   risc_fn(DSP, 0x001000, 4, 1);
+   risc_fn(DSP, 0x001000, 2, 1);
+   risc_fn(DSP, 0x001002, 2, 1);
+   risc_fn(DSP, 0xF1A100, 4, 1);
+   dsp_insn(0xF1B042);
+   risc_fn(DSP, 0x003000, 2, 0);
+   tick_fn();
+   expect("split halves, JERRY space", BUS_HAZARD_DSP_LONG_STORE, 2);
+
+   /* A long store outside DRAM (TOM registers) is not checked. */
+   dsp_insn(0xF1B050);
+   risc_fn(DSP, 0xF02114, 4, 1);
+   tick_fn();
+   expect("store to TOM", BUS_HAZARD_DSP_LONG_STORE, 2);
+
+   /* DSP DMAEN: any external access. */
+   dsp_set_flags(0x8000);
+   dsp_insn(0xF1B060);
+   risc_fn(DSP, 0x004000, 4, 0);
+   dsp_set_flags(0);
+   dsp_insn(0xF1B062);
+   risc_fn(DSP, 0x004000, 4, 0);
+   expect("DSP DMAEN", BUS_HAZARD_DSP_DMAEN, 1);
+
+   /* 68000 reads of G_FLAGS, and of G_MTXC next to it. */
+   m68k_fn(0xF02100, 0x4000);
+   m68k_fn(0xF02102, 0x4000);
+   m68k_fn(0xF02104, 0x4010);
+   expect("68K G_FLAGS", BUS_HAZARD_68K_GFLAGS, 1);
+
+   /* Phrase-mode 4bpp fill (never ends) vs the same at 8bpp. */
+   blit_fn(M68K, 0x00000000, 0x00010010, 2u << 3, 0);
+   blit_fn(GPU, 0x00000000, 0x00010010, 3u << 3, 0);
+   expect("never-ending blit", BUS_HAZARD_BLIT_NEVER_ENDS, 1);
+
+   /* BUSHI with the display not active (no OP pass has run): quiet. */
+   blit_fn(M68K, 0x20000000, 0x00010010, 4u << 3, 0);
+   expect("BUSHI, display inactive", BUS_HAZARD_BUSHI_ACTIVE, 0);
+
+   /* Cartridge reads: none before play, then a data read flags and an
+    * instruction fetch at the PC does not. */
+   gpu_set_pc(0xF03102);
+   risc_fn(GPU, 0x800100, 4, 0);
+   expect("cart read during boot", BUS_HAZARD_RISC_CART_READ, 0);
+   for (i = 0; i < 60; i++)
+      tick_fn();   /* 68K PC (0 here) is outside the boot ROM */
+   risc_fn(GPU, 0x800100, 4, 0);
+   expect("cart data read", BUS_HAZARD_RISC_CART_READ, 1);
+   gpu_set_pc(0x802000);
+   risc_fn(GPU, 0x802000, 2, 0);   /* fetch */
+   gpu_set_pc(0x802002);
+   risc_fn(GPU, 0x802002, 2, 0);   /* MOVEI immediate */
+   expect("cart fetch", BUS_HAZARD_RISC_CART_READ, 1);
+}
+
+static void spin_cases(void)
+{
+   struct CrashDetectSpin s;
+   unsigned i, idle;
+
+   /* A tight loop: idle every frame, streak grows. */
+   memset(&s, 0, sizeof(s));
+   s.state = CD_DL_PROGRESS;
+   idle = 0;
+   for (i = 0; i < 400; i++)
+      idle += (unsigned)spin_fn(&s, 1, 1, 0, 0xF03100 + (i & 7) * 2);
+   if (idle != 400 || s.state != CD_DL_SPIN || s.streak != 400)
+   {
+      fprintf(stderr, "FAIL: spin loop: idle %u state %d streak %u\n", idle, s.state, s.streak);
+      fails++;
+   }
+
+   /* An ISR caught at the frame edge now and then: still a spin. */
+   for (i = 0; i < 40; i++)
+      spin_fn(&s, 1, 1, 0, (i % 10 == 0) ? 0x004000 : 0xF03104);
+   if (s.state != CD_DL_SPIN || s.streak < 400)
+   {
+      fprintf(stderr, "FAIL: spin with outliers: state %d streak %u\n", s.state, s.streak);
+      fails++;
+   }
+
+   /* A program moving about: progress. */
+   memset(&s, 0, sizeof(s));
+   s.state = CD_DL_PROGRESS;
+   idle = 0;
+   for (i = 0; i < 100; i++)
+      idle += (unsigned)spin_fn(&s, 1, 1, 0, 0x4000 + i * 0x100);
+   if (idle > 50 || s.streak > 2)
+   {
+      fprintf(stderr, "FAIL: progressing program: idle %u streak %u\n", idle, s.streak);
+      fails++;
+   }
+
+   /* Stopped, no instruction issued, STOP. */
+   memset(&s, 0, sizeof(s));
+   for (i = 0; i < 5; i++)
+      spin_fn(&s, 0, 0, 0, 0xF03000);
+   if (s.state != CD_DL_STOPPED || s.streak != 5)
+   {
+      fprintf(stderr, "FAIL: stopped: state %d streak %u\n", s.state, s.streak);
+      fails++;
+   }
+   spin_fn(&s, 1, 0, 0, 0xF03000);
+   if (s.state != CD_DL_NO_ISSUE || s.streak != 1)
+   {
+      fprintf(stderr, "FAIL: no issue: state %d streak %u\n", s.state, s.streak);
+      fails++;
+   }
+   spin_fn(&s, 1, 1, 1, 0x4000);
+   if (s.state != CD_DL_STOP_INSN || s.streak != 1)
+   {
+      fprintf(stderr, "FAIL: STOP: state %d streak %u\n", s.state, s.streak);
+      fails++;
+   }
+}
+
+#define SYM(var, name) \
+   do { *(void **)(&var) = dlsym(handle, name); \
+        if (!var) { fprintf(stderr, "FAIL: %s not exported (build with TEST_EXPORTS=1)\n", name); return 1; } \
+   } while (0)
+
+int main(int argc, char **argv)
+{
+#ifdef __APPLE__
+   const char *core = argc > 1 ? argv[1] : "./virtualjaguar_libretro.dylib";
+#else
+   const char *core = argc > 1 ? argv[1] : "./virtualjaguar_libretro.so";
+#endif
+   void *handle = dlopen(core, RTLD_LAZY);
+   if (!handle)
+   {
+      fprintf(stderr, "FAIL: dlopen(%s): %s\n", core, dlerror());
+      return 1;
+   }
+   SYM(reset_fn, "BusHazardReset");
+   SYM(risc_fn, "BusHazardRiscAccess");
+   SYM(m68k_fn, "BusHazardM68KRead");
+   SYM(blit_fn, "BusHazardBlit");
+   SYM(tick_fn, "BusHazardFrameTick");
+   SYM(count_fn, "BusHazardCount");
+   SYM(spin_fn, "CrashDetectSpinFrame");
+   SYM(dsp_set_pc, "DSPSetPC");
+   SYM(gpu_set_pc, "GPUSetPC");
+   SYM(dsp_set_flags, "DSPSetFlags");
+   SYM(hw_hazards, "hwHazards");
+   SYM(dsp_ops, "dsp_exec_opcode_count");
+
+   bus_cases();
+   spin_cases();
+   *hw_hazards = 0;
+
+   if (fails)
+   {
+      fprintf(stderr, "test_bus_hazards: %u failure(s)\n", fails);
+      return 1;
+   }
+   printf("test_bus_hazards: PASS\n");
+   return 0;
+}

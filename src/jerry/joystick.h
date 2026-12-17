@@ -86,6 +86,7 @@ extern uint8_t joypad0Buttons[];
 extern uint8_t joypad1Buttons[];
 extern bool audioEnabled;
 extern bool joysticksEnabled;
+extern uint32_t joystickReadCount;
 
 #ifdef __cplusplus
 }
