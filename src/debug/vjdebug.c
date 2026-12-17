@@ -32,6 +32,7 @@
 #include "blitter.h"
 #include "texreplace.h"
 #include "settings.h"
+#include "bus_profile.h"
 
 /* The stock CRY -> XRGB table the renderer uses (tom.c). */
 extern uint32_t CRY16ToRGB32[0x10000];
@@ -606,6 +607,30 @@ static unsigned int VJDbgFrame(void)
    return vjDebugFrame;
 }
 
+static int VJDbgBusLast(struct vj_debug_bus_frame *o)
+{
+   const struct BusProfFrame *f;
+   int i;
+
+   if (!o || !busProfileActive)
+      return 0;
+   f = bus_profile_last();
+   if (!f)
+      return 0;
+   memset(o, 0, sizeof(*o));
+   o->frame      = (unsigned)f->frame;
+   o->frame_clks = (unsigned)f->frame_clks;
+   for (i = 0; i < VJ_DBG_BUS_CATS && i < BUSPROF_CAT_COUNT; i++)
+   {
+      /* A frame is ~0.45 M clocks: its hundredths fit 32 bits many times over. */
+      o->x100[i]  = (unsigned)f->x100[i];
+      o->count[i] = (unsigned)f->count[i];
+   }
+   o->worst_line      = (unsigned)f->worst_line;
+   o->worst_line_clks = (unsigned)f->worst_line_clks;
+   return 1;
+}
+
 /* ------------------------------------------------------------------ */
 /* The interface and its lifecycle                                      */
 /* ------------------------------------------------------------------ */
@@ -643,6 +668,7 @@ const struct vj_debug_iface *VJDebugIface(void)
       vjdbg_iface.halt_reason       = VJDbgHaltReason;
       vjdbg_iface.watch_set         = VJDbgWatchSet;
       vjdbg_iface.watch_clear       = VJDbgWatchClear;
+      vjdbg_iface.bus_last          = VJDbgBusLast;
       vjdbg_iface_ready = 1;
    }
    return &vjdbg_iface;

@@ -156,6 +156,14 @@ RAM-like regions are free, ROM and `$DFFF00-$DFFFFF` are never written, other re
 and the six side-effecting registers need a second, separate confirmation.  Register space is written as aligned 16-bit
 words.
 
+A `DEBUGGER` read must not act on the machine: a peek of the blitter's registers (`$F02200`-`$F0229F`) does not charge
+the 68000 or close the blit's busy window the way a CPU read does (`BlitterReadByte`).
+
+`bus_last` (appended after `watch_clear`; check `size`) copies the bus profiler's last closed frame into a
+`vj_debug_bus_frame` and returns 1, or 0 while the profiler is off.  The headless agent session
+(`test/tools/vjagent`, [`agent-session.md`](agent-session.md)) is a second host of this interface: it reports it
+from `advise`.
+
 ## How the windows plug in
 
 `DebugSession` (`debug_session.h`) is the registry.  Each tool file contributes one `DebugProvider` --

@@ -155,6 +155,22 @@ struct vj_debug_blit
    unsigned engine;      /* 0 fast, 1 accurate                                        */
 };
 
+/* ---- bus profiler, last closed frame --------------------------------------------- */
+/* The categories of the core's bus profiler (src/core/bus_profile.h, docs/bus-profiler.md),
+ * in its order: m68k_wait_rom, m68k_wait_dram, m68k_wait_io, gpu_bus, dsp_bus, op_hold,
+ * refresh_hold, risc_hold, blit_hold, blit_gpu_wait, m68k_stalled. */
+#define VJ_DBG_BUS_CATS 11
+
+struct vj_debug_bus_frame
+{
+   unsigned frame;            /* profiler frame number (0 = first frame profiled)          */
+   unsigned frame_clks;       /* frame length, system clocks                               */
+   unsigned x100[VJ_DBG_BUS_CATS];  /* bus time per category, HUNDREDTHS of a system clock */
+   unsigned count[VJ_DBG_BUS_CATS]; /* events behind each category                         */
+   unsigned worst_line;       /* scanline with the most OP + refresh + RISC hold           */
+   unsigned worst_line_clks;  /* ...and that hold, system clocks                           */
+};
+
 /* ---- the host (app) side ------------------------------------------------------- */
 struct vj_debug_host
 {
@@ -246,6 +262,12 @@ struct vj_debug_iface
     * clears it. */
    int      (*watch_set)(unsigned addr, unsigned len, unsigned kind);
    void     (*watch_clear)(void);   /* idempotent; a no-op when this interface did not arm it */
+   /* The bus profiler's last CLOSED frame (the numbers its JSON Lines file
+    * writes for that frame).  Returns 1 and fills *o, or 0 when the profiler
+    * is off (it runs only while its option or VJ_BUS_PROFILE asks for
+    * output) or has closed no frame yet.  Read only; profiling stays as the
+    * frontend configured it. */
+   int      (*bus_last)(struct vj_debug_bus_frame *o);
 };
 
 #ifdef __cplusplus

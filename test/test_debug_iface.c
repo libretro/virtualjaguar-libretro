@@ -38,6 +38,8 @@
  *           test/test_debug_iface.c test/harness/harness.c -ldl -lm
  * Run:    ./test/test_debug_iface ./virtualjaguar_libretro.dylib test/roms/yarc.j64
  */
+/* setenv/unsetenv for the bus-profile part (P). */
+#define _POSIX_C_SOURCE 200809L
 #include "harness/harness.h"
 #include "vj_frontend_ext.h"
 #include "vj_debug_iface.h"
@@ -824,6 +826,47 @@ static void partG(int argc, char **argv)
         fprintf(stderr, "  fb %08x vs %08x, ram %08x vs %08x\n", fb_plain, fb_dbg, ram_plain, ram_dbg);
 }
 
+/* P) bus_last: 0 while the bus profiler is off; with it on (VJ_BUS_PROFILE,
+ *    as vjbench and vjagent switch it on) it returns the frame that just
+ *    closed, with a whole frame of clocks, and follows the frames. */
+static void partP(int argc, char **argv)
+{
+    harness_config cfg;
+    struct vj_debug_bus_frame bf;
+    char path[64];
+    unsigned i, sum, first;
+
+    CHECK(start(&cfg, argc, argv, VJ_CAP_EVENTS | VJ_CAP_DEBUG));
+    CHECK(g_if != NULL);
+    CHECK(g_if->size >= offsetof(struct vj_debug_iface, bus_last) + sizeof(g_if->bus_last));
+    CHECK(g_if->bus_last != NULL);
+    run_frames(&cfg, 5);
+    CHECK(g_if->bus_last(&bf) == 0);           /* profiler off */
+    CHECK(g_if->bus_last(NULL) == 0);
+    harness_shutdown(&cfg);
+
+    snprintf(path, sizeof(path), "/tmp/vj_dbgif_busprof_%ld.jsonl", (long)getpid());
+    setenv("VJ_BUS_PROFILE", path, 1);
+    CHECK(start(&cfg, argc, argv, VJ_CAP_EVENTS | VJ_CAP_DEBUG));
+    CHECK(g_if != NULL);
+    run_frames(&cfg, 20);
+    memset(&bf, 0, sizeof(bf));
+    CHECK(g_if->bus_last(&bf) == 1);
+    CHECK(bf.frame_clks > 0);
+    CHECK(bf.frame + 1 == g_if->frame_number() || bf.frame == g_if->frame_number());
+    for (i = 0, sum = 0; i < VJ_DBG_BUS_CATS; i++)
+        sum += bf.x100[i] / 100u;
+    CHECK(sum <= 4u * bf.frame_clks);          /* sane: categories overlap a little at most */
+    CHECK(bf.worst_line_clks <= bf.frame_clks);
+    first = bf.frame;
+    run_frames(&cfg, 3);
+    CHECK(g_if->bus_last(&bf) == 1);
+    CHECK(bf.frame == first + 3);              /* follows the frames as they close */
+    harness_shutdown(&cfg);
+    unsetenv("VJ_BUS_PROFILE");
+    remove(path);
+}
+
 int main(int argc, char **argv)
 {
     partA(argc, argv);
@@ -832,6 +875,7 @@ int main(int argc, char **argv)
     partF(argc, argv);
     partH(argc, argv);
     partW(argc, argv);
+    partP(argc, argv);
     partG(argc, argv);
     harness_set_env_hook(NULL);
     printf("debug_iface: %d checks, %d failed\n", g_checks, g_fail);
