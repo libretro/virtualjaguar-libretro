@@ -15,9 +15,12 @@
 
 #include <stdio.h>
 #include <stdint.h>
+#include <stdbool.h>
 #include <string.h>
 #include <stdarg.h>
 #include <dlfcn.h>
+
+#include "../libretro-common/include/libretro.h"
 
 /* src/core/vjag_memory.h */
 enum { UNKNOWN, JAGUAR, DSP, GPU, TOM, JERRY, M68K, BLITTER, OP, DEBUGGER };
@@ -63,7 +66,7 @@ static uint8_t (*jerry_read_byte)(uint32_t, uint32_t);
 static uint8_t (*jaguar_read_byte)(uint32_t, uint32_t);
 static unsigned int (*m68k_read16)(unsigned int);
 static unsigned int (*m68k_disasm16)(unsigned int);
-static void (*tom_exec_halfline)(uint16_t, int);
+static void (*tom_exec_halfline)(uint16_t, bool);
 static int (*tom_op_line_active)(void);
 static void (*gpu_set_flags)(uint32_t);
 static uint8_t *tom_ram;
@@ -83,7 +86,7 @@ static void (*gpu_write_word)(uint32_t, uint16_t, uint32_t);
 static void (*dsp_write_long)(uint32_t, uint32_t, uint32_t);
 static void (*state_loaded)(void);
 static unsigned int (*m68k_fetch16)(unsigned int);
-typedef void (*log_fn_t)(int, const char *, ...);   /* retro_log_printf_t */
+typedef retro_log_printf_t log_fn_t;
 static log_fn_t *log_cb;
 
 static unsigned fails;
@@ -276,7 +279,7 @@ static void tom_set16(unsigned off, uint16_t v)
  * halflines, so this only updates HC and the display-active flag. */
 static int active_at(uint16_t halfline)
 {
-   tom_exec_halfline(halfline, 0);
+   tom_exec_halfline(halfline, false);
    return tom_op_line_active();
 }
 
@@ -629,7 +632,7 @@ static void want_fires(const char *name, unsigned want)
 /* The deadlock line, captured through the core's log callback. */
 static char dl_line[1024];
 
-static void capture_log(int level, const char *fmt, ...)
+static void capture_log(enum retro_log_level level, const char *fmt, ...)
 {
    va_list ap;
    (void)level;
