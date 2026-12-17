@@ -13,7 +13,9 @@
 #   (d) a ROM the core rejects gives a non-zero exit and no JSON;
 #   (e) --bus-trace (#1311): the trace has the asked-for access lines in
 #       the documented format, is byte-identical across two runs, and
-#       turning it on changes no emulated number in the JSON.
+#       turning it on changes no emulated number in the JSON;
+#   (f) a --bus-trace-out that is another file of the run (the bus
+#       profile, --out, the ROM) is refused, and nothing is removed.
 #
 # Works with a plain `make` core and with a TEST_EXPORTS=1 core.
 #
@@ -294,6 +296,38 @@ for BAD in "--bus-trace" "--bus-trace 0" "--bus-trace 5@x" \
         exit 1
     fi
 done
+
+# A trace path that is another file of the run is refused before anything
+# is removed or written: the bus profile (the core would write both to
+# one file), the JSON output, or the ROM itself.
+cp "$ROM" "$WORK/rom-copy.j64"
+printf 'keep' > "$WORK/keep.json"
+for CASE in profile out rom; do
+    case "$CASE" in
+        profile) EXTRA=(--bus-trace-out "$WORK/same.txt")
+                 export VJ_BUS_PROFILE="$WORK/same.txt" ;;
+        out)     EXTRA=(--bus-trace-out "$WORK/keep.json"
+                        --out "$WORK/./keep.json") ;;
+        rom)     EXTRA=(--bus-trace-out "$WORK/./rom-copy.j64") ;;
+    esac
+    if "$BENCH" "$CORE" "$WORK/rom-copy.j64" --frames 3 --warmup 0 \
+            --bus-trace 10 "${EXTRA[@]}" > "$WORK/clash.json" \
+            2> "$WORK/clash.err"; then
+        echo "FAIL: vjbench accepted a bus trace path that is the $CASE" >&2
+        exit 1
+    fi
+    unset VJ_BUS_PROFILE
+    if ! grep -q "is also another file of this run" "$WORK/clash.err"; then
+        echo "FAIL: the $CASE clash was not the reason vjbench gave" >&2
+        cat "$WORK/clash.err" >&2
+        exit 1
+    fi
+done
+if ! cmp -s "$ROM" "$WORK/rom-copy.j64" \
+        || [ "$(cat "$WORK/keep.json")" != keep ]; then
+    echo "FAIL: a refused trace path still removed or wrote a file" >&2
+    exit 1
+fi
 
 # The core uses the first of a repeated option, so the JSON must name it.
 "$BENCH" "$CORE" "$ROM" --warmup 5 --frames 10 \

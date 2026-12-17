@@ -56,6 +56,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <sys/stat.h>
 #include "../harness/harness.h"
 #include "../../libretro-common/include/libretro.h"
 #include "../../src/core/crc32.h"
@@ -491,6 +492,21 @@ static void write_bus(FILE *out, const bus_totals *bt)
 /* The trace file's access lines (everything that is not a # comment),
  * and whether its closing "# end:" line says the count was reached.
  * Returns -1 when the file cannot be read. */
+/* Whether two paths name the same file: the same text, or (both
+ * existing) the same device and inode. */
+static int same_file(const char *a, const char *b)
+{
+    struct stat sa, sb;
+
+    if (!a || !b || !a[0] || !b[0])
+        return 0;
+    if (!strcmp(a, b))
+        return 1;
+    if (stat(a, &sa) != 0 || stat(b, &sb) != 0)
+        return 0;
+    return sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino;
+}
+
 static long count_trace_lines(const char *path, int *complete)
 {
     FILE *f = fopen(path, "r");
@@ -539,6 +555,10 @@ int main(int argc, char **argv)
     unsigned num_press = 0, warmup = DEFAULT_WARMUP, i, total;
     unsigned unique = 0, runs = 0, run_len = 0, run_worst = 0;
     int have_prev = 0, own_profile = 0, hargc = 0, positionals = 0, a, fd;
+    /* Files the run reads or writes besides the trace: the trace path
+     * must not name one (it is removed, then written by the core). */
+    const char *other_files[16];
+    int num_other = 0, k;
     FILE *out;
 
     /* Take our own flags out before the harness sees argv: it skips flags
@@ -571,6 +591,8 @@ int main(int argc, char **argv)
                 return 2;
             }
             hargv[hargc++] = argv[a];
+            if (num_other < (int)(sizeof(other_files) / sizeof(other_files[0])))
+                other_files[num_other++] = arg;
             continue;
         }
         /* Every other flag takes a value.  The harness skips a flag it
@@ -598,6 +620,9 @@ int main(int argc, char **argv)
             out_path = val;
             continue;
         }
+        if ((!strcmp(arg, "--load-state") || !strcmp(arg, "--system-dir"))
+            && num_other < (int)(sizeof(other_files) / sizeof(other_files[0])))
+            other_files[num_other++] = val;
         if (!strcmp(arg, "--bus-trace"))
         {
             /* The core checks the grammar and says no by writing no
@@ -700,6 +725,19 @@ int main(int argc, char **argv)
         if (strlen(trace_out) >= 1000)
         {
             fprintf(stderr, "vjbench: --bus-trace-out path too long\n");
+            goto fail;
+        }
+        /* Removed below and written by the core: refuse a path that is
+         * also the bus profile (the core would write both to one file),
+         * the JSON output, the core, the ROM or another input. */
+        for (k = 0; k < num_other; k++)
+            if (same_file(trace_out, other_files[k]))
+                break;
+        if (k < num_other || same_file(trace_out, profile_path)
+            || same_file(trace_out, out_path))
+        {
+            fprintf(stderr, "vjbench: the bus trace path '%s' is also "
+                            "another file of this run\n", trace_out);
             goto fail;
         }
         /* An old file must not be read back as this run's. */
