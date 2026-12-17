@@ -273,8 +273,9 @@ so their symbols are not read.
 A file that is not a `.cof` or `.abs` is read as a plain text list (`parseSymbolList`), one symbol per line, the address
 in hex with or without `$` / `0x`: `00802000 start`, `$802010 loop`, `init = $802028`, `msg: 0x80202E`, `BG equ $F00058`
 (an equate), and `nm` output (`00004000 b score`: the letter gives text, data or bss).  `;` starts a comment, and lines
-starting `#`, `*` or `//` are skipped.  When both words could be hex (`ABCD DEAD`) the address comes first.  A file with
-more lines it cannot read than lines it can, or with binary bytes in it, is not a list.  A `.sym` beside the content is
+starting `#`, `*` or `//` are skipped.  When both words could be hex (`ABCD DEAD`) the address comes first, except after
+`equ` / `set`, `=` or a label's `:`, which put the name first (`FACE equ DEAD` is `FACE` = `$DEAD`).  A file with more
+lines it cannot read than lines it can, with binary bytes in it, or with more than 1048576 symbols, is not a list.  A `.sym` beside the content is
 looked for after a `.cof`.
 
 ### Source lines
