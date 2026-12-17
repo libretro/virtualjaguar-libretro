@@ -1000,7 +1000,7 @@ ScanCache parseCache(const std::string& text) {
 const char* const kThumbBase = "https://thumbnails.libretro.com/";
 const char* const kThumbSystem = "Atari - Jaguar";
 const char* const kThumbSystemCd = "Atari - Jaguar CD";
-const char* const kMirrorBase = "https://jaguar.provenance-emu.com/thumbnails/";
+const char* const kMirrorBase = "https://virtualjaguar.org/thumbnails/";
 const char* const kThumbTypes[3] = {"Named_Boxarts", "Named_Titles", "Named_Snaps"};
 
 std::string sanitizeThumbName(const std::string& title) {

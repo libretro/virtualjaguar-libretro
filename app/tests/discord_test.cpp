@@ -268,7 +268,7 @@ static void testActivity() {
     CHECK(has(a, "\"large_text\":\"Tempest 2000\""));
     CHECK(has(a, "\"small_image\":\"app\""));
     CHECK(has(a, "\"small_text\":\"Virtual Jaguar 3.8.1\""));
-    CHECK(has(a, "\"buttons\":[{\"label\":\"Get Virtual Jaguar\",\"url\":\"https://jaguar.provenance-emu.com/app.html\"}]"));
+    CHECK(has(a, "\"buttons\":[{\"label\":\"Get Virtual Jaguar\",\"url\":\"https://virtualjaguar.org/app.html\"}]"));
     CHECK(!has(a, "retroachievements"));
 
     // Box art URL as the large image; the plain form (the fallback) uses the asset key again.
@@ -343,7 +343,7 @@ static void testActivity() {
 static void testArtUrl() {
     const std::string root = "/data/";
     const std::string up = "https://thumbnails.libretro.com/";
-    const std::string mirror = "https://jaguar.provenance-emu.com/thumbnails/";
+    const std::string mirror = "https://virtualjaguar.org/thumbnails/";
     std::vector<std::string> present;
     auto exists = [&](const std::string& p) {
         for (const std::string& s : present) if (s == p) return true;
@@ -360,7 +360,7 @@ static void testArtUrl() {
     present.clear();
     present.push_back("/data/thumbnails/Atari - Jaguar CD/Named_Boxarts/Myst (USA).png");
     CHECK_EQ(chooseArtUrl(vj::lib::Section::Disc, "Myst (USA)", root, up, mirror, exists),
-             "https://jaguar.provenance-emu.com/thumbnails/Atari%20-%20Jaguar%20CD/Named_Boxarts/Myst%20%28USA%29.png");
+             "https://virtualjaguar.org/thumbnails/Atari%20-%20Jaguar%20CD/Named_Boxarts/Myst%20%28USA%29.png");
     // Upstream wins when both are cached.
     present.push_back("/data/thumbnails/Atari - Jaguar/Named_Boxarts/Myst (USA).png");
     CHECK(has(chooseArtUrl(vj::lib::Section::Disc, "Myst (USA)", root, up, mirror, exists), "thumbnails.libretro.com"));

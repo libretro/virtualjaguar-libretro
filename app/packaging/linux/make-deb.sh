@@ -55,7 +55,7 @@ Maintainer: Virtual Jaguar contributors <noreply@github.com>
 Installed-Size: $size_kb
 Depends: $depends, libgl1
 Recommends: libasound2t64 | libasound2, libpulse0, libudev1, libxkbcommon0, libwayland-client0, libx11-6, libxext6, libxcursor1, libxi6, libxrandr2, libdecor-0-0
-Homepage: https://jaguar.provenance-emu.com
+Homepage: https://virtualjaguar.org
 Description: Atari Jaguar and Jaguar CD emulator
  Virtual Jaguar emulates the Atari Jaguar console and its CD add-on. This
  desktop app runs the same core as the RetroArch core and adds save states,
