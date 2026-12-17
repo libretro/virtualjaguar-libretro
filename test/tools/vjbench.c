@@ -45,7 +45,11 @@
  * usage error.
  */
 
-/* mkstemp()/setenv() are POSIX; glibc hides them under -std=c99. */
+/* mkstemp()/setenv() are POSIX and realpath() is XSI; glibc hides them
+ * under -std=c99. _XOPEN_SOURCE 700 also sets _POSIX_C_SOURCE 200809L. */
+#if !defined(__APPLE__) && !defined(_WIN32) && !defined(_XOPEN_SOURCE)
+#define _XOPEN_SOURCE 700
+#endif
 #if !defined(__APPLE__) && !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L
 #endif
@@ -56,6 +60,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <sys/stat.h>
 #include "../harness/harness.h"
 #include "../../libretro-common/include/libretro.h"
 #include "../../src/core/crc32.h"
@@ -444,6 +449,114 @@ static void write_bus(FILE *out, const bus_totals *bt)
     fprintf(out, "}}");
 }
 
+/* An absolute spelling of PATH, with symlinks resolved, in OUT: the
+ * path's own when it exists, else its directory's plus its last part.
+ * Two spellings of one file ("t.csv", "./t.csv", a linked directory)
+ * then compare equal. */
+static void canon_path(const char *path, char *out, size_t max)
+{
+#ifdef _WIN32
+    snprintf(out, max, "%s", path);
+#else
+    const char *slash = strrchr(path, '/');
+    char *r = realpath(path, NULL);
+    char *dir;
+    size_t dl;
+
+    if (r)
+    {
+        snprintf(out, max, "%s", r);
+        free(r);
+        return;
+    }
+    dl = slash ? (size_t)(slash - path) : 0;
+    dir = (char *)malloc(dl + 2);
+    if (!dir)
+    {
+        snprintf(out, max, "%s", path);
+        return;
+    }
+    if (!slash)
+        strcpy(dir, ".");
+    else if (dl == 0)
+        strcpy(dir, "/");
+    else
+    {
+        memcpy(dir, path, dl);
+        dir[dl] = '\0';
+    }
+    r = realpath(dir, NULL);
+    free(dir);
+    if (r)
+    {
+        snprintf(out, max, "%s/%s", strcmp(r, "/") ? r : "",
+                 slash ? slash + 1 : path);
+        free(r);
+    }
+    else
+        snprintf(out, max, "%s", path);
+#endif
+}
+
+/* Nonzero when A and B name the same file, or would once created. */
+static int same_file(const char *a, const char *b)
+{
+    static char ca[4096], cb[4096];
+#ifndef _WIN32
+    struct stat sa, sb;
+    /* Two names of one existing file (a hard link included). */
+    if (stat(a, &sa) == 0 && stat(b, &sb) == 0)
+        return sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino;
+#endif
+    canon_path(a, ca, sizeof(ca));
+    canon_path(b, cb, sizeof(cb));
+    return !strcmp(ca, cb);
+}
+
+/* The core writes the timeline to a fresh temp file beside each requested
+ * one; it replaces the requested file only once this run is known to have
+ * written it, so a failed run leaves an earlier export alone and a stale
+ * one never passes for this run's. */
+static char *tl_csv_tmp = NULL, *tl_json_tmp = NULL;
+
+static void tl_tmp_drop(void)
+{
+    if (tl_csv_tmp)
+        remove(tl_csv_tmp);
+    if (tl_json_tmp)
+        remove(tl_json_tmp);
+    free(tl_csv_tmp);
+    free(tl_json_tmp);
+    tl_csv_tmp = tl_json_tmp = NULL;
+}
+
+/* A new empty file named PATH.XXXXXX, its name malloc'd; NULL on error. */
+static char *tl_tmp_make(const char *path)
+{
+    size_t n = strlen(path) + 8;
+    char *t = (char *)malloc(n);
+    int tfd;
+    if (!t)
+        return NULL;
+    snprintf(t, n, "%s.XXXXXX", path);
+    tfd = mkstemp(t);
+    if (tfd < 0)
+    {
+        free(t);
+        return NULL;
+    }
+    close(tfd);
+    return t;
+}
+
+/* Nonzero when the core wrote TMP: mkstemp left it empty, and every
+ * timeline file has at least a header. */
+static int tl_tmp_written(const char *tmp)
+{
+    struct stat st;
+    return stat(tmp, &st) == 0 && st.st_size > 0;
+}
+
 int main(int argc, char **argv)
 {
     harness_config cfg = HARNESS_CONFIG_DEFAULT;
@@ -616,7 +729,7 @@ int main(int argc, char **argv)
     }
     /* One file for both: the JSON would overwrite the CSV, and both
      * would still pass for written. */
-    if (tl_csv && tl_json && !strcmp(tl_csv, tl_json))
+    if (tl_csv && tl_json && same_file(tl_csv, tl_json))
     {
         fprintf(stderr, "vjbench: --timeline-csv and --timeline-json name "
                         "the same file\n");
@@ -624,29 +737,13 @@ int main(int argc, char **argv)
     }
     /* Nor the report's: it is written last and would replace the
      * timeline after the check that the core wrote it. */
-    if (out_path && ((tl_csv && !strcmp(tl_csv, out_path))
-                     || (tl_json && !strcmp(tl_json, out_path))))
+    if (out_path && ((tl_csv && same_file(tl_csv, out_path))
+                     || (tl_json && same_file(tl_json, out_path))))
     {
         fprintf(stderr, "vjbench: --out names a timeline file\n");
         return 2;
     }
-    if (tl_frame)
-    {
-        char num[16];
-        snprintf(num, sizeof(num), "%u", tl_frame);
-        setenv("VJ_BUS_TIMELINE_FRAME", num, 1);
-        setenv("VJ_BUS_TIMELINE_CSV", tl_csv ? tl_csv : "", 1);
-        setenv("VJ_BUS_TIMELINE_JSON", tl_json ? tl_json : "", 1);
-        setenv("VJ_BUS_TIMELINE_LINES", tl_lines ? tl_lines : "", 1);
-        /* A file from an earlier run must not pass for this one's. */
-        if ((tl_csv && remove(tl_csv) != 0 && errno != ENOENT)
-            || (tl_json && remove(tl_json) != 0 && errno != ENOENT))
-        {
-            fprintf(stderr, "vjbench: cannot replace the timeline file\n");
-            return 1;
-        }
-    }
-    else
+    if (!tl_frame)
     {
         /* One left in the caller's environment would record a frame
          * nobody asked this run for. */
@@ -688,6 +785,23 @@ int main(int argc, char **argv)
         setenv("VJ_BUS_PROFILE", profile_path, 1);
     }
 
+    if (tl_frame)
+    {
+        char num[16];
+        if ((tl_csv && !(tl_csv_tmp = tl_tmp_make(tl_csv)))
+            || (tl_json && !(tl_json_tmp = tl_tmp_make(tl_json))))
+        {
+            fprintf(stderr, "vjbench: cannot create a file beside the "
+                            "timeline file\n");
+            goto fail;
+        }
+        snprintf(num, sizeof(num), "%u", tl_frame);
+        setenv("VJ_BUS_TIMELINE_FRAME", num, 1);
+        setenv("VJ_BUS_TIMELINE_CSV", tl_csv_tmp ? tl_csv_tmp : "", 1);
+        setenv("VJ_BUS_TIMELINE_JSON", tl_json_tmp ? tl_json_tmp : "", 1);
+        setenv("VJ_BUS_TIMELINE_LINES", tl_lines ? tl_lines : "", 1);
+    }
+
     /* stdout carries the JSON and nothing else, and stays empty with
      * --out: the harness would announce a restored state there. */
     cfg.quiet = 1;
@@ -704,6 +818,7 @@ int main(int argc, char **argv)
         usage();
         if (own_profile)
             remove(profile_path);
+        tl_tmp_drop();
         return 2;
     }
     if (cfg.frames == 0)
@@ -711,6 +826,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "vjbench: --frames must be at least 1\n");
         if (own_profile)
             remove(profile_path);
+        tl_tmp_drop();
         return 2;
     }
 
@@ -824,22 +940,29 @@ int main(int argc, char **argv)
         goto fail;
     if (tl_frame)
     {
-        FILE *probe;
         if (tl_frame > total)
         {
             fprintf(stderr, "vjbench: --timeline-frame %u is past the run's "
                             "%u frames\n", tl_frame, total);
             goto fail;
         }
-        if ((tl_csv && !(probe = fopen(tl_csv, "r")))
-            || (tl_csv && fclose(probe) != 0)
-            || (tl_json && !(probe = fopen(tl_json, "r")))
-            || (tl_json && fclose(probe) != 0))
+        if ((tl_csv_tmp && !tl_tmp_written(tl_csv_tmp))
+            || (tl_json_tmp && !tl_tmp_written(tl_json_tmp)))
         {
             fprintf(stderr, "vjbench: the core wrote no bus timeline "
                             "(is this core older than the timeline?)\n");
             goto fail;
         }
+        if ((tl_csv_tmp && rename(tl_csv_tmp, tl_csv) != 0)
+            || (tl_json_tmp && rename(tl_json_tmp, tl_json) != 0))
+        {
+            fprintf(stderr, "vjbench: cannot replace the timeline file: "
+                            "%s\n", strerror(errno));
+            goto fail;
+        }
+        free(tl_csv_tmp);
+        free(tl_json_tmp);
+        tl_csv_tmp = tl_json_tmp = NULL;
     }
     if (own_profile)
         remove(profile_path);
@@ -935,5 +1058,6 @@ int main(int argc, char **argv)
 fail:
     if (own_profile)
         remove(profile_path);
+    tl_tmp_drop();
     return 1;
 }

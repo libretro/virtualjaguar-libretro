@@ -563,21 +563,24 @@ void bus_timeline_op(uint32_t clks)
 void bus_timeline_refresh(uint32_t elapsed, uint32_t carry_after,
                           uint32_t period, uint32_t n, uint32_t clks_each)
 {
-   uint64_t now, ws, at;
+   uint64_t now, ws, due;
    uint32_t carry0, k;
 
    if (n == 0 || clks_each == 0 || period == 0)
       return;
    /* The arbiter has already folded `elapsed` into its carry: undo that to
-    * find where in the window the first refresh fell. */
+    * find where in the window the first refresh fell.  Refresh k falls
+    * (k + 1) * period - carry0 into the window.  After MEMCON2 shortens
+    * the period the carry can already exceed it: those refreshes were
+    * due before the window and are placed at its start. */
    carry0 = carry_after + n * period - elapsed;
    now = bustl_now(BUSTL_REFRESH);
    ws = now > elapsed ? now - elapsed : 0;
-   at = ws + (uint64_t)(period - carry0);
    for (k = 0; k < n; k++)
    {
-      bustl_place(BUSTL_REFRESH, at, clks_each);
-      at += period;
+      due = (uint64_t)(k + 1u) * period;
+      due = due > carry0 ? due - carry0 : 0;
+      bustl_place(BUSTL_REFRESH, ws + due, clks_each);
    }
 }
 

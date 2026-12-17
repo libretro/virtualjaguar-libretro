@@ -36,8 +36,8 @@ core and with a `TEST_EXPORTS=1` core alike.
 | `--bios` | Boot through the BIOS instead of HLE |
 | `--system-dir DIR` | Where the BIOS is looked up (default `/tmp`) |
 | `--timeline-frame N` | Record the [bus ownership timeline](bus-timeline.md) of run frame `N` (numbered like `--press`).  Needs `--timeline-csv` and/or `--timeline-json` |
-| `--timeline-csv FILE` | Write that frame's timeline as CSV |
-| `--timeline-json FILE` | Write that frame's timeline as JSON |
+| `--timeline-csv FILE` | Write that frame's timeline as CSV.  `FILE` is replaced only when the run succeeds |
+| `--timeline-json FILE` | Write that frame's timeline as JSON.  `FILE` is replaced only when the run succeeds |
 | `--timeline-lines A:B` | Record only scanlines `A` to `B` of that frame (default all) |
 
 `--press` frame numbers count from the first frame of the run, **warmup

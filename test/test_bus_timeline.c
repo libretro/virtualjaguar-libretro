@@ -816,6 +816,38 @@ int main(void)
     check(f && f->busy[BUSTL_M68K] == 283 && well_formed(f),
           "fractions: hundredths carry from access to access");
 
+    /* A shorter refresh period mid-frame: the arbiter keeps the carry it
+     * built under the long period, so refreshes are overdue when the next
+     * window starts.  They are placed from the window's start, never
+     * wrapped billions of clocks away. */
+    bus_arbiter_update_memcon2(0x3FCC);      /* refrate 15: period 1024  */
+    busArbiter.refresh_clk_carry = 0;
+    BUSTL_HALFLINE(0);
+    clk_now = 56200.0;
+    check(bus_arbiter_refresh_clocks(1000) == 0
+          && busArbiter.refresh_clk_carry == 1000,
+          "refrate change: 1000 clocks carried under period 1024");
+    bus_arbiter_update_memcon2(0x31CC);      /* refrate 1: period 128    */
+    clk_now = 56300.0;
+    a0 = bus_arbiter_refresh_clocks(100);    /* 1100 / 128: 8 refreshes  */
+    clk_now = 56400.0;
+    BUSTL_END_FRAME();
+    f = bus_timeline_last();
+    sum = 0;
+    nq = 0;
+    for (i = 0; f && i < f->nspans; i++)
+        if (f->spans[i].master == BUSTL_REFRESH)
+        {
+            sum += f->spans[i].busy;
+            if (f->spans[i].start >= 1000 && f->spans[i].start < 1100)
+                nq++;
+        }
+    check(f && a0 > 0 && sum == a0
+          && nq == (uint32_t)count_master(f, BUSTL_REFRESH) && nq > 0
+          && well_formed(f),
+          "refrate change: overdue refreshes land in their window");
+    bus_arbiter_update_memcon2(0x35CC);
+
     /* ---- off again ---------------------------------------------------- */
     bus_timeline_shutdown();
     check(busTimelineOn == 0 && busTimelineActive == 0 && bus_timeline_last() == NULL,

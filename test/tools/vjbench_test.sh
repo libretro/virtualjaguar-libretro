@@ -204,7 +204,8 @@ for BAD in "--frames 12abc" "--frames" "--press" "--load-state" \
            "--timeline-frame 5 --timeline-csv" \
            "--timeline-frame 5 --timeline-json $WORK/x.json --timeline-lines 9:3" \
            "--timeline-frame 5 --timeline-json $WORK/x.json --timeline-lines 9" \
-           "--timeline-frame 5 --timeline-csv $WORK/x.tl --timeline-json $WORK/x.tl"; do
+           "--timeline-frame 5 --timeline-csv $WORK/x.tl --timeline-json $WORK/x.tl" \
+           "--timeline-frame 5 --timeline-csv $WORK/x.tl --timeline-json $WORK/./x.tl"; do
     # $BAD deliberately unquoted: it is a flag plus an optional value.
     if "$BENCH" "$CORE" "$ROM" $BAD > "$WORK/arg.json" 2> "$WORK/arg.err"; then
         echo "FAIL: vjbench accepted '$BAD'" >&2
@@ -217,11 +218,14 @@ for BAD in "--frames 12abc" "--frames" "--press" "--load-state" \
 done
 
 # The report must not replace a timeline file: refused before either is
-# written.
-for TL in "--timeline-csv" "--timeline-json"; do
+# written, however the two paths are spelled.
+for TL in "--timeline-csv" "--timeline-json" \
+          "--timeline-csv-alias" "--timeline-json-alias"; do
     rm -f "$WORK/same.out"
+    OUT="$WORK/same.out"
+    case "$TL" in *-alias) TL="${TL%-alias}"; OUT="$WORK/./same.out" ;; esac
     if "$BENCH" "$CORE" "$ROM" --frames 10 --timeline-frame 5 \
-            "$TL" "$WORK/same.out" --out "$WORK/same.out" \
+            "$TL" "$WORK/same.out" --out "$OUT" \
             > "$WORK/same.json" 2> "$WORK/same.err"; then
         echo "FAIL: vjbench accepted --out naming the $TL file" >&2
         exit 1
@@ -259,7 +263,22 @@ if [ -e "$WORK/stale.jsonl" ]; then
     exit 1
 fi
 
+# A run that fails before it records leaves an earlier export alone.
+echo 'earlier export' > "$WORK/keep.csv"
+if "$BENCH" "$WORK/no-such-core.so" "$ROM" --frames 10 --timeline-frame 5 \
+        --timeline-csv "$WORK/keep.csv" > "$WORK/keep.json" 2> "$WORK/keep.err"; then
+    echo "FAIL: vjbench exited 0 without a core" >&2
+    exit 1
+fi
+if [ "$(cat "$WORK/keep.csv" 2>/dev/null)" != 'earlier export' ]; then
+    echo "FAIL: a failed run removed or changed an earlier timeline export" >&2
+    exit 1
+fi
+
 # (e) the bus timeline: run frame 60 of the same command, as CSV and JSON.
+# Files from an earlier run are replaced by this run's.
+echo 'stale' > "$WORK/tl.csv"
+echo 'stale' > "$WORK/tl.json"
 "$BENCH" "$CORE" "$ROM" "${ARGS[@]}" --timeline-frame 60 \
     --timeline-csv "$WORK/tl.csv" --timeline-json "$WORK/tl.json" \
     --out "$WORK/tl_run.json" 2> "$WORK/tl.err" || {
@@ -267,10 +286,22 @@ fi
     cat "$WORK/tl.err" >&2
     exit 1
 }
-# A frame past the end of the run is an error, not a silent no-file.
+# A frame past the end of the run is an error, not a silent no-file, and
+# does not count an earlier run's file as this one's or remove it.
+echo 'earlier export' > "$WORK/late.csv"
 if "$BENCH" "$CORE" "$ROM" --warmup 0 --frames 5 --timeline-frame 6 \
         --timeline-csv "$WORK/late.csv" > "$WORK/late.json" 2> "$WORK/late.err"; then
     echo "FAIL: vjbench accepted a timeline frame past the run" >&2
+    exit 1
+fi
+if [ "$(cat "$WORK/late.csv" 2>/dev/null)" != 'earlier export' ]; then
+    echo "FAIL: a failed timeline run removed or changed an earlier export" >&2
+    exit 1
+fi
+# No temporary timeline file is left behind, run passed or failed.
+if ls "$WORK" | grep -Eq '\.(csv|json|tl|out)\.[A-Za-z0-9]{6}$'; then
+    echo "FAIL: vjbench left a temporary timeline file:" >&2
+    ls "$WORK" >&2
     exit 1
 fi
 python3 - "$WORK/b.json" "$WORK/tl_run.json" "$WORK/tl.csv" "$WORK/tl.json" <<'PY'
