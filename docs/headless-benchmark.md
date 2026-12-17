@@ -207,6 +207,11 @@ checks the schema, that `bus.m68k_stalled_pct` is above 0, that two runs are
 byte-identical once `host` is removed, and that a rejected ROM gives a
 non-zero exit and no JSON.  `make test` runs it.
 
+For an interactive session on the same harness (breakpoints, registers,
+memory, stepping, one JSON line per command) see `vjagent`,
+[`agent-session.md`](agent-session.md).  Its bus profile matches `vjbench`'s
+for the same frames and input.
+
 ## Credit
 
 The idea of headless scripted runs for CI comes from jagemu's `jagrun`,
