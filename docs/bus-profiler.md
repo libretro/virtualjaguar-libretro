@@ -115,6 +115,9 @@ How the row counters are kept, and what that leaves out:
   2 MB DRAM (its mirrors fold onto it); ROM, I/O and the RISC local RAMs
   have no row.  A refresh or a blit closes the row, because the blitter's
   own accesses are not seen one by one, so the next access counts as a miss.
+- Reads the emulator makes for itself are not bus accesses and are not
+  seen: the hi-res renderer's sub-pixel peeks into object data
+  (Internal Resolution 2x) neither add trace lines nor move the open row.
 - A 68000 long is two word cycles.  One that starts two bytes before a
   4 KB boundary reaches the next row with its second cycle: the observer
   follows it there, so it counts both rows (a hit or miss, then a miss),

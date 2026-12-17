@@ -1373,6 +1373,7 @@ clean:
 		tools/jagcd/jagcd-chd-check \
 		test/tools/test_memory_map test/tools/test_option_visibility test/test_memtrack test/test_nvmbios test/tools/test_dsp_audio_diag \
 		test/tools/test_frame_timing test/tools/test_runahead_determinism test/tools/test_pertitle_db test/tools/test_option_explain \
+		test/tools/test_bus_trace_core \
 		test/tools/test_disk_control test/tools/cd_wedge_probe \
 		test/test_biosdb test/test_cart_bios_loader \
 		test/test_titledb test/test_titlehook test/tools/test_hook_gate test/tools/test_upload_illegal_park test/tools/test_flipout_851 test/tools/test_ffyl_856 test/tools/test_ruiner_866 test/tools/test_raw_binary_boot test/tools/test_blitter_hung test/tools/test_club_drive_611 test/tools/test_doom_pace_gate test/tools/test_cf_canary test/tools/bus_census_probe test/tools/vjbench \
@@ -1442,7 +1443,7 @@ test: test/test_dram_timing test/test_bus_profile test/test_bus_trace test/test_
 		test/test_blitter_mmio test/test_blitter_cmd test/test_eeprom_lifecycle test/test_eeprom_read_race test/test_tom_visible_window \
 		test/test_framebuffer_integrity test/test_state_compat \
 		test/test_frontend_pacing test/test_frontend_ext test/test_debug_iface test/test_jgd test/test_jaggd_fs \
-		test/tools/test_runahead_determinism test/tools/test_wedge_spin test/tools/test_music_demo_dsp_bank test/tools/test_texdump test/tools/test_texreplace \
+		test/tools/test_runahead_determinism test/tools/test_bus_trace_core test/tools/test_wedge_spin test/tools/test_music_demo_dsp_bank test/tools/test_texdump test/tools/test_texreplace \
 		test/tools/dsp_idle_probe_falsify test/tools/gpu_idle_probe_falsify test/tools/idle_skip_scale_ab \
 		test/test_butch_cd test/test_bios_config test/test_boot_config \
 		test/test_cart_format test/test_cart_needs_bios test/test_cart_bios_loader test/test_crash_detect_cd_wedge test/test_crash_detect_inframe \
@@ -1810,6 +1811,10 @@ test: test/test_dram_timing test/test_bus_profile test/test_bus_trace test/test_
 	@# every STATE_SAVE_BUF; yarc.j64 is in-tree so this never skips, and
 	@# a real music-on title is used when the private corpus is present.
 	./test/tools/test_runahead_determinism ./$(TARGET) test/roms/yarc.j64 --quiet
+	@# Bus trace in the core (#1319 review): a trace set up at load starts
+	@# with the first frame, not the reset, and the renderer's shadow
+	@# peeks are not bus accesses.  In-tree yarc.j64 only.
+	./test/tools/test_bus_trace_core ./$(TARGET) test/roms/yarc.j64 --quiet
 	@# DSP idle-loop fast-forward (#569): the admission rule must reject a
 	@# compound period that hides an undecoded store behind a not-taken jr
 	@# plus a jump back to the loop head -- and must still fire on a
@@ -3182,6 +3187,13 @@ test/test_jgd: test/test_jgd.c \
 		src/core/state.h src/core/jaggd.h
 	$(CC) -O2 -Wall -std=c99 $(INCFLAGS) \
 		-o $@ test/test_jgd.c \
+		test/harness/harness.c \
+		$(if $(filter Linux,$(shell uname -s)),-ldl -lrt) -lm
+
+test/tools/test_bus_trace_core: test/tools/test_bus_trace_core.c \
+		test/harness/harness.c test/harness/harness.h src/core/vjag_memory.h
+	$(CC) -O2 -Wall -std=c99 $(INCFLAGS) \
+		-o $@ test/tools/test_bus_trace_core.c \
 		test/harness/harness.c \
 		$(if $(filter Linux,$(shell uname -s)),-ldl -lrt) -lm
 

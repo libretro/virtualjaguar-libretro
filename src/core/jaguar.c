@@ -1203,6 +1203,20 @@ uint16_t JaguarReadWord(uint32_t offset, uint32_t who)
    return v;
 }
 
+/* The renderer's shadow-only peeks (op.c's hi-res scale peeks) read
+ * through these: the same read, with no record for the bus trace or the
+ * DRAM page observer, because the peek is not a bus access the machine
+ * makes (#1319 review). */
+uint8_t JaguarReadByteUnobserved(uint32_t offset, uint32_t who)
+{
+   return jaguar_read_byte(offset, who);
+}
+
+uint16_t JaguarReadWordUnobserved(uint32_t offset, uint32_t who)
+{
+   return jaguar_read_word(offset, who);
+}
+
 void JaguarWriteByte(uint32_t offset, uint8_t data, uint32_t who)
 {
    /* Mask before the watch check -- see JaguarReadByte. */

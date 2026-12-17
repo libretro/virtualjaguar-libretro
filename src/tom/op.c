@@ -273,12 +273,14 @@ static void OPSkipScaledDestinationPixels(uint32_t destPixels, uint16_t hscale,
  * argument the blitter's shadow_hires_sub_mid (blitter.c) uses for its
  * own local ADDRGEN walk.
  *
- * Reads via JaguarReadWord, never JaguarReadLong: JaguarReadLong charges
- * bus_arbiter_op_charge() whenever `who == OP` (see jaguar.c), which
- * would make this shadow-only peek observable in emulated 68K/GPU
- * timing -- exactly the invisibility hires_state_digest gates on.
- * JaguarReadWord never charges bus arbiter for any `who`, so the extra
- * read is free of side effects on stock state.
+ * Reads via JaguarReadWordUnobserved, never JaguarReadLong: JaguarReadLong
+ * charges bus_arbiter_op_charge() whenever `who == OP` (see jaguar.c),
+ * which would make this shadow-only peek observable in emulated 68K/GPU
+ * timing -- exactly the invisibility hires_state_digest gates on.  The
+ * word read never charges the bus arbiter for any `who`, so the extra
+ * read is free of side effects on stock state; the Unobserved form also
+ * keeps it out of the bus trace and the DRAM page observer, which would
+ * otherwise count it as an OP access and change the open row.
  *
  * Falls back to `stockValue16` (the sample already computed for the
  * pixel this peek is refining) when: the local walk would need an
@@ -321,7 +323,7 @@ static uint16_t op_hires_scale_peek(uint32_t data, int pixCount,
    if (addr >= 0xDFFF00)		// CD/TOM/JERRY window: possible read side effect
       return stockValue16;
 
-   return JaguarReadWord(addr, OP);
+   return JaguarReadWordUnobserved(addr, OP);
 }
 
 /* CLUT counterpart of op_hires_scale_peek (issue #367, design section 6.5).
@@ -383,7 +385,7 @@ static int op_hires_scale_peek_clut(uint32_t data, int pixCount,
    if (addr >= 0xDFFF00)		/* CD/TOM/JERRY window: possible read side effect */
       return stockIndex;
 
-   byte = JaguarReadByte(addr, OP);
+   byte = JaguarReadByteUnobserved(addr, OP);
    shift = 8 - bpp - (bitOff & 7);
    return (int)((byte >> shift) & ((1 << bpp) - 1));
 }

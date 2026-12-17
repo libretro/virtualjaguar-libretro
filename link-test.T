@@ -26,6 +26,8 @@
       FindRomIdentifier;
       FindVerifiedRomVariant;
       busArbiter;
+      busTrace*;
+      bus_trace_*;
       riscClockScalePct;
       gpuPCSample;
       m68kPCSample;
