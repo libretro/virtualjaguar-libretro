@@ -10,7 +10,9 @@
 #       the default DRAM Timing ("measured");
 #   (c) DETERMINISM: two runs of the same command are byte-identical once
 #       the "host" object (wall-clock numbers) is removed;
-#   (d) a ROM the core rejects gives a non-zero exit and no JSON.
+#   (d) a ROM the core rejects gives a non-zero exit and no JSON;
+#   (e) --hotspots adds a "hotspots" report whose window is exactly the
+#       measured frames, deterministic, and changes nothing else.
 #
 # Works with a plain `make` core and with a TEST_EXPORTS=1 core.
 #
@@ -193,6 +195,7 @@ fi
 
 # A typo in the script must fail, not print a benchmark of something else.
 for BAD in "--frames 12abc" "--frames" "--press" "--load-state" \
+           "--hotspots 0" "--hotspots 65" "--hotspots" \
            "--warmup 4294967295" "--warmup 5x" "--press nope:a:1" \
            "--press 10:a:x" "--press 10:a:0" "--press 10" \
            "--frmaes 10" "extra-positional"; do
@@ -233,5 +236,57 @@ if [ -e "$WORK/stale.jsonl" ]; then
     echo "FAIL: an earlier run's bus profile was left in place" >&2
     exit 1
 fi
+
+# (e) hot-spot report: two runs with --hotspots, compared with run 1 above.
+for R in h1 h2; do
+    "$BENCH" "$CORE" "$ROM" "${ARGS[@]}" --hotspots 4 > "$WORK/$R.json" \
+        2> "$WORK/$R.err" || {
+        echo "FAIL: vjbench --hotspots exited non-zero" >&2
+        cat "$WORK/$R.err" >&2
+        exit 1
+    }
+done
+python3 - "$WORK/a.json" "$WORK/h1.json" "$WORK/h2.json" <<'PY'
+import json
+import sys
+
+a, h1, h2 = [json.load(open(p)) for p in sys.argv[1:4]]
+def expect(cond, what):
+    if not cond:
+        sys.exit("FAIL: " + what)
+keys = list(h1.keys())
+expect("hotspots" not in a, "hotspots present without --hotspots")
+expect(keys[-2:] == ["hotspots", "host"], "hotspots not just before host")
+for d in (a, h1, h2):
+    d.pop("host")
+hs = h1.pop("hotspots")
+expect(h2.pop("hotspots") == hs, "hotspots differ between two runs")
+expect(h1 == a, "--hotspots changed the other numbers")
+w = hs["window"]
+expect(w["first_frame"] == 31 and w["last_frame"] == 120
+       and w["frames"] == 90, "hotspots.window is not the measured frames")
+expect(hs["top_n"] == 4, "hotspots.top_n")
+procs = hs["processors"]
+expect(sorted(procs) == ["dsp", "gpu", "m68k"], "hotspots.processors keys")
+for name, p in procs.items():
+    for key in ("instructions", "stall_ticks", "distinct_pcs", "untracked",
+                "untracked_stall_ticks", "regions", "top", "top_stalls"):
+        expect(key in p, "hotspots.%s.%s missing" % (name, key))
+    expect(len(p["top"]) <= 4, "hotspots.%s.top longer than 4" % name)
+    expect(sum(p["regions"].values()) + p["untracked"] == p["instructions"],
+           "hotspots.%s regions do not add up" % name)
+    counts = [e["count"] for e in p["top"]]
+    expect(counts == sorted(counts, reverse=True),
+           "hotspots.%s.top not in order" % name)
+    for e in p["top"]:
+        expect(int(e["pc"], 16) == e["addr"], "pc and addr disagree")
+gpu = procs["gpu"]
+expect(gpu["instructions"] > 0 and gpu["top"]
+       and gpu["top"][0]["region"] == "GPU RAM",
+       "yarc's GPU hot spot is not in GPU RAM")
+expect(procs["m68k"]["instructions"] > 0, "no 68K instructions counted")
+print("vjbench_test: hotspots ok, GPU top %s %.1f%%"
+      % (gpu["top"][0]["pc"], gpu["top"][0]["pct"]))
+PY
 
 echo "vjbench_test: PASS"

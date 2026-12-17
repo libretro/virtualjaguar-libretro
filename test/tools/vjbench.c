@@ -20,6 +20,12 @@
  * virtualjaguar_dram_timing defaults to "measured" here unless the caller
  * passes their own --option virtualjaguar_dram_timing=...
  *
+ * With --hotspots N (or VJ_HOTSPOT_PROFILE in the environment) the core's
+ * hot-spot profiler (docs/profiling.md) also runs: the tool points it at a
+ * temp file with one window that is exactly the measured frames
+ * (VJ_HOTSPOT_SKIP = warmup, VJ_HOTSPOT_FRAMES = frames), and copies that
+ * report into the output as "hotspots".
+ *
  * Needs only the retro_* ABI: works with a plain `make` core and with a
  * TEST_EXPORTS=1 core alike.
  *
@@ -56,6 +62,7 @@
 #define VJBENCH_SCHEMA_VERSION 1
 #define DRAM_TIMING_KEY "virtualjaguar_dram_timing"
 #define DEFAULT_WARMUP 60
+#define HOTSPOT_MAX_TOP 64          /* the core's HOTSPOT_MAX_TOP */
 #define MAX_PRESS HARNESS_MAX_INPUT_EVENTS
 
 /* Bus profiler categories, as named in its JSON (docs/bus-profiler.md). */
@@ -108,8 +115,10 @@ static void usage(void)
         "  --load-state F    restore a save state after the ROM loads\n"
         "  --bios            boot through the BIOS\n"
         "  --system-dir DIR  where the BIOS is looked up (default /tmp)\n"
+        "  --hotspots N      add the top N PCs per processor (1-%d) as\n"
+        "                    \"hotspots\" (the core's hot-spot profiler)\n"
         "Schema: docs/headless-benchmark.md\n",
-        DEFAULT_WARMUP);
+        DEFAULT_WARMUP, HOTSPOT_MAX_TOP);
 }
 
 /* Largest frame count or frame number a flag may carry.  Two of them
@@ -370,6 +379,69 @@ static int read_bus_profile(const char *path, unsigned warmup,
     return 1;
 }
 
+/* Read the hot-spot report back: one JSON object whose window must be the
+ * measured frames exactly.  Returns a malloc'd copy with trailing white
+ * space removed, or NULL with a message on stderr. */
+static char *read_hotspots(const char *path, unsigned warmup, unsigned frames)
+{
+    FILE *f = fopen(path, "rb");
+    char *buf = NULL;
+    const char *win;
+    double first = 0.0, n = 0.0;
+    long len;
+    size_t end;
+
+    if (!f)
+    {
+        fprintf(stderr, "vjbench: the core wrote no hot-spot report to "
+                        "'%s' -- it needs a core with the hot-spot profiler "
+                        "(docs/profiling.md)\n", path);
+        return NULL;
+    }
+    if (fseek(f, 0, SEEK_END) == 0 && (len = ftell(f)) > 0
+        && fseek(f, 0, SEEK_SET) == 0)
+    {
+        buf = (char *)malloc((size_t)len + 1);
+        if (buf && fread(buf, 1, (size_t)len, f) == (size_t)len)
+            buf[len] = '\0';
+        else
+        {
+            free(buf);
+            buf = NULL;
+        }
+    }
+    fclose(f);
+    if (!buf)
+    {
+        fprintf(stderr, "vjbench: cannot read the hot-spot report '%s'\n",
+                path);
+        return NULL;
+    }
+    end = strlen(buf);
+    while (end > 0 && (buf[end - 1] == '\n' || buf[end - 1] == '\r'
+                       || buf[end - 1] == ' '))
+        buf[--end] = '\0';
+    win = strstr(buf, "\"window\":{");
+    if (buf[0] != '{' || end == 0 || buf[end - 1] != '}' || !win
+        || !json_num(win, NULL, "first_frame", &first)
+        || !json_num(win, NULL, "frames", &n))
+    {
+        fprintf(stderr, "vjbench: the hot-spot report is not in the "
+                        "documented format\n");
+        free(buf);
+        return NULL;
+    }
+    if ((unsigned)first != warmup + 1 || (unsigned)n != frames)
+    {
+        fprintf(stderr, "vjbench: the hot-spot report covers frames %u+%u, "
+                        "expected %u+%u\n", (unsigned)first, (unsigned)n,
+                warmup + 1, frames);
+        free(buf);
+        return NULL;
+    }
+    return buf;
+}
+
 static double share_pct(double clks, double frame_clks)
 {
     return frame_clks > 0.0 ? clks * 100.0 / frame_clks : 0.0;
@@ -445,6 +517,11 @@ int main(int argc, char **argv)
     const char *out_path = NULL, *env_profile, *dram_timing = NULL;
     const char *tmpdir;
     char profile_path[1024];
+    char hs_path[1024], num[32];
+    char *hotspots = NULL;
+    const char *env_hs;
+    unsigned hs_top = 0;
+    int want_hs = 0, own_hs = 0;
     char core_name[128], core_version[128];
     char **hargv;
     double *ms, *sorted;
@@ -495,7 +572,7 @@ int main(int argc, char **argv)
         if (strcmp(arg, "--warmup") && strcmp(arg, "--out")
             && strcmp(arg, "--frames") && strcmp(arg, "--press")
             && strcmp(arg, "--option") && strcmp(arg, "--load-state")
-            && strcmp(arg, "--system-dir"))
+            && strcmp(arg, "--system-dir") && strcmp(arg, "--hotspots"))
         {
             fprintf(stderr, "vjbench: unknown option '%s'\n", arg);
             usage();
@@ -511,6 +588,18 @@ int main(int argc, char **argv)
         if (!strcmp(arg, "--out"))
         {
             out_path = val;
+            continue;
+        }
+        if (!strcmp(arg, "--hotspots"))
+        {
+            if (!parse_count(val, strlen(val), 1, &hs_top)
+                || hs_top > HOTSPOT_MAX_TOP)
+            {
+                fprintf(stderr, "vjbench: bad --hotspots '%s' (want 1-%d)\n",
+                        val, HOTSPOT_MAX_TOP);
+                return 2;
+            }
+            want_hs = 1;
             continue;
         }
         if (!strcmp(arg, "--warmup"))
@@ -578,6 +667,41 @@ int main(int argc, char **argv)
         setenv("VJ_BUS_PROFILE", profile_path, 1);
     }
 
+    /* Hot-spot report: the same arrangement as the bus profile. */
+    env_hs = getenv("VJ_HOTSPOT_PROFILE");
+    hs_path[0] = '\0';
+    if (env_hs && env_hs[0] && strlen(env_hs) < sizeof(hs_path))
+    {
+        want_hs = 1;
+        strcpy(hs_path, env_hs);
+        if (remove(hs_path) != 0 && errno != ENOENT)
+        {
+            fprintf(stderr, "vjbench: cannot replace the hot-spot report "
+                            "at '%s'\n", hs_path);
+            goto fail;
+        }
+    }
+    else if (want_hs)
+    {
+        tmpdir = getenv("TMPDIR");
+        if (!tmpdir || !tmpdir[0] || strlen(tmpdir) > 900)
+            tmpdir = "/tmp";
+        snprintf(hs_path, sizeof(hs_path), "%s/vjbench-hs-XXXXXX", tmpdir);
+        fd = mkstemp(hs_path);
+        if (fd < 0)
+        {
+            fprintf(stderr, "vjbench: cannot create a temp file in %s\n",
+                    tmpdir);
+            goto fail;
+        }
+        close(fd);
+        /* The core writes the report only at the end of the window: an
+         * empty file left here would read as a broken report. */
+        remove(hs_path);
+        own_hs = 1;
+        setenv("VJ_HOTSPOT_PROFILE", hs_path, 1);
+    }
+
     /* stdout carries the JSON and nothing else, and stays empty with
      * --out: the harness would announce a restored state there. */
     cfg.quiet = 1;
@@ -613,6 +737,21 @@ int main(int argc, char **argv)
     {
         dram_timing = "measured";
         harness_set_option(&cfg, DRAM_TIMING_KEY, dram_timing);
+    }
+
+    /* One hot-spot window, exactly the measured frames.  The core reads
+     * these when the game loads. */
+    if (want_hs)
+    {
+        snprintf(num, sizeof(num), "%u", warmup);
+        setenv("VJ_HOTSPOT_SKIP", num, 1);
+        snprintf(num, sizeof(num), "%u", cfg.frames);
+        setenv("VJ_HOTSPOT_FRAMES", num, 1);
+        if (hs_top)
+        {
+            snprintf(num, sizeof(num), "%u", hs_top);
+            setenv("VJ_HOTSPOT_TOP", num, 1);
+        }
     }
 
     memset(&vs, 0, sizeof(vs));
@@ -711,6 +850,15 @@ int main(int argc, char **argv)
         goto fail;
     if (own_profile)
         remove(profile_path);
+    if (want_hs)
+    {
+        hotspots = read_hotspots(hs_path, warmup, cfg.frames);
+        if (own_hs)
+            remove(hs_path);
+        own_hs = 0;
+        if (!hotspots)
+            goto fail;
+    }
 
     for (i = 0; i < cfg.frames; i++)
     {
@@ -776,6 +924,8 @@ int main(int argc, char **argv)
             (double)cfg.frames / (double)runs * 1000.0 / refresh_hz,
             (double)run_worst * 1000.0 / refresh_hz);
     write_bus(out, &bt);
+    if (hotspots)
+        fprintf(out, ",\n\"hotspots\":%s", hotspots);
     fprintf(out, ",\n\"host\":{\"deterministic\":false,"
                  "\"retro_run_ms_avg\":%.3f,\"retro_run_ms_p50\":%.3f,"
                  "\"retro_run_ms_p95\":%.3f,\"retro_run_ms_worst\":%.3f,"
@@ -792,10 +942,13 @@ int main(int argc, char **argv)
     free(ms);
     free(sorted);
     free(hargv);
+    free(hotspots);
     return 0;
 
 fail:
     if (own_profile)
         remove(profile_path);
+    if (own_hs)
+        remove(hs_path);
     return 1;
 }
