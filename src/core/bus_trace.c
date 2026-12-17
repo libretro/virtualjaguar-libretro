@@ -15,7 +15,12 @@ int busTraceArmed = 0;
 #define BT_NO_ROW    0xFFFFFFFFu
 #define BT_PATH_MAX  1024
 #define BT_SPEC_MAX  96
-#define BT_COINC     32        /* recent GPU / DSP DRAM times kept */
+/* GPU / DSP DRAM access times kept for the trigger.  The scheduler runs
+ * the GPU's whole slice (at most a halfline, ~850 clocks, of up to 2x
+ * RISC cycles) before the DSP's for the same stretch, so each side must
+ * still hold a slice's worth of accesses when the other one gets there:
+ * when full, the older half is dropped, leaving at least BT_COINC / 2. */
+#define BT_COINC     4096
 
 enum { BT_PAGE_NONE = 0, BT_PAGE_HIT, BT_PAGE_MISS };
 
@@ -81,8 +86,7 @@ static struct BusTraceNote bt_notes[BT_MASTER_COUNT];
 static struct BusTraceRec bt_ring[BUSTRACE_PREROLL];
 static uint32_t bt_ring_head;
 static uint32_t bt_ring_n;
-static uint64_t bt_coinc[2][BT_COINC];
-static uint32_t bt_coinc_head[2];
+static uint64_t bt_coinc[2][BT_COINC];   /* ascending */
 static uint32_t bt_coinc_n[2];
 
 void bus_trace_set_clock(bus_trace_clock_t fn)
@@ -301,29 +305,72 @@ static uint64_t bt_now(int master)
    return bt_clock ? bt_clock(master) : 0u;
 }
 
+/* First index in side `side`'s times that is >= tick. */
+static uint32_t bt_coinc_find(int side, uint64_t tick)
+{
+   uint32_t lo = 0, hi = bt_coinc_n[side];
+
+   while (lo < hi)
+   {
+      uint32_t mid = lo + (hi - lo) / 2u;
+      if (bt_coinc[side][mid] < tick)
+         lo = mid + 1u;
+      else
+         hi = mid;
+   }
+   return lo;
+}
+
 /* GPU+DSP trigger: is there a DRAM access by the other one within the
  * window of `tick`?  Emulation order is not time order (a slice's GPU
- * accesses are all made before its DSP ones), so both sides keep a short
- * history and each new access is checked against the other's. */
+ * accesses are all made before its DSP ones), so both sides keep their
+ * recent times, sorted, and each new access is checked against the
+ * other's nearest. */
 static int bt_coincide(int side, uint64_t tick, uint64_t *other_tick)
 {
-   uint32_t i;
    int o = side ^ 1;
+   uint32_t i = bt_coinc_find(o, tick);
+   uint64_t best = 0, d, best_d = 0;
+   int found = 0;
+   uint64_t *t;
 
-   for (i = 0; i < bt_coinc_n[o]; i++)
+   if (i < bt_coinc_n[o])
    {
-      uint64_t t = bt_coinc[o][i];
-      uint64_t d = t > tick ? t - tick : tick - t;
-      if (d <= bt_spec.window)
+      best = bt_coinc[o][i];
+      best_d = best - tick;
+      found = 1;
+   }
+   if (i > 0)
+   {
+      d = tick - bt_coinc[o][i - 1u];
+      if (!found || d <= best_d)
       {
-         *other_tick = t;
-         return 1;
+         best = bt_coinc[o][i - 1u];
+         best_d = d;
+         found = 1;
       }
    }
-   bt_coinc[side][bt_coinc_head[side]] = tick;
-   bt_coinc_head[side] = (bt_coinc_head[side] + 1u) % BT_COINC;
-   if (bt_coinc_n[side] < BT_COINC)
-      bt_coinc_n[side]++;
+   if (found && best_d <= bt_spec.window)
+   {
+      *other_tick = best;
+      return 1;
+   }
+   /* Keep this one, in order (a master's times only go forward, but
+    * allow for a step back). */
+   t = bt_coinc[side];
+   if (bt_coinc_n[side] == BT_COINC)
+   {
+      memmove(t, t + BT_COINC / 2u, (BT_COINC / 2u) * sizeof(*t));
+      bt_coinc_n[side] = BT_COINC / 2u;
+   }
+   i = bt_coinc_n[side];
+   if (i > 0 && t[i - 1u] > tick)
+   {
+      i = bt_coinc_find(side, tick);
+      memmove(t + i + 1u, t + i, (bt_coinc_n[side] - i) * sizeof(*t));
+   }
+   t[i] = tick;
+   bt_coinc_n[side]++;
    return 0;
 }
 
@@ -549,7 +596,6 @@ static int bt_start(const char *spec, const char *path)
    bt_recording = 0;
    bt_written = 0;
    bt_ring_head = bt_ring_n = 0;
-   bt_coinc_head[0] = bt_coinc_head[1] = 0;
    bt_coinc_n[0] = bt_coinc_n[1] = 0;
    bt_open_row = BT_NO_ROW;
    memset(bt_notes, 0, sizeof(bt_notes));

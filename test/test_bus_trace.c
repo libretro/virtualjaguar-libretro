@@ -310,6 +310,56 @@ int main(void)
     else
         check(0, "the cross-frame trigger trace file was written");
 
+    /* The GPU's whole slice runs before the DSP's: its early accesses
+     * must still be there when the DSP reaches the same time (#1319
+     * review: 33 GPU accesses evicted the first of a 32-entry history). */
+    now = 0;
+    bus_trace_configure("1@gpudsp:10", path, count_errors);
+    for (i = 0; i < 33; i++)
+    {
+        now = 100u + 20u * (uint64_t)i;
+        bus_trace_access(BT_GPU, BT_READ, 0x010000u + 4u * (uint32_t)i, 0, 4);
+    }
+    now = 101;
+    bus_trace_access(BT_DSP, BT_READ, 0x020000, 9, 4);
+    check(bus_trace_lines() == 1 && busTraceActive == 0,
+          "33 GPU accesses, then a DSP one 1 clk after the first: trigger");
+    if (slurp(path, buf, sizeof(buf)))
+        check(strstr(buf, "# trigger: DSP 020000 and GPU DRAM 1 clks apart; ")
+              != NULL, "the nearest GPU access is the one named");
+    else
+        check(0, "the slice trigger trace file was written");
+    /* A busy slice: 2000 GPU accesses one clock apart, then the DSP
+     * at the start of that stretch. */
+    now = 0;
+    bus_trace_configure("1@gpudsp:2", path, count_errors);
+    for (i = 0; i < 2000; i++)
+    {
+        now = 50000u + (uint64_t)i * 3u;
+        bus_trace_access(BT_GPU, BT_READ, 0x010000u, 0, 4);
+    }
+    now = 49999;
+    bus_trace_access(BT_DSP, BT_READ, 0x020000, 9, 4);
+    check(bus_trace_lines() == 1 && busTraceActive == 0,
+          "a DSP access 1 clk before a 2000-access GPU slice: trigger");
+    /* Nothing near: no trigger, and a step back in time is kept in
+     * order.  (Not the same text as the request above: that one would
+     * keep its finished file.) */
+    now = 0;
+    bus_trace_configure("1@1,gpudsp:2", path, count_errors);
+    now = 300;
+    bus_trace_access(BT_GPU, BT_READ, 0x010000u, 0, 4);
+    now = 100;
+    bus_trace_access(BT_GPU, BT_READ, 0x010000u, 0, 4);
+    now = 200;
+    bus_trace_access(BT_DSP, BT_READ, 0x020000, 9, 4);
+    check(bus_trace_lines() == 0 && busTraceActive == 1,
+          "GPU at 100 and 300, DSP at 200: no trigger in a window of 2");
+    now = 302;
+    bus_trace_access(BT_DSP, BT_READ, 0x020000, 9, 4);
+    check(bus_trace_lines() == 1, "DSP at 302: trigger on the GPU at 300");
+    bus_trace_shutdown();
+
     /* A trigger that never comes: the pre-roll is not written. */
     now = 0;
     bus_trace_configure("3@gpudsp", path, count_errors);
