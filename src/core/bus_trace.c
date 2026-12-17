@@ -104,6 +104,11 @@ uint32_t bus_trace_open_row(void)
    return bt_open_row;
 }
 
+void bus_trace_observer_reset(void)
+{
+   bt_open_row = BT_NO_ROW;
+}
+
 /* ------------------------------------------------------------------ */
 /* Spec                                                                */
 /* ------------------------------------------------------------------ */

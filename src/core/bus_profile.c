@@ -3,6 +3,7 @@
  */
 
 #include "bus_profile.h"
+#include "bus_trace.h"   /* bus_trace_observer_reset */
 #include <stdio.h>
 #include <string.h>
 
@@ -472,6 +473,8 @@ void bus_profile_configure(int mask, const char *json_path,
    }
    bus_profile_shutdown();
    busprof_reset_totals();
+   /* A new run: its first DRAM access is a page miss (bus_trace.h). */
+   bus_trace_observer_reset();
    req_valid = 1;
    req_mask = mask;
    req_path[0] = '\0';

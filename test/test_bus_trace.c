@@ -179,6 +179,27 @@ int main(void)
     busArbiter.enabled = 1;
     bus_profile_shutdown();
 
+    /* A new profile starts from no open row: the row left by the last
+     * run is stale, as accesses were not followed in between (#1319
+     * review). */
+    check(bus_trace_open_row() == 3, "the last run left row 3 open");
+    bus_profile_configure(BUSPROF_OUT_LOG, "", NULL);
+    bus_trace_access(BT_GPU, BT_READ, 0x003004, 0, 4);
+    BUSPROF_END_FRAME();
+    f = bus_profile_last();
+    check(f != NULL && f->ev[BUSPROF_EV_DRAM_PAGE_MISS] == 1
+          && f->ev[BUSPROF_EV_DRAM_ROW_HIT] == 0,
+          "a new profile's first DRAM access is a miss, also in the old row");
+    /* The same request again keeps the run, and its row. */
+    bus_profile_configure(BUSPROF_OUT_LOG, "", NULL);
+    bus_trace_access(BT_GPU, BT_READ, 0x003008, 0, 4);
+    BUSPROF_END_FRAME();
+    f = bus_profile_last();
+    check(f != NULL && f->ev[BUSPROF_EV_DRAM_ROW_HIT] == 1
+          && f->ev[BUSPROF_EV_DRAM_PAGE_MISS] == 0,
+          "the same profile request again keeps the open row");
+    bus_profile_shutdown();
+
     /* ---- the trace file ---- */
     now = 1000;
     check(bus_trace_configure("3@2", path, count_errors) == 1
