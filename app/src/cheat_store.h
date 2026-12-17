@@ -42,7 +42,7 @@ namespace vj {
 class CheatManager;
 class Config;
 
-constexpr const char* kCheatStoreBase = "https://jaguar.provenance-emu.com/cheats/";
+constexpr const char* kCheatStoreBase = "https://virtualjaguar.org/cheats/";
 constexpr size_t kCheatManifestMaxBytes = 256 * 1024;
 constexpr size_t kCheatPackMaxBytes = 64 * 1024;
 constexpr int64_t kCheatCheckIntervalSeconds = 6 * 60 * 60;

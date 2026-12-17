@@ -640,6 +640,7 @@ static void testHotKeys()
         CHECK(c.onDown(f12, false, true) && !c.onDown(f12, false, false) && !c.holds(f12));   // a fresh press that is not consumed starts over
     }
     CHECK(captureRoutesFirst(true, false) && !captureRoutesFirst(true, true) && !captureRoutesFirst(false, false));   // Ctrl+F12 is its own key (the match is exact on modifiers)
+    CHECK(!captureWaitExpired(100, 100) && !captureWaitExpired(102, 100) && captureWaitExpired(103, 100));   // a rebind nobody draws any more is over
     // The library zoom, and the native menu's equivalents (read from platform/commands.cpp): cmd+p, cmd+s, cmd+alt+l, cmd+ctrl+f ...
     CHECK(!hotKeyProblem(HotKey{SDLK_0, kHotCtrl}, none).empty() && !hotKeyProblem(HotKey{SDLK_EQUALS, kHotGui}, none).empty() &&
           !hotKeyProblem(HotKey{SDLK_MINUS, kHotCtrl | kHotShift}, none).empty());
