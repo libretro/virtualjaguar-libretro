@@ -35,7 +35,7 @@ enum
    BUS_HAZARD_KINDS
 };
 enum { CD_DL_STOPPED = 0, CD_DL_NO_ISSUE, CD_DL_STOP_INSN, CD_DL_SPIN, CD_DL_PROGRESS };
-#define CD_DL_POLL_MAX 4
+#define CD_DL_POLL_MAX 32
 struct CrashDetectSpin
 {
    uint32_t anchor; unsigned streak; unsigned outside; int state;
@@ -80,6 +80,8 @@ static uint32_t (*jaguar_read_long)(uint32_t, uint32_t);
 static void (*gpu_write_long)(uint32_t, uint32_t, uint32_t);
 static void (*gpu_write_word)(uint32_t, uint16_t, uint32_t);
 static void (*dsp_write_long)(uint32_t, uint32_t, uint32_t);
+static void (*state_loaded)(void);
+static unsigned int (*m68k_fetch16)(unsigned int);
 
 static unsigned fails;
 
@@ -165,6 +167,31 @@ static void bus_cases(void)
    risc_fn(DSP, 0xF02114, 4, 1);
    tick_fn();
    expect("store to TOM", BUS_HAZARD_DSP_LONG_STORE, 2);
+
+   /* Nor one to unpopulated $200000-$7FFFFF: JaguarWriteLong discards it,
+    * nothing reaches DRAM (#1318 review). */
+   dsp_insn(0xF1B054);
+   risc_fn(DSP, 0x300000, 4, 1);
+   tick_fn();
+   dsp_insn(0xF1B056);
+   risc_fn(DSP, 0x7FFFFC, 4, 1);
+   dsp_insn(0xF1B058);
+   risc_fn(DSP, 0x200000, 4, 1);
+   tick_fn();
+   expect("store to unpopulated space", BUS_HAZARD_DSP_LONG_STORE, 2);
+   /* The last DRAM long still counts. */
+   dsp_insn(0xF1B05A);
+   risc_fn(DSP, 0x1FFFFC, 4, 1);
+   tick_fn();
+   expect("store to the last DRAM long", BUS_HAZARD_DSP_LONG_STORE, 3);
+
+   /* A savestate loaded after a long store: the store belongs to the run
+    * before the load, nothing is reported for it (#1318 review). */
+   dsp_insn(0xF1B05C);
+   risc_fn(DSP, 0x001100, 4, 1);
+   state_loaded();
+   tick_fn();
+   expect("store, then savestate load", BUS_HAZARD_DSP_LONG_STORE, 3);
 
    /* DSP DMAEN: any external access. */
    dsp_set_flags(0x8000);
@@ -466,9 +493,30 @@ static void spin_cases(void)
       fprintf(stderr, "FAIL: poll change not seen\n");
       fails++;
    }
-   for (i = 0; i < 6; i++)
+   /* A fifth address whose value changes is seen, though the report
+    * names only four (#1318 review). */
+   s.poll_changed = 0;
+   for (i = 0; i < 3; i++)
       poll_note(&s, 0x4002, 0x3000 + i * 4, 0);
-   if (s.poll_n != CD_DL_POLL_MAX || s.poll_more != 6 - (CD_DL_POLL_MAX - 1))
+   poll_note(&s, 0x4002, 0x3100, 1);
+   poll_note(&s, 0x4002, 0x1000, 8);
+   for (i = 0; i < 3; i++)
+      poll_note(&s, 0x4002, 0x3000 + i * 4, 0);
+   if (s.poll_changed)
+   {
+      fprintf(stderr, "FAIL: poll change seen with no value changed\n");
+      fails++;
+   }
+   poll_note(&s, 0x4002, 0x3100, 2);
+   if (!s.poll_changed)
+   {
+      fprintf(stderr, "FAIL: change of the fifth polled address not seen\n");
+      fails++;
+   }
+   for (i = 0; i < 40; i++)
+      poll_note(&s, 0x4002, 0x3000 + i * 4, 0);
+   /* 0x1000, 0x3100 and 0x3000.. already kept: 40 + 2 addresses */
+   if (s.poll_n != CD_DL_POLL_MAX || s.poll_more != 40 + 2 - CD_DL_POLL_MAX)
    {
       fprintf(stderr, "FAIL: poll table cap: n %u more %u\n", s.poll_n, s.poll_more);
       fails++;
@@ -498,35 +546,57 @@ static void spin_cases(void)
  * 68000 read path.  A value that never changes is a deadlock; one an
  * interrupt keeps bumping (a frame counter) is a healthy wait and must not
  * be reported (#1318 review). */
-static unsigned run_deadlock(int bump, unsigned frames, uint16_t *seen)
+/* frames of the loop at $4000 reading the word at addr (bump: its value
+ * moves every frame).  fetch: the read is the 68000's instruction fetch
+ * (m68k_fetch_16), not data.  present 0: presentation skipped (fb NULL).
+ * pad: the program reads the pad every frame.  Returns 1 if the watch was
+ * seen armed. */
+static int dl_frames(unsigned frames, uint32_t addr, int bump, int fetch,
+                     int present, int pad, uint16_t *seen)
 {
    static const uint32_t fb[64];
    unsigned f;
    uint16_t v;
    int watched = 0;
 
-   (*main_ram)[0x1000] = 0x12;
-   (*main_ram)[0x1001] = 0x34;
-   m68k_set_reg(M68K_REG_PC, 0x4000);
-   cd_reset();
    for (f = 0; f < frames; f++)
    {
       pc_queue[(*pc_qptr - 1) & 0x3FF] = 0x4000;   /* instruction running */
-      v = (uint16_t)m68k_read16(0x1000);
-      if (seen && v != (((*main_ram)[0x1000] << 8) | (*main_ram)[0x1001]))
+      v = (uint16_t)(fetch ? m68k_fetch16(addr) : m68k_read16(addr));
+      if (seen && v != (((*main_ram)[addr] << 8) | (*main_ram)[addr + 1]))
          *seen = v;                                /* value differs: bug */
       if (*poll_watch)
          watched = 1;
       if (bump)
-         (*main_ram)[0x1001]++;
-      cd_tick(fb, 8, 8);
+         (*main_ram)[addr + 1]++;
+      if (pad)
+         (*joy_reads)++;
+      cd_tick(present ? fb : NULL, 8, 8);
    }
-   if (!watched && cd_fires() == 0 && !bump)
+   return watched;
+}
+
+static unsigned run_deadlock(int bump, unsigned frames, uint16_t *seen)
+{
+   (*main_ram)[0x1000] = 0x12;
+   (*main_ram)[0x1001] = 0x34;
+   m68k_set_reg(M68K_REG_PC, 0x4000);
+   cd_reset();
+   if (!dl_frames(frames, 0x1000, bump, 0, 1, 0, seen) && cd_fires() == 0 && !bump)
    {
       fprintf(stderr, "FAIL: deadlock watch never armed\n");
       fails++;
    }
    return cd_fires();
+}
+
+static void want_fires(const char *name, unsigned want)
+{
+   if (cd_fires() != want)
+   {
+      fprintf(stderr, "FAIL: %s: %u deadlock report(s), want %u\n", name, cd_fires(), want);
+      fails++;
+   }
 }
 
 static void deadlock_cases(void)
@@ -547,6 +617,50 @@ static void deadlock_cases(void)
       fprintf(stderr, "FAIL: healthy wait on a moving counter: %u report(s), want 0\n", n);
       fails++;
    }
+
+   /* A savestate load re-arms a fired report (#1318 review): the frozen
+    * loop after the load is reported again, once it has been watched for
+    * the full window, and not before. */
+   n = run_deadlock(0, 400, NULL);
+   dl_frames(400, 0x1000, 0, 0, 1, 0, NULL);
+   want_fires("fired report stays latched", 1);
+   state_loaded();
+   dl_frames(250, 0x1000, 0, 0, 1, 0, NULL);
+   want_fires("after load, short of the window", 1);
+   dl_frames(100, 0x1000, 0, 0, 1, 0, NULL);
+   want_fires("after load, full window", 2);
+
+   /* Skipped frames do not complete a deadlock (#1318 review): a frozen
+    * picture with the program reading the pad, then a long run with the
+    * presentation skipped and no progress: nothing.  Presented frames
+    * after it build the window from zero. */
+   cd_reset();
+   dl_frames(400, 0x1000, 0, 0, 1, 1, NULL);
+   want_fires("frozen picture, pad read", 0);
+   dl_frames(400, 0x1000, 0, 0, 0, 0, NULL);
+   want_fires("skipped frames after a frozen picture", 0);
+   dl_frames(250, 0x1000, 0, 0, 1, 0, NULL);
+   want_fires("presented frames after a skipped run, short", 0);
+   dl_frames(100, 0x1000, 0, 0, 1, 0, NULL);
+   want_fires("presented frames after a skipped run, full window", 1);
+
+   /* A data read right next to the loop's own code counts (#1318 review):
+    * a counter 4 bytes past the instruction that moves is a healthy wait.
+    * The same word read as an instruction fetch is code, not a poll. */
+   (*main_ram)[0x4004] = 0;
+   (*main_ram)[0x4005] = 0;
+   cd_reset();
+   dl_frames(900, 0x4004, 1, 0, 1, 0, &bad);
+   want_fires("moving data next to the code", 0);
+   cd_reset();
+   dl_frames(400, 0x4004, 1, 1, 1, 0, NULL);
+   want_fires("moving word fetched as code", 1);
+   if (bad)
+   {
+      fprintf(stderr, "FAIL: read through the poll watch returned %04X\n", bad);
+      fails++;
+   }
+
    /* A GPU read made through the watch returns what the plain read does. */
    *poll_watch = 1;
    (*main_ram)[0x2000] = 0xAB;
@@ -615,6 +729,8 @@ int main(int argc, char **argv)
    SYM(gpu_write_long, "GPUWriteLong");
    SYM(gpu_write_word, "GPUWriteWord");
    SYM(dsp_write_long, "DSPWriteLong");
+   SYM(state_loaded, "CrashDetectStateLoaded");
+   SYM(m68k_fetch16, "m68k_fetch_16");
 
    bus_cases();
    pad_cases();

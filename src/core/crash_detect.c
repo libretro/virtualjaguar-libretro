@@ -213,6 +213,7 @@ static unsigned gpu_go_page_count;
 /* Deadlock report state (issue #1310). */
 static struct CrashDetectSpin dl_m68k, dl_gpu, dl_dsp;
 static unsigned dl_fb_frames;      /* frames the picture has not changed */
+static uint32_t dl_fb_prev;        /* hash of the last presented frame */
 static uint32_t dl_last_joy_reads;
 static uint32_t dl_last_cd_drains;
 static int      dl_fired;          /* reported; re-armed by any progress */
@@ -426,6 +427,7 @@ static int may_log(unsigned *last_frame)
 #define BH_GFLAGS_HI       0x00F02103u
 #define BH_JERRY_LO        0x00F10000u
 #define BH_JERRY_HI        0x00F1FFFFu
+#define BH_DRAM_HI         0x001FFFFFu  /* $200000-$7FFFFF is unpopulated */
 #define BH_CART_LO         0x00800000u
 #define BH_CART_HI         0x00DFFEFFu  /* $DFFF00 up is the CD interface */
 #define BH_BOOT_LO         0x00E00000u
@@ -517,6 +519,11 @@ void BusHazardReset(void)
    bh_play = 0;
 }
 
+void BusHazardStateLoaded(void)
+{
+   bh_dsp_store_pending = 0;
+}
+
 unsigned BusHazardCount(unsigned kind)
 {
    return kind < BUS_HAZARD_KINDS ? bh_count[kind] : 0;
@@ -561,7 +568,9 @@ void BusHazardRiscAccess(uint32_t who, uint32_t addr, unsigned size, int write)
                return;
             bh_dsp_store_lost("followed by another external store, not a load");
          }
-         if (size == 4 && addr < BH_CART_LO)
+         /* Only a store that reaches DRAM: JaguarWriteLong discards
+          * $200000-$7FFFFF, so nothing is written there. */
+         if (size == 4 && addr <= BH_DRAM_HI)
          {
             bh_dsp_store_pending = 1;
             bh_dsp_store_pc = bh_pc(DSP);
@@ -731,12 +740,10 @@ void CrashDetectPollRead(uint32_t who, uint32_t addr, unsigned size, uint32_t va
    switch (who)
    {
       case M68K:
-         /* Instruction start; the instruction's own words (opcode and
-          * extension words, 10 bytes at most on the 68000) and the next
-          * opcode are fetches through the same read path. */
+         /* Instruction start.  Fetches never get here (jaguar.c
+          * m68k_fetch_* / m68kFetchIn), so a data read next to the code
+          * is kept. */
          pc = pcQueue[(pcQPtr - 1) & 0x3FF] & PC_ALIAS_MASK;
-         if (addr + 2 >= pc && addr < pc + 12)
-            return;
          CrashDetectPollNote(&dl_m68k, pc, addr, val);
          break;
       case GPU:
@@ -822,7 +829,7 @@ static void dl_cat(char *out, const char *s)
  * values did not change while watched), or that no read was seen. */
 static void dl_describe_polls(char *out, const struct CrashDetectSpin *s, int risc)
 {
-   unsigned i;
+   unsigned i, shown;
 
    if (s->poll_n == 0)
    {
@@ -832,17 +839,18 @@ static void dl_describe_polls(char *out, const struct CrashDetectSpin *s, int ri
       return;
    }
    dl_cat(out, ", polls");
-   for (i = 0; i < s->poll_n; i++)
+   shown = s->poll_n < CD_DL_POLL_SHOW ? s->poll_n : CD_DL_POLL_SHOW;
+   for (i = 0; i < shown; i++)
    {
       char item[32];
       sprintf(item, "%s $%06X=$%X", i ? "," : "", (unsigned)s->poll_addr[i],
               (unsigned)s->poll_val[i]);
       dl_cat(out, item);
    }
-   if (s->poll_more)
+   if (s->poll_n - shown + s->poll_more)
    {
       char item[32];
-      sprintf(item, " and %u more", s->poll_more);
+      sprintf(item, " and %u more", s->poll_n - shown + s->poll_more);
       dl_cat(out, item);
    }
    dl_cat(out, " (unchanged)");
@@ -902,6 +910,16 @@ static void deadlock_frame(const uint32_t *fb, uint32_t fb_hash_now,
    uint32_t cd_starts, cd_dones, cd_drains;
    char m68k_s[DL_DESC_MAX], gpu_s[DL_DESC_MAX], dsp_s[DL_DESC_MAX];
 
+   /* No picture this frame (presentation skipped: run-ahead's hidden
+    * frames, fast-forward): no evidence either way.  The frame counts for
+    * neither the processor streaks nor the frozen-picture count, so a
+    * report rests on 300 frames whose picture was checked, never on a
+    * frozen-picture count carried over a skipped run.  What happened in
+    * it is not lost: a changed poll value, a pad read or a CD FIFO move is
+    * seen at the next presented frame. */
+   if (!fb)
+      return;
+
    idle  = CrashDetectSpinFrame(&dl_m68k, 1, 1, (int)m68k_is_stopped(), m68k_pc);
    idle &= CrashDetectSpinFrame(&dl_gpu, gpu_running, gpu_issued, 0, gpu_pc_now);
    idle &= CrashDetectSpinFrame(&dl_dsp, dsp_running, dsp_issued, 0, dsp_pc_now);
@@ -925,13 +943,13 @@ static void deadlock_frame(const uint32_t *fb, uint32_t fb_hash_now,
          idle = 0;
       }
    }
-   if (fb)
-   {
-      if (fb_hash_now == fb_hash_prev)
-         dl_fb_frames++;
-      else
-         dl_fb_frames = 0;
-   }
+   /* Against the last presented frame (fb_hash_prev is 0 after a
+    * skipped one). */
+   if (fb_hash_now == dl_fb_prev)
+      dl_fb_frames++;
+   else
+      dl_fb_frames = 0;
+   dl_fb_prev = fb_hash_now;
 
    if (!idle || dl_fb_frames == 0)
    {
@@ -1007,6 +1025,7 @@ void CrashDetectReset(void)
    memset(&dl_dsp, 0, sizeof(dl_dsp));
    dl_m68k.state = dl_gpu.state = dl_dsp.state = CD_DL_PROGRESS;
    dl_fb_frames = 0;
+   dl_fb_prev = 0;
    dl_last_joy_reads = joystickReadCount;
    dl_last_cd_drains = 0;
    dl_fired = 0;
@@ -1015,6 +1034,21 @@ void CrashDetectReset(void)
    last_log_deadlock = 0;
    clock_base_us = JaguarClockUs();
    BusHazardReset();
+}
+
+void CrashDetectStateLoaded(void)
+{
+   uint32_t cd_starts, cd_dones, cd_drains;
+
+   dl_rearm();
+   dl_fb_frames = 0;
+   dl_last_joy_reads = joystickReadCount;
+   if (bootConfig.isCDGame)
+   {
+      CDROMDiagGetSeekWedgeState(&cd_starts, &cd_dones, &cd_drains);
+      dl_last_cd_drains = cd_drains;
+   }
+   BusHazardStateLoaded();
 }
 
 void CrashDetectNoteGPUGo(uint32_t pc)

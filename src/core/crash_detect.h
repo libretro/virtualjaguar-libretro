@@ -29,6 +29,12 @@ extern "C" {
 /* Lifecycle */
 void CrashDetectInit(void);
 void CrashDetectReset(void);   /* retro_load_game and retro_reset */
+/* After a savestate is loaded (retro_unserialize, a user load, not
+ * run-ahead's or netplay rollback's per-frame loads): forget the deadlock
+ * report's streaks, its fired latch and the bus checks' pending DSP store,
+ * which describe the run before the load.  The other watchdogs and the
+ * once-per-place hazard log are kept, as before. */
+void CrashDetectStateLoaded(void);
 void CrashDetectSetMode(int mode);
 
 /* Record G_PC at every GPU GO so gpu_runaway can tell a program the GPU
@@ -123,6 +129,9 @@ void BusHazardFlagsWrite(uint32_t chip, uint32_t old_flags, uint32_t new_flags,
 /* End of a frame (called from CrashDetectFrameTick, whatever the watchdog
  * mode). */
 void BusHazardFrameTick(void);
+/* A savestate was loaded (from CrashDetectStateLoaded): drop the pending
+ * DSP long store, which belongs to the run before the load. */
+void BusHazardStateLoaded(void);
 /* Places logged so far of one kind since BusHazardReset (tests). */
 unsigned BusHazardCount(unsigned kind);
 
@@ -137,7 +146,8 @@ enum
    CD_DL_SPIN,          /* running, sampled PC held in one small window */
    CD_DL_PROGRESS       /* running somewhere else: making progress */
 };
-#define CD_DL_POLL_MAX 4
+#define CD_DL_POLL_MAX  32   /* addresses whose values are watched */
+#define CD_DL_POLL_SHOW 4    /* of those, named in the report line */
 struct CrashDetectSpin
 {
    uint32_t anchor;     /* the window's PC */
@@ -146,7 +156,8 @@ struct CrashDetectSpin
    int      state;      /* CD_DL_* of the last frame */
    /* What a CD_DL_SPIN loop reads (CrashDetectPollNote), recorded only in
     * the last frames before a report: the first CD_DL_POLL_MAX addresses
-    * and the last value each returned. */
+    * and the last value each returned.  Every one of them is checked for
+    * a change; the report names the first CD_DL_POLL_SHOW. */
    uint32_t poll_addr[CD_DL_POLL_MAX];
    uint32_t poll_val[CD_DL_POLL_MAX];
    unsigned poll_n;     /* entries used */

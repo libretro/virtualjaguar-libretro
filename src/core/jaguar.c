@@ -561,8 +561,11 @@ static void M68KGPURAMSyncRead(unsigned int address, unsigned int length)
  * is set, a 68000 read is made through m68k_poll_read, which does the very
  * same read and hands address and value to the watchdog.  m68kPollIn keeps
  * the inner read (and a long's two word halves) from being counted again.
- * Disassembler reads are not the program's and are left out. */
+ * Disassembler reads are not the program's and are left out, and so are
+ * instruction fetches (m68kFetchIn), however near the PC a data read is. */
 static int m68kPollIn = 0;
+/* Inside m68k_fetch_*: an instruction-stream read, not data. */
+static int m68kFetchIn = 0;
 
 static unsigned int m68k_poll_read(unsigned int address, unsigned size)
 {
@@ -577,7 +580,8 @@ static unsigned int m68k_poll_read(unsigned int address, unsigned size)
 }
 
 #define M68K_POLL_WATCH(address, size) \
-   do { if (crashDetectPollWatch && !m68kPollIn && !m68kBusNoCharge) \
+   do { if (crashDetectPollWatch && !m68kPollIn && !m68kBusNoCharge \
+            && !m68kFetchIn) \
            return m68k_poll_read((address), (size)); } while (0)
 
 unsigned int m68k_read_memory_8(unsigned int address)
@@ -1035,12 +1039,19 @@ void m68k_write_memory_32(unsigned int address, unsigned int value)
 
 /* Disassemble M68K instructions at the given offset */
 
-/* instruction fetches (inlines.h get_i*): reads charged as fetches */
+/* instruction fetches (inlines.h get_i*): reads charged as fetches in
+ * measured mode (m68kChargeJumps), and marked by m68kFetchIn for the
+ * deadlock report's poll watch, which keeps code out of what a loop
+ * polls.  Reached only with one of the two on (inlines.h
+ * M68K_FETCH_ROUTE), so neither changes the access kind otherwise. */
 unsigned int m68k_fetch_8(unsigned int address)
 {
    unsigned int v;
-   busArbiter.m68k_kind = BUS_K_FETCH;
+   if (m68kChargeJumps)
+      busArbiter.m68k_kind = BUS_K_FETCH;
+   m68kFetchIn = 1;
    v = m68k_read_memory_8(address);
+   m68kFetchIn = 0;
    busArbiter.m68k_kind = BUS_K_READ;
    return v;
 }
@@ -1048,8 +1059,11 @@ unsigned int m68k_fetch_8(unsigned int address)
 unsigned int m68k_fetch_16(unsigned int address)
 {
    unsigned int v;
-   busArbiter.m68k_kind = BUS_K_FETCH;
+   if (m68kChargeJumps)
+      busArbiter.m68k_kind = BUS_K_FETCH;
+   m68kFetchIn = 1;
    v = m68k_read_memory_16(address);
+   m68kFetchIn = 0;
    busArbiter.m68k_kind = BUS_K_READ;
    return v;
 }
@@ -1057,8 +1071,11 @@ unsigned int m68k_fetch_16(unsigned int address)
 unsigned int m68k_fetch_32(unsigned int address)
 {
    unsigned int v;
-   busArbiter.m68k_kind = BUS_K_FETCH;
+   if (m68kChargeJumps)
+      busArbiter.m68k_kind = BUS_K_FETCH;
+   m68kFetchIn = 1;
    v = m68k_read_memory_32(address);
+   m68kFetchIn = 0;
    busArbiter.m68k_kind = BUS_K_READ;
    return v;
 }
