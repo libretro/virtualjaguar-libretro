@@ -10,7 +10,10 @@
 #       the default DRAM Timing ("measured");
 #   (c) DETERMINISM: two runs of the same command are byte-identical once
 #       the "host" object (wall-clock numbers) is removed;
-#   (d) a ROM the core rejects gives a non-zero exit and no JSON.
+#   (d) a ROM the core rejects gives a non-zero exit and no JSON;
+#   (e) --timeline-frame writes the bus timeline as CSV and JSON, and the
+#       run is otherwise byte-identical to one without it (same
+#       video_hash: the timeline only observes).
 #
 # Works with a plain `make` core and with a TEST_EXPORTS=1 core.
 #
@@ -97,10 +100,11 @@ for key, kind in (("schema_version", int), ("rom", str), ("rom_size", int),
                   ("refresh_hz", num), ("unique_frames", int),
                   ("game_fps", num), ("game_frame_runs", int),
                   ("game_frame_ms_avg", num), ("game_frame_ms_worst", num),
-                  ("bus", dict), ("host", dict)):
+                  ("video_hash", str), ("bus", dict), ("host", dict)):
     need(d, key, kind)
-if "load_state" not in d:
-    sys.exit("FAIL: missing key load_state")
+for key in ("load_state", "timeline_frame"):
+    if key not in d:
+        sys.exit("FAIL: missing key %s" % key)
 
 cats = ("m68k_wait_rom", "m68k_wait_dram", "m68k_wait_io", "gpu_bus",
         "dsp_bus", "op_hold", "refresh_hold", "risc_hold", "blit_hold",
@@ -195,7 +199,11 @@ fi
 for BAD in "--frames 12abc" "--frames" "--press" "--load-state" \
            "--warmup 4294967295" "--warmup 5x" "--press nope:a:1" \
            "--press 10:a:x" "--press 10:a:0" "--press 10" \
-           "--frmaes 10" "extra-positional"; do
+           "--frmaes 10" "extra-positional" "--timeline-frame 0" \
+           "--timeline-frame 5" "--timeline-csv $WORK/x.csv" \
+           "--timeline-frame 5 --timeline-csv" \
+           "--timeline-frame 5 --timeline-json $WORK/x.json --timeline-lines 9:3" \
+           "--timeline-frame 5 --timeline-json $WORK/x.json --timeline-lines 9"; do
     # $BAD deliberately unquoted: it is a flag plus an optional value.
     if "$BENCH" "$CORE" "$ROM" $BAD > "$WORK/arg.json" 2> "$WORK/arg.err"; then
         echo "FAIL: vjbench accepted '$BAD'" >&2
@@ -233,5 +241,67 @@ if [ -e "$WORK/stale.jsonl" ]; then
     echo "FAIL: an earlier run's bus profile was left in place" >&2
     exit 1
 fi
+
+# (e) the bus timeline: run frame 60 of the same command, as CSV and JSON.
+"$BENCH" "$CORE" "$ROM" "${ARGS[@]}" --timeline-frame 60 \
+    --timeline-csv "$WORK/tl.csv" --timeline-json "$WORK/tl.json" \
+    --out "$WORK/tl_run.json" 2> "$WORK/tl.err" || {
+    echo "FAIL: vjbench --timeline-frame exited non-zero" >&2
+    cat "$WORK/tl.err" >&2
+    exit 1
+}
+# A frame past the end of the run is an error, not a silent no-file.
+if "$BENCH" "$CORE" "$ROM" --warmup 0 --frames 5 --timeline-frame 6 \
+        --timeline-csv "$WORK/late.csv" > "$WORK/late.json" 2> "$WORK/late.err"; then
+    echo "FAIL: vjbench accepted a timeline frame past the run" >&2
+    exit 1
+fi
+python3 - "$WORK/b.json" "$WORK/tl_run.json" "$WORK/tl.csv" "$WORK/tl.json" <<'PY'
+import csv
+import json
+import re
+import sys
+
+def expect(cond, what):
+    if not cond:
+        sys.exit("FAIL: " + what)
+
+host_re = re.compile(r',\s*"host":\{[^{}]*\}\}\s*\Z')
+off, on = (host_re.sub("}", open(p).read()) for p in sys.argv[1:3])
+off_d, on_d = json.loads(off), json.loads(on)
+expect(off_d["timeline_frame"] is None and on_d["timeline_frame"] == 60,
+       "timeline_frame not reported")
+on_d["timeline_frame"] = None
+expect(off_d == on_d, "recording the timeline changed the run (video_hash "
+       "%s vs %s)" % (off_d["video_hash"], on_d["video_hash"]))
+
+masters = ["m68k", "gpu", "dsp", "blitter", "op", "refresh", "idle"]
+tl = json.load(open(sys.argv[4]))
+expect(tl["frame"] == 60, "timeline frame is %r" % tl["frame"])
+expect(tl["frame_clks"] > 0 and tl["window_clks"] == tl["frame_clks"],
+       "timeline window is not the whole frame")
+expect(sorted(tl["busy_clks"]) == sorted(masters), "busy_clks keys")
+expect(sorted(tl["share_pct"]) == sorted(masters), "share_pct keys")
+expect(tl["span_fields"] == ["master", "start", "len", "busy", "line"],
+       "span_fields")
+expect(len(tl["spans"]) == tl["spans_kept"] > 0, "spans_kept")
+expect(tl["busy_clks"]["op"] > 0 and tl["busy_clks"]["refresh"] > 0,
+       "no OP or refresh time in the timeline")
+ends = {}
+last = -1
+for m, start, length, busy, line in tl["spans"]:
+    expect(m in masters and 0 < busy <= length and 0 <= line <= 1023,
+           "bad span %r" % [m, start, length, busy, line])
+    expect(start >= last, "spans not sorted by start")
+    expect(start >= ends.get(m, 0), "a master's spans overlap")
+    last, ends[m] = start, start + length
+rows = list(csv.reader(open(sys.argv[3])))
+expect(rows[0] == ["frame", "master", "start", "len", "busy", "line"],
+       "csv header %r" % rows[0])
+expect([[r[1]] + [int(x) for x in r[2:]] for r in rows[1:]] == tl["spans"],
+       "csv rows differ from the JSON spans")
+print("vjbench_test: timeline ok, %d spans, video_hash %s identical with it"
+      % (len(tl["spans"]), on_d["video_hash"]))
+PY
 
 echo "vjbench_test: PASS"

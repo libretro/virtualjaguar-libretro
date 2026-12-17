@@ -20,6 +20,13 @@
  * virtualjaguar_dram_timing defaults to "measured" here unless the caller
  * passes their own --option virtualjaguar_dram_timing=...
  *
+ * --timeline-frame N records the bus ownership timeline of run frame N
+ * (numbered like --press: 1 = the first frame, warmup included) to
+ * --timeline-csv and/or --timeline-json, through the VJ_BUS_TIMELINE_*
+ * environment variables (docs/bus-timeline.md).  The timeline only
+ * observes, so every other number, and "video_hash", is the same with it
+ * or without it.
+ *
  * Needs only the retro_* ABI: works with a plain `make` core and with a
  * TEST_EXPORTS=1 core alike.
  *
@@ -108,6 +115,11 @@ static void usage(void)
         "  --load-state F    restore a save state after the ROM loads\n"
         "  --bios            boot through the BIOS\n"
         "  --system-dir DIR  where the BIOS is looked up (default /tmp)\n"
+        "  --timeline-frame N    record the bus ownership timeline of run\n"
+        "                    frame N (numbered like --press)\n"
+        "  --timeline-csv FILE   write it as CSV (needs --timeline-frame)\n"
+        "  --timeline-json FILE  write it as JSON (needs --timeline-frame)\n"
+        "  --timeline-lines A:B  only scanlines A to B (default all)\n"
         "Schema: docs/headless-benchmark.md\n",
         DEFAULT_WARMUP);
 }
@@ -443,6 +455,9 @@ int main(int argc, char **argv)
     void (*get_avinfo)(struct retro_system_av_info *);
     const char *press[MAX_PRESS];
     const char *out_path = NULL, *env_profile, *dram_timing = NULL;
+    const char *tl_csv = NULL, *tl_json = NULL, *tl_lines = NULL;
+    unsigned tl_frame = 0;
+    uint64_t video_hash = 1469598103934665603ULL;
     const char *tmpdir;
     char profile_path[1024];
     char core_name[128], core_version[128];
@@ -495,7 +510,9 @@ int main(int argc, char **argv)
         if (strcmp(arg, "--warmup") && strcmp(arg, "--out")
             && strcmp(arg, "--frames") && strcmp(arg, "--press")
             && strcmp(arg, "--option") && strcmp(arg, "--load-state")
-            && strcmp(arg, "--system-dir"))
+            && strcmp(arg, "--system-dir") && strcmp(arg, "--timeline-frame")
+            && strcmp(arg, "--timeline-csv") && strcmp(arg, "--timeline-json")
+            && strcmp(arg, "--timeline-lines"))
         {
             fprintf(stderr, "vjbench: unknown option '%s'\n", arg);
             usage();
@@ -511,6 +528,46 @@ int main(int argc, char **argv)
         if (!strcmp(arg, "--out"))
         {
             out_path = val;
+            continue;
+        }
+        /* The timeline flags are ours alone: the core reads them from
+         * the environment, set below. */
+        if (!strcmp(arg, "--timeline-frame"))
+        {
+            if (!parse_count(val, strlen(val), 1, &tl_frame))
+            {
+                fprintf(stderr, "vjbench: bad --timeline-frame '%s'\n", val);
+                return 2;
+            }
+            continue;
+        }
+        if (!strcmp(arg, "--timeline-csv") || !strcmp(arg, "--timeline-json"))
+        {
+            if (!val[0])
+            {
+                fprintf(stderr, "vjbench: %s needs a file name\n", arg);
+                return 2;
+            }
+            if (arg[11] == 'c')
+                tl_csv = val;
+            else
+                tl_json = val;
+            continue;
+        }
+        if (!strcmp(arg, "--timeline-lines"))
+        {
+            const char *colon = strchr(val, ':');
+            unsigned lo, hi;
+            if (!colon
+                || !parse_count(val, (size_t)(colon - val), 0, &lo)
+                || !parse_count(colon + 1, strlen(colon + 1), 0, &hi)
+                || hi < lo)
+            {
+                fprintf(stderr, "vjbench: bad --timeline-lines '%s' (want "
+                                "FIRST:LAST)\n", val);
+                return 2;
+            }
+            tl_lines = val;
             continue;
         }
         if (!strcmp(arg, "--warmup"))
@@ -541,6 +598,43 @@ int main(int argc, char **argv)
         }
         hargv[hargc++] = argv[a - 1];
         hargv[hargc++] = argv[a];
+    }
+
+    /* The bus timeline, like the bus profile below, is configured from
+     * the environment before the core reads its options. */
+    if ((tl_csv || tl_json || tl_lines) && !tl_frame)
+    {
+        fprintf(stderr, "vjbench: --timeline-csv/-json/-lines need "
+                        "--timeline-frame\n");
+        return 2;
+    }
+    if (tl_frame && !tl_csv && !tl_json)
+    {
+        fprintf(stderr, "vjbench: --timeline-frame needs --timeline-csv "
+                        "and/or --timeline-json\n");
+        return 2;
+    }
+    if (tl_frame)
+    {
+        char num[16];
+        snprintf(num, sizeof(num), "%u", tl_frame);
+        setenv("VJ_BUS_TIMELINE_FRAME", num, 1);
+        setenv("VJ_BUS_TIMELINE_CSV", tl_csv ? tl_csv : "", 1);
+        setenv("VJ_BUS_TIMELINE_JSON", tl_json ? tl_json : "", 1);
+        setenv("VJ_BUS_TIMELINE_LINES", tl_lines ? tl_lines : "", 1);
+        /* A file from an earlier run must not pass for this one's. */
+        if ((tl_csv && remove(tl_csv) != 0 && errno != ENOENT)
+            || (tl_json && remove(tl_json) != 0 && errno != ENOENT))
+        {
+            fprintf(stderr, "vjbench: cannot replace the timeline file\n");
+            return 1;
+        }
+    }
+    else
+    {
+        /* One left in the caller's environment would record a frame
+         * nobody asked this run for. */
+        unsetenv("VJ_BUS_TIMELINE_FRAME");
     }
 
     /* The bus profile path must be in the environment before the core
@@ -678,6 +772,9 @@ int main(int argc, char **argv)
         changed = vs.presented && (!have_prev || vs.hash != prev_hash);
         if (vs.presented)
         {
+            /* Every presented image, warmup included, in order: two runs
+             * with the same video_hash showed the same pictures. */
+            video_hash = (video_hash ^ vs.hash) * 1099511628211ULL;
             prev_hash = vs.hash;
             have_prev = 1;
         }
@@ -709,6 +806,25 @@ int main(int argc, char **argv)
     }
     if (!read_bus_profile(profile_path, warmup, total - warmup, &bt))
         goto fail;
+    if (tl_frame)
+    {
+        FILE *probe;
+        if (tl_frame > total)
+        {
+            fprintf(stderr, "vjbench: --timeline-frame %u is past the run's "
+                            "%u frames\n", tl_frame, total);
+            goto fail;
+        }
+        if ((tl_csv && !(probe = fopen(tl_csv, "r")))
+            || (tl_csv && fclose(probe) != 0)
+            || (tl_json && !(probe = fopen(tl_json, "r")))
+            || (tl_json && fclose(probe) != 0))
+        {
+            fprintf(stderr, "vjbench: the core wrote no bus timeline "
+                            "(is this core older than the timeline?)\n");
+            goto fail;
+        }
+    }
     if (own_profile)
         remove(profile_path);
 
@@ -769,6 +885,12 @@ int main(int argc, char **argv)
     }
     fprintf(out, "],\n\"warmup_frames\":%u,\"frames\":%u,"
                  "\"refresh_hz\":%.4f,\n", warmup, cfg.frames, refresh_hz);
+    fprintf(out, "\"video_hash\":\"%016llx\",\"timeline_frame\":",
+            (unsigned long long)video_hash);
+    if (tl_frame)
+        fprintf(out, "%u,\n", tl_frame);
+    else
+        fprintf(out, "null,\n");
     fprintf(out, "\"unique_frames\":%u,\"game_fps\":%.3f,"
                  "\"game_frame_runs\":%u,\"game_frame_ms_avg\":%.3f,"
                  "\"game_frame_ms_worst\":%.3f,\n",

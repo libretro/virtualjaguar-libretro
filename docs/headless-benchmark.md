@@ -35,6 +35,10 @@ core and with a `TEST_EXPORTS=1` core alike.
 | `--load-state FILE` | Restore a save state right after the ROM loads |
 | `--bios` | Boot through the BIOS instead of HLE |
 | `--system-dir DIR` | Where the BIOS is looked up (default `/tmp`) |
+| `--timeline-frame N` | Record the [bus ownership timeline](bus-timeline.md) of run frame `N` (numbered like `--press`).  Needs `--timeline-csv` and/or `--timeline-json` |
+| `--timeline-csv FILE` | Write that frame's timeline as CSV |
+| `--timeline-json FILE` | Write that frame's timeline as JSON |
+| `--timeline-lines A:B` | Record only scanlines `A` to `B` of that frame (default all) |
 
 `--press` frame numbers count from the first frame of the run, **warmup
 included**: frame 1 is the first frame the core runs.  Every frame number in
@@ -75,6 +79,7 @@ Example (the command above; line breaks as printed):
 "options":{"virtualjaguar_dram_timing":"measured"},
 "input":["150:b:5","200:right:30"],
 "warmup_frames":120,"frames":300,"refresh_hz":60.0544,
+"video_hash":"38a988f90fb0a65a","timeline_frame":null,
 "unique_frames":289,"game_fps":57.852,"game_frame_runs":289,"game_frame_ms_avg":17.285,"game_frame_ms_worst":33.303,
 "bus":{"frames":300,"frame_clks_avg":442780.0,
   "share_pct":{"op":14.190,"blitter":8.238,"gpu":2.502,"dsp":0.000,"refresh":0.781,"m68k_wait":1.454},
@@ -118,6 +123,8 @@ Identity and configuration:
 | `input` | array of strings | The `--press` arguments, as given and in order |
 | `warmup_frames` | integer | Frames run before measuring |
 | `frames` | integer | Frames measured |
+| `video_hash` | string | 16 hex digits: FNV-1a chain of every picture the core presented, warmup included, in order.  Two runs with the same value showed the same pictures |
+| `timeline_frame` | integer or null | The `--timeline-frame` frame, or `null`.  Recording the timeline changes no other key |
 
 Game speed, from the video output of the measured frames:
 
@@ -204,8 +211,10 @@ The time the tool itself spends hashing each frame is subtracted.
 
 `test/tools/vjbench_test.sh [core]` runs the tool on `test/roms/yarc.j64` and
 checks the schema, that `bus.m68k_stalled_pct` is above 0, that two runs are
-byte-identical once `host` is removed, and that a rejected ROM gives a
-non-zero exit and no JSON.  `make test` runs it.
+byte-identical once `host` is removed, that a rejected ROM gives a
+non-zero exit and no JSON, and that `--timeline-frame` writes a well-formed
+CSV and JSON timeline without changing any other key (`video_hash`
+included).  `make test` runs it.
 
 ## Credit
 
