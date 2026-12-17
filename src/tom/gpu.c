@@ -983,6 +983,10 @@ static uint32_t gpu_releaseTimeSlice_flag = 0;
  * under deterministic slice budgets (the Super Burnout false positive,
  * issue #378 pilot).  Wraparound is fine: consumers compare deltas. */
 uint32_t gpu_exec_opcode_count = 0;
+/* Delay-slot instructions run inline by a taken jump/jr, which the
+ * liveness counter above leaves out (the idle-skip probe relies on that).
+ * The hazard log adds the two to report how many instructions ran. */
+static uint32_t gpu_ds_opcode_count = 0;
 
 #ifdef VJ_TRACE
 /* GPU busy-time census (timing campaign S0, docs/timing-campaign-plan.md).
@@ -1817,7 +1821,7 @@ static void gpu_hazard(uint32_t pc, unsigned kind, const char *fmt, ...)
     * below 2^53 cycles, about ten years of emulated time). */
    LOG_WRN("[hazard] GPU $%06X (cycle %.0f, instruction %u): %s\n",
            (unsigned)pc, (double)JaguarClockCycles(GPU),
-           (unsigned)gpu_exec_opcode_count, what);
+           (unsigned)(gpu_exec_opcode_count + gpu_ds_opcode_count), what);
 }
 
 /* ---- per-instruction checks (#1309) ----
@@ -3746,6 +3750,7 @@ INLINE static void gpu_opcode_jump(void)
       else
          ds_opcode = GPUReadWord(gpu_pc, GPU);
       ds_index = ds_opcode >> 10;
+      gpu_ds_opcode_count++;
       gpu_slot_check(ds_index);
       gpu_opcode_first_parameter  = (ds_opcode >> 5) & 0x1F;
       gpu_opcode_second_parameter = ds_opcode & 0x1F;
@@ -3814,6 +3819,7 @@ INLINE static void gpu_opcode_jr(void)
       else
          ds_opcode = GPUReadWord(gpu_pc, GPU);
       ds_index = ds_opcode >> 10;
+      gpu_ds_opcode_count++;
       gpu_slot_check(ds_index);
       gpu_opcode_first_parameter  = (ds_opcode >> 5) & 0x1F;
       gpu_opcode_second_parameter = ds_opcode & 0x1F;

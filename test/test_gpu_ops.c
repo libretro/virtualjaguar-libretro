@@ -1639,6 +1639,34 @@ static void test_risc_hazards_review(void)
    }
    else
       printf("  SKIP: vjs not exported (savestate bank tags)\n");
+
+   /* 10. Instruction count across a delay slot (Qodo): the liveness
+    * counter leaves out a taken jr's inline slot, the log must not.
+    * moveq at $108 is instruction 3 of the run, the moveq at the jr's
+    * target $10E is instruction 6 (movei, load, moveq, jr, slot load). */
+   *p_hwHazards = 1;
+   prep();
+   p_GPUWriteLong(GPU_FLAGS_ADDR, 0, 1);
+   gw32(0x800, 0x12345678);
+   gwmovei(0x100, GPU_RAM_BASE + 0x800, 2);
+   gw16(0x106, OP_LOAD(2, 3));
+   gw16(0x108, OP_MOVEQ(1, 3));          /* first hazard */
+   gw16(0x10A, OP_JR(0, 1));             /* jr T,$10E */
+   gw16(0x10C, OP_LOAD(2, 4));           /* slot: local load into r4 */
+   gw16(0x10E, OP_MOVEQ(1, 4));          /* target: second hazard */
+   gw_idle(0x110);
+   hazard_lines[0][0] = hazard_lines[1][0] = 0;
+   hazard_lines_n = 0;
+   run(12);
+   *p_hwHazards = 0;
+   i1 = i2 = 0;
+   sscanf(hazard_lines[0], "[hazard] GPU $%*x (cycle %*f, instruction %u)", &i1);
+   sscanf(hazard_lines[1], "[hazard] GPU $%*x (cycle %*f, instruction %u)", &i2);
+   if (hazard_lines_n == 2 && i1 != 0 && i2 - i1 == 3)
+      PASS("hazard lines count the delay slot: instruction %u then %u", i1, i2);
+   else
+      FAIL("delay-slot count: '%s' / '%s' -> instr %u / %u (expected +3)",
+           hazard_lines[0], hazard_lines[1], i1, i2);
 }
 
 static void test_flags_window_savestate(void)

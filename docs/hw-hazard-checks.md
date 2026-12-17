@@ -10,7 +10,7 @@ this core, so a bug that only shows on hardware is hard to find here. This optio
 | Strict | logs, and where the hardware failure is well described also makes it fail the way the console does |
 
 Each line names the processor, the PC, the emulated clock cycle (system clock ticks run since the core was loaded; not reset by a reset or a savestate load), how many
-instructions that processor had run, and the rule. The cycle is the processor's own place in the running slice; a GPU
+instructions that processor had run (delay-slot instructions included), and the rule. The cycle is the processor's own place in the running slice; a GPU
 run the Object Processor makes inline from a halfline event, outside any slice, is stamped at that event plus the run's
 own progress.
 
