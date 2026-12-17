@@ -9,10 +9,13 @@ not just using it. This page is for the developer on the other end of the socket
 
 The core can open a TCP socket that speaks GDB's Remote Serial Protocol (RSP), so a real debugger
 can inspect and control the emulated Jaguar: set breakpoints, read and write registers and memory,
-single-step, and watch a memory address. **Use a `gdb` built with m68k support** (see "Which
-debugger" below — `brew install gdb` has it; LLDB cannot debug the 68K). The 68000 is the GDB
-thread; the GPU and DSP RISC cores are reached through `monitor` commands. It is off by default,
-developer-facing, and bound to loopback unless you opt in to the LAN.
+single-step, interrupt a running machine (Ctrl-C), and watch a memory address. **A `gdb` built with
+m68k support** (see "Which debugger" below — `brew install gdb` has it) gives you all of that plus
+68K disassembly. **LLDB** works too once you hand it the register layout (LLDB has no m68k
+support of its own): registers, `si`, breakpoints and `process interrupt`, but no disassembly — see
+"Debugging with LLDB" below. The debugger sees one processor at a time: the 68000 by default, or
+the GPU or DSP after `monitor target gpu|dsp`. It is off by default, developer-facing, and bound
+to loopback unless you opt in to the LAN.
 
 ## Quick start
 
@@ -40,7 +43,11 @@ developer-facing, and bound to loopback unless you opt in to the LAN.
    `tools/gdb/connect.sh` / `jconnect` do this for you.
 
    You'll see a second on-screen banner (`GDB client attached...`) the moment the socket accepts
-   your connection.
+   your connection. **Connecting halts the machine** (issue #1326): the debugger asks "why are you
+   stopped?" (`?`) as it attaches, and the stub makes that true by stopping the 68K before its
+   next instruction, so what the debugger shows is what the machine is doing. Type `continue` to
+   let it run. (Before #1326 the machine kept running while the debugger believed it was stopped;
+   a `stepi` then hung and a `continue` could resume the wrong halt.)
 5. Set a breakpoint and continue, same as debugging any other target:
 
    ```
@@ -107,27 +114,168 @@ pretty-printed, FLAGS-decoded register dump). Run
 `tools/gdb/install.sh` once to add the same commands to your personal `~/.gdbinit` so they exist
 in every session, not just ones launched through `connect.sh`.
 
-LLDB can attach (`gdb-remote 127.0.0.1:2345`) but **cannot debug the 68K**: it has no m68k target
-triple, so there are no registers, no disassembly and no stepping UI, only `memory read` and the
-`jag-*` monitor helpers. [`tools/gdb/jaguar_lldb.py`](../tools/gdb/jaguar_lldb.py) is the
-convenience layer for that; `tools/gdb/install.sh` installs it into `~/.lldbinit` too. Use gdb.
+LLDB has its own section next: it needs the register layout handed to it, and it cannot
+disassemble Jaguar code. [`tools/gdb/jaguar_lldb.py`](../tools/gdb/jaguar_lldb.py) is the LLDB
+version of the `jag-*` monitor helpers; `tools/gdb/install.sh` installs it into `~/.lldbinit` too.
 
-## The three processors: one GDB thread, two via `monitor`
+## Debugging with LLDB
 
-| Processor | How you reach it from gdb |
+LLDB speaks the same protocol (`gdb-remote host:port`), but it has **no m68k support at all** — no
+triple, no ABI, no disassembler — so it rejects the stub's m68k target description and, left to
+itself, can only read memory. Issue #1326 adds two LLDB "target definition" files that describe
+the registers to it by hand:
+
+| File | Use when the debugged processor is |
 |---|---|
-| 68000 (main CPU) | **GDB thread 1.** An m68k target description (`org.gnu.gdb.m68k.core`: `d0-d7`, `a0-a5`, `fp`, `sp`, `ps`, `pc`) is served over `qXfer:features:read`, so registers, `x/i`, `stepi`, breakpoints and watchpoints behave like any m68k target. |
-| GPU RISC (TOM) | `monitor regs gpu`, `monitor disasm gpu <addr> [n]`, `monitor halt gpu`; `break` on it is protocol-level only (`Hg2` + `Z0`, for raw RSP clients). |
+| [`tools/gdb/lldb_m68k_target.py`](../tools/gdb/lldb_m68k_target.py) | the 68K (default): `d0-d7`, `a0-a7` (`fp`, `sp`), `sr`, `pc` |
+| [`tools/gdb/lldb_risc_target.py`](../tools/gdb/lldb_risc_target.py) | the GPU or DSP, after `monitor target gpu`/`dsp`: `r0-r31` (`sp` = `r31`), `pc`, `flags` |
+
+What works with them (verified with LLDB 18.1.3 on Linux against the headless harness, 2026-12-17):
+`register read`/`register write`, `memory read`/`memory write`, `si` (`thread step-inst`),
+`breakpoint set -a <addr>`, `process continue`, `process interrupt` (stops with `SIGINT`),
+`process plugin packet monitor <cmd>`, `process detach`.
+
+What does not: anything that decodes instructions. LLDB needs *some* architecture to hold a
+big-endian 32-bit process, and the files declare PowerPC as that container, so `disassemble`, the
+disassembly LLDB prints at a stop (turn it off with `settings set stop-disassembly-display never`),
+`thread step-over`/`step-in`/`finish` and backtraces are PowerPC nonsense on Jaguar code. Read code
+with `process plugin packet monitor disasm gpu|dsp <addr> [n]` for the RISCs, and use gdb for 68K
+disassembly. Also: LLDB's `si` keeps stepping until `pc` changes, so on a branch-to-self (a RISC
+idle loop `jr T,*`, or a 68K `bra.s *`) it spins; set a breakpoint in the code you care about.
+
+### Walkthrough: the 68K
+
+Start the core with **GDB Stub: Halt At Boot** on (here: the in-tree `test/roms/yarc.j64`), then:
+
+```
+(lldb) settings set plugin.process.gdb-remote.target-definition-file tools/gdb/lldb_m68k_target.py
+(lldb) settings set stop-disassembly-display never
+(lldb) gdb-remote 127.0.0.1:2345
+Process 1 stopped
+* thread #1, stop reason = signal SIGTRAP
+    frame #0: 0x00802000
+(lldb) register read pc sr
+      pc = 0x00802000
+      sr = 0x00002700
+(lldb) breakpoint set -a 0x802008
+Breakpoint 1: address = 0x00802008
+(lldb) process continue
+Process 1 resuming
+Process 1 stopped
+* thread #1, stop reason = breakpoint 1.1
+    frame #0: 0x00802008
+(lldb) si
+Process 1 stopped
+* thread #1, stop reason = instruction step into
+    frame #0: 0x0080200e
+(lldb) register read pc a0
+      pc = 0x0080200e
+      a0 = 0x00f00000
+(lldb) register write d0 0x1234
+(lldb) breakpoint delete 1
+(lldb) process continue
+Process 1 resuming
+(lldb) process interrupt
+Process 1 stopped
+* thread #1, stop reason = signal SIGINT
+    frame #0: 0x0080336a
+(lldb) process detach
+```
+
+Use full paths to the two `.py` files if you are not in the repository root.
+
+### Walkthrough: the GPU
+
+The GPU is selected from a 68K session and debugged in a second connection (see `monitor target`
+above). So that the example does not depend on what a game's GPU happens to be doing, it loads a
+three-instruction GPU loop (`nop; nop; jr T,-3` with a `nop` in the delay slot) and a 68K stub that
+starts it, while the machine is held at boot (output trimmed):
+
+```
+(lldb) settings set plugin.process.gdb-remote.target-definition-file tools/gdb/lldb_m68k_target.py
+(lldb) settings set stop-disassembly-display never
+(lldb) gdb-remote 127.0.0.1:2345
+(lldb) memory write -s 2 0xf03000 0xe400 0xe400 0xd7a0 0xe400
+(lldb) memory write -s 2 0x1000 0x23fc 0x00f0 0x3000 0x00f0 0x2110 0x23fc 0x0000 0x0001 0x00f0 0x2114 0x60fe
+(lldb) register write pc 0x1000
+(lldb) process plugin packet monitor target gpu
+target is now gpu: registers, stepping and breakpoints follow it.
+...
+(lldb) process detach
+(lldb) settings set plugin.process.gdb-remote.target-definition-file tools/gdb/lldb_risc_target.py
+(lldb) gdb-remote 127.0.0.1:2345
+Process 1 stopped
+* thread #1, stop reason = signal SIGTRAP
+    frame #0: 0x00f03002
+(lldb) breakpoint set -a 0xf03002
+(lldb) process continue
+Process 1 stopped
+* thread #1, stop reason = breakpoint 1.1
+    frame #0: 0x00f03002
+(lldb) si
+    frame #0: 0x00f03004
+(lldb) si
+    frame #0: 0x00f03000
+(lldb) process plugin packet monitor disasm gpu 0xf03000 4
+$F03000: E400  nop            r0, r0
+$F03002: E400  nop            r0, r0
+$F03004: D7A0  jr             T, -3 -> $F03000
+$F03006: E400  nop            r0, r0
+(lldb) breakpoint delete 1
+(lldb) process plugin packet monitor target 68k
+(lldb) process detach
+```
+
+(The `si` from `$F03004` lands on `$F03000`: the `jr` and its delay-slot `nop` are one step.) The
+68K stub at `$1000` is `move.l #$F03000,G_PC; move.l #1,G_CTRL; bra.s *`. In a real game, set the
+GPU breakpoint on code you know runs repeatedly; the interrupt vectors at `$F03000+16n` are a good
+start (`monitor disasm gpu f03000 64`).
+
+## The three processors: one GDB thread, `monitor target` picks which
+
+| Processor | How you reach it |
+|---|---|
+| 68000 (main CPU) | **GDB thread 1, by default.** An m68k target description (`org.gnu.gdb.m68k.core`: `d0-d7`, `a0-a5`, `fp`, `sp`, `ps`, `pc`) is served over `qXfer:features:read`, so registers, `x/i`, `stepi`, breakpoints and watchpoints behave like any m68k target. |
+| GPU RISC (TOM) | Always: `monitor regs gpu`, `monitor disasm gpu <addr> [n]`, `monitor halt gpu`. As the debugged processor: `monitor target gpu`, then reconnect (below) — registers `r0-r31`, `pc`, `flags`, `stepi`, `break`. |
 | DSP RISC (JERRY) | Same, with `dsp`. |
 
-Why only one thread: gdb reads **one** target description per connection and applies it to every
-thread it knows about. The GPU/DSP have a different register layout (34 registers, not 18), so
+### `monitor target <68k|gpu|dsp>` (issue #1326)
+
+Thread 1 stands for whichever processor `monitor target` last selected. After
+`monitor target gpu`:
+
+- `g`/`G`/`p`/`P` read and write the GPU's registers (`r0-r31` of the bank it is using now, then
+  `pc` = register 32, `flags` = 33);
+- the served target description is `org.atari.jaguar.gpu` (34 registers);
+- `stepi` executes exactly one GPU instruction. If the machine is stopped somewhere else (a 68K
+  breakpoint, Ctrl-C) the GPU stops before its next instruction instead. A GPU that is not running
+  (`G_CTRL` GO clear) never gets there, so that `stepi` waits like a `continue` — use Ctrl-C.
+  A `jr`/`jump` and its delay slot are one step: the emulator executes the delay slot as part of
+  the branch;
+- `break *addr` is a GPU execution breakpoint. Watchpoints stay 68K-bus-only and are refused.
+
+`monitor target` with no argument prints the current choice. Ctrl-C always stops the whole machine
+(it is the 68K that is caught, but every processor freezes with it), and the register file you
+then read is the selected processor's.
+
+**You have to reconnect.** A debugger reads the register layout once, when it connects, so after
+`monitor target gpu` detach and connect again. The choice survives the reconnect (and any number
+of them) and resets to the 68K only when content is loaded. Detaching resumes the machine and the
+reconnect halts it again (see Quick start), wherever the GPU then is.
+
+stock **gdb cannot use the GPU/DSP description**: gdb has no Jaguar RISC architecture, and its m68k
+architecture rejects a description without the m68k core feature. From gdb, stay on the 68K and
+use `monitor regs|disasm|halt gpu`. LLDB can (see "Debugging with LLDB"), and so can any raw RSP
+client.
+
+Why only one thread (and why switching needs a reconnect): gdb reads **one** target description
+per connection and applies it to every thread it knows about. The GPU/DSP have a different register layout (34 registers, not 18), so
 advertising them as threads 2/3 made `info threads` and `thread 2` fail with `Remote 'g' packet
 reply is too long (expected 72 bytes, got 136 bytes)`. `qfThreadInfo` therefore reports only
-thread 1. If the GPU or DSP halts (a breakpoint set from the app's debugger, or `monitor halt gpu`)
-gdb is told the 68K stopped (thread 1, which is genuinely frozen with the rest of the machine) and
-a console line `GPU halted at $F03010 -- see monitor regs gpu` is printed; inspect the RISC with
-`monitor regs gpu|dsp` and `monitor disasm`, then `continue`.
+thread 1. If a processor other than the selected one halts (a breakpoint set from the app's
+debugger, or `monitor halt gpu`) gdb is told thread 1 stopped (genuinely frozen with the rest of
+the machine) and a console line `GPU halted at $F03010 -- see monitor regs gpu` is printed; inspect
+the RISC with `monitor regs gpu|dsp` and `monitor disasm`, then `continue`.
 
 A raw RSP client can still select threads 2/3 with `Hg`/`Hc` and read their 34-register
 `org.atari.jaguar.gpu|dsp` description (R0-R31 = 0-31, PC = 32, FLAGS = 33, fixed permanently);
@@ -166,6 +314,7 @@ monitor regs [gpu|dsp]                    full register + control-register dump
 monitor halt <68k|gpu|dsp>                halt one processor without a breakpoint
 monitor trace [N]                         newest N (default 64, max 1024) 68K PCs from the traceback ring (issue #542), oldest first
 monitor watch [<addr> [r|w]]              set/clear the memory watchpoint (same slot as Z2-Z4)
+monitor target [68k|gpu|dsp]              the processor registers/stepi/break act on (reconnect after changing)
 ```
 
 `monitor trace` is worth knowing about even outside a GDB session: the traceback ring it dumps is
@@ -210,8 +359,13 @@ replaces.
 
 Consequences:
 
-- **The frontend UI will appear hung** for as long as you're halted. This is expected, not a
-  crash. Resume with `continue`/`c`, `stepi`/`s`, or disconnect your debugger.
+- **The frontend UI will appear hung** for as long as you're halted — including right after you
+  connect, since connecting halts the machine. This is expected, not a crash. Resume with
+  `continue`/`c`, `stepi`/`s`, or disconnect your debugger.
+- **Ctrl-C works** (issue #1326). While the machine runs after a `continue`, Ctrl-C in gdb (or
+  `process interrupt` in LLDB) stops it before the 68K's next instruction and reports `SIGINT`. If
+  the 68K sits in `STOP` with its interrupts masked it never reaches a next instruction, so after
+  two frames the stub stops the machine between frames instead.
 - **Disconnecting your debugger while halted resumes the machine immediately** and disarms every
   breakpoint and watchpoint. A dead or closed debugger connection can never leave the machine
   wedged.
@@ -255,7 +409,7 @@ against real debuggers (issue #936, 2026-10-14):
 | **gdb 18.1, Homebrew** (`brew install gdb`, macOS arm64) | **Yes** | Built `--enable-targets=all`, so it has m68k; no `m68k-elf-gdb` formula is needed (none exists). Registers, memory, `x/i`, breakpoints, `stepi`, watchpoints, `monitor`, `detach` all verified, against the headless harness and the desktop app (`--headless`). Needs `set endian big` (see Quick start). The "codesign gdb" notice from Homebrew applies only to debugging native processes, not remote targets. |
 | gdb, Debian/Ubuntu | Only `gdb-multiarch` | Plain `gdb` is not built with m68k. Check: `gdb -nx -batch -ex 'set architecture m68k'` must not print `Undefined item`. |
 | a gdb built for `m68k-elf` | Yes | Sets the architecture natively. |
-| **LLDB** (Apple, swiftly) | **Memory only** | Re-checked against the stub that serves the m68k description: it still attaches without hanging, `memory read` works, `thread list` shows the one 68K thread, and `process detach` leaves the emulator running. But LLDB has no m68k triple (`invalid triple 'm68k'`): `register read` fails ("Command requires a process, which is currently stopped"), no disassembly, no stepping UI. Raw packets work via `process plugin packet send` (`Z0`, `vCont`; `qRcmd` text comes back as `O` console packets). |
+| **LLDB** 18.1.3 (Linux) | **Yes, without disassembly** | With `tools/gdb/lldb_m68k_target.py` / `lldb_risc_target.py` as the target definition file (issue #1326): registers, `si`, breakpoints, `process interrupt`, memory, `monitor` via `process plugin packet monitor`, on the 68K and (after `monitor target gpu`) the GPU. No disassembly or source-level stepping — see "Debugging with LLDB". Without the file LLDB has no m68k triple and can only read memory. Apple's LLDB was checked only before #1326 (memory-only); the definition-file mechanism is the same in it but was not re-run. |
 | a scripted RSP client | Yes | `test/tools/gdb_*_probe.py`, the ground truth for the wire protocol. |
 
 If you are on a **core older than issue #936** (v3.9.0 and earlier), the 68K had no target
@@ -295,12 +449,22 @@ conflicting enabled responses`. Work around it with `set architecture m68k` and
 - One memory watchpoint at a time, matched on the exact access address (see "Breakpoints and
   watchpoints" above).
 - `set endian big` is required (a target description cannot declare byte order).
-- Attaching never halts a running machine and Ctrl-C (`0x03`) is not implemented: a bare `continue`
-  on a running machine just waits for the next breakpoint. Use **GDB Stub: Halt At Boot** to attach
-  before anything runs, or `monitor halt 68k` to halt a running machine (the stop reply for that
-  asynchronous halt is consumed by gdb as the reply to its NEXT command, which can leave gdb's idea
-  of stopped/running one step behind; prefer a breakpoint or Halt At Boot).
-- gdb ignores the stub's `vCont?` reply and drives `c`/`s` instead; this is harmless.
+- Attaching halts the machine (since #1326), on the 68K's next instruction or, if the 68K is in
+  `STOP` with interrupts masked, between frames two frames later. **Halt At Boot** is still the way
+  to attach before anything has run. `monitor halt 68k` still answers before the halt happens (its
+  stop reply then arrives as the reply to gdb's next command); prefer Ctrl-C.
+- One processor per connection: `monitor target` switches it, and the debugger only sees the
+  switch after a reconnect. Stock gdb cannot use the GPU/DSP description at all (no Jaguar RISC
+  architecture); LLDB and raw RSP clients can.
+- LLDB cannot disassemble Jaguar code and its higher-level stepping is meaningless here; only
+  `si`, breakpoints and interrupt are real (see "Debugging with LLDB").
+- After #1326 the gdb walkthrough above was not re-run with a real m68k gdb (none was available);
+  what changed on the wire for gdb is the attach halt, Ctrl-C (`T02`), `swbreak:` in breakpoint stop
+  replies, and `p`/`P` single-register packets (gdb used `g`/`G` before). The packet-level behaviour
+  is covered by `test/tools/test_gdbstub_step` in `make test`.
+- gdb ignores the stub's `vCont?` reply and drives `c`/`s` instead; this is harmless. A `vCont` that
+  names different actions for different threads is treated as one action (step if any action is
+  a step), since only one processor is debugged at a time.
 - No debugging across a savestate load: breakpoints stay armed at addresses that may no longer
   mean anything once new content or a different program state loads.
 - No support for run-ahead: a second core instance under run-ahead will simply fail to bind the

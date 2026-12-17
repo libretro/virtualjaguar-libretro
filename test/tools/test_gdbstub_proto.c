@@ -576,6 +576,176 @@ TEST(hg_selects_thread_and_qc_reports_it) {
     ASSERT_STR(reply, "QC2");
 }
 
+
+/* ------------------------------------------------------------------ */
+/* Issue #1326: p/P, monitor target, stop replies                       */
+/* ------------------------------------------------------------------ */
+
+static int fake_write_reg_no = -1;
+static unsigned int fake_write_reg_val;
+
+static int fake_write_reg(void *user, int regno, unsigned int value) {
+    (void)user;
+    if (regno < 0 || regno > 17) return -1;
+    fake_write_reg_no = regno;
+    fake_write_reg_val = value;
+    return 0;
+}
+
+/* A 34-register RISC file: r0..r31 = 0x100+i, pc = 0xF03000, flags = 0. */
+static int fake_read_regs_risc(void *user, char *out, int outMax) {
+    int i;
+    (void)user;
+    if (outMax < 34 * 8) return -1;
+    for (i = 0; i < 32; i++) sprintf(out + i * 8, "%08x", 0x100 + i);
+    sprintf(out + 32 * 8, "%08x", 0xF03000);
+    memcpy(out + 33 * 8, "00000000", 8);
+    return 34 * 8;
+}
+
+static const char *fake_risc_xml(void *user, int *len) {
+    static const char x[] = "<target><feature name=\"org.atari.jaguar.gpu\"/></target>";
+    (void)user;
+    *len = (int)sizeof(x) - 1;
+    return x;
+}
+
+static void setup_two_targets(void) {
+    static struct GDBTargetOps m68k, gpu;
+    memset(&m68k, 0, sizeof(m68k));
+    memset(&gpu, 0, sizeof(gpu));
+    m68k.readRegisters  = fake_read_regs;
+    m68k.writeRegisters = fake_write_regs;
+    m68k.writeRegister  = fake_write_reg;
+    gpu.readRegisters   = fake_read_regs_risc;
+    gpu.writeRegisters  = fake_write_regs;
+    gpu.targetXML       = fake_risc_xml;
+    GDBSessionInit(&g_sess, &m68k, NULL);
+    GDBSessionSetTargetOps(&g_sess, GDB_TGT_GPU, &gpu, NULL);
+}
+
+static int TF_Monitor(const char *text, char *reply, int replyMax) {
+    char pay[128];
+    int i, n = sprintf(pay, "qRcmd,");
+    for (i = 0; text[i]; i++) n += sprintf(pay + n, "%02x", (unsigned char)text[i]);
+    return TF_Handle(&g_sess, pay, n, reply, replyMax);
+}
+
+TEST(p_reads_one_register_slice) {
+    char reply[64]; int n;
+    setup_two_targets();
+    n = TF_Handle(&g_sess, "p11", 3, reply, sizeof(reply));
+    ASSERT_EQ(n, 8);
+    reply[n] = '\0';
+    ASSERT_STR(reply, "00802000");
+    n = TF_Handle(&g_sess, "p0", 2, reply, sizeof(reply));
+    reply[n] = '\0';
+    ASSERT_STR(reply, "00000001");
+}
+
+TEST(p_past_last_register_is_e01) {
+    char reply[64]; int n;
+    setup_two_targets();
+    n = TF_Handle(&g_sess, "p12", 3, reply, sizeof(reply));
+    reply[n] = '\0';
+    ASSERT_STR(reply, "E01");
+}
+
+TEST(P_uses_single_register_op_when_present) {
+    char reply[64]; int n;
+    setup_two_targets();
+    fake_write_reg_no = -1;
+    last_written_hex_len = 0;
+    n = TF_Handle(&g_sess, "P11=00001000", 12, reply, sizeof(reply));
+    reply[n] = '\0';
+    ASSERT_STR(reply, "OK");
+    ASSERT_EQ(fake_write_reg_no, 17);
+    ASSERT_EQ(fake_write_reg_val, 0x1000);
+    ASSERT_EQ(last_written_hex_len, 0);     /* no whole-file rewrite */
+}
+
+TEST(P_falls_back_to_read_patch_write) {
+    char reply[64]; int n;
+    static struct GDBTargetOps ops;
+    memset(&ops, 0, sizeof(ops));
+    ops.readRegisters  = fake_read_regs;
+    ops.writeRegisters = fake_write_regs;
+    GDBSessionInit(&g_sess, &ops, NULL);
+    last_written_hex_len = 0;
+    n = TF_Handle(&g_sess, "P1=cafef00d", 11, reply, sizeof(reply));
+    reply[n] = '\0';
+    ASSERT_STR(reply, "OK");
+    ASSERT_EQ(last_written_hex_len, 144);
+    ASSERT_EQ(memcmp(last_written_hex + 8, "cafef00d", 8), 0);   /* d1 patched */
+    ASSERT_EQ(memcmp(last_written_hex, "00000001", 8), 0);       /* d0 kept   */
+}
+
+TEST(P_malformed_is_e01) {
+    char reply[64]; int n;
+    setup_two_targets();
+    n = TF_Handle(&g_sess, "P1=12", 5, reply, sizeof(reply));
+    reply[n] = '\0';
+    ASSERT_STR(reply, "E01");
+    n = TF_Handle(&g_sess, "P99=00000000", 12, reply, sizeof(reply));
+    reply[n] = '\0';
+    ASSERT_STR(reply, "E01");
+}
+
+TEST(monitor_target_gpu_repoints_thread_1) {
+    char reply[GDB_PACKET_MAX]; int n;
+    setup_two_targets();
+    n = TF_Monitor("target gpu", reply, sizeof(reply));
+    ASSERT(n > 0);
+    ASSERT_EQ(g_sess.selTarget, GDB_TGT_GPU);
+    n = TF_Handle(&g_sess, "g", 1, reply, sizeof(reply));
+    ASSERT_EQ(n, 34 * 8);
+    n = TF_Handle(&g_sess, "p20", 3, reply, sizeof(reply));
+    reply[n] = '\0';
+    ASSERT_STR(reply, "00f03000");
+    n = TF_Handle(&g_sess, "qXfer:features:read:target.xml:0,fff", 36, reply, sizeof(reply));
+    ASSERT(n > 1);
+    reply[n] = '\0';
+    ASSERT(strstr(reply, "org.atari.jaguar.gpu") != NULL);
+    ASSERT_EQ(GDBSessionStepTarget(&g_sess), GDB_TGT_GPU);
+    /* and back */
+    TF_Monitor("target 68k", reply, sizeof(reply));
+    ASSERT_EQ(g_sess.selTarget, GDB_TGT_68K);
+    ASSERT_EQ(TF_Handle(&g_sess, "g", 1, reply, sizeof(reply)), 144);
+    ASSERT_EQ(GDBSessionStepTarget(&g_sess), GDB_TGT_68K);
+}
+
+TEST(monitor_target_rejects_unknown_and_unavailable) {
+    char reply[GDB_PACKET_MAX];
+    setup_two_targets();
+    TF_Monitor("target z80", reply, sizeof(reply));
+    ASSERT_EQ(g_sess.selTarget, GDB_TGT_68K);
+    TF_Monitor("target dsp", reply, sizeof(reply));   /* no DSP ops here */
+    ASSERT_EQ(g_sess.selTarget, GDB_TGT_68K);
+}
+
+TEST(explicit_threads_2_and_3_still_name_gpu_dsp) {
+    char reply[GDB_PACKET_MAX];
+    setup_two_targets();
+    TF_Handle(&g_sess, "Hc2", 3, reply, sizeof(reply));
+    ASSERT_EQ(GDBSessionStepTarget(&g_sess), GDB_TGT_GPU);
+    TF_Handle(&g_sess, "Hc-1", 4, reply, sizeof(reply));
+    ASSERT_EQ(GDBSessionStepTarget(&g_sess), GDB_TGT_68K);
+}
+
+TEST(stop_replies_name_signal_and_reason) {
+    char out[64]; int n;
+    n = GDBFormatStopReply(GDB_STOP_INTERRUPT, out, sizeof(out));
+    out[n] = '\0';
+    ASSERT_STR(out, "T02thread:1;");
+    n = GDBFormatStopReply(GDB_STOP_BREAKPOINT, out, sizeof(out));
+    out[n] = '\0';
+    ASSERT_STR(out, "T05thread:1;swbreak:;");
+    n = GDBFormatStopReply(GDB_STOP_STEP, out, sizeof(out));
+    out[n] = '\0';
+    ASSERT_STR(out, "T05thread:1;");
+    ASSERT_EQ(GDBFormatStopReply(GDB_STOP_STEP, out, 4), -1);
+}
+
 /* ------------------------------------------------------------------ */
 /* Issue #936: stock-gdb compatibility                                  */
 /* ------------------------------------------------------------------ */
@@ -868,6 +1038,18 @@ int main(void) {
     RUN(bind_mode_lan_is_settable);
     RUN(bind_mode_unknown_value_fails_closed);
     RUN(bind_mode_returns_to_loopback);
+    total_fail += REPORT();
+
+    SUITE("gdbstub #1326: p/P, monitor target, stop replies");
+    RUN(p_reads_one_register_slice);
+    RUN(p_past_last_register_is_e01);
+    RUN(P_uses_single_register_op_when_present);
+    RUN(P_falls_back_to_read_patch_write);
+    RUN(P_malformed_is_e01);
+    RUN(monitor_target_gpu_repoints_thread_1);
+    RUN(monitor_target_rejects_unknown_and_unavailable);
+    RUN(explicit_threads_2_and_3_still_name_gpu_dsp);
+    RUN(stop_replies_name_signal_and_reason);
     total_fail += REPORT();
 
     return total_fail;

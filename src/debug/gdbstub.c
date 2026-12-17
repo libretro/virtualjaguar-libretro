@@ -165,6 +165,7 @@ void GDBSessionInit(struct GDBSession *s, const struct GDBTargetOps *ops68k,
    s->sendCtx    = NULL;
    s->threadG   = 1;
    s->threadC   = 1;
+   s->selTarget = GDB_TGT_68K;
 }
 
 /* ------------------------------------------------------------------ */
@@ -252,16 +253,42 @@ void GDBSessionSetTargetOps(struct GDBSession *s, int target,
    s->user[target] = user;
 }
 
-/* Resolves an RSP thread number (1-based; 0 or -1 mean "any", treated as
- * thread 1 -- this stub never runs more than one processor's worth of
- * "current thread" logic at a time) to a target index. */
-static int GDBThreadToTarget(int threadId)
+/* Resolves an RSP thread number to a target index. Thread 1 -- and 0 /
+ * -1, "any" / "all", which is how gdb and lldb usually address the one
+ * thread they know about -- is whichever processor `monitor target`
+ * selected (the 68K by default). Threads 2 and 3 always name the GPU and
+ * DSP, for raw RSP clients that address them directly. */
+static int GDBThreadToTarget(const struct GDBSession *s, int threadId)
 {
-   if (threadId <= 0)
-      return GDB_TGT_68K;
-   if (threadId > GDB_NUM_TARGETS)
-      return GDB_TGT_68K;
-   return threadId - 1;
+   if (threadId == 2 || threadId == 3)
+      return threadId - 1;
+   if (s->selTarget >= 0 && s->selTarget < GDB_NUM_TARGETS)
+      return s->selTarget;
+   return GDB_TGT_68K;
+}
+
+int GDBSessionStepTarget(const struct GDBSession *s)
+{
+   return GDBThreadToTarget(s, s->threadC);
+}
+
+int GDBFormatStopReply(int reason, char *out, int outMax)
+{
+   const char *text;
+   int len;
+
+   if (reason == GDB_STOP_INTERRUPT)
+      text = "T02thread:1;";
+   else if (reason == GDB_STOP_BREAKPOINT)
+      text = "T05thread:1;swbreak:;";
+   else
+      text = "T05thread:1;";
+
+   len = (int)strlen(text);
+   if (len > outMax)
+      return -1;
+   memcpy(out, text, (size_t)len);
+   return len;
 }
 
 static int GDBCopyReply(const char *text, char *reply, int replyMax)
@@ -344,6 +371,46 @@ static int GDBVContHasStep(const char *pay, int payLen)
    return 0;
 }
 
+static const char *const gdbTargetNames[GDB_NUM_TARGETS] = { "68k", "gpu", "dsp" };
+
+/* `monitor target [68k|gpu|dsp]`: which processor thread 1 stands for.
+ * No argument reports the current choice. */
+static int GDBMonitorTarget(struct GDBSession *s, const char *args,
+                            char *out, int outMax)
+{
+   char which[8];
+   int i, want = -1;
+
+   /* Every reply below is a fixed text plus at most 7 + 7 characters of
+    * target name: far below GDB_MONITOR_MAX, so plain sprintf is safe
+    * (and needs no MSVC snprintf shim in this socket-free unit). */
+   if (outMax < 512)
+      return 0;
+   which[0] = '\0';
+   if (sscanf(args, "%7s", which) < 1)
+      return sprintf(out,
+         "target is %s (monitor target <68k|gpu|dsp> to change)\n",
+         gdbTargetNames[s->selTarget]);
+
+   for (i = 0; i < GDB_NUM_TARGETS; i++)
+   {
+      if (strcmp(which, gdbTargetNames[i]) == 0)
+         want = i;
+   }
+   if (want < 0)
+      return sprintf(out,
+         "unknown target '%s' (want 68k, gpu or dsp)\n", which);
+   if (!s->ops[want])
+      return sprintf(out, "target %s is not available\n", which);
+
+   s->selTarget = want;
+   return sprintf(out,
+      "target is now %s: registers, stepping and breakpoints follow it.\n"
+      "Your debugger read the register layout when it connected, so\n"
+      "detach and reconnect to see the %s registers (the choice survives\n"
+      "the reconnect).\n", which, which);
+}
+
 int GDBHandlePacket(struct GDBSession *s, const char *pay, int payLen,
                     char *reply, int replyMax,
                     int *resumeRequested, int *resumeIsStep)
@@ -358,7 +425,7 @@ int GDBHandlePacket(struct GDBSession *s, const char *pay, int payLen,
    if (payLen <= 0)
       return 0;
 
-   targetG = GDBThreadToTarget(s->threadG);
+   targetG = GDBThreadToTarget(s, s->threadG);
 
    if (pay[0] == '?')
       return GDBCopyReply("S05", reply, replyMax);
@@ -558,6 +625,75 @@ int GDBHandlePacket(struct GDBSession *s, const char *pay, int payLen,
       return GDBCopyReply("OK", reply, replyMax);
    }
 
+   /* p<n> -- read one register: the n-th 8-hex-digit slice of this
+    * target's 'g' layout (every register in both descriptions is 32
+    * bits). lldb reads registers this way; gdb uses it for single
+    * registers too. An unknown register number is E01, not an empty
+    * reply -- an empty one would read as "p unsupported" for good. */
+   if (pay[0] == 'p')
+   {
+      static char regs[GDB_PACKET_MAX];
+      unsigned int regno = 0;
+      int n;
+
+      if (!s->ops[targetG] || !s->ops[targetG]->readRegisters)
+         return 0;
+      if (payLen < 2 || GDBParseHexU32(pay + 1, payLen - 1, &regno) < 0)
+         return GDBCopyReply("E01", reply, replyMax);
+
+      n = s->ops[targetG]->readRegisters(s->user[targetG], regs, (int)sizeof(regs));
+      if (n < 0 || regno >= (unsigned int)(n / 8) || replyMax < 8)
+         return GDBCopyReply("E01", reply, replyMax);
+
+      memcpy(reply, regs + regno * 8, 8);
+      return 8;
+   }
+
+   /* P<n>=<value> -- write one register. The value is 8 hex digits in
+    * target (big-endian) byte order, exactly as 'p'/'g' produce it. */
+   if (pay[0] == 'P')
+   {
+      static char regs[GDB_PACKET_MAX];
+      unsigned int regno = 0, value = 0;
+      int eq = -1;
+      int i, n;
+
+      for (i = 1; i < payLen; i++)
+      {
+         if (pay[i] == '=')
+         {
+            eq = i;
+            break;
+         }
+      }
+      if (eq < 2 || payLen - eq - 1 != 8)
+         return GDBCopyReply("E01", reply, replyMax);
+      if (GDBParseHexU32(pay + 1, eq - 1, &regno) < 0 ||
+          GDBParseHexU32(pay + eq + 1, 8, &value) < 0)
+         return GDBCopyReply("E01", reply, replyMax);
+
+      if (!s->ops[targetG])
+         return 0;
+
+      if (s->ops[targetG]->writeRegister)
+      {
+         if (s->ops[targetG]->writeRegister(s->user[targetG], (int)regno, value) < 0)
+            return GDBCopyReply("E01", reply, replyMax);
+         return GDBCopyReply("OK", reply, replyMax);
+      }
+
+      /* Fallback: read the whole file, patch one slice, write it back. */
+      if (!s->ops[targetG]->readRegisters || !s->ops[targetG]->writeRegisters)
+         return 0;
+      n = s->ops[targetG]->readRegisters(s->user[targetG], regs, (int)sizeof(regs));
+      if (n < 0 || regno >= (unsigned int)(n / 8))
+         return GDBCopyReply("E01", reply, replyMax);
+      memcpy(regs + regno * 8, pay + eq + 1, 8);
+      if (s->ops[targetG]->writeRegisters(s->user[targetG], regs, n) < 0)
+         return GDBCopyReply("E01", reply, replyMax);
+      return GDBCopyReply("OK", reply, replyMax);
+   }
+
    if (pay[0] == 'Z' || pay[0] == 'z')
    {
       int insert = (pay[0] == 'Z');
@@ -661,11 +797,19 @@ int GDBHandlePacket(struct GDBSession *s, const char *pay, int payLen,
       if (cmdLen < 0)
          return GDBCopyReply("E01", reply, replyMax);
 
-      if (!s->ops[GDB_TGT_68K] || !s->ops[GDB_TGT_68K]->monitorCmd)
-         return 0;
+      /* `monitor target [68k|gpu|dsp]` is session state, so the engine
+       * answers it itself rather than the target's monitor op. */
+      if (strncmp(cmd, "target", 6) == 0 &&
+          (cmd[6] == '\0' || cmd[6] == ' '))
+         textLen = GDBMonitorTarget(s, cmd + 6, text, (int)sizeof(text));
+      else
+      {
+         if (!s->ops[GDB_TGT_68K] || !s->ops[GDB_TGT_68K]->monitorCmd)
+            return 0;
 
-      textLen = s->ops[GDB_TGT_68K]->monitorCmd(s->user[GDB_TGT_68K], cmd,
-                                                text, (int)sizeof(text));
+         textLen = s->ops[GDB_TGT_68K]->monitorCmd(s->user[GDB_TGT_68K], cmd,
+                                                   text, (int)sizeof(text));
+      }
       /* snprintf-style callbacks return the length they WANTED to write. */
       if (textLen > (int)sizeof(text) - 1)
          textLen = (int)sizeof(text) - 1;

@@ -1,0 +1,401 @@
+/*
+ * test_gdbstub_step.c -- end-to-end stepping through the GDB stub, over a
+ * real TCP socket, against the real core (issue #1326).
+ *
+ * test_gdbstub_proto.c proves the packet engine with a fake target; this
+ * proves the things only a running machine can: that 'p'/'P' reach the
+ * real register file, that 's' advances the 68K by exactly one
+ * instruction, that a Z0 breakpoint stops the 68K on its address, that
+ * `monitor target gpu` re-points registers / stepping / breakpoints at
+ * the GPU, and that a raw ^C (0x03) halts a running machine with T02.
+ *
+ * Same two-thread shape as gdb_determinism_probe.c: the main thread runs
+ * retro_run() (the stub's per-frame poll, and GDBHalt() blocking inside
+ * it while halted), a client thread speaks RSP and records the verdict.
+ * The program under test is hand-assembled into RAM while the machine is
+ * held at boot (virtualjaguar_gdb_wait), so nothing depends on what the
+ * cartridge (in-tree test/roms/yarc.j64) does:
+ *
+ *   68K  $1000  7001                  moveq   #1,d0
+ *        $1002  5280                  addq.l  #1,d0
+ *        $1004  4E71                  nop
+ *        $1006  23FC 00F0 3000 00F0 2110   move.l #$F03000,G_PC
+ *        $1010  23FC 0000 0001 00F0 2114   move.l #1,G_CTRL   (GPU go)
+ *        $101A  60FE                  bra.s   *
+ *   GPU  $F03000 E400 E400 E400       nop x3
+ *        $F03006 D7E0                 jr      T,*   (delay slot: nop)
+ *        $F03008 E400                 nop
+ *
+ * Usage: test_gdbstub_step <core> <rom> [--quiet]
+ */
+#include "../harness/harness.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <pthread.h>
+#include <sys/types.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+
+typedef struct {
+    int  port;
+    int  fd;
+    char rx[8192];
+    int  rxlen;
+    volatile int done;
+    int  passed;
+    int  failed;
+    int  quiet;
+} step_ctx;
+
+static unsigned char cksum(const char *p, size_t len)
+{
+    unsigned sum = 0;
+    size_t i;
+    for (i = 0; i < len; i++)
+        sum += (unsigned char)p[i];
+    return (unsigned char)sum;
+}
+
+static int send_packet(step_ctx *c, const char *payload)
+{
+    char pkt[2048];
+    size_t plen = strlen(payload);
+
+    if (plen + 5 > sizeof(pkt))
+        return -1;
+    snprintf(pkt, sizeof(pkt), "$%s#%02x", payload, cksum(payload, plen));
+    return send(c->fd, pkt, strlen(pkt), 0) == (ssize_t)strlen(pkt) ? 0 : -1;
+}
+
+/* One "$...#cs" payload into out (NUL-terminated), carrying any bytes
+ * after it over to the next call. -1 on timeout / close / bad checksum. */
+static int recv_packet(step_ctx *c, char *out, int outMax)
+{
+    for (;;) {
+        int i, dollar = -1, hash = -1;
+
+        for (i = 0; i < c->rxlen; i++)
+            if (c->rx[i] == '$') { dollar = i; break; }
+        if (dollar >= 0)
+            for (i = dollar + 1; i < c->rxlen; i++)
+                if (c->rx[i] == '#') { hash = i; break; }
+        if (dollar >= 0 && hash >= 0 && c->rxlen >= hash + 3) {
+            int len = hash - dollar - 1;
+            unsigned want = 0;
+            char cs[3];
+
+            cs[0] = c->rx[hash + 1]; cs[1] = c->rx[hash + 2]; cs[2] = '\0';
+            want = (unsigned)strtoul(cs, NULL, 16);
+            if (len >= outMax || cksum(c->rx + dollar + 1, (size_t)len) != want)
+                return -1;
+            memcpy(out, c->rx + dollar + 1, (size_t)len);
+            out[len] = '\0';
+            memmove(c->rx, c->rx + hash + 3, (size_t)(c->rxlen - hash - 3));
+            c->rxlen -= hash + 3;
+            return len;
+        }
+        {
+            ssize_t n;
+            if (c->rxlen >= (int)sizeof(c->rx))
+                return -1;
+            n = recv(c->fd, c->rx + c->rxlen, sizeof(c->rx) - (size_t)c->rxlen, 0);
+            if (n <= 0)
+                return -1;
+            c->rxlen += (int)n;
+        }
+    }
+}
+
+/* Request/reply. Discards stop replies ('T'/'S') that are not the answer
+ * (the boot-wait halt's own T05 can land behind any early reply) and
+ * monitor 'O' console packets. */
+static int cmd(step_ctx *c, const char *payload, char *out, int outMax)
+{
+    if (send_packet(c, payload) < 0)
+        return -1;
+    for (;;) {
+        int n = recv_packet(c, out, outMax);
+        if (n < 0)
+            return -1;
+        if (out[0] == 'T' || (out[0] == 'O' && n > 1 && out[1] != 'K'))
+            continue;
+        return n;
+    }
+}
+
+/* Resume ('s'/'c', or no packet at all for a bare wait) and return the
+ * stop reply that follows. */
+static int wait_stop(step_ctx *c, const char *resume, char *out, int outMax)
+{
+    if (resume && send_packet(c, resume) < 0)
+        return -1;
+    for (;;) {
+        int n = recv_packet(c, out, outMax);
+        if (n < 0)
+            return -1;
+        if (out[0] == 'T' || out[0] == 'S')
+            return n;
+    }
+}
+
+static void check(step_ctx *c, int ok, const char *what, const char *got)
+{
+    if (ok) {
+        c->passed++;
+        if (!c->quiet)
+            fprintf(stderr, "  PASS  %s\n", what);
+    } else {
+        c->failed++;
+        fprintf(stderr, "  FAIL  %s (got \"%s\")\n", what, got ? got : "");
+    }
+}
+
+static void monitor_hex(const char *text, char *out)
+{
+    static const char hx[] = "0123456789abcdef";
+    size_t i;
+    strcpy(out, "qRcmd,");
+    out += 6;
+    for (i = 0; text[i]; i++) {
+        *out++ = hx[((unsigned char)text[i]) >> 4];
+        *out++ = hx[((unsigned char)text[i]) & 15];
+    }
+    *out = '\0';
+}
+
+static int connect_stub(int port)
+{
+    struct sockaddr_in addr;
+    struct timeval tv;
+    int fd = -1, tries;
+
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port   = htons((unsigned short)port);
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+
+    for (tries = 0; tries < 250; tries++) {
+        fd = socket(AF_INET, SOCK_STREAM, 0);
+        if (fd >= 0 && connect(fd, (struct sockaddr *)&addr, sizeof(addr)) == 0)
+            break;
+        if (fd >= 0)
+            close(fd);
+        fd = -1;
+        usleep(20000);
+    }
+    if (fd < 0)
+        return -1;
+    /* A wedged stub must fail the test, not hang make test. */
+    tv.tv_sec = 20;
+    tv.tv_usec = 0;
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    return fd;
+}
+
+static void session(step_ctx *c)
+{
+    char r[4096], pkt[512], g[512];
+    int n;
+
+    send(c->fd, "+", 1, 0);
+    n = cmd(c, "qSupported:multiprocess+;swbreak+;hwbreak+", r, sizeof(r));
+    check(c, n > 0 && strstr(r, "PacketSize=") != NULL, "qSupported", r);
+    n = cmd(c, "QStartNoAckMode", r, sizeof(r));
+    check(c, n > 0 && strcmp(r, "OK") == 0, "QStartNoAckMode", r);
+    n = cmd(c, "?", r, sizeof(r));
+    check(c, n > 0 && strcmp(r, "S05") == 0, "? while held at boot", r);
+
+    /* --- 68K target description and register reads ------------------- */
+    n = cmd(c, "qXfer:features:read:target.xml:0,fff", r, sizeof(r));
+    check(c, n > 0 && strstr(r, "org.gnu.gdb.m68k.core") != NULL,
+          "qXfer serves the m68k description", "(xml)");
+    n = cmd(c, "g", g, sizeof(g));
+    check(c, n == 144, "g is 18 registers", g);
+    n = cmd(c, "p11", r, sizeof(r));
+    check(c, n == 8 && n > 0 && strncmp(r, g + 136, 8) == 0, "p11 (pc) matches g", r);
+    n = cmd(c, "p10", r, sizeof(r));
+    check(c, n == 8 && strncmp(r, g + 128, 8) == 0, "p10 (ps) matches g", r);
+    n = cmd(c, "p12", r, sizeof(r));
+    check(c, n > 0 && strcmp(r, "E01") == 0, "p of a register past pc is E01", r);
+
+    /* --- program the machine (held at boot, nothing else running) ---- */
+    n = cmd(c, "M1000,1c:7001528" "04e71" "23fc00f0300000f02110" "23fc0000000100f02114" "60fe",
+            r, sizeof(r));
+    check(c, n > 0 && strcmp(r, "OK") == 0, "M writes the 68K program", r);
+    n = cmd(c, "Mf03000,a:e400e400e400d7e0e400", r, sizeof(r));
+    check(c, n > 0 && strcmp(r, "OK") == 0, "M writes the GPU program", r);
+
+    n = cmd(c, "P0=deadbeef", r, sizeof(r));
+    check(c, n > 0 && strcmp(r, "OK") == 0, "P0 (d0) write", r);
+    n = cmd(c, "p0", r, sizeof(r));
+    check(c, n > 0 && strcmp(r, "deadbeef") == 0, "p0 reads back the P0 write", r);
+    n = cmd(c, "P11=00001000", r, sizeof(r));
+    check(c, n > 0 && strcmp(r, "OK") == 0, "P11 (pc) write", r);
+    n = cmd(c, "p11", r, sizeof(r));
+    check(c, n > 0 && strcmp(r, "00001000") == 0, "p11 reads back $1000", r);
+
+    /* --- single step ------------------------------------------------- */
+    n = wait_stop(c, "s", r, sizeof(r));
+    check(c, n > 0 && strncmp(r, "T05", 3) == 0, "s stops with T05", r);
+    n = cmd(c, "p11", r, sizeof(r));
+    check(c, n > 0 && strcmp(r, "00001002") == 0, "s advanced pc by one instruction", r);
+    n = cmd(c, "p0", r, sizeof(r));
+    check(c, n > 0 && strcmp(r, "00000001") == 0, "s executed moveq #1,d0", r);
+    n = wait_stop(c, "vCont;s:1", r, sizeof(r));
+    check(c, n > 0 && strncmp(r, "T05", 3) == 0, "vCont;s stops with T05", r);
+    n = cmd(c, "p11", r, sizeof(r));
+    check(c, n > 0 && strcmp(r, "00001004") == 0, "vCont;s advanced pc", r);
+
+    /* --- breakpoint + continue -------------------------------------- */
+    n = cmd(c, "Z0,1006,2", r, sizeof(r));
+    check(c, n > 0 && strcmp(r, "OK") == 0, "Z0 at $1006", r);
+    n = wait_stop(c, "c", r, sizeof(r));
+    check(c, n > 0 && strstr(r, "T05") == r && strstr(r, "swbreak") != NULL,
+          "c stops at the breakpoint (T05 swbreak)", r);
+    n = cmd(c, "p11", r, sizeof(r));
+    check(c, n > 0 && strcmp(r, "00001006") == 0, "breakpoint pc is $1006", r);
+    n = cmd(c, "p0", r, sizeof(r));
+    check(c, n > 0 && strcmp(r, "00000002") == 0, "d0 == 2 at the breakpoint", r);
+    n = cmd(c, "z0,1006,2", r, sizeof(r));
+    check(c, n > 0 && strcmp(r, "OK") == 0, "z0 removes it", r);
+
+    /* --- GPU as the debugged target --------------------------------- */
+    monitor_hex("target gpu", pkt);
+    n = cmd(c, pkt, r, sizeof(r));
+    check(c, n > 0 && strcmp(r, "OK") == 0, "monitor target gpu", r);
+    n = cmd(c, "qXfer:features:read:target.xml:0,fff", r, sizeof(r));
+    check(c, n > 0 && strstr(r, "org.atari.jaguar.gpu") != NULL,
+          "qXfer now serves the GPU description", "(xml)");
+    n = cmd(c, "g", g, sizeof(g));
+    check(c, n == 34 * 8, "g is the 34-register GPU file", g);
+    /* Machine resumes: the 68K starts the GPU at $F03000, whose first
+     * instruction is where the GPU step lands. */
+    n = wait_stop(c, "s", r, sizeof(r));
+    check(c, n > 0 && strncmp(r, "T05", 3) == 0, "s on the GPU target stops", r);
+    n = cmd(c, "p20", r, sizeof(r));
+    check(c, n > 0 && strcmp(r, "00f03000") == 0, "GPU halted on its first instruction", r);
+    n = wait_stop(c, "s", r, sizeof(r));
+    n = cmd(c, "p20", r, sizeof(r));
+    check(c, n > 0 && strcmp(r, "00f03002") == 0, "GPU s advanced its pc by one instruction", r);
+    n = cmd(c, "Z0,f03006,2", r, sizeof(r));
+    check(c, n > 0 && strcmp(r, "OK") == 0, "Z0 on the GPU at $F03006", r);
+    n = wait_stop(c, "c", r, sizeof(r));
+    n = cmd(c, "p20", r, sizeof(r));
+    check(c, n > 0 && strcmp(r, "00f03006") == 0, "GPU breakpoint hit", r);
+    n = cmd(c, "z0,f03006,2", r, sizeof(r));
+    check(c, n > 0 && strcmp(r, "OK") == 0, "z0 on the GPU", r);
+
+    /* --- back to the 68K; continue, then ^C ------------------------- */
+    monitor_hex("target 68k", pkt);
+    n = cmd(c, pkt, r, sizeof(r));
+    check(c, n > 0 && strcmp(r, "OK") == 0, "monitor target 68k", r);
+    if (send_packet(c, "c") < 0)
+        c->failed++;
+    usleep(200000);   /* let it run a few frames: the 68K settles in bra.s * */
+    send(c->fd, "\x03", 1, 0);
+    n = wait_stop(c, NULL, r, sizeof(r));
+    check(c, n > 0 && strncmp(r, "T02", 3) == 0, "^C halts a running machine with T02", r);
+    n = cmd(c, "p11", r, sizeof(r));
+    check(c, n > 0 && strcmp(r, "0000101a") == 0, "^C stopped the 68K in its bra.s * loop", r);
+    n = wait_stop(c, "s", r, sizeof(r));
+    n = cmd(c, "p11", r, sizeof(r));
+    check(c, n > 0 && strcmp(r, "0000101a") == 0, "s after ^C executes bra.s * (pc stays)", r);
+
+    n = cmd(c, "D", r, sizeof(r));
+    check(c, n > 0 && strcmp(r, "OK") == 0, "D detaches", r);
+    close(c->fd);
+    c->rxlen = 0;
+
+    /* --- attach to the now-running machine: `?` halts it ------------- */
+    c->fd = connect_stub(c->port);
+    if (c->fd < 0) {
+        check(c, 0, "reconnect after D", "");
+        return;
+    }
+    send(c->fd, "+", 1, 0);
+    n = cmd(c, "qSupported:multiprocess+", r, sizeof(r));
+    n = cmd(c, "QStartNoAckMode", r, sizeof(r));
+    check(c, n > 0 && strcmp(r, "OK") == 0, "second client negotiates no-ack", r);
+    n = wait_stop(c, "?", r, sizeof(r));
+    check(c, n > 0 && strncmp(r, "T05", 3) == 0,
+          "? on a running machine halts it and answers with a stop reply", r);
+    n = cmd(c, "p11", r, sizeof(r));
+    check(c, n > 0 && strcmp(r, "0000101a") == 0, "the attach halt is in the bra.s * loop", r);
+    n = cmd(c, "?", r, sizeof(r));
+    check(c, n > 0 && strcmp(r, "S05") == 0, "? while halted answers at once", r);
+    n = cmd(c, "D", r, sizeof(r));
+    check(c, n > 0 && strcmp(r, "OK") == 0, "second client detaches", r);
+}
+
+static void *client_thread(void *arg)
+{
+    step_ctx *c = (step_ctx *)arg;
+
+    c->fd = connect_stub(c->port);
+    if (c->fd < 0) {
+        fprintf(stderr, "  FAIL  could not connect to the stub on port %d\n", c->port);
+        c->failed++;
+    } else {
+        session(c);
+        close(c->fd);
+    }
+    c->done = 1;
+    return NULL;
+}
+
+static bool on_frame(void *ud, unsigned frame)
+{
+    step_ctx *c = (step_ctx *)ud;
+    (void)frame;
+    return !c->done;
+}
+
+int main(int argc, char **argv)
+{
+    harness_config cfg = HARNESS_CONFIG_DEFAULT;
+    step_ctx ctx;
+    pthread_t tid;
+    static char portval[16];
+
+    memset(&ctx, 0, sizeof(ctx));
+    /* Out of the way of the probes' fixed 2234x ports, and per-process
+     * so two concurrent `make test` runs do not collide. */
+    ctx.port = 24000 + (int)(getpid() % 4000);
+    snprintf(portval, sizeof(portval), "%d", ctx.port);
+
+    cfg.frames = 3000;   /* upper bound; the client ends the run */
+    if (!harness_init_from_args(&cfg, argc, argv))
+        return 1;
+    if (!cfg.rom_path) {
+        fprintf(stderr, "test_gdbstub_step: no ROM given\n");
+        return 1;
+    }
+    ctx.quiet = cfg.quiet;
+    harness_set_option(&cfg, "virtualjaguar_gdb_stub", "enabled");
+    harness_set_option(&cfg, "virtualjaguar_gdb_wait", "enabled");
+    harness_set_option(&cfg, "virtualjaguar_gdb_port", portval);
+    cfg.frame_callback      = on_frame;
+    cfg.frame_callback_data = &ctx;
+
+    if (!harness_load_rom(&cfg))
+        return 1;
+    if (pthread_create(&tid, NULL, client_thread, &ctx) != 0) {
+        fprintf(stderr, "test_gdbstub_step: pthread_create failed\n");
+        return 1;
+    }
+
+    harness_run(&cfg);
+    if (!ctx.done)
+        ctx.failed++, fprintf(stderr, "  FAIL  frame budget ran out before the session ended\n");
+    pthread_join(tid, NULL);
+    harness_shutdown(&cfg);
+
+    fprintf(stderr, "\n--- gdbstub step (e2e): %d passed, %d failed ---\n",
+            ctx.passed, ctx.failed);
+    return ctx.failed ? 1 : 0;
+}

@@ -140,6 +140,27 @@ static int GDBWriteRegs68K(void *user, const char *hex, int hexLen)
    return 0;
 }
 
+/* "P" -- one register, numbered as in the 'g' layout. Only that register
+ * is touched: going through the whole-file G path would also rewrite PC,
+ * and a PC write flushes the 68K prefetch queue. */
+static int GDBWriteReg68K(void *user, int regno, unsigned int value)
+{
+   (void)user;
+
+   if (regno >= 0 && regno < 8)
+      m68k_set_reg((m68k_register_t)(M68K_REG_D0 + regno), value);
+   else if (regno >= 8 && regno < 16)
+      m68k_set_reg((m68k_register_t)(M68K_REG_A0 + (regno - 8)), value);
+   else if (regno == GDB_68K_REG_PS)
+      m68k_set_reg(M68K_REG_SR, value);
+   else if (regno == GDB_68K_REG_PC)
+      m68k_set_reg(M68K_REG_PC, value);
+   else
+      return -1;
+
+   return 0;
+}
+
 /*
  * The Jaguar bus is 24-bit. Anything above 0xFFFFFF cannot be addressed
  * and is refused outright rather than silently wrapped -- a debugger that
@@ -853,7 +874,8 @@ static int GDBMonitorCmd(void *user, const char *cmd, char *out, int outMax)
    return snprintf(out, (size_t)outMax,
       "unknown monitor command '%s'\n"
       "commands: disasm <gpu|dsp> <addr> [count], regs [gpu|dsp],\n"
-      "          halt <68k|gpu|dsp>, trace [N], watch [<addr> [r|w]]\n", cmd);
+      "          halt <68k|gpu|dsp>, trace [N], watch [<addr> [r|w]],\n"
+      "          target [68k|gpu|dsp]\n", cmd);
 }
 
 /* ------------------------------------------------------------------ */
@@ -872,6 +894,7 @@ const struct GDBTargetOps *GDBJaguarOps(void)
    ops.removeBreak    = GDB68KRemoveBreak;
    ops.targetXML      = NULL;   /* thread 1: engine's built-in m68k description (GDBTarget68KXML) */
    ops.monitorCmd     = GDBMonitorCmd;
+   ops.writeRegister  = GDBWriteReg68K;
    return &ops;
 }
 
@@ -925,6 +948,52 @@ static int  gdbSocketOpen = 0;
 static int  gdbTablesReady = 0;
 static int  gdbHaltReason = -1;
 static const struct vj_debug_host *gdbDbgHost = NULL;
+/* An asynchronous halt request while the machine is running: a client's
+ * ^C (0x03, reported as SIGINT) or its `?` (the attach-time "why are you
+ * stopped?", reported as SIGTRAP -- a client believes the target is
+ * stopped once it has asked, so it is made true). It arms the 68K's
+ * one-shot, so the halt lands on an instruction boundary like every other
+ * halt and a following `stepi` really executes one instruction. A 68K
+ * parked in STOP with interrupts masked never reaches its instruction
+ * hook, though, so if the one-shot has not fired after
+ * GDB_ASYNC_HALT_FRAMES polls the machine is halted between frames
+ * instead. GDBHalt() clears this; the stop reply it sends answers the
+ * request. */
+#define GDB_ASYNC_HALT_FRAMES 2
+static int  gdbAsyncHaltPending = 0;
+static int  gdbAsyncHaltFrames  = 0;
+static int  gdbAsyncHaltReason  = GDB_STOP_INTERRUPT;
+
+static void GDBAsyncHaltRequest(int reason)
+{
+   if (gdbAsyncHaltPending)
+      return;   /* already on its way */
+   gdbBp[GDB_TGT_68K].oneShot       = 1;
+   gdbBp[GDB_TGT_68K].oneShotReason = reason;
+   GDBRecomputeArmed(GDB_TGT_68K);
+   gdbAsyncHaltPending = 1;
+   gdbAsyncHaltFrames  = 0;
+   gdbAsyncHaltReason  = reason;
+   LOG_INF("[GDB] %s: halting the running machine\n",
+           reason == GDB_STOP_INTERRUPT ? "interrupt (^C)" : "stop query (?)");
+}
+
+/* Bytes outside a packet: '+'/'-' acks, and RSP's out-of-band ^C. */
+static void GDBScanOutOfBand(const char *buf, int len, int resumePending)
+{
+   int i;
+
+   for (i = 0; i < len; i++)
+   {
+      if (buf[i] != 0x03)
+         continue;
+      /* Halted with no resume issued yet: the stop reply already went
+       * out, so the ^C is stale. Otherwise the machine is (about to be)
+       * running and the client is waiting for a stop. */
+      if (gdbHaltedTarget < 0 || resumePending)
+         GDBAsyncHaltRequest(GDB_STOP_INTERRUPT);
+   }
+}
 
 /* Plain text -> hex, for an 'O' console packet.  Returns hex chars. */
 static int GDBHexEncodeNote(const char *text, int len, char *out, int outMax)
@@ -1033,6 +1102,10 @@ static int GDBPumpOnce(int *resumeRequested, int *resumeIsStep)
          }
       }
 
+      /* Everything before the '$' is out-of-band: acks, or a ^C. */
+      GDBScanOutOfBand(gdbRxBuf, dollarAt < 0 ? gdbRxLen : dollarAt,
+                       *resumeRequested);
+
       if (dollarAt < 0)
       {
          /* Nothing but stray +/- ack bytes (or garbage) buffered. */
@@ -1072,9 +1145,22 @@ static int GDBPumpOnce(int *resumeRequested, int *resumeIsStep)
          if (wasAckMode)
             GDBSockSend("+", 1);
 
-         replyLen = GDBHandlePacket(&gdbSession, payload, payLen,
-                                    reply, (int)sizeof(reply),
-                                    &myResume, &myStep);
+         /* `?` while the machine runs (a client attaching to a running
+          * core, or racing its own resume): halt it, and let the stop
+          * reply GDBHalt() sends be the answer. Answering S05 while the
+          * machine kept running made the client's idea of "stopped" a
+          * fiction -- its next 'c' sat unread until some later halt and
+          * resumed THAT one, and the two stop replies desynchronised it. */
+         if (payLen == 1 && payload[0] == '?' &&
+             (gdbHaltedTarget < 0 || *resumeRequested))
+         {
+            GDBAsyncHaltRequest(GDB_STOP_USER);
+            replyLen = -1;
+         }
+         else
+            replyLen = GDBHandlePacket(&gdbSession, payload, payLen,
+                                       reply, (int)sizeof(reply),
+                                       &myResume, &myStep);
 
          /* RSP: an EMPTY packet ("$#00") is how a stub says "I do not
           * implement this".  Silence is not the same thing -- the client
@@ -1138,10 +1224,34 @@ void GDBTargetServicePoll(void)
 {
    int resumeRequested = 0, resumeIsStep = 0;
 
-   /* Not halted: a stray c/s/vCont (a client racing an unsolicited
-    * continue, or simple client bugs) has nothing to resume. Discard it
-    * rather than let it leak into a future real halt. */
-   GDBPumpOnce(&resumeRequested, &resumeIsStep);
+   /* Not halted: a 'c' has nothing to resume (the machine already runs;
+    * the client gets its stop reply at the next breakpoint or ^C), so it
+    * is dropped rather than left to leak into a future halt.  A 's' is
+    * different: a client that attached to a running machine believes it
+    * is stopped (`?` says so) and its first `stepi` would otherwise wait
+    * forever.  Arm the selected processor's one-shot so it halts before
+    * its next instruction -- "step" from a running machine is "stop
+    * where you are". */
+   if (GDBPumpOnce(&resumeRequested, &resumeIsStep))
+      return;
+   if (resumeRequested && resumeIsStep)
+   {
+      int stepTarget = GDBSessionStepTarget(&gdbSession);
+
+      gdbBp[stepTarget].oneShot       = 1;
+      gdbBp[stepTarget].oneShotReason = GDB_STOP_STEP;
+      GDBRecomputeArmed(stepTarget);
+   }
+
+   /* ^C / `?` whose one-shot has not fired for GDB_ASYNC_HALT_FRAMES
+    * frames (a 68K in STOP never reaches its hook): halt here, between
+    * frames, where every processor sits on an instruction boundary. */
+   if (gdbAsyncHaltPending && ++gdbAsyncHaltFrames >= GDB_ASYNC_HALT_FRAMES)
+   {
+      gdbBp[GDB_TGT_68K].oneShot = 0;
+      GDBRecomputeArmed(GDB_TGT_68K);
+      GDBHalt(GDB_TGT_68K, gdbAsyncHaltReason, m68k_get_reg(NULL, M68K_REG_PC));
+   }
 }
 
 int GDBSockHasClientAttachEvent(void)
@@ -1248,6 +1358,7 @@ void GDBHalt(int target, int reason, unsigned int pc)
    char encoded[48];
    int encLen;
    int effectiveReason;
+   int wasAsync;
    int hostVerdict = VJ_DBG_RESUME_NONE;
 
    if (target < 0 || target >= GDB_NUM_TARGETS)
@@ -1263,6 +1374,11 @@ void GDBHalt(int target, int reason, unsigned int pc)
    }
 
    effectiveReason = (reason == GDB_STOP_BREAKPOINT) ? gdbLastReason[target] : reason;
+   /* A ^C / `?` halt freezes the machine for the client's sake: whichever
+    * processor it caught, it is not news worth a console line. */
+   wasAsync = gdbAsyncHaltPending && target == GDB_TGT_68K &&
+              (effectiveReason == GDB_STOP_INTERRUPT || effectiveReason == GDB_STOP_USER);
+   gdbAsyncHaltPending = 0;
    gdbHaltedTarget = target;
    gdbHaltReason   = effectiveReason;
    startTime = time(NULL);
@@ -1271,22 +1387,25 @@ void GDBHalt(int target, int reason, unsigned int pc)
 
    if (gdbSocketOpen)
    {
-      /* gdb only knows the 68K thread (qfThreadInfo reports thread 1 and
-       * one tdesc covers the whole connection), and a stop reply naming
-       * thread 2/3 would make it fetch the 136-byte RISC register file
-       * with the 68K layout and error out.  So a GPU/DSP halt is reported
-       * as a stop of thread 1 -- the 68K is frozen right there with the
-       * rest of the machine -- plus a console line saying which core it
-       * really was; inspect it with `monitor regs gpu|dsp`. */
-      if (target != GDB_TGT_68K)
+      /* gdb only knows one thread (qfThreadInfo reports thread 1 and
+       * one tdesc covers the whole connection): thread 1 is whichever
+       * processor `monitor target` selected (the 68K by default), and a
+       * stop reply naming thread 2/3 would make gdb fetch the 136-byte
+       * RISC register file with the 68K layout and error out.  So a halt
+       * of another processor is reported as a stop of thread 1 -- the
+       * whole machine is frozen right there -- plus a console line saying
+       * which core it really was; inspect it with `monitor regs gpu|dsp`
+       * (or select it with `monitor target` and reconnect). */
+      if (target != gdbSession.selTarget && !wasAsync)
       {
+         static const char *const names[GDB_NUM_TARGETS] = { "68K", "GPU", "DSP" };
+         static const char *const lower[GDB_NUM_TARGETS] = { "", " gpu", " dsp" };
          char note[96];
          char hexNote[220];
          int noteLen, hexLen;
 
-         noteLen = sprintf(note, "%s halted at $%06X -- see monitor regs %s\n",
-                           (target == GDB_TGT_GPU) ? "GPU" : "DSP", pc,
-                           (target == GDB_TGT_GPU) ? "gpu" : "dsp");
+         noteLen = sprintf(note, "%s halted at $%06X -- see monitor regs%s\n",
+                           names[target], pc, lower[target]);
          hexNote[0] = 'O';
          hexLen = GDBHexEncodeNote(note, noteLen, hexNote + 1, (int)sizeof(hexNote) - 1);
          if (hexLen > 0)
@@ -1298,8 +1417,9 @@ void GDBHalt(int target, int reason, unsigned int pc)
                GDBSockSend(enc2, e2);
          }
       }
-      sprintf(stopMsg, "T05thread:1;");
-      encLen = GDBEncodePacket(stopMsg, (int)strlen(stopMsg), encoded, (int)sizeof(encoded));
+      encLen = GDBFormatStopReply(effectiveReason, stopMsg, (int)sizeof(stopMsg));
+      if (encLen > 0)
+         encLen = GDBEncodePacket(stopMsg, encLen, encoded, (int)sizeof(encoded));
       if (encLen > 0)
          GDBSockSend(encoded, encLen);
    }
@@ -1315,9 +1435,14 @@ void GDBHalt(int target, int reason, unsigned int pc)
       {
          if (resumeIsStep)
          {
-            gdbBp[target].oneShot       = 1;
-            gdbBp[target].oneShotReason = GDB_STOP_STEP;
-            GDBRecomputeArmed(target);
+            /* The processor the client is debugging (monitor target), which
+             * need not be the one that halted: stepping the GPU from a 68K
+             * breakpoint halts it before its next instruction. */
+            int stepTarget = GDBSessionStepTarget(&gdbSession);
+
+            gdbBp[stepTarget].oneShot       = 1;
+            gdbBp[stepTarget].oneShotReason = GDB_STOP_STEP;
+            GDBRecomputeArmed(stepTarget);
          }
          break;
       }
@@ -1377,6 +1502,8 @@ void GDBTargetResetState(void)
    gdbWatchArmed    = 0;
    gdbWatchKindMask = 0;
    bpmActive        = false;
+   gdbAsyncHaltPending = 0;
+   gdbAsyncHaltFrames  = 0;
 
    /* A fresh client always starts in ack mode: QStartNoAckMode is
     * negotiated per connection.  Leaving this set meant the NEXT client
