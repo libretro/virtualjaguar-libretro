@@ -39,6 +39,7 @@ let coreSources: [String] = [
     "src/cd/jagcd_hle.c",
     "src/core/biosdb.c",
     "src/core/bus_arbiter.c",
+    "src/core/bus_timeline.c",
     "src/core/bus_profile.c",
     "src/core/cheat.c",
     "src/core/crash_detect.c",

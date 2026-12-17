@@ -24,6 +24,7 @@ int64_t rfread(void* buffer, size_t elem_size, size_t elem_count, RFILE* stream)
 #include "crc32.h"
 #include "biosdb.h"
 #include "bus_arbiter.h"
+#include "bus_timeline.h"
 #include "bus_profile.h"
 #include "file.h"
 #include "jagbios.h"
@@ -3374,6 +3375,87 @@ static void bus_profile_log_line(const char *line)
       vj_log_cb(RETRO_LOG_INFO, "%s\n", line);
 }
 
+/* Bus timeline (bus_timeline.h, docs/bus-timeline.md).  Option
+ * virtualjaguar_bus_timeline: "file" records the next frame into the save
+ * directory, "live" keeps the newest frame for a debugger window.  For
+ * headless runs VJ_BUS_TIMELINE_FRAME=N records frame N (1 = the first
+ * frame after the load or the option change) to VJ_BUS_TIMELINE_CSV and/or
+ * VJ_BUS_TIMELINE_JSON, whatever the option says; VJ_BUS_TIMELINE_LINES=
+ * FIRST:LAST limits either to a scanline range. */
+static void bus_timeline_check_variables(void)
+{
+   struct retro_variable var;
+   struct BusTlRequest req;
+   const char *env_frame = getenv("VJ_BUS_TIMELINE_FRAME");
+   const char *env_lines = getenv("VJ_BUS_TIMELINE_LINES");
+   const char *dir = NULL;
+   char csv[1024], json[1024], *end;
+   unsigned long v;
+   static int no_dir_warned = 0;
+
+   memset(&req, 0, sizeof(req));
+   req.last_line = BUSTL_MAX_LINE;
+   csv[0] = json[0] = '\0';
+   if (env_frame && env_frame[0])
+   {
+      v = strtoul(env_frame, &end, 10);
+      if (*end == '\0' && v >= 1ul && v <= 100000000ul)
+      {
+         req.on = 1;
+         req.capture_frame = (uint32_t)v;
+         req.csv_path = getenv("VJ_BUS_TIMELINE_CSV");
+         req.json_path = getenv("VJ_BUS_TIMELINE_JSON");
+      }
+   }
+   if (!req.on)
+   {
+      var.key = "virtualjaguar_bus_timeline";
+      var.value = NULL;
+      if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
+      {
+         if (strcmp(var.value, "live") == 0)
+            req.on = 1;
+         else if (strcmp(var.value, "file") == 0)
+         {
+            if (!(environ_cb(RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY, &dir)
+                  && dir && dir[0]))
+               dir = NULL;
+            if (dir && strlen(dir) + 40 < sizeof(csv))
+            {
+               sprintf(csv, "%s/virtualjaguar-bus-timeline.csv", dir);
+               sprintf(json, "%s/virtualjaguar-bus-timeline.json", dir);
+               req.on = 1;
+               req.capture_frame = 1;
+               req.csv_path = csv;
+               req.json_path = json;
+               no_dir_warned = 0;
+            }
+            else if (!no_dir_warned)
+            {
+               bus_profile_log_line("[bus timeline] the frontend gave no "
+                                    "usable save directory: nothing is "
+                                    "recorded");
+               no_dir_warned = 1;
+            }
+         }
+      }
+   }
+   if (req.on && env_lines && env_lines[0])
+   {
+      unsigned long a = strtoul(env_lines, &end, 10), b;
+      if (*end == ':')
+      {
+         b = strtoul(end + 1, &end, 10);
+         if (*end == '\0' && a <= b)
+         {
+            req.first_line = (uint32_t)(a > BUSTL_MAX_LINE ? BUSTL_MAX_LINE : a);
+            req.last_line = (uint32_t)(b > BUSTL_MAX_LINE ? BUSTL_MAX_LINE : b);
+         }
+      }
+   }
+   bus_timeline_configure(&req, bus_profile_log_line);
+}
+
 static void check_variables(void)
 {
    unsigned i;
@@ -3706,6 +3788,7 @@ static void check_variables(void)
    bus_arbiter_set_measured(busArbiter.enabled && var.value
                             && strcmp(var.value, "measured") == 0);
    m68kChargeJumps = busArbiter.measured;
+   bus_timeline_check_variables();   /* bus timeline (developers) */
 
    /* Bus profiler (developers): a readout of what the arbiter above
     * charges, so it is read after it.  VJ_BUS_PROFILE=<path> switches the
@@ -6849,6 +6932,7 @@ bool retro_load_game(const struct retro_game_info *info)
 
    /* A load that failed after the bus profiler started never reaches
     * retro_unload_game(): close that run so this one starts clean. */
+   bus_timeline_shutdown();
    bus_profile_shutdown();
 
    environ_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, desc);
@@ -7513,6 +7597,7 @@ void retro_unload_game(void)
    no_game_active    = false;
    update_option_visibility();
    /* Close the bus profile: writes its summary and closes the file. */
+   bus_timeline_shutdown();
    bus_profile_shutdown();
    JaguarDone();
 
@@ -7890,6 +7975,7 @@ void retro_deinit(void)
 
    /* Frontends may deinit without unloading: write the bus profile's
     * summary and close its file here too (a no-op when already closed). */
+   bus_timeline_shutdown();
    bus_profile_shutdown();
 
    /* Belt-and-suspenders: shut down emulator subsystems if the frontend
@@ -8546,7 +8632,9 @@ void retro_run(void)
    ShadowHiresFrameTick();
 
    DACPrepareFrame(vjs.hardwareTypeNTSC == 1 ? BUFNTSC : BUFPAL);
+   BUSTL_BEGIN_FRAME();
    JaguarExecuteNew();
+   BUSTL_END_FRAME();
    BUSPROF_END_FRAME();
    cheat_apply_all();
    /* Mix far-end voice into sampleBuffer after emulation, before the

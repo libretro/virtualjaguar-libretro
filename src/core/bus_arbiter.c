@@ -10,6 +10,7 @@
 #include "bus_profile.h"
 #include <string.h>
 #include <stdlib.h>
+#include "bus_timeline.h"
 
 struct BusArbiter busArbiter;
 
@@ -50,6 +51,12 @@ static const uint8_t dram_refresh_table[4] = { 5, 4, 4, 3 };
  * system clock.  See bus_arbiter_m68k_access() for why the 68K is charged
  * only the excess of an access over this. */
 #define M68K_BUS_CYCLE_SYSCLKS 8
+
+/* Bus timeline (bus_timeline.h): `n` 68K bus cycles, each the 68K's own
+ * 8-sysclk cycle, plus `wait_x100` sysclk-hundredths of wait states.  The
+ * BUSTL_* hooks below sit just ahead of the profiler's tallies. */
+#define BUSTL_M68K_CYCLES(n, wait_x100) \
+    BUSTL_ACCESS(BUSTL_M68K, (n) * (M68K_BUS_CYCLE_SYSCLKS * 100u) + (wait_x100))
 
 /* measured mode defaults (bus_arbiter.h): fitted to two bus probes run on
  * an NTSC Jaguar (2026-12-03): 68K loops in ROM and in DRAM with and
@@ -237,6 +244,8 @@ uint32_t bus_arbiter_charge_access(int master, uint32_t addr)
         cost *= busArbiter.contention_scale;
     if (busArbiter.measured && master == BM_GPU && (addr & 0xFFFFFF) < 0xE40000)
         cost = (cost * busArbiter.gpu_pct + 50u) / 100u;
+    if (master == BM_GPU)
+        BUSTL_ACCESS(BUSTL_GPU, cost * 100u);
     if (busArbiter.measured && master != BM_CPU && (addr & 0xFFFFFF) < 0xE40000
         && ((addr & 0xFFFFFF) < 0x200000 || (addr & 0xFFFFFF) >= 0x800000))
         busArbiter.risc_accum_x100 += busArbiter.risc_x100;
@@ -269,6 +278,7 @@ uint32_t bus_arbiter_m68k_access(uint32_t addr, uint32_t naccesses,
             uint32_t off = (10u - (busArbiter.rom_clocks < 10 ? busArbiter.rom_clocks : 10u)) * 100u;
             x100 = busArbiter.w_rom_x100 > off ? busArbiter.w_rom_x100 - off : 0u;
             x100 *= naccesses;
+            BUSTL_M68K_CYCLES(naccesses, x100);
             BUSPROF_ADD(BUSPROF_M68K_WAIT_ROM, x100, x100 ? naccesses : 0u);
         }
         else if (addr < 0xF00000)
@@ -285,15 +295,20 @@ uint32_t bus_arbiter_m68k_access(uint32_t addr, uint32_t naccesses,
                 x100 += busArbiter.w_miss_x100;
                 busArbiter.m68k_row = row;
             }
+            BUSTL_M68K_CYCLES(naccesses, x100);
             BUSPROF_ADD(BUSPROF_M68K_WAIT_DRAM, x100, x100 ? naccesses : 0u);
         }
         else
         {
             x100 = per_access * 100u + busArbiter.m68k_overhead_x100;
             if (x100 <= M68K_BUS_CYCLE_SYSCLKS * 100u)
+            {
+                BUSTL_M68K_CYCLES(naccesses, 0u);
                 return 0;
+            }
             x100 -= M68K_BUS_CYCLE_SYSCLKS * 100u;
             x100 *= naccesses;
+            BUSTL_M68K_CYCLES(naccesses, x100);
             BUSPROF_ADD(BUSPROF_M68K_WAIT_IO, x100, naccesses);
         }
         /* carry is in sysclk x scale_pct units (see below) */
@@ -323,7 +338,10 @@ uint32_t bus_arbiter_m68k_access(uint32_t addr, uint32_t naccesses,
      * unaffected -- a RISC LOAD/STORE has no comparable built-in bus
      * cycle to subtract, so it still pays the full access cost. */
     if (per_access <= M68K_BUS_CYCLE_SYSCLKS)
+    {
+        BUSTL_M68K_CYCLES(naccesses, 0u);
         return 0;
+    }
     per_access -= M68K_BUS_CYCLE_SYSCLKS;
 
     if (busArbiter.contention_scale > 1)
@@ -332,6 +350,7 @@ uint32_t bus_arbiter_m68k_access(uint32_t addr, uint32_t naccesses,
     sysclks = per_access * naccesses;
     if (sysclks == 0)
         return 0;
+    BUSTL_M68K_CYCLES(naccesses, sysclks * 100u);
     BUSPROF_ADD(((addr & 0xFFFFFF) >= 0x800000 && (addr & 0xFFFFFF) < 0xE40000)
                    ? BUSPROF_M68K_WAIT_ROM
                    : (addr & 0xFFFFFF) >= 0xF00000 ? BUSPROF_M68K_WAIT_IO
@@ -398,6 +417,7 @@ uint32_t bus_arbiter_dsp_access(uint32_t addr, int is_long)
      * before S1; the DSP always pays its real 1x bus cost.  Scaling it
      * too starved Doom's MiniLoop on the dspfinished handshake at
      * scales >= 10 -- a property of the stress knob, not of hardware. */
+    BUSTL_ACCESS(BUSTL_DSP, cost * 100u);
     BUSPROF_ADD(BUSPROF_DSP_BUS, cost * 100u, 1);
     return cost;
 }
@@ -436,6 +456,7 @@ uint32_t bus_arbiter_op_take(void)
         clks *= busArbiter.contention_scale;
         risc *= busArbiter.contention_scale;
     }
+    BUSTL_OP(clks - risc);
     BUSPROF_ADD(BUSPROF_OP_HOLD, (clks - risc) * 100u, clks > risc ? 1 : 0);
     BUSPROF_ADD(BUSPROF_RISC_HOLD, risc * 100u, risc ? 1 : 0);
     return clks;
@@ -453,6 +474,8 @@ uint32_t bus_arbiter_refresh_clocks(uint32_t elapsed_sysclks)
     clks = nrefresh * busArbiter.dram_refresh_clks;
     if (busArbiter.contention_scale > 1)
         clks *= busArbiter.contention_scale;
+    BUSTL_REFRESH(elapsed_sysclks, busArbiter.refresh_clk_carry, period,
+                  nrefresh, nrefresh ? clks / nrefresh : 0u);
     BUSPROF_ADD(BUSPROF_REFRESH_HOLD, clks * 100u, nrefresh);
     return clks;
 }

@@ -1,0 +1,425 @@
+/* test_bus_timeline.c -- unit test for the bus ownership timeline
+ * (src/core/bus_timeline.c, issue #1325).
+ *
+ * The timeline has no model of its own: it places the charges the bus
+ * arbiter already makes on the emulator's clock.  So the test supplies a
+ * fake clock, drives the hooks (directly and through the arbiter), and
+ * checks span placement, merging, idle filling, the scanline window, the
+ * frame-N capture and its files, the span cap, and that nothing is
+ * recorded -- and no charge changes -- while it is off.
+ *
+ * Links bus_arbiter.c, bus_profile.c and bus_timeline.c directly (like
+ * test_bus_profile).
+ */
+#include <string.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdint.h>
+#include "../src/core/bus_arbiter.h"
+#include "../src/core/bus_profile.h"
+#include "../src/core/bus_timeline.h"
+
+static int fails = 0;
+static int passes = 0;
+
+static void check(int cond, const char *what)
+{
+    printf("%s %s\n", cond ? "PASS" : "FAIL", what);
+    if (cond)
+        passes++;
+    else
+        fails++;
+}
+
+/* Fake clock: one time for every master, plus an offset for one of them
+ * (a RISC running ahead of the 68000 inside a slice). */
+static double clk_now = 0.0;
+static int clk_ahead_master = -1;
+static double clk_ahead = 0.0;
+
+static double fake_clock(int master)
+{
+    if (master == clk_ahead_master)
+        return clk_now + clk_ahead;
+    return clk_now;
+}
+
+static int log_lines = 0;
+static void count_log(const char *line)
+{
+    (void)line;
+    log_lines++;
+}
+
+static const struct BusTlSpan *find_span(const struct BusTlFrame *f,
+                                         int master, int nth)
+{
+    uint32_t i;
+    for (i = 0; i < f->nspans; i++)
+        if (f->spans[i].master == master && nth-- == 0)
+            return &f->spans[i];
+    return NULL;
+}
+
+static int count_master(const struct BusTlFrame *f, int master)
+{
+    uint32_t i;
+    int n = 0;
+    for (i = 0; i < f->nspans; i++)
+        if (f->spans[i].master == master)
+            n++;
+    return n;
+}
+
+static int span_is(const struct BusTlSpan *s, uint32_t start, uint32_t len,
+                   uint32_t busy, unsigned line)
+{
+    return s && s->start == start && s->len == len && s->busy == busy
+           && s->line == line;
+}
+
+/* Spans sorted by start; one master's spans never overlap. */
+static int well_formed(const struct BusTlFrame *f)
+{
+    uint32_t i, end[BUSTL_MASTER_COUNT];
+    int m;
+    for (m = 0; m < BUSTL_MASTER_COUNT; m++)
+        end[m] = 0;
+    for (i = 0; i < f->nspans; i++)
+    {
+        const struct BusTlSpan *s = &f->spans[i];
+        if (s->master >= BUSTL_MASTER_COUNT || s->busy > s->len || s->len == 0)
+            return 0;
+        if (i && s->start < f->spans[i - 1].start)
+            return 0;
+        if (s->start < end[s->master])
+            return 0;
+        end[s->master] = s->start + s->len;
+    }
+    return 1;
+}
+
+static int file_lines(const char *path, const char *needle, int *matches)
+{
+    char line[512];
+    FILE *fp = fopen(path, "r");
+    int n = 0;
+    *matches = 0;
+    if (!fp)
+        return -1;
+    while (fgets(line, sizeof(line), fp))
+    {
+        n++;
+        if (needle && strstr(line, needle))
+            (*matches)++;
+    }
+    fclose(fp);
+    return n;
+}
+
+static int file_has(const char *path, const char *needle)
+{
+    int m = 0;
+    return file_lines(path, needle, &m) > 0 && m > 0;
+}
+
+int main(void)
+{
+    const struct BusTlFrame *f;
+    struct BusTlRequest req;
+    const char *csv = "test_bus_timeline.tmp.csv";
+    const char *json = "test_bus_timeline.tmp.json";
+    uint32_t a0, a1, a2, i, sum;
+    int m, lines, matches;
+
+    bus_arbiter_init();
+    bus_arbiter_update_memcon(0x1861);
+    bus_arbiter_update_memcon2(0x35CC);
+    busArbiter.enabled = 1;
+    busArbiter.contention_scale = 1;
+    bus_timeline_set_clock(fake_clock);
+
+    /* ---- off ---------------------------------------------------------- */
+    check(busTimelineActive == 0 && busTimelineOn == 0, "off by default");
+    BUSTL_ACCESS(BUSTL_GPU, 800);
+    BUSTL_HALFLINE(0);
+    BUSTL_END_FRAME();
+    check(bus_timeline_last() == NULL, "off: hooks record nothing");
+    check(strcmp(bus_timeline_master_name(BUSTL_M68K), "m68k") == 0
+          && strcmp(bus_timeline_master_name(BUSTL_REFRESH), "refresh") == 0
+          && strcmp(bus_timeline_master_name(BUSTL_IDLE), "idle") == 0
+          && bus_timeline_master_name(BUSTL_MASTER_COUNT) == NULL
+          && bus_timeline_master_name(-1) == NULL,
+          "master names");
+
+    /* Off: the arbiter's charges, for the on/off comparison below. */
+    a0 = bus_arbiter_charge_access(BM_GPU, 0x00080000);
+    a1 = bus_arbiter_dsp_access(0x00080000, 1);
+    a2 = bus_arbiter_m68k_access(0x00800000, 2, 100);
+
+    /* ---- live recording, every line ---------------------------------- */
+    memset(&req, 0, sizeof(req));
+    req.on = 1;
+    req.capture_frame = 0;
+    req.first_line = 0;
+    req.last_line = BUSTL_MAX_LINE;
+    clk_now = 500.0;
+    bus_timeline_configure(&req, count_log);
+    check(busTimelineOn == 1 && busTimelineActive == 1, "configure starts recording");
+
+    /* The frame really starts later than the request (option read before
+     * the first frame): BEGIN_FRAME latches it. */
+    clk_now = 1000.0;
+    BUSTL_BEGIN_FRAME();
+    BUSTL_HALFLINE(0);                       /* line 0 at rel 0        */
+    BUSTL_ACCESS(BUSTL_M68K, 800);           /* 0..8                   */
+    clk_now = 1008.0;
+    BUSTL_ACCESS(BUSTL_M68K, 800);           /* 8..16: merges          */
+    clk_now = 1000.0;
+    BUSTL_ACCESS(BUSTL_GPU, 300);            /* 0..3                   */
+    BUSTL_ACCESS(BUSTL_GPU, 300);            /* same clock: after it   */
+    BUSTL_ACCESS(BUSTL_GPU, 0);              /* nothing                */
+    clk_now = 1100.0;
+    BUSTL_HALFLINE(2);                       /* line 1 at rel 100      */
+    BUSTL_OP(20);                            /* 100..120               */
+    /* 100 clocks of refresh window [1100, 1200), period 64, 40 carried in:
+     * refreshes at +24 and +88, 5 clocks each, 12 carried out. */
+    clk_now = 1200.0;
+    BUSTL_REFRESH(100, 12, 64, 2, 5);
+    clk_now = 1300.0;
+    BUSTL_END_FRAME();
+
+    f = bus_timeline_last();
+    check(f != NULL, "live: frame captured");
+    if (!f)
+        return 1;
+    check(f->frame == 1 && f->frame_clks == 300, "live: frame 1 lasted 300 clocks");
+    check(f->window_start == 0 && f->window_clks == 300, "live: window is the whole frame");
+    check(well_formed(f), "live: spans sorted, a master's spans do not overlap");
+    check(span_is(find_span(f, BUSTL_M68K, 0), 0, 16, 16, 0)
+          && count_master(f, BUSTL_M68K) == 1,
+          "live: back-to-back 68K cycles merge into one span");
+    check(span_is(find_span(f, BUSTL_GPU, 0), 0, 6, 6, 0),
+          "live: GPU charges at one clock queue behind each other");
+    check(span_is(find_span(f, BUSTL_OP, 0), 100, 20, 20, 1), "live: OP span on line 1");
+    check(span_is(find_span(f, BUSTL_REFRESH, 0), 124, 5, 5, 1)
+          && span_is(find_span(f, BUSTL_REFRESH, 1), 188, 5, 5, 1),
+          "live: refreshes where the refresh period puts them");
+    check(span_is(find_span(f, BUSTL_IDLE, 0), 16, 84, 84, 0)
+          && span_is(find_span(f, BUSTL_IDLE, 1), 120, 4, 4, 1)
+          && span_is(find_span(f, BUSTL_IDLE, 3), 193, 107, 107, 1)
+          && count_master(f, BUSTL_IDLE) == 4,
+          "live: idle spans fill the gaps");
+    check(f->busy[BUSTL_M68K] == 16 && f->busy[BUSTL_GPU] == 6
+          && f->busy[BUSTL_OP] == 20 && f->busy[BUSTL_REFRESH] == 10
+          && f->busy[BUSTL_IDLE] == 254 && f->busy[BUSTL_DSP] == 0,
+          "live: busy totals");
+    check(busTimelineActive == 1, "live: still recording after the frame");
+
+    /* Frame 2 through the arbiter: same charges as when off, now placed. */
+    clk_now = 2000.0;
+    BUSTL_BEGIN_FRAME();
+    check(bus_arbiter_charge_access(BM_GPU, 0x00080000) == a0
+          && bus_arbiter_dsp_access(0x00080000, 1) == a1
+          && bus_arbiter_m68k_access(0x00800000, 2, 100) == a2,
+          "arbiter charges are the same on and off");
+    clk_now = 2400.0;
+    BUSTL_END_FRAME();
+    f = bus_timeline_last();
+    check(f && f->frame == 2 && f->frame_clks == 1100,
+          "live: frame 2 starts where frame 1 ended");
+    check(f && f->busy[BUSTL_GPU] == a0 && f->busy[BUSTL_DSP] == a1
+          && find_span(f, BUSTL_GPU, 0) && find_span(f, BUSTL_GPU, 0)->start == 700,
+          "arbiter: GPU and DSP charges are recorded at their clock");
+    check(f && f->busy[BUSTL_M68K] >= 16, "arbiter: 68K bus cycles cost at least 8 clocks each");
+
+    /* A RISC clock ahead of the frame's end: its span goes to the next. */
+    clk_now = 3000.0;
+    clk_ahead_master = BUSTL_GPU;
+    clk_ahead = 40.0;
+    BUSTL_ACCESS(BUSTL_GPU, 500);            /* abs 3040, frame ends 3000 */
+    clk_ahead_master = -1;
+    BUSTL_END_FRAME();
+    f = bus_timeline_last();
+    check(f && f->frame == 3 && count_master(f, BUSTL_GPU) == 0,
+          "carry: span past the frame's end is not in this frame");
+    clk_now = 3100.0;
+    BUSTL_END_FRAME();
+    f = bus_timeline_last();
+    check(f && f->frame == 4 && find_span(f, BUSTL_GPU, 0)
+          && find_span(f, BUSTL_GPU, 0)->start == 40
+          && find_span(f, BUSTL_GPU, 0)->busy == 5,
+          "carry: it opens the next frame");
+
+    /* A master billed more than the frame lasted: the excess stays in
+     * this frame (past its end), and the next frame's row starts at the
+     * clock again instead of drifting later frame after frame. */
+    clk_now = 3200.0;
+    for (i = 0; i < 15; i++)
+        BUSTL_ACCESS(BUSTL_M68K, 1000);      /* 150 clocks at one clock */
+    clk_now = 3300.0;
+    BUSTL_END_FRAME();
+    f = bus_timeline_last();
+    check(f && find_span(f, BUSTL_M68K, 0)
+          && span_is(find_span(f, BUSTL_M68K, 0), 100, 150, 150,
+                     find_span(f, BUSTL_M68K, 0)->line)
+          && f->frame_clks == 200,
+          "overbill: the excess stays in its frame");
+    clk_now = 3300.0;
+    BUSTL_ACCESS(BUSTL_M68K, 800);
+    clk_now = 3400.0;
+    BUSTL_END_FRAME();
+    f = bus_timeline_last();
+    check(f && find_span(f, BUSTL_M68K, 0)
+          && span_is(find_span(f, BUSTL_M68K, 0), 0, 8, 8,
+                     find_span(f, BUSTL_M68K, 0)->line),
+          "overbill: the next frame's row starts at the clock");
+
+    /* ---- scanline range ----------------------------------------------- */
+    req.first_line = 1;
+    req.last_line = 1;
+    bus_timeline_configure(&req, count_log);
+    clk_now = 5000.0;
+    BUSTL_BEGIN_FRAME();
+    BUSTL_HALFLINE(0);                       /* line 0: 0..100         */
+    BUSTL_ACCESS(BUSTL_M68K, 800);           /* outside the range      */
+    clk_now = 5100.0;
+    BUSTL_HALFLINE(2);                       /* line 1: 100..150       */
+    clk_now = 5110.0;
+    BUSTL_ACCESS(BUSTL_DSP, 1000);           /* 110..120               */
+    clk_now = 5150.0;
+    BUSTL_HALFLINE(3);                       /* line 1, 2nd half: ..200 */
+    clk_now = 5200.0;
+    BUSTL_HALFLINE(4);                       /* line 2: outside        */
+    BUSTL_ACCESS(BUSTL_DSP, 1000);
+    clk_now = 5300.0;
+    BUSTL_END_FRAME();
+    f = bus_timeline_last();
+    check(f && f->frame == 1, "range: a new request starts at frame 1");
+    check(f && f->first_line == 1 && f->last_line == 1
+          && f->window_start == 100 && f->window_clks == 100,
+          "range: window is line 1");
+    check(f && f->busy[BUSTL_M68K] == 0 && count_master(f, BUSTL_DSP) == 1
+          && span_is(find_span(f, BUSTL_DSP, 0), 110, 10, 10, 1),
+          "range: only spans on line 1 are kept");
+    check(f && span_is(find_span(f, BUSTL_IDLE, 0), 100, 10, 10, 1)
+          && span_is(find_span(f, BUSTL_IDLE, 1), 120, 80, 80, 1)
+          && f->busy[BUSTL_IDLE] == 90,
+          "range: idle fills only the window");
+
+    /* ---- frame N to files --------------------------------------------- */
+    remove(csv);
+    remove(json);
+    req.capture_frame = 2;
+    req.first_line = 0;
+    req.last_line = BUSTL_MAX_LINE;
+    req.csv_path = csv;
+    req.json_path = json;
+    log_lines = 0;
+    bus_timeline_configure(&req, count_log);
+    check(busTimelineOn == 1 && busTimelineActive == 0,
+          "capture 2: frame 1 is counted, not recorded");
+    clk_now = 6000.0;
+    BUSTL_BEGIN_FRAME();
+    BUSTL_ACCESS(BUSTL_GPU, 800);
+    clk_now = 6100.0;
+    BUSTL_END_FRAME();
+    check(busTimelineActive == 1, "capture 2: recording frame 2");
+    BUSTL_HALFLINE(0);
+    BUSTL_ACCESS(BUSTL_BLITTER, 0);          /* not a launcher-placed hook */
+    bus_timeline_blit(BUSTL_GPU, 30);        /* 0..30                  */
+    clk_now = 6150.0;
+    BUSTL_ACCESS(BUSTL_M68K, 800);           /* 50..58                 */
+    clk_now = 6200.0;
+    BUSTL_END_FRAME();
+    check(busTimelineActive == 0 && busTimelineOn == 0, "capture 2: stops after frame 2");
+    f = bus_timeline_last();
+    check(f && f->frame == 2 && f->busy[BUSTL_GPU] == 0
+          && span_is(find_span(f, BUSTL_BLITTER, 0), 0, 30, 30, 0)
+          && span_is(find_span(f, BUSTL_M68K, 0), 50, 8, 8, 0),
+          "capture 2: frame 2's spans");
+    check(log_lines == 2, "capture 2: one log line a file");
+    lines = file_lines(csv, ",idle,", &matches);
+    check(lines == (int)f->nspans + 1 && matches == count_master(f, BUSTL_IDLE),
+          "csv: header plus one row a span");
+    check(file_has(csv, "frame,master,start,len,busy,line")
+          && file_has(csv, "2,blitter,0,30,30,0") && file_has(csv, "2,m68k,50,8,8,0"),
+          "csv: rows");
+    check(file_has(json, "\"frame\":2,\"frame_clks\":100")
+          && file_has(json, "\"blitter\":30")
+          && file_has(json, "\"share_pct\":{\"m68k\":8.00,\"gpu\":0.00,\"dsp\":0.00,\"blitter\":30.00")
+          && file_has(json, "[\"blitter\",0,30,30,0]")
+          && file_has(json, "\"spans_dropped\":0"),
+          "json: header, totals, shares, spans");
+
+    /* The same request again does not record again. */
+    bus_timeline_configure(&req, count_log);
+    check(busTimelineOn == 0, "capture 2: same request again stays off");
+    BUSTL_ACCESS(BUSTL_GPU, 800);
+    BUSTL_END_FRAME();
+    check(bus_timeline_last() && bus_timeline_last()->frame == 2,
+          "capture 2: nothing more recorded");
+
+    /* ---- the debugger's request wins while on ------------------------- */
+    check(bus_timeline_debug(1, 0, 2000) == 1 && busTimelineOn && busTimelineActive,
+          "debug: on");
+    clk_now = 7000.0;
+    BUSTL_BEGIN_FRAME();
+    BUSTL_ACCESS(BUSTL_DSP, 400);
+    clk_now = 7050.0;
+    BUSTL_END_FRAME();
+    f = bus_timeline_last();
+    check(f && f->frame == 1 && f->last_line == BUSTL_MAX_LINE
+          && f->busy[BUSTL_DSP] == 4 && busTimelineActive,
+          "debug: records every frame, range clamped");
+    log_lines = 0;
+    clk_now = 7100.0;
+    BUSTL_END_FRAME();
+    check(log_lines == 0, "debug: writes no files");
+    bus_timeline_debug(0, 0, 0);
+    check(busTimelineOn == 0, "debug off: the finished option request stays off");
+
+    /* ---- the span cap ------------------------------------------------- */
+    bus_timeline_debug(1, 0, BUSTL_MAX_LINE);
+    clk_now = 10000.0;
+    BUSTL_BEGIN_FRAME();
+    for (i = 0; i < BUSTL_MAX_SPANS + 10u; i++)
+    {
+        clk_now = 10000.0 + 10.0 * i;
+        BUSTL_ACCESS(BUSTL_DSP, 100);
+    }
+    clk_now = 10000.0 + 10.0 * (BUSTL_MAX_SPANS + 10u);
+    BUSTL_END_FRAME();
+    f = bus_timeline_last();
+    check(f && f->dropped == 10 && count_master(f, BUSTL_DSP) == (int)BUSTL_MAX_SPANS,
+          "cap: spans past the cap are dropped and counted");
+    check(f && f->busy[BUSTL_DSP] == BUSTL_MAX_SPANS + 10u,
+          "cap: dropped spans' clocks still count");
+    sum = 0;
+    if (f)
+        for (m = 0; m < BUSTL_MASTER_COUNT; m++)
+            sum += (uint32_t)f->busy[m];
+    check(f && sum == f->window_clks + 10u,
+          "cap: totals add up");
+    check(f && well_formed(f), "cap: spans well formed");
+
+    /* ---- off again ---------------------------------------------------- */
+    bus_timeline_shutdown();
+    check(busTimelineOn == 0 && busTimelineActive == 0 && bus_timeline_last() == NULL,
+          "shutdown: off, buffers freed");
+    req.capture_frame = 0;
+    req.csv_path = NULL;
+    req.json_path = NULL;
+    bus_timeline_configure(&req, count_log);
+    check(busTimelineOn == 1, "shutdown forgets the finished request");
+    bus_timeline_configure(NULL, count_log);
+    check(busTimelineOn == 0, "configure(NULL) withdraws the request");
+    check(bus_timeline_write_csv(NULL, csv) == 0
+          && bus_timeline_write_json(NULL, "") == 0,
+          "writers refuse a missing frame or path");
+
+    remove(csv);
+    remove(json);
+    printf("%d passed, %d failed\n", passes, fails);
+    return fails ? 1 : 0;
+}
