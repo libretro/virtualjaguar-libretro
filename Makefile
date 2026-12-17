@@ -3191,6 +3191,7 @@ test/tools/test_runahead_determinism: test/tools/test_runahead_determinism.c \
 		$(if $(filter Linux,$(shell uname -s)),-ldl -lrt) -lm
 
 test/tools/test_gdbstub_step: test/tools/test_gdbstub_step.c \
+		src/debug/vj_debug_iface.h src/core/vj_frontend_ext.h \
 		test/harness/harness.c test/harness/harness.h
 	$(CC) -O2 -Wall -std=gnu99 $(INCFLAGS) \
 		-o $@ test/tools/test_gdbstub_step.c \

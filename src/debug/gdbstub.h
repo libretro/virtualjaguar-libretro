@@ -46,7 +46,10 @@ int GDBEncodePacket(const char *payload, int len, char *out, int outMax);
 #define GDB_RISC_REG_FLAGS  33
 #define GDB_RISC_NUM_REGS   34
 
-/* Stop reasons, used to build the stop-reply and for logging. */
+/* Stop reasons, used to build the stop-reply and for logging. Besides the
+ * stop-reply builder (gdbstub.c), VJDbgHaltReason() in vjdebug.c maps
+ * each of these onto a VJ_DBG_STOP_* for the app: a new one needs a case
+ * there too. */
 #define GDB_STOP_BREAKPOINT 0
 #define GDB_STOP_WATCHPOINT 1
 #define GDB_STOP_STEP       2

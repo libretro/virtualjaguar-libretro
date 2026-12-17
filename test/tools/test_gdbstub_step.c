@@ -9,6 +9,16 @@
  * `monitor target gpu` re-points registers / stepping / breakpoints at
  * the GPU, and that a raw ^C (0x03) halts a running machine with T02.
  *
+ * The app's debug interface (vj_debug_iface.h) is attached alongside the
+ * socket client, as a frontend with its debugger open would be: an app
+ * breakpoint at the client's Z1 address keeps that stop a hwbreak, the
+ * app's break_clear leaves the client's Z1 armed, and the app sees a
+ * client's ^C as VJ_DBG_STOP_USER, not as a breakpoint.
+ *
+ * The stub's port is one the OS hands out (bind to port 0), confirmed
+ * taken by the core once it has loaded, so a busy port can not fail the
+ * test or point the client at some other program.
+ *
  * Same two-thread shape as gdb_determinism_probe.c: the main thread runs
  * retro_run() (the stub's per-frame poll, and GDBHalt() blocking inside
  * it while halted), a client thread speaks RSP and records the verdict.
@@ -29,6 +39,8 @@
  * Usage: test_gdbstub_step <core> <rom> [--quiet]
  */
 #include "../harness/harness.h"
+#include "vj_frontend_ext.h"
+#include "vj_debug_iface.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -39,6 +51,7 @@
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <sys/select.h>
+#include <errno.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
 
@@ -51,7 +64,21 @@ typedef struct {
     int  passed;
     int  failed;
     int  quiet;
+    /* Requests from the client thread to the app host, served on the
+     * main thread from inside its halt_pump (the core is single-threaded:
+     * the debug interface is only ever called from there). */
+    volatile int      appOp;       /* APP_OP_*; 0 = nothing pending */
+    volatile unsigned appAddr;
+    volatile int      appResult;
+    volatile int      appDone;
+    volatile int      hostReason;  /* halt_reason() at the last pump call, or -1 */
 } step_ctx;
+
+#define APP_OP_BREAK_SET   1
+#define APP_OP_BREAK_CLEAR 2
+
+static const struct vj_debug_iface *g_if;
+static step_ctx *g_ctx;
 
 static unsigned char cksum(const char *p, size_t len)
 {
@@ -178,6 +205,38 @@ static void check(step_ctx *c, int ok, const char *what, const char *got)
     }
 }
 
+/* Runs one debug-interface call on the main thread (the app host's
+ * halt_pump) while the machine is halted; returns its result, or -1 if
+ * the pump never picked it up. */
+static int app_call(step_ctx *c, int op, unsigned addr)
+{
+    int i;
+
+    c->appDone   = 0;
+    c->appResult = -1;
+    c->appAddr   = addr;
+    __sync_synchronize();
+    c->appOp     = op;
+    for (i = 0; i < 2500 && !c->appDone; i++)
+        usleep(2000);
+    __sync_synchronize();
+    return c->appDone ? c->appResult : -1;
+}
+
+/* What the app's halt_reason() says about the current halt: read fresh
+ * by the pump, which keeps being called for as long as the machine stays
+ * halted. -1 if the pump is not running (the machine is not halted). */
+static int app_halt_reason(step_ctx *c)
+{
+    int i;
+
+    c->hostReason = -1;
+    __sync_synchronize();
+    for (i = 0; i < 2500 && c->hostReason == -1; i++)
+        usleep(2000);
+    return c->hostReason;
+}
+
 static void monitor_hex(const char *text, char *out)
 {
     static const char hx[] = "0123456789abcdef";
@@ -291,12 +350,30 @@ static void session(step_ctx *c)
      * stop reason it set. */
     n = cmd(c, "Z1,1010,2", r, sizeof(r));
     check(c, n > 0 && strcmp(r, "OK") == 0, "Z1 at $1010", r);
+    /* The app arms the same address: one owner more, still the client's
+     * hardware breakpoint. */
+    check(c, app_call(c, APP_OP_BREAK_SET, 0x1010) == 1,
+          "app break_set at the Z1 address", "");
     n = wait_stop(c, "c", r, sizeof(r));
     check(c, n > 0 && strstr(r, "T05") == r && strstr(r, "hwbreak:;") != NULL &&
           strstr(r, "swbreak") == NULL,
-          "c stops at the Z1 breakpoint (T05 hwbreak)", r);
+          "c stops at the Z1 breakpoint (T05 hwbreak, app bp on it too)", r);
     n = cmd(c, "p11", r, sizeof(r));
     check(c, n > 0 && strcmp(r, "00001010") == 0, "hardware breakpoint pc is $1010", r);
+    check(c, app_halt_reason(c) == VJ_DBG_STOP_BREAKPOINT,
+          "the app sees that halt as a breakpoint", "");
+    /* The app lets go of its breakpoint: the client's Z1 must stay armed. */
+    check(c, app_call(c, APP_OP_BREAK_CLEAR, 0x1010) == 1,
+          "app break_clear at the Z1 address", "");
+    n = cmd(c, "P11=00001004", r, sizeof(r));
+    check(c, n > 0 && strcmp(r, "OK") == 0, "P11 back to $1004", r);
+    n = wait_stop(c, "c", r, sizeof(r));
+    check(c, n > 0 && strstr(r, "T05") == r && strstr(r, "hwbreak:;") != NULL,
+          "the Z1 survives the app's break_clear (T05 hwbreak)", r);
+    if (n <= 0)
+        return;   /* the machine ran on past $1010: nothing below can hold */
+    n = cmd(c, "p11", r, sizeof(r));
+    check(c, n > 0 && strcmp(r, "00001010") == 0, "stopped at $1010 again", r);
     n = cmd(c, "z1,1010,2", r, sizeof(r));
     check(c, n > 0 && strcmp(r, "OK") == 0, "z1 removes it", r);
 
@@ -360,6 +437,8 @@ static void session(step_ctx *c)
     send(c->fd, "\x03", 1, 0);
     n = wait_stop(c, NULL, r, sizeof(r));
     check(c, n > 0 && strncmp(r, "T02", 3) == 0, "a fresh ^C still halts with T02", r);
+    check(c, app_halt_reason(c) == VJ_DBG_STOP_USER,
+          "the app sees the client's ^C as a user halt, not a breakpoint", "");
 
     /* --- back to the 68K; continue, then ^C ------------------------- */
     monitor_hex("target 68k", pkt);
@@ -371,6 +450,8 @@ static void session(step_ctx *c)
     send(c->fd, "\x03", 1, 0);
     n = wait_stop(c, NULL, r, sizeof(r));
     check(c, n > 0 && strncmp(r, "T02", 3) == 0, "^C halts a running machine with T02", r);
+    check(c, app_halt_reason(c) == VJ_DBG_STOP_USER,
+          "the app sees that ^C as a user halt too", "");
     n = cmd(c, "p11", r, sizeof(r));
     check(c, n > 0 && strcmp(r, "0000101a") == 0, "^C stopped the 68K in its bra.s * loop", r);
     n = wait_stop(c, "s", r, sizeof(r));
@@ -426,35 +507,154 @@ static bool on_frame(void *ud, unsigned frame)
     return !c->done;
 }
 
+/* ---- the app side: a frontend with the debug interface ------------- */
+
+static bool env_hook(unsigned cmd, void *data)
+{
+    if (cmd == VJ_ENV_HELLO) {
+        struct vj_env_hello *h = (struct vj_env_hello *)data;
+        if (!h)
+            return false;
+        h->caps_out = VJ_CAP_EVENTS | VJ_CAP_DEBUG;
+        return true;
+    }
+    if (cmd == VJ_ENV_SET_DEBUG_IFACE) {
+        g_if = (const struct vj_debug_iface *)data;
+        return true;
+    }
+    return cmd == VJ_ENV_EVENT;
+}
+
+/* Never resumes the machine itself (the socket client drives it); serves
+ * the client thread's app_call()s and records halt_reason(). */
+static int host_pump(void *user, int target, unsigned pc)
+{
+    step_ctx *c = g_ctx;
+    (void)user;
+    (void)target;
+    (void)pc;
+
+    __sync_synchronize();
+    if (c->appOp) {
+        if (c->appOp == APP_OP_BREAK_SET)
+            c->appResult = g_if->break_set(VJ_DBG_TARGET_M68K, c->appAddr);
+        else if (c->appOp == APP_OP_BREAK_CLEAR)
+            c->appResult = g_if->break_clear(VJ_DBG_TARGET_M68K, c->appAddr);
+        c->appOp = 0;
+        __sync_synchronize();
+        c->appDone = 1;
+    }
+    c->hostReason = g_if->halt_reason();
+    return VJ_DBG_RESUME_NONE;
+}
+
+static struct vj_debug_host g_host = { sizeof(struct vj_debug_host), NULL, host_pump };
+
+/* ---- the stub's port ------------------------------------------------- */
+
+/* A loopback port nobody holds right now, from the OS (bind to port 0).
+ * -1 if none can be had. */
+static int pick_free_port(void)
+{
+    struct sockaddr_in addr;
+    socklen_t len = sizeof(addr);
+    int fd, port = -1;
+
+    fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0)
+        return -1;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family      = AF_INET;
+    addr.sin_port        = 0;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) == 0 &&
+        getsockname(fd, (struct sockaddr *)&addr, &len) == 0)
+        port = ntohs(addr.sin_port);
+    close(fd);
+    return port;
+}
+
+/* Something is listening on the loopback port (the core's stub, once it
+ * has loaded): binding it is refused as in use. */
+static int port_is_held(int port)
+{
+    struct sockaddr_in addr;
+    int fd, held;
+
+    fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0)
+        return 0;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family      = AF_INET;
+    addr.sin_port        = htons((unsigned short)port);
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    held = bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0 && errno == EADDRINUSE;
+    close(fd);
+    return held;
+}
+
+#define PORT_ATTEMPTS 5
+
 int main(int argc, char **argv)
 {
     harness_config cfg = HARNESS_CONFIG_DEFAULT;
     step_ctx ctx;
     pthread_t tid;
     static char portval[16];
+    int attempt, listening = 0;
 
     memset(&ctx, 0, sizeof(ctx));
-    /* Out of the way of the probes' fixed 2234x ports, and per-process
-     * so two concurrent `make test` runs do not collide. */
-    ctx.port = 24000 + (int)(getpid() % 4000);
-    snprintf(portval, sizeof(portval), "%d", ctx.port);
+    g_ctx = &ctx;
+    harness_set_env_hook(env_hook);
 
-    cfg.frames = 3000;   /* upper bound; the client ends the run */
-    if (!harness_init_from_args(&cfg, argc, argv))
-        return 1;
-    if (!cfg.rom_path) {
-        fprintf(stderr, "test_gdbstub_step: no ROM given\n");
+    /* The port is free when picked, but another program can take it
+     * before the core binds it: then load again on a fresh one. */
+    for (attempt = 0; attempt < PORT_ATTEMPTS && !listening; attempt++) {
+        harness_config fresh = HARNESS_CONFIG_DEFAULT;
+
+        ctx.port = pick_free_port();
+        if (ctx.port <= 0) {
+            fprintf(stderr, "test_gdbstub_step: no free loopback port to give the stub\n");
+            return 1;
+        }
+        snprintf(portval, sizeof(portval), "%d", ctx.port);
+
+        cfg = fresh;
+        cfg.frames = 3000;   /* upper bound; the client ends the run */
+        g_if = NULL;
+        if (!harness_init_from_args(&cfg, argc, argv))
+            return 1;
+        if (!cfg.rom_path) {
+            fprintf(stderr, "test_gdbstub_step: no ROM given\n");
+            return 1;
+        }
+        ctx.quiet = cfg.quiet;
+        harness_set_option(&cfg, "virtualjaguar_gdb_stub", "enabled");
+        harness_set_option(&cfg, "virtualjaguar_gdb_wait", "enabled");
+        harness_set_option(&cfg, "virtualjaguar_gdb_port", portval);
+        cfg.frame_callback      = on_frame;
+        cfg.frame_callback_data = &ctx;
+
+        if (!harness_load_rom(&cfg))
+            return 1;
+        listening = port_is_held(ctx.port);
+        if (!listening) {
+            fprintf(stderr, "test_gdbstub_step: the stub did not get port %d "
+                    "(taken by another program?); retrying on another\n", ctx.port);
+            harness_shutdown(&cfg);
+        }
+    }
+    if (!listening) {
+        fprintf(stderr, "test_gdbstub_step: FAIL  the stub could not listen on any of "
+                "%d free ports\n", PORT_ATTEMPTS);
         return 1;
     }
-    ctx.quiet = cfg.quiet;
-    harness_set_option(&cfg, "virtualjaguar_gdb_stub", "enabled");
-    harness_set_option(&cfg, "virtualjaguar_gdb_wait", "enabled");
-    harness_set_option(&cfg, "virtualjaguar_gdb_port", portval);
-    cfg.frame_callback      = on_frame;
-    cfg.frame_callback_data = &ctx;
-
-    if (!harness_load_rom(&cfg))
+    if (!g_if || !g_if->attach || g_if->attach(&g_host) != 1) {
+        fprintf(stderr, "test_gdbstub_step: FAIL  could not attach the app debug host\n");
+        harness_shutdown(&cfg);
         return 1;
+    }
+
     if (pthread_create(&tid, NULL, client_thread, &ctx) != 0) {
         fprintf(stderr, "test_gdbstub_step: pthread_create failed\n");
         return 1;
@@ -464,6 +664,7 @@ int main(int argc, char **argv)
     if (!ctx.done)
         ctx.failed++, fprintf(stderr, "  FAIL  frame budget ran out before the session ended\n");
     pthread_join(tid, NULL);
+    g_if->detach();
     harness_shutdown(&cfg);
 
     fprintf(stderr, "\n--- gdbstub step (e2e): %d passed, %d failed ---\n",

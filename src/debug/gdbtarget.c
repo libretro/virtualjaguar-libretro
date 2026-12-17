@@ -245,12 +245,19 @@ static int GDBWriteMem68K(void *user, unsigned int addr, int len,
 #define GDB_BP_CACHE_MASK (GDB_BP_CACHE_SIZE - 1)
 #define GDB_BP_EMPTY      0xFFFFFFFFu
 
+#define GDB_BP_OWN_SW     1   /* the socket client's Z0 */
+#define GDB_BP_OWN_HW     2   /* the socket client's Z1 */
+#define GDB_BP_OWN_APP    4   /* the app's debug host (GDBTargetBreakSet) */
+
 struct GDBBpTarget
 {
    unsigned int addr[GDB_MAX_BP];
    int used[GDB_MAX_BP];
-   /* Set by a Z1: the hit is reported as hwbreak, not swbreak. */
-   int hw[GDB_MAX_BP];
+   /* Who armed this address: GDB_BP_OWN_* bits. The client's Z0 and Z1
+    * and the app's debug host share one slot per address, and each z /
+    * break_clear drops only its own bit, so the slot stays armed until
+    * the last owner lets go. A hit reports hwbreak while a Z1 holds it. */
+   int own[GDB_MAX_BP];
    int count;
    unsigned int cache[GDB_BP_CACHE_SIZE];
    /* Armed for exactly the next instruction on this processor -- used by
@@ -293,7 +300,8 @@ static int GDBExecBpReason(const struct GDBBpTarget *t, unsigned int pc)
    for (i = 0; i < GDB_MAX_BP; i++)
    {
       if (t->used[i] && t->addr[i] == pc)
-         return t->hw[i] ? GDB_STOP_HW_BREAKPOINT : GDB_STOP_BREAKPOINT;
+         return (t->own[i] & GDB_BP_OWN_HW) ? GDB_STOP_HW_BREAKPOINT
+                                            : GDB_STOP_BREAKPOINT;
    }
 
    return GDB_STOP_BREAKPOINT;
@@ -331,7 +339,8 @@ int GDBCheckPC(int target, unsigned int pc)
       if (t->used[i] && t->addr[i] == pc)
       {
          t->cache[idx] = pc;
-         gdbLastReason[target] = t->hw[i] ? GDB_STOP_HW_BREAKPOINT : GDB_STOP_BREAKPOINT;
+         gdbLastReason[target] = (t->own[i] & GDB_BP_OWN_HW)
+                                 ? GDB_STOP_HW_BREAKPOINT : GDB_STOP_BREAKPOINT;
          return 1;
       }
    }
@@ -339,7 +348,10 @@ int GDBCheckPC(int target, unsigned int pc)
    return 0;
 }
 
-static int GDBInsertExecBp(int target, unsigned int addr, int hw)
+/* ownBit is one GDB_BP_OWN_*. Inserting at an address already armed
+ * only adds the caller's bit: an app breakpoint over a client's Z1 must
+ * not turn the client's hwbreak into a swbreak. */
+static int GDBInsertExecBp(int target, unsigned int addr, int ownBit)
 {
    struct GDBBpTarget *t = &gdbBp[target];
    int i;
@@ -348,7 +360,7 @@ static int GDBInsertExecBp(int target, unsigned int addr, int hw)
    {
       if (t->used[i] && t->addr[i] == addr)
       {
-         t->hw[i] = hw;   /* already armed: idempotent; the last Z names it */
+         t->own[i] |= ownBit;   /* already armed: idempotent per owner */
          return 0;
       }
    }
@@ -358,7 +370,7 @@ static int GDBInsertExecBp(int target, unsigned int addr, int hw)
       if (!t->used[i])
       {
          t->used[i] = 1;
-         t->hw[i]   = hw;
+         t->own[i]  = ownBit;
          t->addr[i] = addr;
          t->count++;
          GDBRecomputeArmed(target);
@@ -369,7 +381,9 @@ static int GDBInsertExecBp(int target, unsigned int addr, int hw)
    return -2;   /* table full */
 }
 
-static int GDBRemoveExecBp(int target, unsigned int addr)
+/* Drops the caller's GDB_BP_OWN_* bit; the slot is freed only once no
+ * owner is left, so one side's removal never disarms the other's. */
+static int GDBRemoveExecBp(int target, unsigned int addr, int ownBit)
 {
    struct GDBBpTarget *t = &gdbBp[target];
    int i;
@@ -378,6 +392,9 @@ static int GDBRemoveExecBp(int target, unsigned int addr)
    {
       if (t->used[i] && t->addr[i] == addr)
       {
+         t->own[i] &= ~ownBit;
+         if (t->own[i] != 0)
+            return 0;   /* still armed for another owner */
          t->used[i] = 0;
          t->count--;
          /* Direct-mapped: this address can only ever have landed in one
@@ -477,12 +494,19 @@ void GDBMemWatchHit(unsigned int address, unsigned int size, int isWrite)
 /* Per-target insertBreak/removeBreak (Z/z packet backends)             */
 /* ------------------------------------------------------------------ */
 
+/* A client's Z0 and Z1 at one address are separate breakpoints (RSP): a
+ * z0 removes only the Z0, a z1 only the Z1. */
+static int GDBClientOwnBit(int type)
+{
+   return type == GDB_BP_HARDWARE ? GDB_BP_OWN_HW : GDB_BP_OWN_SW;
+}
+
 static int GDB68KInsertBreak(void *user, int type, unsigned int addr, unsigned int kind)
 {
    (void)user;
 
    if (type == GDB_BP_SOFTWARE || type == GDB_BP_HARDWARE)
-      return GDBInsertExecBp(GDB_TGT_68K, addr, type == GDB_BP_HARDWARE);
+      return GDBInsertExecBp(GDB_TGT_68K, addr, GDBClientOwnBit(type));
    if (type == GDB_BP_WATCH_WR || type == GDB_BP_WATCH_RD || type == GDB_BP_WATCH_RW)
       return GDBInsertWatch(addr, type, kind);
 
@@ -495,7 +519,7 @@ static int GDB68KRemoveBreak(void *user, int type, unsigned int addr, unsigned i
    (void)kind;
 
    if (type == GDB_BP_SOFTWARE || type == GDB_BP_HARDWARE)
-      return GDBRemoveExecBp(GDB_TGT_68K, addr);
+      return GDBRemoveExecBp(GDB_TGT_68K, addr, GDBClientOwnBit(type));
    if (type == GDB_BP_WATCH_WR || type == GDB_BP_WATCH_RD || type == GDB_BP_WATCH_RW)
       return GDBRemoveWatch(addr, type);
 
@@ -512,7 +536,7 @@ static int GDBGpuInsertBreak(void *user, int type, unsigned int addr, unsigned i
    (void)user;
    (void)kind;
    if (type == GDB_BP_SOFTWARE || type == GDB_BP_HARDWARE)
-      return GDBInsertExecBp(GDB_TGT_GPU, addr, type == GDB_BP_HARDWARE);
+      return GDBInsertExecBp(GDB_TGT_GPU, addr, GDBClientOwnBit(type));
    return -1;
 }
 
@@ -521,7 +545,7 @@ static int GDBGpuRemoveBreak(void *user, int type, unsigned int addr, unsigned i
    (void)user;
    (void)kind;
    if (type == GDB_BP_SOFTWARE || type == GDB_BP_HARDWARE)
-      return GDBRemoveExecBp(GDB_TGT_GPU, addr);
+      return GDBRemoveExecBp(GDB_TGT_GPU, addr, GDBClientOwnBit(type));
    return -1;
 }
 
@@ -530,7 +554,7 @@ static int GDBDspInsertBreak(void *user, int type, unsigned int addr, unsigned i
    (void)user;
    (void)kind;
    if (type == GDB_BP_SOFTWARE || type == GDB_BP_HARDWARE)
-      return GDBInsertExecBp(GDB_TGT_DSP, addr, type == GDB_BP_HARDWARE);
+      return GDBInsertExecBp(GDB_TGT_DSP, addr, GDBClientOwnBit(type));
    return -1;
 }
 
@@ -539,7 +563,7 @@ static int GDBDspRemoveBreak(void *user, int type, unsigned int addr, unsigned i
    (void)user;
    (void)kind;
    if (type == GDB_BP_SOFTWARE || type == GDB_BP_HARDWARE)
-      return GDBRemoveExecBp(GDB_TGT_DSP, addr);
+      return GDBRemoveExecBp(GDB_TGT_DSP, addr, GDBClientOwnBit(type));
    return -1;
 }
 
@@ -1354,7 +1378,7 @@ int GDBTargetBreakSet(int target, unsigned int addr)
    if (target < 0 || target >= GDB_NUM_TARGETS)
       return -1;
    GDBTargetEnsureTables();
-   return GDBInsertExecBp(target, addr, 0);
+   return GDBInsertExecBp(target, addr, GDB_BP_OWN_APP);
 }
 
 int GDBTargetBreakClear(int target, unsigned int addr)
@@ -1362,7 +1386,7 @@ int GDBTargetBreakClear(int target, unsigned int addr)
    if (target < 0 || target >= GDB_NUM_TARGETS)
       return -1;
    GDBTargetEnsureTables();
-   return GDBRemoveExecBp(target, addr);
+   return GDBRemoveExecBp(target, addr, GDB_BP_OWN_APP);
 }
 
 /* Arms a halt on the target's very next instruction (monitor halt, the
@@ -1552,7 +1576,10 @@ void GDBTargetResetState(void)
       gdbBp[t].oneShot  = 0;
       gdbBp[t].oneShotClient = 0;
       for (i = 0; i < GDB_MAX_BP; i++)
+      {
          gdbBp[t].used[i] = 0;
+         gdbBp[t].own[i]  = 0;
+      }
       for (i = 0; i < GDB_BP_CACHE_SIZE; i++)
          gdbBp[t].cache[i] = GDB_BP_EMPTY;
       GDBRecomputeArmed(t);
