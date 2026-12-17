@@ -20,6 +20,11 @@
  * virtualjaguar_dram_timing defaults to "measured" here unless the caller
  * passes their own --option virtualjaguar_dram_timing=...
  *
+ * --instr-trace FILE turns on the core's instruction trace
+ * (docs/instruction-trace.md) through VJ_INSTR_TRACE*, by default for the
+ * first measured frame and both RISCs, and reports the file and its row
+ * count under "instr_trace".
+ *
  * Needs only the retro_* ABI: works with a plain `make` core and with a
  * TEST_EXPORTS=1 core alike.
  *
@@ -108,6 +113,10 @@ static void usage(void)
         "  --load-state F    restore a save state after the ROM loads\n"
         "  --bios            boot through the BIOS\n"
         "  --system-dir DIR  where the BIOS is looked up (default /tmp)\n"
+        "  --instr-trace FILE        write a GPU/DSP instruction trace (CSV)\n"
+        "  --instr-trace-cpu C       gpu, dsp or both (default both)\n"
+        "  --instr-trace-frames S:N  N frames from frame S (default: the\n"
+        "                    first measured frame, 1 frame)\n"
         "Schema: docs/headless-benchmark.md\n",
         DEFAULT_WARMUP);
 }
@@ -117,6 +126,22 @@ static void usage(void)
 #define MAX_COUNT 100000000L
 
 /* A whole decimal number in [lo, MAX_COUNT], nothing before or after it. */
+/* Data rows of an instruction trace CSV (lines after the header), or -1
+ * when the core wrote no file. */
+static long count_trace_rows(const char *path)
+{
+    FILE *f = fopen(path, "r");
+    long lines = 0;
+    int c;
+    if (!f)
+        return -1;
+    while ((c = fgetc(f)) != EOF)
+        if (c == '\n')
+            lines++;
+    fclose(f);
+    return lines > 0 ? lines - 1 : 0;
+}
+
 static int parse_count(const char *s, size_t len, long lo, unsigned *out)
 {
     long v = 0;
@@ -443,6 +468,9 @@ int main(int argc, char **argv)
     void (*get_avinfo)(struct retro_system_av_info *);
     const char *press[MAX_PRESS];
     const char *out_path = NULL, *env_profile, *dram_timing = NULL;
+    const char *itrace_path = NULL, *itrace_cpu = "both";
+    char itrace_frames[32] = "";
+    long itrace_rows = -1;
     const char *tmpdir;
     char profile_path[1024];
     char core_name[128], core_version[128];
@@ -495,7 +523,9 @@ int main(int argc, char **argv)
         if (strcmp(arg, "--warmup") && strcmp(arg, "--out")
             && strcmp(arg, "--frames") && strcmp(arg, "--press")
             && strcmp(arg, "--option") && strcmp(arg, "--load-state")
-            && strcmp(arg, "--system-dir"))
+            && strcmp(arg, "--system-dir") && strcmp(arg, "--instr-trace")
+            && strcmp(arg, "--instr-trace-cpu")
+            && strcmp(arg, "--instr-trace-frames"))
         {
             fprintf(stderr, "vjbench: unknown option '%s'\n", arg);
             usage();
@@ -511,6 +541,36 @@ int main(int argc, char **argv)
         if (!strcmp(arg, "--out"))
         {
             out_path = val;
+            continue;
+        }
+        if (!strcmp(arg, "--instr-trace"))
+        {
+            itrace_path = val;
+            continue;
+        }
+        if (!strcmp(arg, "--instr-trace-cpu"))
+        {
+            if (strcmp(val, "gpu") && strcmp(val, "dsp") && strcmp(val, "both"))
+            {
+                fprintf(stderr, "vjbench: bad --instr-trace-cpu '%s' (want "
+                                "gpu, dsp or both)\n", val);
+                return 2;
+            }
+            itrace_cpu = val;
+            continue;
+        }
+        if (!strcmp(arg, "--instr-trace-frames"))
+        {
+            const char *colon = strchr(val, ':');
+            if (!colon || strlen(val) >= sizeof(itrace_frames)
+                || !parse_count(val, (size_t)(colon - val), 1, NULL)
+                || !parse_count(colon + 1, strlen(colon + 1), 1, NULL))
+            {
+                fprintf(stderr, "vjbench: bad --instr-trace-frames '%s' (want "
+                                "START:COUNT, both from 1)\n", val);
+                return 2;
+            }
+            strcpy(itrace_frames, val);
             continue;
         }
         if (!strcmp(arg, "--warmup"))
@@ -576,6 +636,24 @@ int main(int argc, char **argv)
         close(fd);
         own_profile = 1;
         setenv("VJ_BUS_PROFILE", profile_path, 1);
+    }
+
+    /* The instruction trace, like the bus profile, is switched on from the
+     * environment before the core reads its options.  Default window: the
+     * first measured frame. */
+    if (itrace_path)
+    {
+        if (remove(itrace_path) != 0 && errno != ENOENT)
+        {
+            fprintf(stderr, "vjbench: cannot replace '%s'\n", itrace_path);
+            goto fail;
+        }
+        if (!strchr(itrace_frames, ':'))
+            snprintf(itrace_frames, sizeof(itrace_frames), "%u:1",
+                     warmup + 1);
+        setenv("VJ_INSTR_TRACE", itrace_path, 1);
+        setenv("VJ_INSTR_TRACE_CPU", itrace_cpu, 1);
+        setenv("VJ_INSTR_TRACE_FRAMES", itrace_frames, 1);
     }
 
     /* stdout carries the JSON and nothing else, and stays empty with
@@ -711,6 +789,9 @@ int main(int argc, char **argv)
         goto fail;
     if (own_profile)
         remove(profile_path);
+    /* The core closed the trace at unload too: count its rows. */
+    if (itrace_path)
+        itrace_rows = count_trace_rows(itrace_path);
 
     for (i = 0; i < cfg.frames; i++)
     {
@@ -776,6 +857,16 @@ int main(int argc, char **argv)
             (double)cfg.frames / (double)runs * 1000.0 / refresh_hz,
             (double)run_worst * 1000.0 / refresh_hz);
     write_bus(out, &bt);
+    if (itrace_path)
+    {
+        fprintf(out, ",\n\"instr_trace\":{\"file\":");
+        json_string(out, itrace_path);
+        fprintf(out, ",\"cpu\":");
+        json_string(out, itrace_cpu);
+        fprintf(out, ",\"frames\":");
+        json_string(out, itrace_frames);
+        fprintf(out, ",\"rows\":%ld}", itrace_rows);
+    }
     fprintf(out, ",\n\"host\":{\"deterministic\":false,"
                  "\"retro_run_ms_avg\":%.3f,\"retro_run_ms_p50\":%.3f,"
                  "\"retro_run_ms_p95\":%.3f,\"retro_run_ms_worst\":%.3f,"

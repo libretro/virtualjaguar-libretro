@@ -35,6 +35,9 @@ core and with a `TEST_EXPORTS=1` core alike.
 | `--load-state FILE` | Restore a save state right after the ROM loads |
 | `--bios` | Boot through the BIOS instead of HLE |
 | `--system-dir DIR` | Where the BIOS is looked up (default `/tmp`) |
+| `--instr-trace FILE` | Also write a GPU/DSP instruction trace to `FILE` ([`instruction-trace.md`](instruction-trace.md)); the JSON gains an `instr_trace` object with the row count |
+| `--instr-trace-cpu C` | `gpu`, `dsp` or `both` (default `both`) |
+| `--instr-trace-frames S:N` | Trace `N` frames from frame `S` (default: the first measured frame only) |
 
 `--press` frame numbers count from the first frame of the run, **warmup
 included**: frame 1 is the first frame the core runs.  Every frame number in
@@ -205,7 +208,8 @@ The time the tool itself spends hashing each frame is subtracted.
 `test/tools/vjbench_test.sh [core]` runs the tool on `test/roms/yarc.j64` and
 checks the schema, that `bus.m68k_stalled_pct` is above 0, that two runs are
 byte-identical once `host` is removed, and that a rejected ROM gives a
-non-zero exit and no JSON.  `make test` runs it.
+non-zero exit and no JSON, and that `--instr-trace` writes rows for the
+first measured frame whose wait parts add up.  `make test` runs it.
 
 ## Credit
 

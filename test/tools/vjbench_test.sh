@@ -10,7 +10,9 @@
 #       the default DRAM Timing ("measured");
 #   (c) DETERMINISM: two runs of the same command are byte-identical once
 #       the "host" object (wall-clock numbers) is removed;
-#   (d) a ROM the core rejects gives a non-zero exit and no JSON.
+#   (d) a ROM the core rejects gives a non-zero exit and no JSON;
+#   (e) --instr-trace writes a CSV for the first measured frame and reports
+#       its row count under "instr_trace" (docs/instruction-trace.md).
 #
 # Works with a plain `make` core and with a TEST_EXPORTS=1 core.
 #
@@ -195,7 +197,9 @@ fi
 for BAD in "--frames 12abc" "--frames" "--press" "--load-state" \
            "--warmup 4294967295" "--warmup 5x" "--press nope:a:1" \
            "--press 10:a:x" "--press 10:a:0" "--press 10" \
-           "--frmaes 10" "extra-positional"; do
+           "--frmaes 10" "extra-positional" "--instr-trace" \
+           "--instr-trace-cpu 68k" "--instr-trace-frames 5" \
+           "--instr-trace-frames 0:1" "--instr-trace-frames 3:0"; do
     # $BAD deliberately unquoted: it is a flag plus an optional value.
     if "$BENCH" "$CORE" "$ROM" $BAD > "$WORK/arg.json" 2> "$WORK/arg.err"; then
         echo "FAIL: vjbench accepted '$BAD'" >&2
@@ -233,5 +237,37 @@ if [ -e "$WORK/stale.jsonl" ]; then
     echo "FAIL: an earlier run's bus profile was left in place" >&2
     exit 1
 fi
+
+# (e) the instruction trace: default window = first measured frame.
+"$BENCH" "$CORE" "$ROM" --warmup 5 --frames 3 --instr-trace "$WORK/t.csv" \
+    --instr-trace-cpu gpu > "$WORK/t.json" 2> "$WORK/t.err" || {
+    echo "FAIL: vjbench --instr-trace exited non-zero" >&2
+    cat "$WORK/t.err" >&2
+    exit 1
+}
+python3 - "$WORK/t.json" "$WORK/t.csv" <<'PY'
+import csv
+import json
+import sys
+
+d = json.load(open(sys.argv[1]))
+t = d.get("instr_trace")
+if not isinstance(t, dict):
+    sys.exit("FAIL: no instr_trace object")
+rows = list(csv.DictReader(open(sys.argv[2])))
+if t.get("cpu") != "gpu" or t.get("frames") != "6:1":
+    sys.exit("FAIL: instr_trace echoes %r" % t)
+if t.get("rows") != len(rows) or not rows:
+    sys.exit("FAIL: instr_trace.rows=%r, file has %d" % (t.get("rows"),
+                                                        len(rows)))
+for r in rows:
+    if r["cpu"] != "gpu" or r["frame"] != "6":
+        sys.exit("FAIL: row outside the window: %r" % r)
+    parts = sum(int(r[k]) for k in ("score", "raw", "port", "flags",
+                                    "extra", "mem", "branch", "other"))
+    if parts != int(r["wait"]):
+        sys.exit("FAIL: wait column does not add up: %r" % r)
+print("vjbench_test: instr_trace ok, %d GPU rows in frame 6" % len(rows))
+PY
 
 echo "vjbench_test: PASS"
