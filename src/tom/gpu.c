@@ -2864,12 +2864,16 @@ static int32_t GPUIdleLoopProbe(int32_t cycles, uint32_t head, uint32_t jrAddr)
 
 /* Instruction trace (instr_trace.h): the 32-bit immediate the movei at
  * `pc` executed, for the row's disassembly.  Rn after the instruction is
- * usually that value, but not when an external load's late write-back
- * (issue #811, see gpu_ldx_slot) landed on the same register.  Read the
- * way gpu_opcode_movei does, without its side effects: from local RAM,
- * or main DRAM as JaguarReadWord maps it; anywhere else, keep `rn`.
- * Called only while tracing. */
-static uint32_t GPUTraceMoveiImm(uint32_t pc, uint32_t rn)
+ * not always that value: an external load's late write-back (issue #811,
+ * see gpu_ldx_slot) can land on the same register.  A movei whose
+ * immediate is in local RAM read it straight from gpu_ram_8 (its fast
+ * path), so it is read back from there the same way; any other one went
+ * through GPUReadWord, which may have side effects, so its slow path keeps
+ * the value it read in gpu_movei_imm_slow.  Called only while tracing,
+ * right after the movei ran. */
+static uint32_t gpu_movei_imm_slow = 0;
+
+static uint32_t GPUTraceMoveiImm(uint32_t pc)
 {
    uint32_t a = pc + 2;
 
@@ -2879,13 +2883,7 @@ static uint32_t GPUTraceMoveiImm(uint32_t pc, uint32_t rn)
       return ((uint32_t)gpu_ram_8[a] << 8) | (uint32_t)gpu_ram_8[a + 1]
            | ((uint32_t)gpu_ram_8[a + 2] << 24) | ((uint32_t)gpu_ram_8[a + 3] << 16);
    }
-   a &= 0xFFFFFF;
-   if (a <= 0x7FFFFC && jaguarMainRAM)
-      return ((uint32_t)jaguarMainRAM[a & 0x1FFFFF] << 8)
-           | (uint32_t)jaguarMainRAM[(a + 1) & 0x1FFFFF]
-           | ((uint32_t)jaguarMainRAM[(a + 2) & 0x1FFFFF] << 24)
-           | ((uint32_t)jaguarMainRAM[(a + 3) & 0x1FFFFF] << 16);
-   return rn;
+   return gpu_movei_imm_slow;
 }
 
 // Main GPU execution core
@@ -3153,7 +3151,7 @@ void GPUExec(int32_t cycles)
          if (traceSlice)
             instr_trace_record(ITRACE_CPU_GPU, pcThis, gpu_pc, opcode,
                                gpu_reg[opcode & 0x1F],
-                               index == 38 ? GPUTraceMoveiImm(pcThis, gpu_reg[opcode & 0x1F]) : 0u,
+                               index == 38 ? GPUTraceMoveiImm(pcThis) : 0u,
                                (uint32_t)gpu_opcode_cycles[index],
                                gpu_bus_stall, stallCharged,
                                gpu_pipe_core_stall);
@@ -3979,7 +3977,13 @@ GPU_OP_HOT void gpu_opcode_movei(void)
          | ((uint32_t)gpu_ram_8[off + 2] << 24) | ((uint32_t)gpu_ram_8[off + 3] << 16);
    }
    else
-      RN = (uint32_t)GPUReadWord(gpu_pc, GPU) | ((uint32_t)GPUReadWord(gpu_pc + 2, GPU) << 16);
+   {
+      /* Kept for the instruction trace (GPUTraceMoveiImm): this path is
+       * the one it cannot read back without the reads' side effects. */
+      gpu_movei_imm_slow = (uint32_t)GPUReadWord(gpu_pc, GPU)
+                         | ((uint32_t)GPUReadWord(gpu_pc + 2, GPU) << 16);
+      RN = gpu_movei_imm_slow;
+   }
    gpu_pc += 4;
 }
 

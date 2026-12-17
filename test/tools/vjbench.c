@@ -695,6 +695,22 @@ int main(int argc, char **argv)
         && strlen(env_profile) < sizeof(profile_path))
     {
         strcpy(profile_path, env_profile);
+        /* A trace path that names the profile is refused before the
+         * profile is removed below: the refusal must leave it as it was. */
+        if (itrace_path)
+        {
+            snprintf(itrace_part, sizeof(itrace_part), "%s%s", itrace_path,
+                     ITRACE_PART_SUFFIX);
+            if (same_file(itrace_path, profile_path)
+                || same_file(itrace_part, profile_path))
+            {
+                fprintf(stderr, "vjbench: --instr-trace '%s' (written via "
+                                "'%s') is the same file as the bus profile "
+                                "'%s'\n", itrace_path, itrace_part,
+                        profile_path);
+                return 2;
+            }
+        }
         /* A file left there by an earlier run must not be read back as
          * this run's if the core turns out to write none. */
         if (remove(profile_path) != 0 && errno != ENOENT)

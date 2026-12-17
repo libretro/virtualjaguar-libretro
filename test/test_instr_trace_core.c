@@ -30,7 +30,12 @@
  *     the DSP's does not rest on the GDB idle gate, which
  *     VJ_GDB_STUB_DISABLE_IDLE_GATE removes);
  *   - a load that fails after the options opened the trace (a disc that
- *     will not open) closes it again.
+ *     will not open) closes it again;
+ *   - a movei whose immediate runs past the end of local RAM (read through
+ *     the general path), and whose register a late load write-back
+ *     overwrote, shows the immediate it read;
+ *   - the trace option with no save or system directory logs a warning
+ *     instead of recording nothing in silence.
  */
 #ifndef _POSIX_C_SOURCE
 #define _POSIX_C_SOURCE 200112L   /* setenv under -std=c99 */
@@ -159,6 +164,12 @@ static void log_printf(enum retro_log_level level, const char *fmt, ...)
 }
 static struct retro_log_callback log_cb = { log_printf };
 
+/* The failed-load checks at the end: the trace core option as the
+ * frontend reports it (NULL: unset), and a frontend with no save or
+ * system directory. */
+static const char *g_trace_opt;
+static int g_no_dirs;
+
 static bool environment(unsigned cmd, void *data)
 {
    switch (cmd) {
@@ -178,12 +189,15 @@ static bool environment(unsigned cmd, void *data)
       return true;
    case RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY:
    case RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY:
+      if (g_no_dirs) return false;
       *(const char **)data = "/tmp";
       return true;
    case RETRO_ENVIRONMENT_GET_VARIABLE: {
       struct retro_variable *var = (struct retro_variable *)data;
       if (var->key && strcmp(var->key, "virtualjaguar_bios") == 0)
          { var->value = "disabled"; return true; }
+      if (var->key && g_trace_opt && strcmp(var->key, "virtualjaguar_instr_trace") == 0)
+         { var->value = g_trace_opt; return true; }
       var->value = NULL;
       return false;
    }
@@ -484,6 +498,92 @@ static void traced(unsigned mask, const char *path, void (*fn)(void), int *armed
    remove(path);
 }
 
+/* A movei whose immediate runs past the end of local RAM (the opcode in
+ * its last word but one): the opcode is local, so an external load just
+ * before it still lands late on its register (issue #811), but the
+ * immediate is read through the general path.  The program is
+ * `load (r1),r3 ; movei #imm,r3` in the last 6 bytes, r1 set beforehand;
+ * a one-cycle slice runs the load, then the movei (carried past the
+ * budget by an armed write-back, else in a second one-cycle slice), and
+ * the processor is stopped there, before it runs on past its RAM. */
+#define END_LOAD_OFF(size) ((size) - 6)
+static uint32_t g_end_r1;
+static void gpu_end_movei(void)
+{
+   uint32_t a = GPU_RAM_BASE + END_LOAD_OFF(0x1000);
+   p_GPUReset();
+   if (p_GPUPipeTimingReset) p_GPUPipeTimingReset();
+   p_gpu_reg_bank_0[1] = g_end_r1;
+   p_gpu_reg_bank_0[3] = 0;
+   p_GPUWriteWord(a, OP_LOAD(1, 3), 1);
+   p_GPUWriteWord(a + 2, OP_MOVEI(3), 1);
+   p_GPUWriteWord(a + 4, 0xBEEF, 1);
+   p_GPUWriteLong(GPU_PC_ADDR, a, 1);
+   p_GPUWriteLong(GPU_CTRL_ADDR, 1, 1);
+   p_GPUExec(1);
+   if (p_GPUReadLong(GPU_PC_ADDR, 1) == a + 2)   /* no write-back carried it */
+      p_GPUExec(1);
+   p_GPUWriteLong(GPU_CTRL_ADDR, 0, 1);
+}
+static void dsp_end_movei(void)
+{
+   uint32_t off = END_LOAD_OFF(0x2000);
+   uint8_t *ram;
+   p_DSPReset();
+   if (p_DSPPipeTimingReset) p_DSPPipeTimingReset();
+   ram = p_DSPGetRAM();
+   p_dsp_reg_bank_0[1] = g_end_r1;
+   p_dsp_reg_bank_0[3] = 0;
+   ram[off]     = (uint8_t)(OP_LOAD(1, 3) >> 8); ram[off + 1] = (uint8_t)OP_LOAD(1, 3);
+   ram[off + 2] = (uint8_t)(OP_MOVEI(3) >> 8);   ram[off + 3] = (uint8_t)OP_MOVEI(3);
+   ram[off + 4] = 0xBE;                          ram[off + 5] = 0xEF;
+   p_DSPWriteLong(DSP_PC_ADDR, DSP_RAM_BASE + off, 1);
+   p_DSPWriteLong(DSP_CTRL_ADDR, 1, 1);
+   p_DSPExec(1);
+   if (p_DSPReadLong(DSP_PC_ADDR, 1) == DSP_RAM_BASE + off + 2)
+      p_DSPExec(1);
+   p_DSPWriteLong(DSP_CTRL_ADDR, 0, 1);
+}
+
+/* The movei row of the last read_csv, by its address. */
+static int row_at(uint32_t pc)
+{
+   char want[16];
+   int r;
+   snprintf(want, sizeof(want), "%06X", (unsigned)pc);
+   for (r = 0; r < nrows; r++)
+      if (!strcmp(cell(r, "pc"), want)) return r;
+   return -1;
+}
+
+/* Run it twice: r1 local (no late write-back: the row's rn is the
+ * immediate as read), then r1 external (the load data overwrites r3):
+ * the second row must still disassemble that immediate. */
+static void check_end_movei(const char *cpu, uint32_t movei_pc, unsigned mask,
+                            int *armed, void (*fn)(void), const char *path,
+                            uint32_t local_addr)
+{
+   char want[48] = "", path2[128];
+   int r;
+   /* A second path: the same settings again would not reopen a window. */
+   snprintf(path2, sizeof(path2), "%s.ext.csv", path);
+   g_end_r1 = local_addr;
+   traced(mask, path, fn, armed);
+   r = row_at(movei_pc);
+   CHECK(r >= 0, "%s: end-of-RAM movei traced (local load)", cpu);
+   if (r >= 0)
+      snprintf(want, sizeof(want), "movei #$%08lX, r3",
+               (unsigned long)strtoul(cell(r, "rn"), NULL, 16));
+   g_end_r1 = LATE_WB_ADDR;
+   traced(mask, path2, fn, armed);
+   r = row_at(movei_pc);
+   CHECK(r >= 0 && strtoul(cell(r, "rn"), NULL, 16) == LATE_WB_DATA
+         && want[0] && !strcmp(cell(r, "disasm"), want),
+         "%s: an end-of-RAM movei the load data overwrote shows the immediate "
+         "it read ('%s', want '%s', rn=%s)", cpu, r >= 0 ? cell(r, "disasm") : "",
+         want, r >= 0 ? cell(r, "rn") : "");
+}
+
 /* The rows of a slice of `budget` cycles that ran until the budget was
  * spent: the loop stops after the instruction that takes it to zero or
  * below, so the cycles before the last row fall short of the budget and
@@ -645,6 +745,16 @@ int main(void)
          p_DSPWriteLong(LATE_WB_ADDR, LATE_WB_DATA, 1);
          traced(ITRACE_MASK_DSP, "/tmp/vj_itrace_core_dsp_lw.csv", dsp_go, p_instrTraceDSP);
          check_late_wb("dsp", DSP_RAM_BASE, p_dsp_reg_bank_0[2], p_dsp_reg_bank_0[3]);
+         /* The same with the movei's immediate past the end of local RAM. */
+         p_GPUWriteLong(LATE_WB_ADDR, LATE_WB_DATA, 1);
+         check_end_movei("gpu (end of RAM)", GPU_RAM_BASE + END_LOAD_OFF(0x1000) + 2,
+                         ITRACE_MASK_GPU, p_instrTraceGPU, gpu_end_movei,
+                         "/tmp/vj_itrace_core_gpu_end.csv", GPU_RAM_BASE);
+         check_end_movei("dsp (end of RAM)", DSP_RAM_BASE + END_LOAD_OFF(0x2000) + 2,
+                         ITRACE_MASK_DSP, p_instrTraceDSP, dsp_end_movei,
+                         "/tmp/vj_itrace_core_dsp_end.csv", DSP_RAM_BASE);
+         p_GPUReset();
+         p_DSPReset();
       }
    }
 
@@ -756,6 +866,23 @@ int main(void)
       CHECK(strstr(itrace_log, "wrote 0 instructions") != NULL,
             "and the failed load closed it: %s", itrace_log);
       remove("/tmp/vj_itrace_core_failed_load.csv");
+   }
+
+   /* ---- the option on, but no directory to write to ----------------------- */
+   printf("-- the trace option with no save or system directory warns\n");
+   {
+      struct retro_game_info bad;
+      memset(&bad, 0, sizeof(bad));
+      bad.path = "/nonexistent-dir/vj_itrace_no_such_disc.cue";
+      g_trace_opt = "gpu";
+      g_no_dirs = 1;
+      itrace_log[0] = '\0';
+      CHECK(!p_retro_load_game(&bad), "loading a missing disc fails");
+      g_trace_opt = NULL;
+      g_no_dirs = 0;
+      CHECK(strstr(itrace_log, "no save or system directory") != NULL
+            && strstr(itrace_log, "not recorded") != NULL,
+            "a selected trace with nowhere to go says so: %s", itrace_log);
    }
 
    p_retro_deinit();

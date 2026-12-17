@@ -3382,6 +3382,10 @@ static void instr_trace_log_line(const char *line)
       vj_log_cb(RETRO_LOG_INFO, "%s\n", line);
 }
 
+/* Set while the trace option is on but no output path can be formed, so
+ * the warning is logged once, not on every options update. */
+static int instr_trace_no_dir_warned = 0;
+
 static void check_instr_trace(void)
 {
    struct retro_variable var;
@@ -3391,6 +3395,7 @@ static void check_instr_trace(void)
    const char *e;
    const char *dir = NULL;
    char path[ITRACE_PATH_MAX];
+   int no_dir = 0;
 
    path[0] = '\0';
    var.key = "virtualjaguar_instr_trace";
@@ -3434,8 +3439,20 @@ static void check_instr_trace(void)
       if (dir && strlen(dir) + 40 < sizeof(path))
          sprintf(path, "%s/virtualjaguar-instr-trace.csv", dir);
       else
+      {
+         /* Selected, but nowhere to write it: say so rather than leave
+          * the option on with nothing recorded. */
+         if (!instr_trace_no_dir_warned && vj_log_cb)
+            vj_log_cb(RETRO_LOG_WARN, "%s\n", dir
+                      ? "[itrace] the save directory path is too long: "
+                        "the instruction trace is not recorded"
+                      : "[itrace] the frontend gives no save or system "
+                        "directory: the instruction trace is not recorded");
+         no_dir = 1;
          mask = 0;
+      }
    }
+   instr_trace_no_dir_warned = no_dir;
    instr_trace_configure(mask, path, start, frames, max_rows,
                          instr_trace_log_line);
 }

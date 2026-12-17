@@ -12,8 +12,13 @@
  * sampling the single loop already had: it cached gdbArmedDSP in a local
  * at slice entry and re-read it only after its own GDBHalt().
  *
- * The includer defines DSP_UNTIMED_NAME and DSP_UNTIMED_GDB; this file
- * #undefs both.  dsp.c is the only includer; no include guard, by design.
+ * DSP_UNTIMED_TRACE adds the instruction-trace hook (instr_trace.h) on its
+ * own, so the trace works in a build without the GDB hook: the armed
+ * instance carries it, and a build with no GDB hook makes a third,
+ * DSPExecUntimedTraced, with the trace and no GDB code.
+ *
+ * The includer defines DSP_UNTIMED_NAME, DSP_UNTIMED_GDB and
+ * DSP_UNTIMED_TRACE; this file #undefs all three.  dsp.c is the only includer; no include guard, by design.
  */
 static DSP_NOINLINE void DSP_UNTIMED_NAME(int32_t cycles)
 {
@@ -104,7 +109,7 @@ static DSP_NOINLINE void DSP_UNTIMED_NAME(int32_t cycles)
 	if (vjtrace_armed || vjtrace_nwatch)
 		idleSkipActive = 0;
 #endif
-#if DSP_UNTIMED_GDB
+#if DSP_UNTIMED_TRACE
 	/* The instruction trace records every instruction; the fast-forward
 	 * skips them (bit-exact, so turning it off changes nothing else).
 	 * DSPExec() sends every traced untimed slice here.  Not tied to the
@@ -265,14 +270,14 @@ static DSP_NOINLINE void DSP_UNTIMED_NAME(int32_t cycles)
 			ldxArmed = DSPLoadOverwritePeek(&ldxVal, &ldxPc);
 			dsp_ldx_slot = NULL;
 		}
-#if DSP_UNTIMED_GDB
+#if DSP_UNTIMED_TRACE
 		/* Instruction trace (instr_trace.h): DSPExec sends a traced
 		 * untimed slice here, so the plain instance carries no hook.
 		 * Untimed: every instruction costs its table cycles, no stall. */
 		if (instrTraceDSP)
 			instr_trace_record(ITRACE_CPU_DSP, pcThis, dsp_pc, opcode,
 			                   dsp_reg[opcode & 0x1F],
-			                   index == 38 ? DSPTraceMoveiImm(pcThis, dsp_reg[opcode & 0x1F]) : 0u,
+			                   index == 38 ? DSPTraceMoveiImm() : 0u,
 			                   (uint32_t)dsp_opcode_cycles[index], 0, 0, 0);
 #endif
 
@@ -304,3 +309,4 @@ static DSP_NOINLINE void DSP_UNTIMED_NAME(int32_t cycles)
 
 #undef DSP_UNTIMED_NAME
 #undef DSP_UNTIMED_GDB
+#undef DSP_UNTIMED_TRACE

@@ -21,7 +21,9 @@ that stalls in a hot loop, not only the loop.
 
 Recording starts at the next frame and stops after the chosen number of
 frames.  The file is `virtualjaguar-instr-trace.csv` in the save directory,
-or the system directory if the frontend gives no save directory.  Each new
+or the system directory if the frontend gives no save directory.  If it
+gives neither (or the path would be too long), the core logs a warning and
+records nothing.  Each new
 window replaces the file.  For another window, set the option to Off and
 then on again.
 
@@ -29,7 +31,9 @@ While the window runs, rows go to `FILE.part`.  The core renames it to
 `FILE` only after every row is written and the file is closed without an
 error, so a file at `FILE` is always a whole trace.  A path that exists and
 is not a plain file (`/dev/null`, a FIFO, a symlink) is written in place
-instead, with no `.part` and no rename.
+instead, with no `.part` and no rename.  `FILE.part` itself is always
+created new: whatever is at that name first (an earlier partial trace, or
+a link) is removed as a name, never written through.
 
 ### Environment (scripts)
 
@@ -144,9 +148,9 @@ slices, not cycle by cycle.  Use `clock` and `vc` to line them up.
   branch's delay-slot instruction inside the branch, so its cost is in the
   branch row's `branch` column.
 - **DSP without pipeline timing or DRAM timing** runs the DSP's untimed loop
-  (the same loop the GDB stub uses).  Rows there show the opcode table cost
-  and no waits.  A core built with `VJ_GDB_STUB_DISABLE_HOOKS` cannot trace
-  the DSP in that mode.
+  (the same loop the GDB stub uses, or a copy with the trace hook alone in
+  a core built without the GDB hook).  Rows there show the opcode table
+  cost and no waits.
 - **Idle skip is off** for the traced processor while the window runs, so
   idle loops show every iteration.  This makes the traced frames slower to
   emulate, but not different.

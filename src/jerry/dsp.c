@@ -2752,30 +2752,18 @@ static int32_t DSPIdleLoopProbe(int32_t cycles, uint32_t head, uint32_t jrAddr)
 	return cycles;
 }
 
-/* Instruction trace (instr_trace.h): the 32-bit immediate the movei at
- * `pc` executed, for the row's disassembly.  Rn after the instruction is
- * usually that value, but not when an external load's late write-back
- * (issue #811, see dsp_ldx_slot) landed on the same register.  Read the
- * way dsp_opcode_movei does, without its side effects: from local RAM,
- * or main DRAM as JaguarReadWord maps it; anywhere else, keep `rn`.
- * Called only while tracing. */
-static uint32_t DSPTraceMoveiImm(uint32_t pc, uint32_t rn)
-{
-	uint32_t a = pc + 2;
+/* Instruction trace (instr_trace.h): the 32-bit immediate the movei
+ * that just ran executed, for the row's disassembly.  Rn after the
+ * instruction is not always that value: an external load's late
+ * write-back (issue #811, see dsp_ldx_slot) can land on the same
+ * register.  dsp_opcode_movei keeps the words it read, wherever they came
+ * from, so the trace never has to read them again.  Called only while
+ * tracing, right after the movei ran. */
+static uint32_t dsp_movei_imm = 0;
 
-	if (a >= DSP_WORK_RAM_BASE && a <= DSP_WORK_RAM_BASE + 0x1FFC)
-	{
-		a -= DSP_WORK_RAM_BASE;
-		return ((uint32_t)dsp_ram_8[a] << 8) | (uint32_t)dsp_ram_8[a + 1]
-		     | ((uint32_t)dsp_ram_8[a + 2] << 24) | ((uint32_t)dsp_ram_8[a + 3] << 16);
-	}
-	a &= 0xFFFFFF;
-	if (a <= 0x7FFFFC && jaguarMainRAM)
-		return ((uint32_t)jaguarMainRAM[a & 0x1FFFFF] << 8)
-		     | (uint32_t)jaguarMainRAM[(a + 1) & 0x1FFFFF]
-		     | ((uint32_t)jaguarMainRAM[(a + 2) & 0x1FFFFF] << 24)
-		     | ((uint32_t)jaguarMainRAM[(a + 3) & 0x1FFFFF] << 16);
-	return rn;
+static uint32_t DSPTraceMoveiImm(void)
+{
+	return dsp_movei_imm;
 }
 
 /* DSP execution core */
@@ -2783,7 +2771,14 @@ static uint32_t DSPTraceMoveiImm(uint32_t pc, uint32_t rn)
 static DSP_NOINLINE void DSPExecTimed(int32_t cycles);
 static DSP_NOINLINE void DSPExecUntimed(int32_t cycles);
 #if !defined(VJ_GDB_STUB_DISABLE_HOOKS) && !defined(VJ_GDB_STUB_DISABLE_DSP_HOOK)
+#define DSP_HAVE_GDB_HOOK 1
 static DSP_NOINLINE void DSPExecUntimedArmed(int32_t cycles);
+/* The armed loop also carries the instruction-trace hook. */
+#define DSPExecUntimedTraced DSPExecUntimedArmed
+#else
+/* No GDB hook: a third instance carries the trace hook alone, so the
+ * instruction trace does not depend on the debugger being built in. */
+static DSP_NOINLINE void DSPExecUntimedTraced(int32_t cycles);
 #endif
 
 /* Timing models (pipeline or dram_timing) run a separate loop, picked
@@ -2795,20 +2790,19 @@ static DSP_NOINLINE void DSPExecUntimedArmed(int32_t cycles);
  * re-allocate, another. */
 void DSPExec(int32_t cycles)
 {
-#if !defined(VJ_GDB_STUB_DISABLE_HOOKS) && !defined(VJ_GDB_STUB_DISABLE_DSP_HOOK)
-	/* Instruction trace (instr_trace.h): an untimed slice runs the armed
-	 * loop, which carries the trace hook, so the default loop has none.
-	 * Only frame boundaries change instrTraceDSP. */
+	/* Instruction trace (instr_trace.h): an untimed slice runs the traced
+	 * loop (the armed one when the GDB hook is built in), which carries
+	 * the trace hook, so the default loop has none.  Only frame
+	 * boundaries change instrTraceDSP. */
 	if (instrTraceDSP && !(vjs.gpuPipelineTiming || busArbiter.enabled))
 	{
-		DSPExecUntimedArmed(cycles);
+		DSPExecUntimedTraced(cycles);
 		return;
 	}
-#endif
 
 	if (vjs.gpuPipelineTiming || busArbiter.enabled)
 		DSPExecTimed(cycles);
-#if !defined(VJ_GDB_STUB_DISABLE_HOOKS) && !defined(VJ_GDB_STUB_DISABLE_DSP_HOOK)
+#if defined(DSP_HAVE_GDB_HOOK)
 	else if (gdbArmedDSP)
 		DSPExecUntimedArmed(cycles);
 #endif
@@ -2816,15 +2810,20 @@ void DSPExec(int32_t cycles)
 		DSPExecUntimed(cycles);
 }
 
-#define DSP_UNTIMED_NAME DSPExecUntimed
-#define DSP_UNTIMED_GDB  0
+#define DSP_UNTIMED_NAME  DSPExecUntimed
+#define DSP_UNTIMED_GDB   0
+#define DSP_UNTIMED_TRACE 0
 #include "dsp_exec_untimed.h"
 
-#if !defined(VJ_GDB_STUB_DISABLE_HOOKS) && !defined(VJ_GDB_STUB_DISABLE_DSP_HOOK)
-#define DSP_UNTIMED_NAME DSPExecUntimedArmed
-#define DSP_UNTIMED_GDB  1
-#include "dsp_exec_untimed.h"
+#if defined(DSP_HAVE_GDB_HOOK)
+#define DSP_UNTIMED_NAME  DSPExecUntimedArmed
+#define DSP_UNTIMED_GDB   1
+#else
+#define DSP_UNTIMED_NAME  DSPExecUntimedTraced
+#define DSP_UNTIMED_GDB   0
 #endif
+#define DSP_UNTIMED_TRACE 1
+#include "dsp_exec_untimed.h"
 
 INLINE static void dsp_executeOpcode(uint32_t index)
 {
@@ -3473,7 +3472,9 @@ INLINE static void dsp_opcode_load_r15_indexed(void)
 INLINE static void dsp_opcode_movei(void)
 {
 	// This instruction is followed by 32-bit value in LSW / MSW format...
-	RN = (uint32_t)DSPReadWord(dsp_pc, DSP) | ((uint32_t)DSPReadWord(dsp_pc + 2, DSP) << 16);
+	/* Kept for the instruction trace (DSPTraceMoveiImm). */
+	dsp_movei_imm = (uint32_t)DSPReadWord(dsp_pc, DSP) | ((uint32_t)DSPReadWord(dsp_pc + 2, DSP) << 16);
+	RN = dsp_movei_imm;
 	dsp_pc += 4;
 }
 
@@ -5230,7 +5231,7 @@ static DSP_NOINLINE void DSPExecTimed(int32_t cycles)
 			cycles -= cost;
 			instr_trace_record(ITRACE_CPU_DSP, pcThis, dsp_pc, opcode,
 			                   dsp_reg[opcode & 0x1F],
-			                   index == 38 ? DSPTraceMoveiImm(pcThis, dsp_reg[opcode & 0x1F]) : 0u,
+			                   index == 38 ? DSPTraceMoveiImm() : 0u,
 			                   base, bus, (uint32_t)cost - base - core, core);
 		}
 		else

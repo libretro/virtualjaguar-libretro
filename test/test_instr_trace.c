@@ -18,7 +18,8 @@
  * (movei shows its immediate, not a late-written Rn), the row cap (also
  * filled exactly by a frame's last instruction), clock and cycles values
  * past 2^32 printed whole, an idempotent reconfigure, the
- * option/env parsers, an unwritable path, and a destination that stops
+ * option/env parsers, an unwritable path, a link planted at path.part
+ * (never written through), and a destination that stops
  * taking data (the trace stops, reports itself incomplete, counts no row
  * of the failed flush as written, and leaves no file at the path, only
  * path.part; a complete trace is renamed to the path).
@@ -36,6 +37,7 @@
 #include <signal.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #endif
 
 #include "../src/core/instr_trace.h"
@@ -427,6 +429,46 @@ int main(void)
          CHECK(stat("/dev/null", &st) == 0 && S_ISCHR(st.st_mode) && !exists("/dev/null.part"),
                "never removed or renamed over, and no .part beside it");
       }
+   }
+
+   /* ---- a link planted at path.part is never written through ------------
+    * The partial file is created new: a link (or anything else) already at
+    * that name is removed as a name, and its target, a file the trace was
+    * never given, keeps its content. */
+   {
+      const char *victim = "/tmp/vj_test_instr_trace_victim.txt";
+      char got[32] = "";
+      struct stat st;
+      instr add = { OP(0, 1, 2), 0, 1, 0, 0, 0, 0, 0, 0, 0, 0 };
+      FILE *v;
+
+      remove(path);
+      remove(part);
+      v = fopen(victim, "w");
+      if (v)
+      {
+         fputs("keep\n", v);
+         fclose(v);
+      }
+      CHECK(v && symlink(victim, part) == 0, "plant a link at path.part");
+      CHECK(instr_trace_configure(ITRACE_MASK_GPU, path, 0, 1, 0, log_line),
+            "configure with a link at path.part");
+      instr_trace_frame_begin();
+      run_gpu(0xF03000, &add);
+      instr_trace_frame_end();
+      v = fopen(victim, "r");
+      if (v)
+      {
+         if (!fgets(got, sizeof(got), v))
+            got[0] = '\0';
+         fclose(v);
+      }
+      CHECK(!strcmp(got, "keep\n"), "the link's target is untouched ('%s')", got);
+      CHECK(instr_trace_status() == ITRACE_STATUS_COMPLETE && read_csv(path)
+            && nrows == 1, "the trace is written to the path (%d rows)", nrows);
+      CHECK(lstat(path, &st) == 0 && S_ISREG(st.st_mode) && lstat(part, &st) != 0,
+            "the path is a plain file and nothing is left at path.part");
+      remove(victim);
    }
 
    /* ---- a destination that fills up mid-trace ---------------------------- */

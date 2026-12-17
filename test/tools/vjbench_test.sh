@@ -302,6 +302,25 @@ for CASE in "rom:$WORK/rom.j64:$WORK/rom.j64" \
     fi
 done
 
+# The same for a trace path that names the caller's VJ_BUS_PROFILE (itself
+# or through its .part file): refused, and the profile already there is
+# kept, not removed as a stale one first.
+for CASE in "$WORK/keep.jsonl:$WORK/keep.jsonl" "$WORK/kp.part:$WORK/kp"; do
+    IFS=: read -r PROF TPATH <<< "$CASE"
+    echo '{"keep":true}' > "$PROF"
+    if VJ_BUS_PROFILE="$PROF" "$BENCH" "$CORE" "$ROM" --frames 3 \
+            --instr-trace "$TPATH" > "$WORK/coll.json" 2> "$WORK/coll.err"; then
+        echo "FAIL: vjbench accepted a trace path that is the bus profile" >&2
+        exit 1
+    fi
+    if ! grep -q "is the same file as the bus profile" "$WORK/coll.err" \
+            || [ "$(cat "$PROF")" != '{"keep":true}' ]; then
+        echo "FAIL: a trace path naming the bus profile ($TPATH) removed it" >&2
+        cat "$WORK/coll.err" >&2
+        exit 1
+    fi
+done
+
 # A window that ends after the run's last frame (warmup + frames) is
 # refused; one that ends on it runs.
 if "$BENCH" "$CORE" "$ROM" --warmup 5 --frames 3 --instr-trace "$WORK/w.csv" \

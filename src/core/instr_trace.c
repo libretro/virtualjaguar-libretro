@@ -20,10 +20,18 @@
 #if defined(__unix__) || defined(__APPLE__)
 #include <sys/types.h>
 #include <sys/stat.h>
+#include <fcntl.h>
+#include <unistd.h>
 #define ITRACE_HAVE_POSIX_STAT 1
 #elif defined(_WIN32)
 #include <sys/types.h>
 #include <sys/stat.h>
+#include <fcntl.h>
+#include <io.h>
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
 #define ITRACE_HAVE_WIN32_STAT 1
 #endif
 
@@ -204,12 +212,54 @@ static int it_path_is_special(const char *path)
    return !S_ISREG(st.st_mode);
 #elif defined(ITRACE_HAVE_WIN32_STAT)
    struct _stat st;
+   DWORD attr = GetFileAttributesA(path);
+   /* _stat() follows a link to its target: ask about the entry itself,
+    * so a link is written through, as on POSIX, not replaced. */
+   if (attr != INVALID_FILE_ATTRIBUTES
+       && (attr & FILE_ATTRIBUTE_REPARSE_POINT))
+      return 1;
    if (_stat(path, &st) != 0)
       return 0;
    return !(st.st_mode & _S_IFREG);
 #else
    (void)path;
    return 0;
+#endif
+}
+
+/* Create the partial file new, never open it through what is already at
+ * its name: an entry left there (an earlier partial trace, or a link
+ * someone placed) is unlinked first -- which removes a link, not its
+ * target -- and O_EXCL then refuses anything at the name, a link or a
+ * dangling link included, so the trace can never truncate a file outside
+ * the path it was given. */
+static FILE *it_open_part(const char *part)
+{
+#if defined(ITRACE_HAVE_POSIX_STAT)
+   FILE *f;
+   int fd;
+   (void)unlink(part);
+   fd = open(part, O_WRONLY | O_CREAT | O_EXCL, 0666);
+   if (fd < 0)
+      return NULL;
+   f = fdopen(fd, "w");
+   if (!f)
+      close(fd);
+   return f;
+#elif defined(ITRACE_HAVE_WIN32_STAT)
+   FILE *f;
+   int fd;
+   (void)_unlink(part);
+   fd = _open(part, _O_WRONLY | _O_CREAT | _O_EXCL | _O_TEXT,
+              _S_IREAD | _S_IWRITE);
+   if (fd < 0)
+      return NULL;
+   f = _fdopen(fd, "w");
+   if (!f)
+      _close(fd);
+   return f;
+#else
+   return fopen(part, "w");
 #endif
 }
 
@@ -374,7 +424,10 @@ int instr_trace_configure(unsigned cpu_mask, const char *path,
    snprintf(it_part, sizeof(it_part), "%s%s", path,
             it_direct ? "" : ITRACE_PART_SUFFIX);
    it_buf = (itrace_rec *)malloc(ITRACE_BUF_RECORDS * sizeof(itrace_rec));
-   it_file = it_buf ? fopen(it_part, "w") : NULL;
+   /* A special path is opened as given; a plain one through a new
+    * partial file, renamed over the path once the trace is whole. */
+   it_file = !it_buf ? NULL
+           : it_direct ? fopen(it_part, "w") : it_open_part(it_part);
    /* The header goes out at once, so a destination that takes no data
     * (a full disk) is refused here, like one that cannot be opened. */
    if (it_file
