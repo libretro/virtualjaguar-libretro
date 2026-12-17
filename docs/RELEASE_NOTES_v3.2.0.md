@@ -68,7 +68,7 @@ mid-game sound freeze, and damaged CDI V2 rips now booting.
 ## Docs / site
 
 - The project site now serves at
-  [virtualjaguar.org](https://virtualjaguar.org) (#343, #348,
+  [jaguar.provenance-emu.com](https://jaguar.provenance-emu.com) (#343, #348,
   #350, #352) with an evidence-linked showcase, and the README was rewritten
   as the project's primary showcase surface (#345).
 - Hi-res design review, corpus census, and Stage 2 on-screen verification are
