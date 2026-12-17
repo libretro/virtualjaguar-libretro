@@ -53,6 +53,10 @@ static uint8_t (*jerry_read_byte)(uint32_t, uint32_t);
 static uint8_t (*jaguar_read_byte)(uint32_t, uint32_t);
 static unsigned int (*m68k_read16)(unsigned int);
 static unsigned int (*m68k_disasm16)(unsigned int);
+static void (*tom_exec_halfline)(uint16_t, int);
+static int (*tom_op_line_active)(void);
+static void (*gpu_set_flags)(uint32_t);
+static uint8_t *tom_ram;
 
 static unsigned fails;
 
@@ -192,6 +196,61 @@ static void bus_cases(void)
    expect("cart byte at PC", BUS_HAZARD_RISC_CART_READ, 4);
 }
 
+/* TOM register, big-endian, straight into tomRam8 (offset from $F00000). */
+static void tom_set16(unsigned off, uint16_t v)
+{
+   tom_ram[off] = (uint8_t)(v >> 8);
+   tom_ram[off + 1] = (uint8_t)v;
+}
+
+/* Run one odd halfline: TOMExecHalfline returns before the OP pass on odd
+ * halflines, so this only updates HC and the display-active flag. */
+static int active_at(uint16_t halfline)
+{
+   tom_exec_halfline(halfline, 0);
+   return tom_op_line_active();
+}
+
+/* The active-display flag the BUSHI / GPU DMAEN checks read follows the
+ * OP window on odd halflines too, where a window can begin or end
+ * (#1318 review), and the two checks fire inside it. */
+static void display_cases(void)
+{
+   tom_set16(0x3E, 523);   /* VP */
+   tom_set16(0x46, 25);    /* VDB: odd */
+   tom_set16(0x48, 511);   /* VDE: odd */
+
+   if (active_at(23) || !active_at(25) || !active_at(509) || active_at(511))
+   {
+      fprintf(stderr, "FAIL: OP window on odd halflines: 23=%d 25=%d 509=%d 511=%d\n",
+              active_at(23), active_at(25), active_at(509), active_at(511));
+      fails++;
+   }
+
+   *hw_hazards = 1;
+   reset_fn();
+   active_at(25);
+   gpu_set_pc(0xF03202);
+   gpu_set_flags(0x8000);            /* DMAEN */
+   risc_fn(GPU, 0x001000, 4, 0);
+   gpu_set_flags(0);
+   gpu_set_pc(0xF03212);
+   risc_fn(GPU, 0x001000, 4, 0);     /* DMAEN clear: legal */
+   expect("GPU DMAEN, display active", BUS_HAZARD_GPU_DMAEN_ACTIVE, 1);
+   /* B_CMD bit 29 is BUSHI (docs/jtrm-blitter.md); bit 26 is BCOMPEN. */
+   blit_fn(GPU, 0x20000000, 0x00010010, 4u << 3, 0);
+   blit_fn(M68K, 0x04000000, 0x00010010, 4u << 3, 0);
+   expect("BUSHI, display active", BUS_HAZARD_BUSHI_ACTIVE, 1);
+
+   active_at(23);
+   gpu_set_pc(0xF03222);
+   gpu_set_flags(0x8000);
+   risc_fn(GPU, 0x001000, 4, 0);
+   gpu_set_flags(0);
+   expect("GPU DMAEN, display inactive", BUS_HAZARD_GPU_DMAEN_ACTIVE, 1);
+   *hw_hazards = 0;
+}
+
 /* The deadlock report's pad-poll counter counts the program's reads of
  * JOYSTICK/JOYBUTS, through the real read paths, and not a debugger's or
  * the 68000 disassembler's (#1318 review). */
@@ -318,9 +377,14 @@ int main(int argc, char **argv)
    SYM(jaguar_read_byte, "JaguarReadByte");
    SYM(m68k_read16, "m68k_read_memory_16");
    SYM(m68k_disasm16, "m68k_read_disassembler_16");
+   SYM(tom_exec_halfline, "TOMExecHalfline");
+   SYM(tom_op_line_active, "TOMOPLineActive");
+   SYM(gpu_set_flags, "GPUSetFlags");
+   SYM(tom_ram, "tomRam8");
 
    bus_cases();
    pad_cases();
+   display_cases();
    spin_cases();
    *hw_hazards = 0;
 
