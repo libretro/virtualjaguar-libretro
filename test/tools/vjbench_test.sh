@@ -13,7 +13,9 @@
 #   (d) a ROM the core rejects gives a non-zero exit and no JSON;
 #   (e) --dump-hw (docs/hw-state-dump.md) leaves the emulation alone: the
 #       report, video_hash included, is byte-identical (host cut) with and
-#       without a dump, and the JSON dump parses with every section in it.
+#       without a dump, and the JSON dump parses with every section in it;
+#   (f) --out naming the --dump-hw-out file (same string, or a second name
+#       for it) is refused and never truncates the dump.
 #
 # Works with a plain `make` core and with a TEST_EXPORTS=1 core.
 #
@@ -236,6 +238,38 @@ if "[m68k]" not in txt or "[op_list]" not in txt:
 print("vjbench_test: --dump-hw leaves the report (video_hash %s) identical"
       % json.loads(cut[0])["video_hash"])
 PY
+
+# (f) --out must never truncate the --dump-hw-out file.  The same string is
+# a usage error before the run (exit 2, nothing written); a second name for
+# it (here with a "./" in it, the file does not exist yet) is caught once
+# the dump exists: exit 1, the dump kept intact, no report.
+if "$BENCH" "$CORE" "$ROM" --warmup 0 --frames 2 --dump-hw 1 \
+        --dump-hw-out "$WORK/same.out" --out "$WORK/same.out" \
+        > "$WORK/same.stdout" 2> "$WORK/same.err"; then
+    echo "FAIL: vjbench accepted the same file for --out and --dump-hw-out" >&2
+    exit 1
+elif [ $? -ne 2 ] || [ -e "$WORK/same.out" ] || [ -s "$WORK/same.stdout" ]; then
+    echo "FAIL: same --out/--dump-hw-out: want exit 2 and nothing written" >&2
+    exit 1
+fi
+if "$BENCH" "$CORE" "$ROM" --warmup 0 --frames 2 --dump-hw 1 \
+        --dump-hw-format json --dump-hw-out "$WORK/alias.out" \
+        --out "$WORK/./alias.out" \
+        > "$WORK/alias.stdout" 2> "$WORK/alias.err"; then
+    echo "FAIL: vjbench accepted a second name of --dump-hw-out as --out" >&2
+    exit 1
+fi
+python3 - "$WORK/alias.out" <<'PY2'
+import json
+import sys
+d = json.load(open(sys.argv[1]))
+if "schema_version" in d or "meta" not in d:
+    sys.exit("FAIL: --out overwrote the --dump-hw-out file")
+PY2
+if [ -s "$WORK/alias.stdout" ]; then
+    echo "FAIL: vjbench printed a report after refusing --out" >&2
+    exit 1
+fi
 
 # A typo in the script must fail, not print a benchmark of something else.
 for BAD in "--frames 12abc" "--frames" "--press" "--load-state" \

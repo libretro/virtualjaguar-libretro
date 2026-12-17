@@ -55,6 +55,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include "../harness/harness.h"
 #include "../../libretro-common/include/libretro.h"
@@ -102,7 +103,11 @@ typedef struct
     uint64_t hash;        /* hash of the frame presented this retro_run     */
     int      presented;   /* a non-duped frame arrived this retro_run       */
     uint64_t hash_ticks;  /* host time spent hashing, to subtract           */
+    uint64_t run_hash;    /* video_hash: FNV-1a over every presented picture */
 } video_state;
+
+#define FNV64_BASIS 14695981039346656037ULL  /* 0xcbf29ce484222325 */
+#define FNV64_PRIME 1099511628211ULL
 
 static void usage(void)
 {
@@ -168,20 +173,33 @@ static int press_ok(const char *spec)
     return !hold || parse_count(hold + 1, strlen(hold + 1), 1, NULL);
 }
 
-/* FNV-1a over the visible pixels (X byte masked off), seeded with the
- * frame size so a resolution change always counts as a new image. */
+/* Two hashes per presented picture, in one pass over the pixels:
+ *   vs->hash      this picture only, to tell a new image from a repeat:
+ *                 the frame size, then one 24-bit step per pixel (X masked
+ *                 off), so a resolution change always counts as new;
+ *   vs->run_hash  video_hash, byte-wise FNV-1a continued across the run:
+ *                 width and height as 4 little-endian bytes each, then
+ *                 every visible pixel's blue, green and red bytes, in that
+ *                 order (XRGB8888 low byte first, X skipped), rows top to
+ *                 bottom, pixels left to right.  The format is
+ *                 docs/headless-benchmark.md's. */
 static void on_video(void *userdata, const void *data, unsigned width,
                      unsigned height, size_t pitch)
 {
     video_state *vs = (video_state *)userdata;
-    uint64_t t0, h = 1469598103934665603ULL;
-    unsigned x, y;
+    uint64_t t0, h = FNV64_BASIS, r;
+    unsigned x, y, k;
 
     if (!data)
         return;   /* duped frame: the previous image is shown again */
     t0 = harness_time_now();
-    h = (h ^ width) * 1099511628211ULL;
-    h = (h ^ height) * 1099511628211ULL;
+    h = (h ^ width) * FNV64_PRIME;
+    h = (h ^ height) * FNV64_PRIME;
+    r = vs->run_hash;
+    for (k = 0; k < 32; k += 8)
+        r = (r ^ ((width >> k) & 0xFFu)) * FNV64_PRIME;
+    for (k = 0; k < 32; k += 8)
+        r = (r ^ ((height >> k) & 0xFFu)) * FNV64_PRIME;
     for (y = 0; y < height; y++)
     {
         const uint8_t *row = (const uint8_t *)data + (size_t)y * pitch;
@@ -189,10 +207,14 @@ static void on_video(void *userdata, const void *data, unsigned width,
         {
             uint32_t px;
             memcpy(&px, row + (size_t)x * 4, 4);
-            h = (h ^ (px & 0x00FFFFFFu)) * 1099511628211ULL;
+            h = (h ^ (px & 0x00FFFFFFu)) * FNV64_PRIME;
+            r = (r ^ (px & 0xFFu)) * FNV64_PRIME;
+            r = (r ^ ((px >> 8) & 0xFFu)) * FNV64_PRIME;
+            r = (r ^ ((px >> 16) & 0xFFu)) * FNV64_PRIME;
         }
     }
     vs->hash = h;
+    vs->run_hash = r;
     vs->presented = 1;
     vs->hash_ticks += harness_time_now() - t0;
 }
@@ -513,6 +535,28 @@ static int dump_hw(const char *path, int json)
     return ok;
 }
 
+/* Whether two output paths are the same file: the same string, or two
+ * names for one existing file (same device and inode; POSIX only, since
+ * Windows' stat() reports no inode).  A name for a file that does not
+ * exist yet can only match by string, so main() asks again once the dump
+ * has been written and the file exists. */
+static int same_file(const char *a, const char *b)
+{
+    if (!a || !b)
+        return 0;
+    if (!strcmp(a, b))
+        return 1;
+#ifndef _WIN32
+    {
+        struct stat sa, sb;
+
+        if (stat(a, &sa) == 0 && stat(b, &sb) == 0)
+            return sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino;
+    }
+#endif
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     harness_config cfg = HARNESS_CONFIG_DEFAULT;
@@ -537,7 +581,6 @@ int main(int argc, char **argv)
     unsigned num_press = 0, warmup = DEFAULT_WARMUP, i, total;
     unsigned dump_frame = 0;
     int want_dump = 0, dump_json = 0;
-    uint64_t video_hash = 1469598103934665603ULL;
     unsigned unique = 0, runs = 0, run_len = 0, run_worst = 0;
     int have_prev = 0, own_profile = 0, hargc = 0, positionals = 0, a, fd;
     FILE *out;
@@ -695,6 +738,17 @@ int main(int argc, char **argv)
      * --out: the harness would announce a restored state there. */
     cfg.quiet = 1;
 
+    /* Both are written: the dump first, then the report would truncate
+     * it.  Catch it before the run where possible. */
+    if (want_dump && same_file(dump_path, out_path))
+    {
+        fprintf(stderr, "vjbench: --dump-hw-out and --out name the same "
+                        "file '%s'\n", dump_path);
+        usage();
+        if (own_profile)
+            remove(profile_path);
+        return 2;
+    }
     /* Only a --dump-hw run answers the private HELLO: a plain run stays
      * exactly what RetroArch would see. */
     if (want_dump)
@@ -734,6 +788,8 @@ int main(int argc, char **argv)
     }
 
     memset(&vs, 0, sizeof(vs));
+    /* Every presented picture of the run, in order, warmup included. */
+    vs.run_hash = FNV64_BASIS;
     cfg.video_callback = on_video;
     cfg.video_callback_data = &vs;
 
@@ -804,16 +860,8 @@ int main(int argc, char **argv)
         changed = vs.presented && (!have_prev || vs.hash != prev_hash);
         if (vs.presented)
         {
-            unsigned b;
-
             prev_hash = vs.hash;
             have_prev = 1;
-            /* Every presented image of the run, in order, warmup included. */
-            for (b = 0; b < 8; b++)
-            {
-                video_hash ^= (vs.hash >> (b * 8)) & 0xFF;
-                video_hash *= 1099511628211ULL;
-            }
         }
         /* After the timing, so the dump never shows up in host numbers. */
         if (want_dump && i + 1 == dump_frame && !dump_hw(dump_path, dump_json))
@@ -858,6 +906,15 @@ int main(int argc, char **argv)
     }
     qsort(sorted, cfg.frames, sizeof(double), cmp_double);
 
+    /* A second name for the dump file, which did not exist before the
+     * run: refuse instead of truncating the dump. */
+    if (want_dump && same_file(dump_path, out_path))
+    {
+        fprintf(stderr, "vjbench: --out '%s' is the --dump-hw-out file "
+                        "'%s'; the dump is kept, no report written\n",
+                out_path, dump_path);
+        return 1;
+    }
     out = out_path ? fopen(out_path, "w") : stdout;
     if (!out)
     {
@@ -913,7 +970,7 @@ int main(int argc, char **argv)
             (double)cfg.frames / (double)runs * 1000.0 / refresh_hz,
             (double)run_worst * 1000.0 / refresh_hz);
     fprintf(out, "\"video_hash\":\"%016llx\",\n",
-            (unsigned long long)video_hash);
+            (unsigned long long)vs.run_hash);
     write_bus(out, &bt);
     fprintf(out, ",\n\"host\":{\"deterministic\":false,"
                  "\"retro_run_ms_avg\":%.3f,\"retro_run_ms_p50\":%.3f,"

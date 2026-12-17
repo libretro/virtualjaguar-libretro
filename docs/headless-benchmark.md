@@ -142,7 +142,7 @@ Game speed, from the video output of the measured frames:
 | `game_frame_runs` | integer | Runs of identical consecutive frames in the measured window.  A run that crosses either end of the window is counted with the part inside it |
 | `game_frame_ms_avg` | number | Average run length, in ms at `refresh_hz`: `frames / game_frame_runs * 1000 / refresh_hz` |
 | `game_frame_ms_worst` | number | Longest run, in ms at `refresh_hz`: the longest the screen went without changing |
-| `video_hash` | string | 64-bit FNV-1a, 16 lower-case hex digits, over every picture the core presented in the run, **warmup included**, in order.  Two runs with the same `video_hash` showed the same pictures; use it to prove that a tool or a change left the emulation alone |
+| `video_hash` | string | 64-bit FNV-1a (offset basis `0xcbf29ce484222325`, one byte per step), 16 lower-case hex digits, over the pixels of every picture the core presented in the run, **warmup included**, in order.  Per picture: width and height as 4 little-endian bytes each, then each visible pixel's blue, green and red bytes in that order (XRGB8888 low byte first, the X byte skipped), rows top to bottom, pixels left to right.  A frame the core repeats (a duped frame) adds nothing.  Two runs with the same `video_hash` showed the same pictures; use it to prove that a tool or a change left the emulation alone |
 
 A game that renders at 30 fps on a 60 Hz console reads `game_fps` near 30 and
 `game_frame_ms_avg` near 33.3.  A static screen reads `game_fps` 0 and a
