@@ -314,6 +314,49 @@ static void testSearch() {
     CHECK(symbolMatches(s, "004000"));   // the six digits the window shows
 }
 
+// Plain .sym lists (#1313).
+static void testSymbolList() {
+    auto list = [](const std::string& text, std::vector<Symbol>& out) {
+        return parseSymbolList(reinterpret_cast<const uint8_t*>(text.data()), text.size(), out);
+    };
+    std::vector<Symbol> v;
+    const std::string text =
+        "; symbols of game.s\n"
+        "# written by hand\n"
+        "\n"
+        "00802000 start\n"
+        "$802010\tloop\r\n"
+        "init = $802028\n"
+        "msg: 0x80202E      ; the greeting\n"
+        "BG equ $F00058\n"
+        "00F03000 T gpu_code\n"
+        "00004000 b score\n"
+        "ABCD DEAD\n"          // both hex: the address comes first
+        "face 0x900000\n";     // the marked one is the address
+    CHECK(list(text, v) == SymbolParse::Ok && v.size() == 9);
+    CHECK(has(v, "start", 0x802000, SymbolKind::Text));
+    CHECK(has(v, "loop", 0x802010, SymbolKind::Text));
+    CHECK(has(v, "init", 0x802028, SymbolKind::Text));
+    CHECK(has(v, "msg", 0x80202E, SymbolKind::Text));
+    CHECK(has(v, "BG", 0xF00058, SymbolKind::Abs));
+    CHECK(has(v, "gpu_code", 0xF03000, SymbolKind::Text));
+    CHECK(has(v, "score", 0x4000, SymbolKind::Bss));
+    CHECK(has(v, "DEAD", 0xABCD, SymbolKind::Text));
+    CHECK(has(v, "face", 0x900000, SymbolKind::Text));
+    // not lists
+    CHECK(list("", v) == SymbolParse::NotExecutable && v.empty());
+    CHECK(list("; only a comment\n", v) == SymbolParse::NotExecutable);
+    CHECK(list("this is prose, not a list of symbols\nat all\n", v) == SymbolParse::NotExecutable);
+    CHECK(list(std::string("\x60\x1B\x00\x00main 802000\n", 16), v) == SymbolParse::NotExecutable);   // binary
+    CHECK(list("123456789 toolong\n", v) == SymbolParse::NotExecutable);                               // > 32 bits
+    // a stray bad line among good ones is skipped
+    CHECK(list("00802000 a\n00802002 b\n?? what\n", v) == SymbolParse::Ok && v.size() == 2);
+    // the executable parser does not take text; a .cof is not a list
+    CHECK(parse(Bytes(text.begin(), text.end()), v) == SymbolParse::NotExecutable);
+    const Bytes cof = fixture("globals.cof");
+    CHECK(parseSymbolList(cof.data(), cof.size(), v) == SymbolParse::NotExecutable);
+}
+
 int main() {
     testRealCoff();
     testRealAbs();
@@ -325,6 +368,7 @@ int main() {
     testTargets();
     testCanBreak();
     testSearch();
+    testSymbolList();
     std::printf("debug_symbols_test: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

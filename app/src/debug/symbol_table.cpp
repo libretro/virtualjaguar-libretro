@@ -164,6 +164,104 @@ std::string lower(std::string s) {
     return s;
 }
 
+// ---- plain text lists ------------------------------------------------------------------------------------------
+
+bool isNameStart(char c) { return std::isalpha((unsigned char)c) || c == '_' || c == '.' || c == '@'; }
+bool isNameChar(char c) { return std::isalnum((unsigned char)c) || c == '_' || c == '.' || c == '@' || c == '$' || c == '?'; }
+
+bool validName(const std::string& t) {
+    if (t.empty() || !isNameStart(t[0])) return false;
+    for (char c : t)
+        if (!isNameChar(c)) return false;
+    return true;
+}
+
+// "$802000", "0x802000", "00802000": up to 8 hex digits.  `prefixed` says a $ or 0x marked it as a number.
+bool hexToken(const std::string& t, uint32_t& v, bool& prefixed) {
+    size_t i = 0;
+    prefixed = false;
+    if (!t.empty() && t[0] == '$') i = 1, prefixed = true;
+    else if (t.size() > 2 && t[0] == '0' && (t[1] == 'x' || t[1] == 'X')) i = 2, prefixed = true;
+    if (i >= t.size() || t.size() - i > 8) return false;
+    v = 0;
+    for (; i < t.size(); i++) {
+        const int c = std::toupper((unsigned char)t[i]);
+        if (!std::isxdigit(c)) return false;
+        v = (v << 4) | (uint32_t)(c <= '9' ? c - '0' : c - 'A' + 10);
+    }
+    return true;
+}
+
+bool allHex(const std::string& t) {
+    for (char c : t)
+        if (!std::isxdigit((unsigned char)c)) return false;
+    return !t.empty();
+}
+
+SymbolKind nmKind(char c) {
+    switch (std::tolower((unsigned char)c)) {
+        case 't': return SymbolKind::Text;
+        case 'd': return SymbolKind::Data;
+        case 'b': return SymbolKind::Bss;
+        default: return SymbolKind::Abs;
+    }
+}
+
+// One line of a list; false when it is neither a symbol nor a comment.  `skip` is set for blank and comment lines.
+bool parseListLine(std::string line, Symbol& s, bool& skip) {
+    skip = false;
+    const size_t semi = line.find(';');
+    if (semi != std::string::npos) line.resize(semi);
+    for (char& c : line)
+        if (c == '=' || c == ',' || c == '\t' || c == '\r' || c == '\f') c = ' ';
+    std::vector<std::string> tok;
+    size_t i = 0;
+    while (i < line.size()) {
+        while (i < line.size() && line[i] == ' ') i++;
+        size_t j = i;
+        while (j < line.size() && line[j] != ' ') j++;
+        if (j > i) tok.push_back(line.substr(i, j - i));
+        i = j;
+    }
+    if (tok.empty() || tok[0][0] == '#' || tok[0][0] == '*' || tok[0].rfind("//", 0) == 0) {
+        skip = true;
+        return true;
+    }
+    // "name:" and "name equ value" / "name set value"
+    if (tok.size() >= 1 && tok[0].size() > 1 && tok[0].back() == ':') tok[0].pop_back();
+    bool equate = false;
+    if (tok.size() == 3 && (lower(tok[1]) == "equ" || lower(tok[1]) == "set")) {
+        tok.erase(tok.begin() + 1);
+        equate = true;
+    }
+    uint32_t v = 0;
+    bool prefixed = false;
+    if (tok.size() == 3 && tok[1].size() == 1 && std::isalpha((unsigned char)tok[1][0]) && hexToken(tok[0], v, prefixed) &&
+        validName(tok[2])) {   // nm: "00802000 T main"
+        s.name = tok[2];
+        s.value = v;
+        s.kind = nmKind(tok[1][0]);
+        return true;
+    }
+    if (tok.size() != 2) return false;
+    uint32_t v0 = 0, v1 = 0;
+    bool p0 = false, p1 = false;
+    const bool h0 = hexToken(tok[0], v0, p0), h1 = hexToken(tok[1], v1, p1);
+    const bool n0 = validName(tok[0]), n1 = validName(tok[1]);
+    s.kind = equate ? SymbolKind::Abs : SymbolKind::Text;
+    // Which one is the address: the one a $ or 0x marks, else the one that is not also a name, else the first.
+    bool addressFirst;
+    if (h0 && p0 && n1) addressFirst = true;
+    else if (h1 && p1 && n0) addressFirst = false;
+    else if (h0 && !p0 && n1 && !allHex(tok[1])) addressFirst = true;
+    else if (h1 && !p1 && n0 && !allHex(tok[0])) addressFirst = false;
+    else if (h0 && !p0 && n1) addressFirst = true;   // both could be either: ADDRESS NAME, as most lists are
+    else return false;
+    s.name = addressFirst ? tok[1] : tok[0];
+    s.value = addressFirst ? v0 : v1;
+    return true;
+}
+
 }  // namespace
 
 SymbolParse parseSymbols(const uint8_t* data, size_t size, std::vector<Symbol>& out) {
@@ -179,6 +277,33 @@ SymbolParse parseSymbols(const uint8_t* data, size_t size, std::vector<Symbol>& 
         return r;
     }
     return out.empty() ? SymbolParse::NoSymbols : SymbolParse::Ok;
+}
+
+SymbolParse parseSymbolList(const uint8_t* data, size_t size, std::vector<Symbol>& out) {
+    out.clear();
+    if (!data || !size) return SymbolParse::NotExecutable;
+    for (size_t i = 0; i < size; i++) {   // text only: a binary is never a list
+        const uint8_t c = data[i];
+        if (c < 0x20 && c != '\t' && c != '\n' && c != '\r' && c != '\f') return SymbolParse::NotExecutable;
+    }
+    size_t good = 0, bad = 0, pos = 0;
+    while (pos < size) {
+        const void* nl = std::memchr(data + pos, '\n', size - pos);
+        const size_t end = nl ? (size_t)((const uint8_t*)nl - data) : size;
+        Symbol s;
+        bool skip = false;
+        if (!parseListLine(std::string((const char*)data + pos, end - pos), s, skip)) bad++;
+        else if (!skip) {
+            good++;
+            out.push_back(s);
+        }
+        pos = end + 1;
+    }
+    if (good == 0 || bad > good) {
+        out.clear();
+        return SymbolParse::NotExecutable;
+    }
+    return SymbolParse::Ok;
 }
 
 const char* symbolKindName(SymbolKind k) {

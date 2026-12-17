@@ -32,6 +32,14 @@ enum class SymbolParse {
 
 SymbolParse parseSymbols(const uint8_t* data, size_t size, std::vector<Symbol>& out);
 
+// A plain text list (a .sym, #1313): one symbol per line, the address and the name in either order --
+// "00802000 main", "$802000 main", "main = $802000", "main: 0x802000", "main equ $10" (an equate), or nm's
+// "00802000 T main" (T / D / B / A give the kind).  A $ or 0x marks the address when both words could be hex; with
+// neither marked, the address comes first.  ';' starts a comment; lines starting with '#', '*' or '//' are comments.
+// Kinds are text unless nm or equ says otherwise.  NotExecutable for anything that is not text, or where more lines
+// fail than parse.
+SymbolParse parseSymbolList(const uint8_t* data, size_t size, std::vector<Symbol>& out);
+
 const char* symbolKindName(SymbolKind k);
 
 // Which processor a breakpoint on this address belongs to (VJ_DBG_TARGET_*), by local RAM (docs/jtrm-gpu-dsp.md):
