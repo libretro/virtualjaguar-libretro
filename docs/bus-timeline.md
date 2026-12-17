@@ -61,6 +61,9 @@ the newest one:
 one row per master over the chosen scanline range, a colored bar per span,
 the span's details on hover, and each master's share of the range.  Freeze
 holds the picture; Zoom widens the rows for a closer look.
+Opening the window, or changing its range, while the emulator is halted
+inside a frame starts recording at the next frame start: the rest of that
+frame is not recorded, so frame 1 is always a whole frame.
 
 ## What a span means
 

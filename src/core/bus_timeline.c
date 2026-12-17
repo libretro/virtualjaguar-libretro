@@ -57,7 +57,7 @@ static int32_t  last_idx[BUSTL_MASTER_COUNT];
 static uint64_t cursor[BUSTL_MASTER_COUNT];
 static uint32_t frac_x100[BUSTL_MASTER_COUNT];   /* hundredths not yet billed */
 static uint64_t frame_start;
-static int      need_start;             /* frame_start not latched yet */
+static int      need_start;             /* waiting for the next frame start */
 static uint32_t frame_no;               /* frame in progress, 1-based    */
 static struct bustl_mark marks[BUSTL_MAX_MARKS];
 static uint32_t nmarks;
@@ -601,6 +601,13 @@ void bus_timeline_halfline(uint32_t vc)
    uint32_t rel;
    uint16_t line = (uint16_t)(((vc & 0x7FFu) >> 1) & 0x3FFu);
 
+   if (need_start)
+   {
+      /* The frame in progress started before this recording: only its
+       * line is kept, the one the first recorded frame starts on. */
+      carry_line = line;
+      return;
+   }
    now = bustl_now(BUSTL_M68K);
    rel = now > frame_start ? (uint32_t)(now - frame_start) : 0u;
    bustl_close_segment(rel);
@@ -745,14 +752,19 @@ void bus_timeline_begin_frame(void)
    if (!need_start)
       return;
    /* The request may have come before the core's clock existed (the
-    * option is read before JaguarInit on a load), or emulation may have
-    * run since: start the first frame where it really starts. */
+    * option is read before JaguarInit on a load), or inside a frame (the
+    * debugger, halted mid-frame): the first frame is the next whole one,
+    * and recording starts here, where it really starts. */
    need_start = 0;
    now = bustl_now(BUSTL_M68K);
    frame_start = now;
+   frame_no = 1;
    for (m = 0; m < BUSTL_MASTER_COUNT; m++)
       cursor[m] = now;
-   npend = 0;   /* placed against the old start: not this recording's */
+   bustl_reset_frame();
+   npend = 0;
+   pend_due = 0xFFFFFFFFu;
+   busTimelineActive = (eff_capture == 0 || eff_capture == 1);
 }
 
 void bus_timeline_end_frame(void)
@@ -761,6 +773,10 @@ void bus_timeline_end_frame(void)
    uint32_t f, i, kept, nm;
    int captured = 0;
 
+   /* Requested inside this frame: its first part was not recorded, so it
+    * is not frame 1.  Recording starts at the next frame start. */
+   if (need_start)
+      return;
    now = bustl_now(BUSTL_M68K);
    f = now > frame_start ? (uint32_t)(now - frame_start) : 0u;
 
@@ -950,7 +966,10 @@ static int bustl_apply(void)
    have_snap = 0;
    now = bustl_now(BUSTL_M68K);
    frame_start = now;
-   need_start = 1;   /* bus_timeline_begin_frame() latches the real start */
+   /* Nothing is recorded until bus_timeline_begin_frame(): the request
+    * may come mid-frame (the debugger, halted inside one), and the rest
+    * of that frame is not a whole frame 1. */
+   need_start = 1;
    frame_no = 1;
    carry_line = 0;
    for (m = 0; m < BUSTL_MASTER_COUNT; m++)
@@ -962,7 +981,7 @@ static int bustl_apply(void)
    npend = 0;
    pend_due = 0xFFFFFFFFu;
    busTimelineOn = 1;
-   busTimelineActive = (cap == 0 || cap == 1);
+   busTimelineActive = 0;
    return 1;
 }
 

@@ -210,12 +210,14 @@ int main(void)
     req.last_line = BUSTL_MAX_LINE;
     clk_now = 500.0;
     bus_timeline_configure(&req, count_log);
-    check(busTimelineOn == 1 && busTimelineActive == 1, "configure starts recording");
+    check(busTimelineOn == 1 && busTimelineActive == 0,
+          "configure: on, recording waits for the frame start");
 
     /* The frame really starts later than the request (option read before
      * the first frame): BEGIN_FRAME latches it. */
     clk_now = 1000.0;
     BUSTL_BEGIN_FRAME();
+    check(busTimelineActive == 1, "configure: recording from the frame start");
     BUSTL_HALFLINE(0);                       /* line 0 at rel 0        */
     BUSTL_ACCESS(BUSTL_M68K, 800);           /* 0..8                   */
     clk_now = 1008.0;
@@ -406,10 +408,11 @@ int main(void)
           "capture 2: nothing more recorded");
 
     /* ---- the debugger's request wins while on ------------------------- */
-    check(bus_timeline_debug(1, 0, 2000) == 1 && busTimelineOn && busTimelineActive,
-          "debug: on");
+    check(bus_timeline_debug(1, 0, 2000) == 1 && busTimelineOn && !busTimelineActive,
+          "debug: on, waiting for the frame start");
     clk_now = 7000.0;
     BUSTL_BEGIN_FRAME();
+    check(busTimelineActive, "debug: recording from the frame start");
     BUSTL_ACCESS(BUSTL_DSP, 400);
     clk_now = 7050.0;
     BUSTL_END_FRAME();
@@ -423,6 +426,40 @@ int main(void)
     check(log_lines == 0, "debug: writes no files");
     bus_timeline_debug(0, 0, 0);
     check(busTimelineOn == 0, "debug off: the finished option request stays off");
+
+    /* ---- a request inside a frame --------------------------------------
+     * The debugger can change its request while halted mid-frame: the
+     * rest of that frame is not frame 1.  Nothing is recorded or counted
+     * until the next frame start, and frame 1 is that whole frame. */
+    bus_timeline_debug(1, 0, BUSTL_MAX_LINE);
+    clk_now = 8000.0;
+    BUSTL_BEGIN_FRAME();
+    BUSTL_HALFLINE(0);
+    BUSTL_ACCESS(BUSTL_GPU, 800);
+    clk_now = 8050.0;
+    bus_timeline_debug(1, 0, 3);             /* mid-frame: a new range   */
+    check(busTimelineOn && !busTimelineActive && bus_timeline_last() == NULL,
+          "mid-frame request: nothing recorded until the frame start");
+    BUSTL_ACCESS(BUSTL_DSP, 800);            /* the frame's rest: dropped */
+    clk_now = 8060.0;
+    BUSTL_HALFLINE(2);                       /* line 1 in progress       */
+    clk_now = 8100.0;
+    BUSTL_END_FRAME();
+    check(bus_timeline_last() == NULL && !busTimelineActive,
+          "mid-frame request: the partial frame is not published");
+    clk_now = 8200.0;
+    BUSTL_BEGIN_FRAME();
+    check(busTimelineActive, "mid-frame request: recording from the next frame start");
+    BUSTL_ACCESS(BUSTL_M68K, 800);           /* 0..8 on line 1           */
+    clk_now = 8300.0;
+    BUSTL_END_FRAME();
+    f = bus_timeline_last();
+    check(f && f->frame == 1 && f->frame_clks == 100 && f->last_line == 3
+          && f->busy[BUSTL_GPU] == 0 && f->busy[BUSTL_DSP] == 0
+          && span_is(find_span(f, BUSTL_M68K, 0), 0, 8, 8, 1)
+          && f->busy[BUSTL_IDLE] == 92 && well_formed(f),
+          "mid-frame request: frame 1 is the next whole frame");
+    bus_timeline_debug(0, 0, 0);
 
     /* ---- the span cap -------------------------------------------------
      * Past BUSTL_MAX_SPANS a row's neighbouring spans are joined across the
