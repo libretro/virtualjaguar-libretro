@@ -690,7 +690,7 @@ static void bustl_range(uint32_t *first, uint32_t *last)
 static void bustl_copy_path(char *dst, const char *src)
 {
    if (src && strlen(src) < BUSTL_PATH_MAX)
-      strcpy(dst, src);
+      snprintf(dst, BUSTL_PATH_MAX, "%s", src);
    else
       dst[0] = '\0';
 }
@@ -725,8 +725,8 @@ void bus_timeline_configure(const struct BusTlRequest *req,
    opt_frame = req->capture_frame;
    opt_first = first;
    opt_last = last;
-   strcpy(opt_csv, csv);
-   strcpy(opt_json, json);
+   snprintf(opt_csv, sizeof(opt_csv), "%s", csv);
+   snprintf(opt_json, sizeof(opt_json), "%s", json);
    /* A new request is a new recording, even with the same range. */
    if (!dbg_on)
       eff_valid = 0;
