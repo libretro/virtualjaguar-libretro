@@ -697,7 +697,8 @@ void BlitterWriteWord(uint32_t offset, uint16_t data, uint32_t who/*=UNKNOWN*/)
          busClks = BlitDurationSysclks();
       /* Bus trace (developers): one line per blit, with the bus time the
        * model gives it.  Observation only. */
-      BUSTRACE_BLIT((hbCmd & CMD_DSTA2) ? GET32(blitter_ram, BDBG_A2_BASE)
+      BUSTRACE_BLIT(who == GPU ? BT_GPU : who == DSP ? BT_DSP : BT_M68K,
+                    (hbCmd & CMD_DSTA2) ? GET32(blitter_ram, BDBG_A2_BASE)
                                         : GET32(blitter_ram, A1_BASE),
                     hbCmd, busClks);
 

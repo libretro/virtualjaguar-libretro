@@ -112,8 +112,9 @@ How the row counters are kept, and what that leaves out:
 
 - One page observer watches every DRAM access by the 68000, GPU, DSP and
   object processor as the emulator makes it.  A row is a 4 KB block of the
-  2 MB DRAM (its mirrors fold onto it); ROM, I/O and the RISC local RAMs
-  have no row.  A refresh or a blit closes the row, because the blitter's
+  2 MB DRAM at $000000-$1FFFFF.  $200000-$7FFFFF is unpopulated (writes
+  there are dropped), so an access there has no row, like ROM, I/O and the
+  RISC local RAMs.  A refresh or a blit closes the row, because the blitter's
   own accesses are not seen one by one, so the next access counts as a miss.
 - Reads the emulator makes for itself are not bus accesses and are not
   seen: the hi-res renderer's sub-pixel peeks into object data
@@ -226,7 +227,7 @@ From `vjbench ... test/roms/yarc.j64 --warmup 40 --bus-trace 50000@41`
 |---|---|
 | `seq` | 0, 1, 2 ... in the order the emulator made the accesses; negative for the pre-roll before a trigger |
 | `frame` | Frame number, counted as in the spec |
-| `ready` | When the master issued it, in system clocks from the start of its frame (26.59 MHz NTSC) |
+| `ready` | When the master issued it, in system clocks from the start of its frame (26.59 MHz NTSC).  A blit: when its `B_CMD` write was made, by the 68000, the GPU or the DSP |
 | `master` | `68K`, `GPU`, `DSP`, `OP` (object processor), `BLT` (blitter), `REF` (DRAM refresh) |
 | `rw` | `R` read, `W` write, `F` 68000 instruction fetch, `B` a blit, `-` a refresh |
 | `addr` | 24-bit bus address (hex) |

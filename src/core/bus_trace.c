@@ -13,6 +13,7 @@ int busTraceActive = 0;
 int busTraceArmed = 0;
 
 #define BT_NO_ROW    0xFFFFFFFFu
+#define BT_DRAM_END  0x200000u   /* populated DRAM is $0-$1FFFFF */
 #define BT_PATH_MAX  1024
 #define BT_SPEC_MAX  96
 /* GPU / DSP DRAM access times kept for the trigger.  The scheduler runs
@@ -235,7 +236,9 @@ static void bt_close(const char *how)
    }
 }
 
-static void bt_write(const struct BusTraceRec *r, long seq)
+/* 1 when the line is in the file; 0 when the write failed (the trace is
+ * then closed and off). */
+static int bt_write(const struct BusTraceRec *r, long seq)
 {
    /* From the start of the record's own frame, which for a pre-roll line
     * can be an earlier one than the frame being run. */
@@ -269,7 +272,9 @@ static void bt_write(const struct BusTraceRec *r, long seq)
       busTraceArmed = 0;
       bt_say("[bus] writing the bus trace failed: the file is incomplete "
              "and the trace is off");
+      return 0;
    }
+   return 1;
 }
 
 /* The access is in the file: count it, stop at the end. */
@@ -277,11 +282,12 @@ static void bt_emit(const struct BusTraceRec *r)
 {
    if (!bt_file)
       return;
+   if (!bt_write(r, (long)bt_written))
+      return;   /* not written: not counted */
    if (bt_written == 0)
       bt_first_frame = r->frame;
-   bt_write(r, (long)bt_written);
    bt_written++;
-   if (bt_file && bt_written >= bt_spec.count)
+   if (bt_written >= bt_spec.count)
       bt_close("");
 }
 
@@ -294,9 +300,12 @@ static int bt_observe(uint32_t addr)
    uint32_t row;
    int miss;
 
-   if (addr >= 0x800000u)
-      return BT_PAGE_NONE;   /* not DRAM (main RAM and its mirrors) */
-   row = (addr & 0x1FFFFFu) >> 12;
+   /* Only the 2 MB that is populated ($0-$1FFFFF) has rows.  Writes to
+    * $200000-$7FFFFF fall on no device (jaguar.c drops them) and the
+    * 68000 reads nothing there, so an access there opens no row. */
+   if (addr >= BT_DRAM_END)
+      return BT_PAGE_NONE;
+   row = addr >> 12;
    miss = row != bt_open_row;
    bt_open_row = row;
    if (busProfileActive && busArbiter.enabled)
@@ -412,7 +421,7 @@ static void bt_record(struct BusTraceRec *r)
       uint64_t other = 0;
       int hit = 0;
       int side = r->master == BT_GPU ? 0 : r->master == BT_DSP ? 1 : -1;
-      if (side >= 0 && r->addr < 0x800000u)
+      if (side >= 0 && r->addr < BT_DRAM_END)
          hit = bt_coincide(side, r->tick, &other);
       if (!hit)
       {
@@ -512,15 +521,15 @@ void bus_trace_note_pipe(int master, uint32_t start_off, uint32_t done_off)
 
 /* A blit or a refresh: no single address, and the observer cannot follow
  * the row through it, so the next access starts from no open row. */
-static void bt_event(int master, int rw, uint32_t addr, uint32_t data,
-                     uint32_t clks)
+static void bt_event(int master, int clock_of, int rw, uint32_t addr,
+                     uint32_t data, uint32_t clks)
 {
    struct BusTraceRec r;
 
    bt_open_row = BT_NO_ROW;
    if (!busTraceActive || !bt_file)
       return;
-   r.tick = bt_now(master);
+   r.tick = bt_now(clock_of);
    r.frame = bt_frame;
    r.frame_tick = bt_frame_tick;
    r.addr = addr & 0xFFFFFFu;
@@ -535,14 +544,18 @@ static void bt_event(int master, int rw, uint32_t addr, uint32_t data,
    bt_record(&r);
 }
 
-void bus_trace_blit(uint32_t dst_base, uint32_t cmd, uint32_t clks)
+/* A blit starts when its B_CMD write is made: at the writer's place in
+ * time (the GPU's or the DSP's own, in its slice), not the 68000's. */
+void bus_trace_blit(int by, uint32_t dst_base, uint32_t cmd, uint32_t clks)
 {
-   bt_event(BT_BLITTER, BT_BLIT, dst_base, cmd, clks);
+   if (by != BT_GPU && by != BT_DSP)
+      by = BT_M68K;
+   bt_event(BT_BLITTER, by, BT_BLIT, dst_base, cmd, clks);
 }
 
 void bus_trace_refresh(uint32_t cycles, uint32_t clks)
 {
-   bt_event(BT_REFRESH, BT_NONE, 0, cycles, clks);
+   bt_event(BT_REFRESH, BT_REFRESH, BT_NONE, 0, cycles, clks);
 }
 
 /* ------------------------------------------------------------------ */

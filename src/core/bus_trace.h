@@ -116,7 +116,9 @@ void bus_trace_access(int master, int rw, uint32_t addr, uint32_t data,
                       int size);
 void bus_trace_note(int master, uint32_t charge_x100);
 void bus_trace_note_pipe(int master, uint32_t start_off, uint32_t done_off);
-void bus_trace_blit(uint32_t dst_base, uint32_t cmd, uint32_t clks);
+/* `by`: the master whose B_CMD write started the blit (BT_GPU, BT_DSP;
+ * anything else is the 68000), for the time the line carries. */
+void bus_trace_blit(int by, uint32_t dst_base, uint32_t cmd, uint32_t clks);
 void bus_trace_refresh(uint32_t cycles, uint32_t clks);
 
 /* Forget the open DRAM row, so the next access counts as a miss.  The
@@ -142,8 +144,8 @@ uint32_t bus_trace_open_row(void);
  * done. */
 #define BUSTRACE_NOTE_PIPE(m, s, d) \
    do { if (busTraceActive) bus_trace_note_pipe((m), (uint32_t)(s), (uint32_t)(d)); } while (0)
-#define BUSTRACE_BLIT(dst, cmd, clks) \
-   do { if (BUSOBS_ON()) bus_trace_blit((dst), (cmd), (clks)); } while (0)
+#define BUSTRACE_BLIT(by, dst, cmd, clks) \
+   do { if (BUSOBS_ON()) bus_trace_blit((by), (dst), (cmd), (clks)); } while (0)
 #define BUSTRACE_REFRESH(n, clks) \
    do { if (BUSOBS_ON()) bus_trace_refresh((n), (clks)); } while (0)
 

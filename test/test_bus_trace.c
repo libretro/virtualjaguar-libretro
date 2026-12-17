@@ -24,6 +24,7 @@
 
 static int fails = 0;
 static uint64_t now = 0;
+static uint64_t gpu_ahead = 0;   /* the GPU's place past the 68000's */
 static int trace_errors = 0;
 
 static void check(int cond, const char *what)
@@ -34,8 +35,7 @@ static void check(int cond, const char *what)
 
 static uint64_t fake_clock(int master)
 {
-    (void)master;
-    return now;
+    return master == BT_GPU ? now + gpu_ahead : now;
 }
 
 static void count_errors(const char *line)
@@ -135,12 +135,15 @@ int main(void)
     bus_trace_access(BT_GPU, BT_READ, 0x001000, 0, 4);   /* miss: no row  */
     bus_trace_access(BT_GPU, BT_READ, 0x001ffc, 0, 4);   /* hit           */
     bus_trace_access(BT_DSP, BT_WRITE, 0x002000, 0, 4);  /* miss          */
-    bus_trace_access(BT_M68K, BT_READ, 0x202000, 0, 2);  /* hit: mirror   */
+    bus_trace_access(BT_M68K, BT_READ, 0x202000, 0, 2);  /* unpopulated   */
+    bus_trace_access(BT_DSP, BT_WRITE, 0x7ff000, 0, 4);  /* unpopulated   */
+    check(bus_trace_open_row() == 2,
+          "$200000-$7FFFFF is not DRAM: no row opened there");
     bus_trace_access(BT_M68K, BT_FETCH, 0x802000, 0, 2); /* ROM: no page  */
     bus_trace_access(BT_OP, BT_READ, 0x002004, 0, 4);    /* hit           */
     bus_trace_refresh(1, 6);                             /* closes the row */
     bus_trace_access(BT_OP, BT_READ, 0x002008, 0, 4);    /* miss          */
-    bus_trace_blit(0x100000, 0, 50);                     /* closes it too */
+    bus_trace_blit(BT_M68K, 0x100000, 0, 50);            /* closes it too */
     bus_trace_access(BT_OP, BT_READ, 0x00200c, 0, 4);    /* miss          */
     clks = bus_arbiter_refresh_clocks(64u * 6u * 10u);   /* 10 refreshes  */
     bus_arbiter_set_measured(1);
@@ -154,8 +157,9 @@ int main(void)
     check(f != NULL, "a frame closed");
     if (f)
     {
-        check(f->ev[BUSPROF_EV_DRAM_ROW_HIT] == 3,
-              "row hits: same 4 KB row, mirrors folded, refresh and blit reopen");
+        check(f->ev[BUSPROF_EV_DRAM_ROW_HIT] == 2,
+              "row hits: same 4 KB row, unpopulated space not counted, "
+              "refresh and blit reopen");
         check(f->ev[BUSPROF_EV_DRAM_PAGE_MISS] == 4,
               "page misses: first access, row change, after refresh, after blit");
         check(clks > 0 && f->ev[BUSPROF_EV_REFRESH] == 10,
@@ -230,7 +234,7 @@ int main(void)
     BUSTRACE_NOTE(BT_M68K, 284u);
     bus_trace_access(BT_M68K, BT_WRITE, 0x001008, 0xbeef, 2);
     now = 5030;
-    BUSTRACE_BLIT(0x00100000, 0x01800001u, 40);
+    BUSTRACE_BLIT(BT_M68K, 0x00100000, 0x01800001u, 40);
     now = 5040;
     bus_trace_access(BT_DSP, BT_READ, 0x00100c, 0, 4);       /* past N */
     check(busTraceActive == 0 && bus_trace_lines() == 3,
@@ -325,6 +329,38 @@ int main(void)
               "a long across a row boundary: one line, page miss");
     else
         check(0, "the row-crossing trace file was written");
+
+    /* A blit takes the time of the write that started it: the GPU's own
+     * place in its slice, not the 68000's (#1319 review). */
+    now = 0;
+    bus_trace_configure("3@1", path, count_errors);
+    BUSTRACE_BEGIN_FRAME();
+    now = 200;
+    gpu_ahead = 37;
+    BUSTRACE_BLIT(BT_GPU, 0x00100000, 0x01800001u, 40);
+    BUSTRACE_BLIT(BT_M68K, 0x00100000, 0x01800001u, 40);
+    BUSTRACE_BLIT(BT_DSP, 0x00100000, 0x01800001u, 40);
+    gpu_ahead = 0;
+    if (slurp(path, buf, sizeof(buf)))
+        check(strstr(buf, "\n0 1 237 BLT B 100000 01800001 0 40.00 237 277 -\n")
+              != NULL
+              && strstr(buf, "\n1 1 200 BLT B 100000 01800001 0 40.00 200 240 -\n")
+              != NULL
+              && strstr(buf, "\n2 1 200 BLT B ") != NULL,
+              "a blit is stamped at its starter's time, shown as BLT");
+    else
+        check(0, "the blit-time trace file was written");
+
+    /* An access in unpopulated space is not DRAM for the trigger. */
+    now = 0;
+    bus_trace_configure("1@gpudsp:10", path, count_errors);
+    BUSTRACE_BEGIN_FRAME();
+    now = 100;
+    bus_trace_access(BT_GPU, BT_READ, 0x010000, 1, 4);
+    bus_trace_access(BT_DSP, BT_WRITE, 0x300000, 2, 4);
+    check(bus_trace_lines() == 0 && busTraceActive == 1,
+          "a DSP write to $300000 does not trigger");
+    bus_trace_shutdown();
 
     /* ---- the GPU+DSP trigger ---- */
     now = 0;
@@ -512,6 +548,8 @@ int main(void)
                 bus_trace_access(BT_GPU, BT_READ, 0x1000, 0, 4);
             check(busTraceActive == 0 && trace_errors == 1,
                   "a write that fails stops the trace, said once");
+            check(i > 1 && bus_trace_lines() == (uint32_t)(i - 1),
+                  "the access whose write failed is not counted as written");
             bus_trace_shutdown();
             check(trace_errors == 1, "nothing more is said at shutdown");
         }
