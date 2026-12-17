@@ -219,6 +219,9 @@ bool nmUndefined(const std::string& t) { return t == "U" || t == "w" || t == "v"
 // One line of a list; false when it is neither a symbol nor a comment.  `skip` is set for blank and comment lines.
 bool parseListLine(std::string line, Symbol& s, bool& skip) {
     skip = false;
+    // nm pads an entry with no address to where the address would be: "         U name".  A list's own entries start at
+    // the line's start.
+    const bool indented = !line.empty() && (line[0] == ' ' || line[0] == '\t');
     const size_t semi = line.find(';');
     if (semi != std::string::npos) line.resize(semi);
     const bool assigned = line.find('=') != std::string::npos;   // "name = value"
@@ -268,8 +271,10 @@ bool parseListLine(std::string line, Symbol& s, bool& skip) {
         return true;
     }
     if (tok.size() != 2) return false;
+    // nm: "         U missing".  A name that is also a hex number ("U dead") is nm's too when the line is padded like nm's;
+    // unpadded, it stays an ordinary name-first pair (a symbol named U).
     bool hexName = false;
-    if (nmUndefined(tok[0]) && validName(tok[1]) && !hexToken(tok[1], v, hexName)) {   // nm: "         U missing"
+    if (nmUndefined(tok[0]) && validName(tok[1]) && (indented || !hexToken(tok[1], v, hexName))) {
         skip = true;
         return true;
     }

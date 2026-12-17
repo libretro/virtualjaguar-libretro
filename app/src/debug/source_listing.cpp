@@ -528,7 +528,7 @@ void SourceListing::buildIndex() {
     looseOffsets_.erase(std::unique(looseOffsets_.begin(), looseOffsets_.end()), looseOffsets_.end());
 }
 
-SourceHit SourceListing::match(const uint8_t* mem, size_t before, size_t after, uint32_t addr) const {
+SourceHit SourceListing::match(const uint8_t* mem, size_t before, size_t after, uint32_t addr, size_t rowLen) const {
     SourceHit h;
     if (!mem || after == 0 || codes_.empty()) return h;
     unsigned best = 0;
@@ -544,7 +544,10 @@ SourceHit SourceListing::match(const uint8_t* mem, size_t before, size_t after, 
             if (r.bytes[c.pos + k] != mem[k]) return;
             score++;
         }
-        for (size_t k = c.len; k < after && c.pos + k < r.bytes.size(); k++) {   // what follows it
+        // What follows it.  A code shorter than the instruction disassembled here ends inside that instruction: the
+        // bytes after it are the rest of the instruction, where the right line may have a relocation ("xx", no
+        // score), so a shorter code would outscore it with them.  They are not context for it.
+        for (size_t k = c.len; c.len >= rowLen && k < after && c.pos + k < r.bytes.size(); k++) {
             if (!r.known[c.pos + k]) continue;
             if (r.bytes[c.pos + k] != mem[k]) break;
             score++;
@@ -577,6 +580,14 @@ SourceHit SourceListing::match(const uint8_t* mem, size_t before, size_t after, 
     if (best < kMinScore || tied.empty()) return h;
     h.score = best;
     h.candidates = (unsigned)tied.size();
+    // A tie between codes that end where the disassembled instruction ends and codes that end inside it: the ones that
+    // agree with the instruction's length.
+    if (tied.size() > 1 && rowLen > 0) {
+        std::vector<uint32_t> whole;
+        for (uint32_t ci : tied)
+            if (codes_[ci].len >= rowLen) whole.push_back(ci);
+        if (!whole.empty()) tied.swap(whole);
+    }
     if (tied.size() == 1) {
         h.code = (int)tied[0];
         return h;
@@ -622,7 +633,8 @@ std::vector<SourceHit> SourceListing::matchRows(const std::vector<CodeRow>& rows
     for (size_t i = 0; i < rows.size(); i++) {
         if (segOf[i] < 0) continue;
         const Segment& sg = segs[(size_t)segOf[i]];
-        out[i] = match(buf.data() + off[i], off[i] - sg.start, sg.end - off[i], rows[i].addr);
+        const size_t len = (i + 1 < rows.size() && segOf[i + 1] == segOf[i] ? off[i + 1] : sg.end) - off[i];
+        out[i] = match(buf.data() + off[i], off[i] - sg.start, sg.end - off[i], rows[i].addr, len);
     }
     return out;
 }

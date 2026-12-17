@@ -380,6 +380,11 @@ static void testSymbolList() {
     CHECK(list("00802000 T main\n00802002 T loop\n00802004 Q odd\n", v) == SymbolParse::Ok && v.size() == 2);
     // "U" with a hex word is still an ordinary two-word entry (a symbol named U), as before
     CHECK(list("U $802000\n", v) == SymbolParse::Ok && has(v, "U", 0x802000, SymbolKind::Text));
+    // Qodo: an undefined name that is all hex digits, padded as nm pads it, is no symbol either (not U at $DEAD)
+    CHECK(list("00802000 T main\n         U dead\n\tw beef\n         v cafe\n", v) == SymbolParse::Ok && v.size() == 1 &&
+          has(v, "main", 0x802000, SymbolKind::Text));
+    // unpadded, it is still a name and an address, as before
+    CHECK(list("U dead\n", v) == SymbolParse::Ok && v.size() == 1 && has(v, "U", 0xDEAD, SymbolKind::Text));
 
     // Qodo: a huge list of tiny entries is refused, not loaded a symbol at a time
     std::string many;

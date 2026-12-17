@@ -524,6 +524,31 @@ static void testBusWrap() {
     CHECK(hits[1].found() && l.where(hits[1]) == "w.s:2" && hits[1].score == 6);
 }
 
+// Qodo: a code shorter than the disassembled instruction ends inside it.  The six-byte move.l below has a relocated
+// address (xx, no score) and an rts after it: 4 known bytes.  Elsewhere two dc.l lines hold the same bytes with the
+// address filled in; the first is four bytes long, and the rest of the instruction followed by the rts would give it
+// eight.  The bytes inside the instruction are no context for it, and a tie goes to the code that covers the row.
+static void testShorterCode() {
+    SourceListing l;
+    const std::string text = row(1, 0, "2039xxxxxxxx", ' ', "\tmove.l\tlabel,d0") + row(2, 6, "4E75", ' ', "\trts") +
+                             row(3, 0x100, "20390012", ' ', "\tdc.l\t$20390012") +
+                             row(4, 0x104, "34564E75", ' ', "\tdc.l\t$34564E75");
+    CHECK(parse(l, text, "r.lst") == ListingParse::Ok && l.codes().size() == 4);
+    const std::vector<CodeRow> rows = {{0x802000, "2039 0012 3456"}, {0x802006, "4E75"}};
+    const std::vector<SourceHit> hits = l.matchRows(rows);
+    CHECK(hits.size() == 2 && hits[0].found() && l.where(hits[0]) == "r.s:1" && hits[0].score == 4);
+    // with no row length (a bare window of memory) nothing changes: the longer run of known bytes still wins
+    const Bytes mem = {0x20, 0x39, 0x00, 0x12, 0x34, 0x56, 0x4E, 0x75};
+    const SourceHit bare = l.match(mem.data(), 0, mem.size(), 0x802000);
+    CHECK(bare.found() && l.where(bare) == "r.s:3" && bare.score == 8);
+    // a line that emits more than one instruction still matches the row of its first one, with what follows it
+    SourceListing two;
+    CHECK(parse(two, row(1, 0, "343C5555", ' ', "\tmove.w\t#$5555,d2") + row(2, 4, "52424E75", ' ', "\taddq.w\t#1,d2"),
+                "t.lst") == ListingParse::Ok);
+    const std::vector<SourceHit> h2 = two.matchRows({{0x900000, "343C 5555"}, {0x900004, "5242"}, {0x900006, "4E75"}});
+    CHECK(h2[0].found() && two.where(h2[0]) == "t.s:1" && h2[1].found() && two.where(h2[1]) == "t.s:2");
+}
+
 // ---- the store -------------------------------------------------------------------------------------------------------
 
 static void testStore() {
@@ -586,6 +611,7 @@ int main() {
     testRows();
     testLimits();
     testBusWrap();
+    testShorterCode();
     testStore();
     std::printf("debug_listing_test: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;

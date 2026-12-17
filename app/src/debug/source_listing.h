@@ -106,7 +106,9 @@ public:
     static constexpr unsigned kMinScore = 4;
 
     // The instruction at `mem[0]`, whose address is `addr`: mem[-before .. after) are readable bytes of memory around it.
-    SourceHit match(const uint8_t* mem, size_t before, size_t after, uint32_t addr) const;
+    // `rowLen`, when known, is the instruction's length as disassembled: a code shorter than it ends inside the
+    // instruction, so it scores no bytes after its own and loses a tie to a code that covers the instruction.
+    SourceHit match(const uint8_t* mem, size_t before, size_t after, uint32_t addr, size_t rowLen = 0) const;
     // A disassembly listing, top to bottom: every row is matched with the rows around it as its context (rows that do
     // not follow each other in memory, or have no bytes, split the context).  One hit per row.
     std::vector<SourceHit> matchRows(const std::vector<CodeRow>& rows) const;
