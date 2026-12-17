@@ -1054,6 +1054,135 @@ static void test_jump_flags_slot_hazards(void)
       FAIL("off: target bank %d (expected 1)", r);
 }
 
+/* Per-instruction hazard checks (#1309).  gpu_hazard_places[kind] counts
+ * the places logged since GPUReset: 2 move/moveq over a pending result
+ * (bug 13), 3 register write between two mmults, 4 mmult with an external
+ * load pending, 5 GO with the G_FLAGS enables never written. */
+static uint32_t *p_gpu_hazard_places;
+#define OP_DIV_(rs, rd)  OP(21, rs, rd)
+#define OP_MMULT(rs, rd) OP(54, rs, rd)
+
+/* movei #100,r0 / moveq #7,r1 / div r1,r0 / moveq #3,r0, under `mode`.
+ * Returns r0. */
+static uint32_t div_moveq_run(uint32_t mode)
+{
+   *p_hwHazards = mode;
+   prep();
+   p_GPUWriteLong(GPU_FLAGS_ADDR, 0, 1);
+   gwmovei(0x100, 100, 0);
+   gw16(0x106, OP_MOVEQ(7, 1));
+   gw16(0x108, OP_DIV_(1, 0));
+   gw16(0x10A, OP_MOVEQ(3, 0));
+   gw_idle(0x10C);
+   run(40);
+   *p_hwHazards = 0;
+   return REG(0);
+}
+
+static void test_risc_hazards_1309(void)
+{
+   uint32_t r;
+
+   printf("\n--- hazard checks: bug 13, mmult, stale enables (#1309) ---\n");
+   if (!p_hwHazards || !p_gpu_hazard_places) {
+      printf("  SKIP: hwHazards / gpu_hazard_places not exported\n");
+      return;
+   }
+
+   /* bug 13 after a divide: off and warn leave the moveq's value, strict
+    * lets the quotient land last. */
+   r = div_moveq_run(0);
+   if (r == 3 && p_gpu_hazard_places[2] == 0)
+      PASS("off: div then moveq to its register -> 3, nothing logged");
+   else
+      FAIL("off: r0=%u logged=%u (expected 3, 0)", r, p_gpu_hazard_places[2]);
+   r = div_moveq_run(1);
+   if (r == 3 && p_gpu_hazard_places[2] == 1)
+      PASS("warn: div then moveq logged once, result unchanged (3)");
+   else
+      FAIL("warn: r0=%u logged=%u (expected 3, 1)", r, p_gpu_hazard_places[2]);
+   r = div_moveq_run(2);
+   if (r == 14 && p_gpu_hazard_places[2] == 1)
+      PASS("strict: the quotient (14) is written back after the moveq");
+   else
+      FAIL("strict: r0=%u logged=%u (expected 14, 1)", r, p_gpu_hazard_places[2]);
+
+   /* bug 13 after a local load; and move rN,rN (reads it) is not one */
+   *p_hwHazards = 1;
+   prep();
+   p_GPUWriteLong(GPU_FLAGS_ADDR, 0, 1);
+   gw32(0x800, 0x12345678);
+   gwmovei(0x100, GPU_RAM_BASE + 0x800, 2);
+   gw16(0x106, OP_LOAD(2, 3));
+   gw16(0x108, OP_MOVEQ(1, 3));
+   gw16(0x10A, OP_LOAD(2, 4));
+   gw16(0x10C, OP_MOVE(4, 4));
+   gw_idle(0x10E);
+   run(40);
+   *p_hwHazards = 0;
+   if (p_gpu_hazard_places[2] == 1 && REG(3) == 1 && REG(4) == 0x12345678)
+      PASS("warn: load then moveq logged; load then move rN,rN not");
+   else
+      FAIL("load/moveq: logged=%u r3=$%08X r4=$%08X (expected 1, 1, $12345678)",
+           p_gpu_hazard_places[2], REG(3), REG(4));
+
+   /* register write between two mmults: straight line logs, a jr between
+    * does not, and a store (no register written) does not */
+   *p_hwHazards = 1;
+   prep();
+   p_GPUWriteLong(GPU_FLAGS_ADDR, 0, 1);
+   gw16(0x100, OP_MMULT(0, 4));
+   gw16(0x102, OP_STORE(2, 5));      /* r2 = 0: writes no register */
+   gw16(0x104, OP_MMULT(0, 6));
+   gw16(0x106, OP_ADDQ(1, 5));
+   gw16(0x108, OP_MMULT(0, 7));      /* <- logged */
+   gw16(0x10A, OP_ADDQ(1, 5));
+   gw16(0x10C, OP_JR(0, 1));         /* jr T,+1 (over the nop) */
+   gw16(0x10E, OP_NOP);
+   gw16(0x110, OP_NOP);
+   gw16(0x112, OP_MMULT(0, 8));      /* jump between: not logged */
+   gw_idle(0x114);
+   REG(2) = GPU_RAM_BASE + 0xC00;
+   run(60);
+   *p_hwHazards = 0;
+   if (p_gpu_hazard_places[3] == 1)
+      PASS("warn: one register write between two mmults logged");
+   else
+      FAIL("mmult write: logged=%u (expected 1)", p_gpu_hazard_places[3]);
+
+   /* mmult right after an external load */
+   *p_hwHazards = 1;
+   prep();
+   p_GPUWriteLong(GPU_FLAGS_ADDR, 0, 1);
+   gwmovei(0x100, 0x1000, 2);
+   gw16(0x106, OP_LOAD(2, 3));
+   gw16(0x108, OP_MMULT(0, 4));
+   gw_idle(0x10A);
+   run(40);
+   *p_hwHazards = 0;
+   if (p_gpu_hazard_places[4] == 1)
+      PASS("warn: mmult behind an external load logged");
+   else
+      FAIL("mmult ext load: logged=%u (expected 1)", p_gpu_hazard_places[4]);
+
+   /* GO with G_FLAGS never written since reset, then after a write */
+   *p_hwHazards = 1;
+   prep();
+   gw_idle(0x100);
+   run(8);
+   r = p_gpu_hazard_places[5];
+   prep();
+   p_GPUWriteLong(GPU_FLAGS_ADDR, 0, 1);
+   gw_idle(0x100);
+   run(8);
+   *p_hwHazards = 0;
+   if (r == 1 && p_gpu_hazard_places[5] == 0)
+      PASS("warn: GO with G_FLAGS never written logged; after a write not");
+   else
+      FAIL("stale enables: logged %u then %u (expected 1, 0)", r,
+           p_gpu_hazard_places[5]);
+}
+
 static void test_flags_window_savestate(void)
 {
    static uint8_t state[65536];
@@ -1216,6 +1345,7 @@ int main(int argc, char *argv[])
    p_GPUSetIRQLine = (void (*)(int, int))dlsym(handle, "GPUSetIRQLine");
 
    p_hwHazards      = (uint32_t *)dlsym(handle, "hwHazards");
+   p_gpu_hazard_places = (uint32_t *)dlsym(handle, "gpu_hazard_places");
    p_gpu_pc         = dlsym(handle, "gpu_pc");
    p_gpu_reg_bank_0 = dlsym(handle, "gpu_reg_bank_0");
    p_gpu_reg_bank_1 = dlsym(handle, "gpu_reg_bank_1");
@@ -1314,6 +1444,7 @@ int main(int argc, char *argv[])
    test_flags_store_then_jump();
    test_jump_with_flags_store_in_slot();
    test_jump_flags_slot_hazards();
+   test_risc_hazards_1309();
    test_flags_window_savestate();
    test_flags_store_imask_holdoff();
    test_isr_epilogue_jump_store();

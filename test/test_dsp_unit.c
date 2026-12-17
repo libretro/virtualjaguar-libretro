@@ -1149,6 +1149,124 @@ static void test_jump_flags_slot_hazards(void)
       FAIL("off: target bank %d (expected 1)", r);
 }
 
+/* Test 20c: the per-instruction hazard checks (#1309), DSP side.
+ * dsp_hazard_places[kind] counts the places logged since DSPReset:
+ * 2 move/moveq over a pending result (bug 13), 3 register write between
+ * two mmults, 4 mmult with an external load pending, 5 GO with the
+ * D_FLAGS enables never written. */
+static uint32_t *p_dsp_hazard_places;
+#define OP_DIV(rs, rd)   DSP_OP(21, (rs), (rd))
+#define OP_ADDQ(n, rd)   DSP_OP(2, (n), (rd))
+#define OP_MMULT(rs, rd) DSP_OP(54, (rs), (rd))
+
+/* NOP-filled RAM, D_FLAGS written unless `fresh`, program at $F1B100. */
+static void hz_setup(int fresh)
+{
+   uint32_t off;
+
+   p_DSPReset();
+   for (off = 0; off < 0x2000; off += 2)
+      write_dsp_ram16(off, OP_NOP);
+   for (off = 0; off < 32; off++)
+      p_dsp_reg_bank_0[off] = p_dsp_reg_bank_1[off] = 0;
+   if (!fresh)
+      p_DSPWriteLong(DSP_FLAGS_ADDR, 0, 6);
+}
+
+static void hz_run(int32_t cycles)
+{
+   p_DSPWriteLong(DSP_PC_ADDR, DSP_RAM_BASE + 0x100, 6);
+   p_DSPWriteLong(DSP_CTRL_ADDR, DSPGO, 6);
+   p_DSPExec(cycles);
+   p_DSPWriteLong(DSP_CTRL_ADDR, 0, 6);
+}
+
+/* movei #100,r0 / moveq #7,r1 / div r1,r0 / moveq #3,r0; returns r0 */
+static uint32_t hz_div_moveq(uint32_t mode)
+{
+   *p_hwHazards = mode;
+   hz_setup(0);
+   write_movei(0x100, 100, 0);
+   write_dsp_ram16(0x106, OP_MOVEQ(7, 1));
+   write_dsp_ram16(0x108, OP_DIV(1, 0));
+   write_dsp_ram16(0x10A, OP_MOVEQ(3, 0));
+   write_idle(0x10C);
+   hz_run(40);
+   *p_hwHazards = 0;
+   return p_dsp_reg_bank_0[0];
+}
+
+static void test_risc_hazards_1309(void)
+{
+   uint32_t r;
+
+   printf("\n=== Test 20c: Hazard Checks -- bug 13, mmult, stale enables (#1309) ===\n");
+   if (!p_hwHazards || !p_dsp_hazard_places) {
+      printf("  SKIP: hwHazards / dsp_hazard_places not exported\n");
+      return;
+   }
+   r = hz_div_moveq(0);
+   if (r == 3 && p_dsp_hazard_places[2] == 0)
+      PASS("off: div then moveq to its register -> 3, nothing logged");
+   else
+      FAIL("off: r0=%u logged=%u (expected 3, 0)", r, p_dsp_hazard_places[2]);
+   r = hz_div_moveq(1);
+   if (r == 3 && p_dsp_hazard_places[2] == 1)
+      PASS("warn: div then moveq logged once, result unchanged (3)");
+   else
+      FAIL("warn: r0=%u logged=%u (expected 3, 1)", r, p_dsp_hazard_places[2]);
+   r = hz_div_moveq(2);
+   if (r == 14 && p_dsp_hazard_places[2] == 1)
+      PASS("strict: the quotient (14) is written back after the moveq");
+   else
+      FAIL("strict: r0=%u logged=%u (expected 14, 1)", r, p_dsp_hazard_places[2]);
+
+   /* register write between two mmults (straight line only) */
+   *p_hwHazards = 1;
+   hz_setup(0);
+   write_dsp_ram16(0x100, OP_MMULT(0, 4));
+   write_dsp_ram16(0x102, OP_MMULT(0, 5));   /* back to back: not logged */
+   write_dsp_ram16(0x104, OP_ADDQ(1, 6));
+   write_dsp_ram16(0x106, OP_MMULT(0, 7));   /* logged */
+   write_idle(0x108);
+   hz_run(40);
+   *p_hwHazards = 0;
+   if (p_dsp_hazard_places[3] == 1)
+      PASS("warn: one register write between two mmults logged");
+   else
+      FAIL("mmult write: logged=%u (expected 1)", p_dsp_hazard_places[3]);
+
+   /* mmult right after an external load */
+   *p_hwHazards = 1;
+   hz_setup(0);
+   write_movei(0x100, 0x1000, 2);
+   write_dsp_ram16(0x106, OP_LOAD(2, 3));
+   write_dsp_ram16(0x108, OP_MMULT(0, 4));
+   write_idle(0x10A);
+   hz_run(40);
+   *p_hwHazards = 0;
+   if (p_dsp_hazard_places[4] == 1)
+      PASS("warn: mmult behind an external load logged");
+   else
+      FAIL("mmult ext load: logged=%u (expected 1)", p_dsp_hazard_places[4]);
+
+   /* GO with D_FLAGS never written since reset, then after a write */
+   *p_hwHazards = 1;
+   hz_setup(1);
+   write_idle(0x100);
+   hz_run(8);
+   r = p_dsp_hazard_places[5];
+   hz_setup(0);
+   write_idle(0x100);
+   hz_run(8);
+   *p_hwHazards = 0;
+   if (r == 1 && p_dsp_hazard_places[5] == 0)
+      PASS("warn: GO with D_FLAGS never written logged; after a write not");
+   else
+      FAIL("stale enables: logged %u then %u (expected 1, 0)", r,
+           p_dsp_hazard_places[5]);
+}
+
 static void test_flags_window_savestate(void)
 {
    static uint8_t state[65536];
@@ -1458,6 +1576,48 @@ static void test_dsp_pipe_model(void)
 /* ================================================================
  * Main
  * ================================================================ */
+/* Test 20d: the same checks in DSPExecTimed (pipeline model on): strict
+ * still lets a divide's quotient win, and a moveq two instructions after
+ * the divide -- the quotient still 15 ticks away per the model's
+ * scoreboard -- is logged (warned only: no fix-up). */
+static void test_risc_hazards_1309_timed(void)
+{
+   uint32_t r;
+
+   printf("\n=== Test 20d: Hazard Checks Under The Pipeline Model (#1309) ===\n");
+   if (!p_hwHazards || !p_dsp_hazard_places || !p_vjs) {
+      printf("  SKIP: hwHazards / dsp_hazard_places / vjs not exported\n");
+      return;
+   }
+   p_vjs->pipetiming = true;
+   r = hz_div_moveq(2);
+   p_vjs->pipetiming = false;
+   if (r == 14 && p_dsp_hazard_places[2] == 1)
+      PASS("strict, timed: the quotient (14) is written back after the moveq");
+   else
+      FAIL("strict, timed: r0=%u logged=%u (expected 14, 1)", r,
+           p_dsp_hazard_places[2]);
+
+   p_vjs->pipetiming = true;
+   *p_hwHazards = 1;
+   hz_setup(0);
+   if (p_DSPPipeTimingReset) p_DSPPipeTimingReset();
+   write_movei(0x100, 100, 0);
+   write_dsp_ram16(0x106, OP_MOVEQ(7, 1));
+   write_dsp_ram16(0x108, OP_DIV(1, 0));
+   write_dsp_ram16(0x10A, OP_ADDQ(1, 9));
+   write_dsp_ram16(0x10C, OP_MOVEQ(3, 0));
+   write_idle(0x10E);
+   hz_run(60);
+   *p_hwHazards = 0;
+   p_vjs->pipetiming = false;
+   if (p_dsp_hazard_places[2] == 1 && p_dsp_reg_bank_0[0] == 3)
+      PASS("warn, timed: moveq while the model's divide is pending logged, r0 unchanged");
+   else
+      FAIL("warn, timed: logged=%u r0=%u (expected 1, 3)", p_dsp_hazard_places[2],
+           p_dsp_reg_bank_0[0]);
+}
+
 int main(int argc, char *argv[])
 {
    void *handle;
@@ -1513,6 +1673,7 @@ int main(int argc, char *argv[])
    LOAD_OPT(DSPClockScaleReset);
    p_vjs = (struct vjs_head *)dlsym(handle, "vjs");
    p_hwHazards = (uint32_t *)dlsym(handle, "hwHazards");
+   p_dsp_hazard_places = (uint32_t *)dlsym(handle, "dsp_hazard_places");
    p_riscClockScalePct = (uint32_t *)dlsym(handle, "riscClockScalePct");
    p_busArbiter = (uint8_t *)dlsym(handle, "busArbiter");
 
@@ -1581,8 +1742,10 @@ int main(int argc, char *argv[])
    test_flags_store_then_jump();
    test_jump_with_flags_store_in_slot();
    test_jump_flags_slot_hazards();
+   test_risc_hazards_1309();
    test_flags_window_savestate();
    test_dsp_pipe_model();
+   test_risc_hazards_1309_timed();
 
    printf("\n=== Results: %d passed, %d failed ===\n", passes, fails);
 
