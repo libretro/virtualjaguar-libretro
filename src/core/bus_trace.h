@@ -101,7 +101,9 @@ int bus_trace_parse_spec(const char *text, struct BusTraceSpec *out);
  * truncated and its header written when a new request starts; the same
  * request again changes nothing, also once the trace is written, so it is
  * safe from an option callback.  Returns 0 when the spec does not parse
- * or the file cannot be opened (said through `log_fn`). */
+ * or the file cannot be opened (said through `log_fn`).  A request that
+ * failed is not kept: made again, it is tried again and returns 0 again
+ * while it still fails, but its error is said only the first time. */
 int bus_trace_configure(const char *spec, const char *path,
                         bus_trace_log_t log_fn);
 

@@ -181,7 +181,9 @@ the lead-up is in the file too.  Those lines do not count towards N.
 Changing either option, or the path, starts a new trace and truncates the
 file.  Asking again for the same trace (any other option change does) keeps
 the run going, or the finished file as it is.  If the file cannot be opened
-or a write fails, the frontend log says so once and the trace stops.
+or a write fails, the frontend log says so once and the trace stops.  A
+trace whose file would not open is tried again at the next option change
+(for example once its directory exists), without saying so again.
 
 ### The file
 

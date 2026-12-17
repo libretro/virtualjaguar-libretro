@@ -15,6 +15,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include "../src/core/bus_arbiter.h"
 #include "../src/core/bus_profile.h"
 #include "../src/core/bus_trace.h"
@@ -304,8 +306,41 @@ int main(void)
                               count_errors) == 0
           && busTraceArmed == 0 && trace_errors == 2,
           "a file that will not open: no trace, said once");
+    check(bus_trace_configure("5", "no-such-dir-for-test/trace.txt",
+                              count_errors) == 0
+          && busTraceArmed == 0 && trace_errors == 2,
+          "the same failed request again: still refused, not said again");
+    check(bus_trace_configure("5@x", path, count_errors) == 0
+          && busTraceArmed == 0 && trace_errors == 3,
+          "a different failed request is said");
+    check(bus_trace_configure("5@x", path, count_errors) == 0
+          && busTraceArmed == 0 && trace_errors == 3,
+          "a bad spec made again is still refused, quietly");
     check(bus_trace_configure("", "", count_errors) == 1
           && busTraceArmed == 0, "an empty request turns it off");
+    /* A file that would not open is tried again when asked again: the
+     * directory may exist by now (#1319 review). */
+    {
+        const char *dir = "test_bus_trace_tmp_dir";
+        char sub[64];
+        sprintf(sub, "%s/trace.txt", dir);
+        remove(sub);
+        rmdir(dir);
+        trace_errors = 0;
+        check(bus_trace_configure("5", sub, count_errors) == 0
+              && trace_errors == 1, "no directory yet: refused");
+        if (mkdir(dir, 0755) == 0)
+        {
+            check(bus_trace_configure("5", sub, count_errors) == 1
+                  && busTraceArmed == 1 && trace_errors == 1,
+                  "asked again once the directory exists: the trace starts");
+            bus_trace_shutdown();
+            remove(sub);
+            rmdir(dir);
+        }
+        else
+            printf("SKIP cannot make %s: retry not exercised\n", dir);
+    }
     {
         FILE *fp = fopen("/dev/full", "w");
         if (fp)

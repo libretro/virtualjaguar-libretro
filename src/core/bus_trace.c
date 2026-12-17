@@ -53,10 +53,17 @@ static bus_trace_log_t bt_log = NULL;
 static FILE *bt_file = NULL;
 static struct BusTraceSpec bt_spec;
 
-/* The last request as the caller made it (see bus_trace_configure). */
+/* The last request that started a trace, as the caller made it (see
+ * bus_trace_configure). */
 static int bt_req_valid = 0;
 static char bt_req_spec[BT_SPEC_MAX];
 static char bt_req_path[BT_PATH_MAX];
+/* The last request that failed: tried again each time it is made, but
+ * its error is said once. */
+static int bt_fail_valid = 0;
+static char bt_fail_spec[BT_SPEC_MAX];
+static char bt_fail_path[BT_PATH_MAX];
+static int bt_quiet = 0;
 
 static uint32_t bt_frame;            /* frame being run, 1-based          */
 static uint64_t bt_frame_tick;       /* its first system clock            */
@@ -185,7 +192,7 @@ int bus_trace_parse_spec(const char *text, struct BusTraceSpec *out)
 
 static void bt_say(const char *line)
 {
-   if (bt_log)
+   if (bt_log && !bt_quiet)
       bt_log(line);
 }
 
@@ -494,44 +501,29 @@ void bus_trace_end_frame(void)
       bt_go_active();
 }
 
-void bus_trace_shutdown(void)
+static void bt_stop(void)
 {
    bt_req_valid = 0;
    bt_close(" (stopped before the count was reached)");
    bt_recording = 0;
 }
 
-int bus_trace_configure(const char *spec, const char *path,
-                        bus_trace_log_t log_fn)
+void bus_trace_shutdown(void)
+{
+   bt_stop();
+   bt_fail_valid = 0;   /* the next load says a failure again */
+}
+
+/* Start the trace bus_trace_configure asked for: 1 when it runs. */
+static int bt_start(const char *spec, const char *path)
 {
    struct BusTraceSpec sp;
 
-   if (!spec)
-      spec = "";
-   if (!path)
-      path = "";
-   if (!spec[0] || !path[0])
-   {
-      bus_trace_shutdown();
-      return 1;
-   }
-   /* Same request as the last one: keep the run (or the finished file). */
-   if (bt_req_valid && strcmp(spec, bt_req_spec) == 0
-       && strcmp(path, bt_req_path) == 0)
-   {
-      bt_log = log_fn;
-      return 1;
-   }
-   bus_trace_shutdown();
-   bt_log = log_fn;
    if (strlen(spec) >= BT_SPEC_MAX || strlen(path) >= BT_PATH_MAX)
    {
       bt_say("[bus] Bus Trace: the spec or the file path is too long");
       return 0;
    }
-   bt_req_valid = 1;
-   snprintf(bt_req_spec, sizeof(bt_req_spec), "%s", spec);
-   snprintf(bt_req_path, sizeof(bt_req_path), "%s", path);
    if (!bus_trace_parse_spec(spec, &sp))
    {
       bt_say("[bus] Bus Trace: the spec is not N[@FRAME][+CLK][,gpudsp[:W]]: "
@@ -580,5 +572,53 @@ int bus_trace_configure(const char *spec, const char *path,
    busTraceArmed = 1;
    if (bt_frame >= bt_spec.frame)
       bt_go_active();
+   return 1;
+}
+
+int bus_trace_configure(const char *spec, const char *path,
+                        bus_trace_log_t log_fn)
+{
+   int ok, again;
+
+   if (!spec)
+      spec = "";
+   if (!path)
+      path = "";
+   if (!spec[0] || !path[0])
+   {
+      bus_trace_shutdown();
+      return 1;
+   }
+   /* Same request as the last one that started: keep the run (or the
+    * finished file). */
+   if (bt_req_valid && strcmp(spec, bt_req_spec) == 0
+       && strcmp(path, bt_req_path) == 0)
+   {
+      bt_log = log_fn;
+      return 1;
+   }
+   /* A request that failed is tried again (the directory may exist by
+    * now), but its error is not said again. */
+   again = bt_fail_valid && strcmp(spec, bt_fail_spec) == 0
+        && strcmp(path, bt_fail_path) == 0;
+   bt_stop();
+   bt_log = log_fn;
+   bt_quiet = again;
+   ok = bt_start(spec, path);
+   bt_quiet = 0;
+   if (!ok)
+   {
+      bt_fail_valid = strlen(spec) < BT_SPEC_MAX && strlen(path) < BT_PATH_MAX;
+      if (bt_fail_valid)
+      {
+         strcpy(bt_fail_spec, spec);
+         strcpy(bt_fail_path, path);
+      }
+      return 0;
+   }
+   bt_fail_valid = 0;
+   bt_req_valid = 1;
+   strcpy(bt_req_spec, spec);
+   strcpy(bt_req_path, path);
    return 1;
 }
