@@ -17,7 +17,10 @@
 #       was, and a run that succeeds replaces it, with no temp files left;
 #   (g) the earlier report also survives a run whose --out cannot be
 #       written, a directory given as VJ_HOTSPOT_PROFILE is refused and
-#       left in place, and --out naming the same file is refused.
+#       left in place, and --out naming the same file is refused;
+#   (h) without --out, a run whose report cannot be installed prints
+#       nothing, exits non-zero and keeps the earlier report;
+#   (i) an overlong VJ_HOTSPOT_PROFILE is a usage error (exit 2).
 #
 # Works with a plain `make` core and with a TEST_EXPORTS=1 core.
 #
@@ -352,6 +355,38 @@ if ! cmp -s "$WORK/hs/report.json" "$WORK/hs-earlier.json"; then
 fi
 if [ "$(ls -A "$WORK/hs")" != "report.json" ]; then
     echo "FAIL: temp files left beside VJ_HOTSPOT_PROFILE: $(ls -A "$WORK/hs")" >&2
+    exit 1
+fi
+# (h) Without --out, a run whose report cannot be installed prints no
+# result on stdout, exits non-zero, and leaves the earlier report as it was
+# with no temp files beside it.  VJBENCH_TEST_FAIL_PUBLISH makes that last
+# step fail on purpose.
+if VJBENCH_TEST_FAIL_PUBLISH=1 VJ_HOTSPOT_PROFILE="$WORK/hs/report.json" \
+        "$BENCH" "$CORE" "$ROM" "${ARGS[@]}" \
+        > "$WORK/hsh.json" 2> "$WORK/hsh.err"; then
+    echo "FAIL: vjbench exited 0 when the hot-spot report could not be installed" >&2
+    exit 1
+fi
+if [ -s "$WORK/hsh.json" ]; then
+    echo "FAIL: a run that failed to install its report still printed a result" >&2
+    exit 1
+fi
+if ! cmp -s "$WORK/hs/report.json" "$WORK/hs-earlier.json"; then
+    echo "FAIL: a failed install removed or changed the earlier hot-spot report" >&2
+    exit 1
+fi
+if [ "$(ls -A "$WORK/hs")" != "report.json" ]; then
+    echo "FAIL: temp files left beside VJ_HOTSPOT_PROFILE: $(ls -A "$WORK/hs")" >&2
+    exit 1
+fi
+# (i) A VJ_HOTSPOT_PROFILE path too long to use is a usage error, not a
+# run without the report.
+LONG="$WORK/$(printf 'x%.0s' $(seq 1 1100))"
+rc=0
+VJ_HOTSPOT_PROFILE="$LONG" "$BENCH" "$CORE" "$ROM" "${ARGS[@]}" \
+    > "$WORK/hsi.json" 2> "$WORK/hsi.err" || rc=$?
+if [ "$rc" -ne 2 ] || [ -s "$WORK/hsi.json" ]; then
+    echo "FAIL: an overlong VJ_HOTSPOT_PROFILE: exit $rc, want 2 and no output" >&2
     exit 1
 fi
 # A directory as VJ_HOTSPOT_PROFILE is a usage error, and the directory

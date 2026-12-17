@@ -383,20 +383,40 @@ static int read_bus_profile(const char *path, unsigned warmup,
 }
 
 /* Move this run's file `from` over `to`.  rename() does not replace an
- * existing file on every platform: retry once after removing it, but only
- * when `to` is not a directory (remove() would delete an empty one).  1 on
- * success. */
+ * existing file on every platform.  There the caller's `to` is first moved
+ * aside, and put back if `from` still cannot take its place, so a failure
+ * never loses it.  `to` must not be a directory.  1 on success. */
 static int replace_file(const char *from, const char *to)
 {
     struct stat st;
+    char old[1100];
+    int fd;
 
     if (rename(from, to) == 0)
         return 1;
-    if (stat(to, &st) == 0 && S_ISDIR(st.st_mode))
+    if (stat(from, &st) != 0 || !S_ISREG(st.st_mode))
         return 0;
-    if (remove(to) != 0 && errno != ENOENT)
+    if (stat(to, &st) != 0 || S_ISDIR(st.st_mode))
         return 0;
-    return rename(from, to) == 0;
+    if ((size_t)snprintf(old, sizeof(old), "%s.vjbench-old-XXXXXX", to)
+            >= sizeof(old))
+        return 0;
+    fd = mkstemp(old);
+    if (fd < 0)
+        return 0;
+    close(fd);
+    if (remove(old) != 0 || rename(to, old) != 0)
+    {
+        remove(old);
+        return 0;
+    }
+    if (rename(from, to) != 0)
+    {
+        rename(old, to);
+        return 0;
+    }
+    remove(old);
+    return 1;
 }
 
 /* The directory part of `path` ("." when it has none) into `dir`.  0 when
@@ -747,7 +767,16 @@ int main(int argc, char **argv)
     env_hs = getenv("VJ_HOTSPOT_PROFILE");
     hs_path[0] = '\0';
     hs_dest[0] = '\0';
-    if (env_hs && env_hs[0] && strlen(env_hs) + 16 < sizeof(hs_dest))
+    if (env_hs && env_hs[0] && strlen(env_hs) + 16 >= sizeof(hs_dest))
+    {
+        fprintf(stderr, "vjbench: VJ_HOTSPOT_PROFILE is too long (%lu "
+                        "bytes, at most %lu)\n", (unsigned long)strlen(env_hs),
+                (unsigned long)(sizeof(hs_dest) - 17));
+        if (own_profile)
+            remove(profile_path);
+        return 2;
+    }
+    if (env_hs && env_hs[0])
     {
         struct stat st;
 
@@ -972,10 +1001,14 @@ int main(int argc, char **argv)
     }
     qsort(sorted, cfg.frames, sizeof(double), cmp_double);
 
-    out = out_path ? fopen(out_path, "w") : stdout;
+    /* Without --out the JSON is staged in a temp file and copied to
+     * stdout only once every step that can fail has succeeded, so a run
+     * that exits 1 prints no result. */
+    out = out_path ? fopen(out_path, "w") : tmpfile();
     if (!out)
     {
-        fprintf(stderr, "vjbench: cannot write '%s'\n", out_path);
+        fprintf(stderr, "vjbench: cannot write '%s'\n",
+                out_path ? out_path : "a temp file for the output");
         goto fail;
     }
     game_seconds = (double)cfg.frames / refresh_hz;
@@ -1037,6 +1070,11 @@ int main(int argc, char **argv)
             percentile(sorted, cfg.frames, 0.50),
             percentile(sorted, cfg.frames, 0.95), ms_worst,
             ms_sum > 0.0 ? (double)cfg.frames * 1000.0 / ms_sum : 0.0);
+    if (!out_path && (fflush(out) != 0 || ferror(out)))
+    {
+        fprintf(stderr, "vjbench: error writing the output\n");
+        goto fail;
+    }
     if (out_path && fclose(out) != 0)
     {
         fprintf(stderr, "vjbench: error writing '%s'\n", out_path);
@@ -1046,7 +1084,11 @@ int main(int argc, char **argv)
      * report give way to this run's. */
     if (own_hs)
     {
-        if (!replace_file(hs_path, hs_dest))
+        /* VJBENCH_TEST_FAIL_PUBLISH is for vjbench_test.sh only: it makes
+         * this step fail so the test can check what a failure leaves. */
+        const char *fault = getenv("VJBENCH_TEST_FAIL_PUBLISH");
+
+        if ((fault && fault[0]) || !replace_file(hs_path, hs_dest))
         {
             fprintf(stderr, "vjbench: cannot replace the hot-spot "
                             "report at '%s'\n", hs_dest);
@@ -1055,6 +1097,28 @@ int main(int argc, char **argv)
             goto fail;
         }
         own_hs = 0;
+    }
+    if (!out_path)
+    {
+        char buf[4096];
+        size_t got;
+        int bad;
+
+        rewind(out);
+        while ((got = fread(buf, 1, sizeof(buf), out)) > 0)
+            if (fwrite(buf, 1, got, stdout) != got)
+                break;
+        bad = ferror(out) || ferror(stdout);
+        fclose(out);
+        if (fflush(stdout) != 0 || bad)
+        {
+            fprintf(stderr, "vjbench: error writing the output\n");
+            free(ms);
+            free(sorted);
+            free(hargv);
+            free(hotspots);
+            return 1;
+        }
     }
     free(ms);
     free(sorted);

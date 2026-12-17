@@ -218,9 +218,10 @@ The time the tool itself spends hashing each frame is subtracted.
 - If `VJ_HOTSPOT_PROFILE` is already set, the hot-spot report is turned on
   and left in that file.  The core writes to a temporary file beside it,
   which replaces it only once the benchmark output has been written: a
-  failed run leaves an earlier report there untouched.  The path must
-  name a file, not a directory, and must not be the `--out` path; either
-  is a usage error (exit 2) before the run starts.
+  failed run leaves an earlier report there untouched, and without
+  `--out` prints no JSON.  The path must name a file, not a directory,
+  must not be the `--out` path, and must be under 1008 bytes; any of
+  these is a usage error (exit 2) before the run starts.
 
 ## Test
 
