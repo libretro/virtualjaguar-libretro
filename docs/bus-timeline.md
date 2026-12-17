@@ -56,7 +56,8 @@ reports `timeline_frame` and is otherwise unchanged, `video_hash` included.
 ### Desktop app
 
 **Tools > Bus timeline...** records every frame while the window is open
-(it takes precedence over the option while open) and draws the newest one:
+and not collapsed (it takes precedence over the option meanwhile) and draws
+the newest one:
 one row per master over the chosen scanline range, a colored bar per span,
 the span's details on hover, and each master's share of the range.  Freeze
 holds the picture; Zoom widens the rows for a closer look.
@@ -88,8 +89,13 @@ holds the picture; Zoom widens the rows for a closer look.
   inside it, so `busy` can be less than `len`.
 - `line` is the scanline (`VC >> 1`, so 0 to 1023 counted in halflines over
   two) the span starts on.  A range keeps only spans that start on its lines.
-- A span whose master's clock was already past the end of the frame (a RISC
-  ahead of the 68000 in the last slice) goes to the next frame.
+  Idle spans start again at each scanline, so every line of the range has a
+  span starting on it.
+- A charge whose master's clock was already at or past the end of the frame
+  (a RISC ahead of the 68000 in the last slice) goes to the next frame, on
+  that frame's scanline, and is never merged into this frame's spans.  The
+  scanline of a charge ahead of the 68000 is the one it lands on once the
+  68000 gets there.
 - At most 65,536 spans a frame are kept; past that they are counted in
   `spans_dropped`, and their clocks still count in `busy_clks`.
 

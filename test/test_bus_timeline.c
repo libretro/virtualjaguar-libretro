@@ -403,6 +403,157 @@ int main(void)
           "cap: totals add up");
     check(f && well_formed(f), "cap: spans well formed");
 
+    /* ---- frame ownership at the boundary --------------------------------
+     * A RISC can be ahead of the 68000 in the last slice: a charge whose own
+     * clock is at or past the frame's end is the next frame's, whatever
+     * span it would have merged into, whatever the cap, on that frame's
+     * scanline. */
+    bus_timeline_debug(0, 0, 0);
+    bus_timeline_debug(1, 0, BUSTL_MAX_LINE);
+    clk_now = 20000.0;
+    BUSTL_BEGIN_FRAME();
+    BUSTL_HALFLINE(0);
+    clk_now = 20095.0;
+    BUSTL_ACCESS(BUSTL_GPU, 500);            /* 95..100                 */
+    clk_ahead_master = BUSTL_GPU;
+    clk_ahead = 5.0;
+    BUSTL_ACCESS(BUSTL_GPU, 500);            /* GPU at 100, 68K at 95   */
+    clk_ahead_master = -1;
+    clk_now = 20100.0;
+    BUSTL_END_FRAME();                       /* the frame ends at 100   */
+    f = bus_timeline_last();
+    check(f && f->busy[BUSTL_GPU] == 5 && count_master(f, BUSTL_GPU) == 1
+          && span_is(find_span(f, BUSTL_GPU, 0), 95, 5, 5, 0),
+          "boundary: an adjacent charge at the end is not merged into the frame");
+    clk_now = 20200.0;
+    BUSTL_END_FRAME();
+    f = bus_timeline_last();
+    check(f && f->busy[BUSTL_GPU] == 5
+          && span_is(find_span(f, BUSTL_GPU, 0), 0, 5, 5, 0),
+          "boundary: it opens the next frame");
+
+    /* An earlier span billed past the end, then a charge ahead of the end
+     * queued right behind it: each stays with its own frame. */
+    clk_now = 20290.0;
+    BUSTL_ACCESS(BUSTL_GPU, 2000);           /* 90..110, own clock 90   */
+    clk_ahead_master = BUSTL_GPU;
+    clk_ahead = 15.0;
+    BUSTL_ACCESS(BUSTL_GPU, 500);            /* own clock 105: 110..115 */
+    clk_ahead_master = -1;
+    clk_now = 20300.0;
+    BUSTL_END_FRAME();
+    f = bus_timeline_last();
+    check(f && f->busy[BUSTL_GPU] == 20 && count_master(f, BUSTL_GPU) == 1
+          && span_is(find_span(f, BUSTL_GPU, 0), 90, 20, 20, 0),
+          "boundary: a charge ahead of the end is not merged into a span past it");
+    clk_now = 20400.0;
+    BUSTL_END_FRAME();
+    f = bus_timeline_last();
+    check(f && f->busy[BUSTL_GPU] == 5
+          && span_is(find_span(f, BUSTL_GPU, 0), 10, 5, 5, 0),
+          "boundary: it goes to the next frame, still queued behind it");
+
+    /* At the span cap, a charge ahead of the end is not this frame's
+     * dropped span: it is the next frame's (which has room). */
+    clk_now = 20400.0;
+    for (i = 0; i < BUSTL_MAX_SPANS + 3u; i++)
+    {
+        clk_now = 20400.0 + 10.0 * i;
+        BUSTL_ACCESS(BUSTL_DSP, 100);
+    }
+    clk_ahead_master = BUSTL_GPU;
+    clk_ahead = 10.0;                        /* GPU at the frame's end   */
+    BUSTL_ACCESS(BUSTL_GPU, 500);
+    clk_ahead_master = -1;
+    clk_now = 20400.0 + 10.0 * (BUSTL_MAX_SPANS + 3u);
+    BUSTL_END_FRAME();
+    f = bus_timeline_last();
+    check(f && f->dropped == 3 && f->busy[BUSTL_GPU] == 0
+          && f->busy[BUSTL_DSP] == BUSTL_MAX_SPANS + 3u,
+          "boundary cap: only this frame's charges are dropped and counted");
+    clk_now += 100.0;
+    BUSTL_END_FRAME();
+    f = bus_timeline_last();
+    check(f && f->dropped == 0 && f->busy[BUSTL_GPU] == 5
+          && span_is(find_span(f, BUSTL_GPU, 0), 0, 5, 5, 0),
+          "boundary cap: the next frame keeps it");
+
+    /* The scanline of a charge ahead of the 68000 is known only once the
+     * 68000 gets there: a range keeps it by the line it really lands on. */
+    bus_timeline_debug(1, 0, 0);             /* line 0 only: restarts    */
+    clk_now = 30000.0;
+    BUSTL_BEGIN_FRAME();
+    BUSTL_HALFLINE(520);                     /* line 260 at 0            */
+    clk_now = 30090.0;
+    clk_ahead_master = BUSTL_GPU;
+    clk_ahead = 10.0;
+    BUSTL_ACCESS(BUSTL_GPU, 500);            /* own clock 100 = the end  */
+    clk_ahead_master = -1;
+    clk_now = 30100.0;
+    BUSTL_END_FRAME();
+    f = bus_timeline_last();
+    check(f && f->busy[BUSTL_GPU] == 0 && f->window_clks == 0,
+          "boundary range: nothing on line 0 in the ending frame");
+    BUSTL_HALFLINE(0);                       /* next frame: line 0 at 0  */
+    clk_now = 30200.0;
+    BUSTL_END_FRAME();
+    f = bus_timeline_last();
+    check(f && f->busy[BUSTL_GPU] == 5
+          && span_is(find_span(f, BUSTL_GPU, 0), 0, 5, 5, 0),
+          "boundary range: kept on the next frame's line 0, not dropped on line 260");
+
+    /* Inside a frame too: a RISC past the 68000's slice lands on the
+     * halfline that starts after the slice. */
+    bus_timeline_debug(1, 0, BUSTL_MAX_LINE);
+    clk_now = 31000.0;
+    BUSTL_BEGIN_FRAME();
+    BUSTL_HALFLINE(0);                       /* line 0 at 0              */
+    clk_now = 31090.0;
+    clk_ahead_master = BUSTL_GPU;
+    clk_ahead = 10.0;
+    BUSTL_ACCESS(BUSTL_GPU, 500);            /* own clock 100            */
+    clk_ahead_master = -1;
+    clk_now = 31100.0;
+    BUSTL_HALFLINE(2);                       /* line 1 at 100            */
+    clk_now = 31200.0;
+    BUSTL_END_FRAME();
+    f = bus_timeline_last();
+    check(f && span_is(find_span(f, BUSTL_GPU, 0), 100, 5, 5, 1),
+          "line: a charge ahead of the 68000 gets the line it lands on");
+
+    /* Idle spans start again at each scanline, so every line of the range
+     * has a span starting on it (the window's ruler reads them). */
+    BUSTL_HALFLINE(0);                       /* line 0 at 0              */
+    clk_now = 31300.0;
+    BUSTL_HALFLINE(2);                       /* line 1 at 100            */
+    clk_now = 31350.0;
+    BUSTL_HALFLINE(3);                       /* line 1, 2nd half         */
+    clk_now = 31400.0;
+    BUSTL_HALFLINE(4);                       /* line 2 at 200            */
+    clk_now = 31500.0;
+    BUSTL_END_FRAME();
+    f = bus_timeline_last();
+    check(f && count_master(f, BUSTL_IDLE) == 3
+          && span_is(find_span(f, BUSTL_IDLE, 0), 0, 100, 100, 0)
+          && span_is(find_span(f, BUSTL_IDLE, 1), 100, 100, 100, 1)
+          && span_is(find_span(f, BUSTL_IDLE, 2), 200, 100, 100, 2)
+          && f->busy[BUSTL_IDLE] == 300,
+          "idle: split at each scanline's start");
+    check(f && well_formed(f), "idle: spans well formed");
+
+    /* More charges past the 68000's clock than can wait for it (a master
+     * billed far past it): the oldest are kept early, none is lost. */
+    BUSTL_HALFLINE(0);
+    for (i = 0; i < 200; i++)
+        BUSTL_ACCESS(BUSTL_M68K, 1000);      /* 2000 clocks at one clock */
+    clk_now = 31600.0;
+    BUSTL_END_FRAME();
+    f = bus_timeline_last();
+    check(f && f->busy[BUSTL_M68K] == 2000 && count_master(f, BUSTL_M68K) == 1
+          && span_is(find_span(f, BUSTL_M68K, 0), 0, 2000, 2000, 0)
+          && f->dropped == 0,
+          "overbill: a long wait for the 68000 loses nothing");
+
     /* ---- off again ---------------------------------------------------- */
     bus_timeline_shutdown();
     check(busTimelineOn == 0 && busTimelineActive == 0 && bus_timeline_last() == NULL,

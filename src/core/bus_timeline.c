@@ -18,6 +18,10 @@ static const char *const bustl_names[BUSTL_MASTER_COUNT] =
 
 #define BUSTL_PATH_MAX  1024
 #define BUSTL_MAX_MARKS 2304u   /* halfline starts a frame: 2048 + slack */
+#define BUSTL_PEND_MAX  64u     /* charges waiting for the 68000's clock */
+/* Snapshot: the kept spans, an idle span before, between and after them,
+ * and one more each time a gap crosses a scanline start. */
+#define BUSTL_SNAP_MAX  (2u * BUSTL_MAX_SPANS + 1u + BUSTL_MAX_MARKS)
 
 struct bustl_mark
 {
@@ -44,10 +48,7 @@ static uint32_t eff_capture, eff_first, eff_last;
 
 /* Recording state. */
 static struct BusTlSpan *work = NULL;   /* BUSTL_MAX_SPANS                */
-static uint32_t *work_raw = NULL;       /* where each span's clock put it,
-                                           before queueing behind its
-                                           master's previous span          */
-static struct BusTlSpan *snap = NULL;   /* 2 * BUSTL_MAX_SPANS + 1        */
+static struct BusTlSpan *snap = NULL;   /* BUSTL_SNAP_MAX                 */
 static uint32_t nwork;
 static uint32_t ndropped;
 static uint64_t dropped_busy[BUSTL_MASTER_COUNT];
@@ -63,6 +64,22 @@ static uint32_t seg_start;              /* start of the halfline in progress */
 static uint16_t seg_line;
 static uint32_t win_lo, win_hi, win_clks;
 static int      win_seen;
+
+/* Charges the 68000's clock has not reached yet (a RISC ahead of it in the
+ * slice, or a charge queued behind its master's previous one past the
+ * 68000): which frame they belong to and which scanline they land on are
+ * not known until it gets there, so they wait here, in arrival order, and
+ * are merged, kept or dropped only then.  A ring; see bustl_add(). */
+struct bustl_pend
+{
+   uint32_t at;     /* clocks from frame start: where it is placed        */
+   uint32_t raw;    /* where its master's own clock put it (<= at)        */
+   uint32_t len;
+   uint8_t  master;
+};
+static struct bustl_pend pend[BUSTL_PEND_MAX];
+static uint32_t pend_head, npend;
+static uint32_t pend_min;               /* <= every waiting charge's `at` */
 
 static struct BusTlFrame snapf;
 static int have_snap = 0;
@@ -122,6 +139,11 @@ static uint16_t bustl_line_at(uint32_t rel)
    return marks[lo].line;
 }
 
+static uint32_t bustl_rel(uint64_t t)
+{
+   return t > frame_start ? (uint32_t)(t - frame_start) : 0u;
+}
+
 static void bustl_reset_frame(void)
 {
    int i;
@@ -139,18 +161,15 @@ static void bustl_reset_frame(void)
    win_seen = 0;
 }
 
-/* Record `len` clocks of bus time for `master` from absolute clock `abs`
- * (its own clock said `raw`). */
-static void bustl_add(int master, uint64_t abs, uint64_t raw, uint32_t len)
+/* Record `len` clocks of `master` at `rel` clocks into the frame, now that
+ * its frame and its scanline are known: dropped outside the range, merged
+ * into the master's previous span when back to back, else a span of its
+ * own -- or, past the cap, counted as dropped. */
+static void bustl_keep(int master, uint32_t rel, uint32_t len)
 {
-   uint32_t rel;
-   uint16_t line;
+   uint16_t line = bustl_line_at(rel);
    int32_t i;
 
-   if (len == 0)
-      return;
-   rel = abs > frame_start ? (uint32_t)(abs - frame_start) : 0u;
-   line = bustl_line_at(rel);
    if (!bustl_in_range(line))
       return;
    i = last_idx[master];
@@ -176,9 +195,76 @@ static void bustl_add(int master, uint64_t abs, uint64_t raw, uint32_t len)
    work[nwork].line = line;
    work[nwork].master = (uint8_t)master;
    work[nwork].reserved = 0;
-   work_raw[nwork] = raw > frame_start ? (uint32_t)(raw - frame_start) : 0u;
    last_idx[master] = (int32_t)nwork;
    nwork++;
+}
+
+/* Keep every waiting charge the 68000's clock (`m68k`, clocks into the
+ * frame) has passed: every halfline start up to it is known, and the
+ * frame cannot end before it.  In arrival order, so a master's charges
+ * merge in order: they are placed in order, so one waits only while all
+ * its later ones do. */
+static void bustl_flush(uint32_t m68k)
+{
+   uint32_t i, kept = 0, lo = 0xFFFFFFFFu;
+
+   if (npend == 0 || m68k <= pend_min)
+      return;
+   for (i = 0; i < npend; i++)
+   {
+      struct bustl_pend p = pend[(pend_head + i) % BUSTL_PEND_MAX];
+      if (p.at < m68k)
+         bustl_keep(p.master, p.at, p.len);
+      else
+      {
+         pend[(pend_head + kept) % BUSTL_PEND_MAX] = p;
+         kept++;
+         if (p.at < lo)
+            lo = p.at;
+      }
+   }
+   npend = kept;
+   pend_min = lo;
+}
+
+/* Record `len` clocks of bus time for `master` from absolute clock `abs`
+ * (its own clock said `raw`).  A charge behind the 68000's clock is kept
+ * at once; one at or ahead of it waits until the 68000 passes it, or the
+ * frame ends (bus_timeline_end_frame decides then by `raw`). */
+static void bustl_add(int master, uint64_t abs, uint64_t raw, uint32_t len)
+{
+   uint32_t rel, m68k;
+   struct bustl_pend *p;
+
+   if (len == 0)
+      return;
+   rel = bustl_rel(abs);
+   m68k = bustl_rel(bustl_now(BUSTL_M68K));
+   bustl_flush(m68k);
+   if (rel < m68k)
+   {
+      bustl_keep(master, rel, len);
+      return;
+   }
+   if (npend == BUSTL_PEND_MAX)
+   {
+      /* Full (a master billed far past the 68000's clock): keep the
+       * oldest now, on the scanline known so far, in this frame. */
+      p = &pend[pend_head];
+      bustl_keep(p->master, p->at, p->len);
+      pend_head = (pend_head + 1) % BUSTL_PEND_MAX;
+      npend--;
+   }
+   if (npend == 0)
+      pend_min = 0xFFFFFFFFu;
+   p = &pend[(pend_head + npend) % BUSTL_PEND_MAX];
+   p->at = rel;
+   p->raw = bustl_rel(raw);
+   p->len = len;
+   p->master = (uint8_t)master;
+   npend++;
+   if (rel < pend_min)
+      pend_min = rel;
 }
 
 /* A master's own spans never overlap: each starts where it is, or where
@@ -286,26 +372,53 @@ static int bustl_cmp(const void *a, const void *b)
    return 0;
 }
 
-static void bustl_emit_idle(uint32_t *n, uint32_t from, uint32_t to)
+static void bustl_idle_piece(uint32_t *n, uint32_t from, uint32_t to,
+                             uint16_t line)
 {
    struct BusTlSpan *s;
-   if (to <= from)
+   if (to <= from || !bustl_in_range(line))
       return;
    s = &snap[(*n)++];
    s->start = from;
    s->len = to - from;
    s->busy = to - from;
-   s->line = bustl_line_at(from);
+   s->line = line;
    s->master = BUSTL_IDLE;
    s->reserved = 0;
    snapf.busy[BUSTL_IDLE] += to - from;
+}
+
+/* Idle over [from, to), one span a scanline: a gap that crosses a line's
+ * start is cut there, so every line of the range has a span starting on
+ * it.  `mk` walks the halfline starts; gaps come in clock order. */
+static void bustl_emit_idle(uint32_t *n, uint32_t *mk, uint32_t from,
+                            uint32_t to)
+{
+   uint32_t at = from;
+   uint16_t line;
+
+   if (to <= from)
+      return;
+   while (*mk < nmarks && marks[*mk].rel <= from)
+      (*mk)++;
+   line = bustl_line_at(from);
+   while (*mk < nmarks && marks[*mk].rel < to)
+   {
+      const struct bustl_mark *mm = &marks[(*mk)++];
+      if (mm->line == line)
+         continue;
+      bustl_idle_piece(n, at, mm->rel, line);
+      at = mm->rel;
+      line = mm->line;
+   }
+   bustl_idle_piece(n, at, to, line);
 }
 
 /* Sort the frame's spans (work[0..nin)) into snap[], with idle spans in the
  * window's gaps. */
 static void bustl_snapshot(uint32_t nin, uint32_t frame_clks)
 {
-   uint32_t i, n = 0, cover, wend;
+   uint32_t i, n = 0, mk = 0, cover, wend;
    int m;
 
    qsort(work, nin, sizeof(work[0]), bustl_cmp);
@@ -327,14 +440,14 @@ static void bustl_snapshot(uint32_t nin, uint32_t frame_clks)
       const struct BusTlSpan *s = &work[i];
       uint32_t end = s->start + s->len;
       if (win_seen && s->start > cover && cover < wend)
-         bustl_emit_idle(&n, cover, s->start < wend ? s->start : wend);
+         bustl_emit_idle(&n, &mk, cover, s->start < wend ? s->start : wend);
       if (end > cover)
          cover = end;
       snap[n++] = *s;
       snapf.busy[s->master] += s->busy;
    }
    if (win_seen && cover < wend)
-      bustl_emit_idle(&n, cover, wend);
+      bustl_emit_idle(&n, &mk, cover, wend);
    snapf.nspans = n;
    snapf.spans = snap;
    have_snap = 1;
@@ -383,61 +496,45 @@ void bus_timeline_begin_frame(void)
    frame_start = now;
    for (m = 0; m < BUSTL_MASTER_COUNT; m++)
       cursor[m] = now;
+   npend = 0;   /* placed against the old start: not this recording's */
 }
 
 void bus_timeline_end_frame(void)
 {
    uint64_t now;
-   uint32_t f, i, nin, ncarry, nm;
+   uint32_t f, i, kept, nm;
    int captured = 0;
 
    now = bustl_now(BUSTL_M68K);
    f = now > frame_start ? (uint32_t)(now - frame_start) : 0u;
 
+   kept = 0;
    if (busTimelineActive)
    {
-      /* Spans whose own clock is at or past the frame's end (a RISC
-       * ahead of the 68000 in the last slice) belong to the next frame:
-       * move them to the back.  A span only queued past the end behind
-       * its master's earlier ones stays: that is this frame's bus time,
-       * billed past its end (the arbiter can bill a master more than
-       * the frame lasted).  Carrying it would push the row later and
+      /* The waiting charges: one whose own clock is at or past the end (a
+       * RISC ahead of the 68000 in the last slice) is the next frame's
+       * and keeps waiting; the rest are this frame's, now that all its
+       * halfline starts are known.  One only queued past the end behind
+       * its master's earlier spans stays here: that is this frame's bus
+       * time, billed past its end (the arbiter can bill a master more
+       * than the frame lasted).  Carrying it would push the row later and
        * later, frame after frame. */
-      nin = 0;
-      for (i = 0; i < nwork; i++)
+      for (i = 0; i < npend; i++)
       {
-         if (work_raw[i] < f)
-         {
-            if (i != nin)
-            {
-               struct BusTlSpan t = work[nin];
-               uint32_t r = work_raw[nin];
-               work[nin] = work[i];
-               work[i] = t;
-               work_raw[nin] = work_raw[i];
-               work_raw[i] = r;
-            }
-            nin++;
-         }
+         struct bustl_pend p = pend[(pend_head + i) % BUSTL_PEND_MAX];
+         if (p.raw < f)
+            bustl_keep(p.master, p.at, p.len);
+         else
+            pend[(pend_head + kept++) % BUSTL_PEND_MAX] = p;
       }
-      ncarry = nwork - nin;
       bustl_close_segment(f);
       if (eff_capture == 0 || frame_no == eff_capture)
       {
-         /* The carried spans sit behind nin; save them before the sort
-          * (it only touches work[0..nin)). */
-         bustl_snapshot(nin, f);
+         bustl_snapshot(nwork, f);
          captured = 1;
       }
-      for (i = 0; i < ncarry; i++)
-      {
-         work[i] = work[nin + i];
-         work_raw[i] = work_raw[nin + i] - f;
-         work[i].start = work[i].start >= f ? work[i].start - f : 0u;
-      }
    }
-   else
-      ncarry = 0;
+   npend = kept;
 
    /* Halfline starts at or after the end move to the next frame too. */
    carry_line = nmarks ? marks[nmarks - 1].line : seg_line;
@@ -457,20 +554,26 @@ void bus_timeline_end_frame(void)
       seg_line = keep_line;
    }
    nmarks = nm;
-   nwork = ncarry;
    frame_start = now;
    frame_no++;
    /* Each row starts the next frame at the clock, or after its carried
-    * span: queueing never crosses a frame boundary. */
+    * charge: queueing never crosses a frame boundary. */
    {
       int m;
       for (m = 0; m < BUSTL_MASTER_COUNT; m++)
          cursor[m] = now;
-      for (i = 0; i < ncarry; i++)
+      pend_min = 0xFFFFFFFFu;
+      for (i = 0; i < npend; i++)
       {
-         uint64_t end = now + work[i].start + work[i].len;
-         if (end > cursor[work[i].master])
-            cursor[work[i].master] = end;
+         struct bustl_pend *p = &pend[(pend_head + i) % BUSTL_PEND_MAX];
+         uint64_t end;
+         p->at -= f;    /* at >= raw >= f */
+         p->raw -= f;
+         if (p->at < pend_min)
+            pend_min = p->at;
+         end = now + p->at + p->len;
+         if (end > cursor[p->master])
+            cursor[p->master] = end;
       }
    }
 
@@ -480,23 +583,25 @@ void bus_timeline_end_frame(void)
        * not record it again. */
       bustl_write_files();
       opt_done = 1;
+      npend = 0;
       busTimelineActive = 0;
       busTimelineOn = 0;
       return;
    }
    busTimelineActive = busTimelineOn
                        && (eff_capture == 0 || frame_no == eff_capture);
+   if (!busTimelineActive)
+      npend = 0;
 }
 
 static void bustl_free(void)
 {
    free(work);
-   free(work_raw);
    free(snap);
    work = NULL;
-   work_raw = NULL;
    snap = NULL;
    have_snap = 0;
+   npend = 0;
 }
 
 static void bustl_stop(void)
@@ -543,10 +648,8 @@ static int bustl_apply(void)
    if (!work)
       work = (struct BusTlSpan *)malloc(BUSTL_MAX_SPANS * sizeof(*work));
    if (!snap)
-      snap = (struct BusTlSpan *)malloc((2u * BUSTL_MAX_SPANS + 1u) * sizeof(*snap));
-   if (!work_raw)
-      work_raw = (uint32_t *)malloc(BUSTL_MAX_SPANS * sizeof(*work_raw));
-   if (!work || !work_raw || !snap)
+      snap = (struct BusTlSpan *)malloc(BUSTL_SNAP_MAX * sizeof(*snap));
+   if (!work || !snap)
    {
       bustl_stop();
       bustl_log("[bus timeline] out of memory: recording is off");
@@ -566,6 +669,9 @@ static int bustl_apply(void)
    for (m = 0; m < BUSTL_MASTER_COUNT; m++)
       cursor[m] = now;
    bustl_reset_frame();
+   npend = 0;
+   pend_head = 0;
+   pend_min = 0xFFFFFFFFu;
    busTimelineOn = 1;
    busTimelineActive = (cap == 0 || cap == 1);
    return 1;

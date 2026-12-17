@@ -29,6 +29,12 @@
  * but two masters' spans can overlap: the core does not arbitrate between
  * them inside a slice, it bills them.  Read a row per master.
  *
+ * A charge at or ahead of the 68000's clock (a RISC past the 68000's slice,
+ * or a charge queued behind its master's previous span) waits until the
+ * 68000 passes it: only then are its scanline and its frame known.  One
+ * whose own clock is at or past the frame's end is the next frame's, on
+ * that frame's scanline; nothing is merged across the boundary.
+ *
  * So: it reads (almost) empty unless DRAM Timing is "enabled" or
  * "measured" (with the arbiter off nothing is charged), it is observation
  * only (not in savestates, emulation is bit-identical on or off), and with
