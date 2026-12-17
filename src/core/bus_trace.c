@@ -530,8 +530,8 @@ int bus_trace_configure(const char *spec, const char *path,
       return 0;
    }
    bt_req_valid = 1;
-   strcpy(bt_req_spec, spec);
-   strcpy(bt_req_path, path);
+   snprintf(bt_req_spec, sizeof(bt_req_spec), "%s", spec);
+   snprintf(bt_req_path, sizeof(bt_req_path), "%s", path);
    if (!bus_trace_parse_spec(spec, &sp))
    {
       bt_say("[bus] Bus Trace: the spec is not N[@FRAME][+CLK][,gpudsp[:W]]: "

@@ -3734,7 +3734,7 @@ static void check_variables(void)
       if (bp_env && bp_env[0] && strlen(bp_env) < sizeof(bp_path))
       {
          bp_mask |= BUSPROF_OUT_JSON;
-         strcpy(bp_path, bp_env);
+         snprintf(bp_path, sizeof(bp_path), "%s", bp_env);
       }
       else if (bp_mask & BUSPROF_OUT_JSON)
       {
@@ -3809,10 +3809,10 @@ static void check_variables(void)
       }
       if (bt_env && bt_env[0] && strlen(bt_env) < sizeof(bt_path))
       {
-         strcpy(bt_path, bt_env);
+         snprintf(bt_path, sizeof(bt_path), "%s", bt_env);
          if (bt_env_spec && bt_env_spec[0]
              && strlen(bt_env_spec) < sizeof(bt_spec))
-            strcpy(bt_spec, bt_env_spec);
+            snprintf(bt_spec, sizeof(bt_spec), "%s", bt_env_spec);
          else
             sprintf(bt_spec, "%lu%s", bt_count ? bt_count : 10000ul,
                     bt_start);
