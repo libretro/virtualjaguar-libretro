@@ -81,22 +81,25 @@
     <ul>
       <li>macOS and Windows: nothing to install. Without ffmpeg the app uses
         the system encoder (VideoToolbox on macOS, Media Foundation on
-        Windows). With ffmpeg 5.1 or newer installed, every preset is
-        available.</li>
+        Windows; Windows N editions need the Media Feature Pack). With
+        ffmpeg 5.1 or newer installed, every preset works if that ffmpeg has
+        its encoder (AV1 needs SVT-AV1).</li>
       <li>Linux: install ffmpeg from your distribution. The Flatpak already
         includes one.</li>
       <li>A small red dot and the recorded time show at the top right of the
         game while it records. When the file is closed, a message gives its
         name and a button opens the folder.</li>
       <li>Files go to Settings &gt; Recording &gt; Folder, or by default to
-        <code>Virtual Jaguar</code> in your Videos folder, named after the
-        game and the time.</li>
+        <code>Virtual Jaguar</code> in your Videos folder (in portable mode,
+        <code>recordings</code> in the data folder), named after the game and
+        the time.</li>
       <li>The default preset is H.264 MP4. Others: HEVC, lossless FFV1,
         ProRes for editing, AV1 for small files, and PNG image sequences.
         Record the game&rsquo;s own picture or what you see with the
         shader.</li>
-      <li>Recordings follow the game&rsquo;s clock, so fast-forward, pause
-        and mute do not change the file.</li>
+      <li>Recordings follow the game&rsquo;s clock, so fast-forward, mute
+        and pausing the game do not change the file. Pausing the recording
+        with Shift+F12 leaves out what happens until you resume.</li>
       <li>The keys can be changed in Settings &gt; Recording. F12 is no
         longer passed to the game.</li>
     </ul>
