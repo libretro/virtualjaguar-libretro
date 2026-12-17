@@ -46,6 +46,8 @@ static void count_log(const char *line)
 static struct PerfAdvFrame st;
 /* Also load the DSP enough to fire its three rules (every rule fires). */
 static int dsp_busy = 0;
+/* DRAM Timing "measured" (blits billed as they run) or just "enabled". */
+static int dram_measured = 1;
 static unsigned field_no = 0;
 static uint64_t gpu_raw_by_op[64], gpu_score_by_op[64];
 static uint64_t dsp_raw_by_op[64], dsp_score_by_op[64];
@@ -75,6 +77,7 @@ static void run_field(int busy, int pipe)
     memset(&st.bus, 0, sizeof(st.bus));
     st.bus_valid = 1;
     st.dram_timing = 1;
+    st.dram_measured = dram_measured;
     st.gpu_pipe_timing = pipe;
     st.bus.frame_clks = FIELD_CLKS;
     if (busy)
@@ -89,9 +92,13 @@ static void run_field(int busy, int pipe)
             (uint64_t)(f * (dsp_busy ? 0.11 : 0.02) * 100.0);
         st.bus.count[BUSPROF_DSP_BUS] = 200;
         st.bus.x100[BUSPROF_BLIT_GPU_WAIT] = (uint64_t)(f * 0.12 * 100.0);
+        /* What the model billed for the blits below: less than their
+         * 10000 launch clocks, as when the one-field cap drops some. */
+        st.bus.x100[BUSPROF_BLIT_HOLD] = 6000u * 100u;
     }
     else
     {
+        st.bus.x100[BUSPROF_BLIT_HOLD] = 3000u * 100u;
         st.bus.x100[BUSPROF_M68K_STALLED] = (uint64_t)(f * 0.05 * 100.0);
         st.bus.x100[BUSPROF_OP_HOLD] = (uint64_t)(f * 0.10 * 100.0);
         st.bus.x100[BUSPROF_GPU_BUS] = (uint64_t)(f * 0.01 * 100.0);
@@ -273,8 +280,11 @@ int main(void)
     check(near(r->share_pct[PERFADV_HOLD_OP], 40.0, 0.01)
           && near(r->share_pct[PERFADV_HOLD_GPU], 15.0, 0.01)
           && near(r->share_pct[PERFADV_HOLD_BLITTER],
-                  10000.0 * 100.0 / FIELD_CLKS, 0.01),
-          "bus holder shares");
+                  6000.0 * 100.0 / FIELD_CLKS, 0.01),
+          "bus holder shares (blitter: the billed hold, not launch clocks)");
+    check(r->blit_hold_measured, "blitter hold measured under \"measured\"");
+    check(near(r->blit_ms, 10000.0 / HZ * 1000.0, 0.0001),
+          "blitter ms per field from the blits' own clocks");
     /* 68K: 10000 bus cycles x 8 clocks + 5% ROM waits. */
     check(near(r->m68k_bus_clks_per_field,
                80000.0 + FIELD_CLKS * 0.05, 1.0), "68K own bus clocks");
@@ -314,10 +324,16 @@ int main(void)
     check(ok, "every hint has a rule, advice and a reference");
     check(log_lines > 5, "log output written");
 
-    /* ---- quiet run with Pipeline Timing off: no hints, no stalls ---- */
+    /* ---- quiet run with Pipeline Timing off: no hints, no stalls;
+     * DRAM Timing "enabled", not "measured": no blitter hold ---- */
+    dram_measured = 0;
     for (i = 0; i < 10; i++)
         run_field(0, 0);
+    dram_measured = 1;
     r = perf_advisor_last();
+    check(r && r->bus_measured && !r->blit_hold_measured
+          && r->share_pct[PERFADV_HOLD_BLITTER] == 0.0,
+          "DRAM Timing enabled: blitter share 0, marked not measured");
     check(r && r->first_frame == 12 && r->frames == 10, "second report");
     check(r && !r->gpu.stall_measured && !r->dsp.stall_measured,
           "stalls not measured with Pipeline Timing off");
@@ -439,15 +455,65 @@ int main(void)
               "JSON hint fields");
     }
     if (fp && fgets(line, sizeof(line), fp))
+    {
         check(strstr(line, "\"stalls_measured\":false,\"stalls\":null") != NULL
               && strstr(line, "\"gpu_stall\":null") != NULL,
               "JSON: stalls null when not measured");
+        check(strstr(line, "\"bus_measured\":true,"
+                           "\"blit_hold_measured\":false") != NULL,
+              "JSON: blitter hold marked not measured");
+    }
     if (fp && line[0])
         check(strstr(line, "\"fps_source\":\"field_rate\"") != NULL,
               "JSON: fps_source field_rate with no picture");
     if (fp)
         fclose(fp);
     remove(path);
+
+    /* ---- huge values: a runaway blit's clocks still print as the right
+     * JSON number (clamped at 4.0e9), whatever the width of long ---- */
+    perf_advisor_configure(PERFADV_OUT_JSON, path, 1, 0, NULL);
+    core_reset();
+    perf_advisor_baseline(&st);
+    perf_advisor_blit(3000000000u);
+    run_field(0, 0);
+    perf_advisor_blit(0xFFFFFFFFu);
+    run_field(0, 0);
+    for (i = 0; i < 1000; i++)
+        perf_advisor_blit(0xFFFFFFFFu);
+    run_field(0, 0);
+    perf_advisor_shutdown();
+    fp = fopen(path, "r");
+    ok = fp != NULL;
+    if (ok && fgets(line, sizeof(line), fp))
+    {
+        /* 3e9 + 4 x 20000 clocks over 5 blits. */
+        check(strstr(line, "\"clks_per_blit\":600016000.0,") != NULL,
+              "JSON: 6.0e8 clocks per blit, one decimal");
+        ok = fgets(line, sizeof(line), fp) != NULL;
+        check(ok && strstr(line, "\"clks_per_blit\":859009459.0,") != NULL,
+              "JSON: 8.6e8 clocks per blit, one decimal");
+        ok = fgets(line, sizeof(line), fp) != NULL;
+        check(ok && strstr(line, "\"clks_per_blit\":4000000000.0,") != NULL,
+              "JSON: 4.28e9 clocks per blit clamps to 4000000000.0");
+    }
+    else
+        check(0, "JSON: huge-value reports written");
+    if (fp)
+        fclose(fp);
+    remove(path);
+
+    /* ---- JSON only, and the file will not open: the adviser stays off
+     * (libretro.c then keeps no bus profiler running for it) ---- */
+    perf_advisor_configure(PERFADV_OUT_JSON,
+                           "no-such-dir-for-test/advisor.jsonl", 10, 0,
+                           count_log);
+    check(perfAdvisorActive == 0, "JSON-only, file will not open: stays off");
+    perf_advisor_configure(PERFADV_OUT_JSON,
+                           "no-such-dir-for-test/advisor.jsonl", 10, 0,
+                           count_log);
+    check(perfAdvisorActive == 0, "the same request again: still off");
+    perf_advisor_configure(0, NULL, 10, 0, NULL);
 
     printf("%s: %d failure(s)\n", fails ? "FAIL" : "PASS", fails);
     return fails ? 1 : 0;

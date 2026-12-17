@@ -3378,6 +3378,7 @@ static void bus_profile_log_line(const char *line)
 
 /* Performance adviser request, as check_variables() last read it. */
 static int perfAdvisorWanted = 0;
+static int perfAdvisorJustStarted = 0;  /* this option read started it */
 static uint32_t perfAdvisorEvery = 300;
 static uint32_t perfAdvisorSkip = 0;
 static char perfAdvisorPath[1024];
@@ -3402,6 +3403,7 @@ static void perf_advisor_gather(struct PerfAdvFrame *f)
    if (f->bus_valid)
       f->bus = *bp;
    f->dram_timing = busArbiter.enabled ? 1 : 0;
+   f->dram_measured = busArbiter.measured ? 1 : 0;
    f->m68k_insns = m68kInsnCount;
    f->gpu_pipe_timing = vjs.gpuPipelineTiming ? 1 : 0;
    GPUGetPipeCounters(&f->gpu);
@@ -3847,7 +3849,7 @@ static void check_variables(void)
       if (pa_env && pa_env[0] && strlen(pa_env) < sizeof(pa_path))
       {
          pa_mask |= PERFADV_OUT_JSON;
-         strcpy(pa_path, pa_env);
+         snprintf(pa_path, sizeof(pa_path), "%s", pa_env);
       }
       else if (pa_mask & PERFADV_OUT_JSON)
       {
@@ -3872,7 +3874,17 @@ static void check_variables(void)
       perfAdvisorWanted = pa_mask;
       perfAdvisorEvery = pa_every;
       perfAdvisorSkip = env_count("VJ_ADVISOR_SKIP", 0);
-      strcpy(perfAdvisorPath, pa_path);
+      snprintf(perfAdvisorPath, sizeof(perfAdvisorPath), "%s", pa_path);
+   }
+   /* Configure it now, before the bus profiler: only an adviser that
+    * actually came on (its file opened, or it logs) keeps the profiler
+    * running for it.  A request that changed nothing keeps its run. */
+   {
+      int pa_was_active = perfAdvisorActive;
+      perf_advisor_configure(perfAdvisorWanted, perfAdvisorPath,
+                             perfAdvisorEvery, perfAdvisorSkip,
+                             perf_advisor_log_line);
+      perfAdvisorJustStarted = perfAdvisorActive && !pa_was_active;
    }
 
    var.key = "virtualjaguar_bus_profile";
@@ -3897,7 +3909,7 @@ static void check_variables(void)
       if (bp_env && bp_env[0] && strlen(bp_env) < sizeof(bp_path))
       {
          bp_mask |= BUSPROF_OUT_JSON;
-         strcpy(bp_path, bp_env);
+         snprintf(bp_path, sizeof(bp_path), "%s", bp_env);
       }
       else if (bp_mask & BUSPROF_OUT_JSON)
       {
@@ -3930,9 +3942,9 @@ static void check_variables(void)
                               "Bus Timing charges, if on, will show");
       /* The adviser reads the profiler's frames: keep it running, quietly,
        * whatever its own option says. */
-      if (perfAdvisorWanted)
+      if (perfAdvisorActive)
       {
-         if (!perfAdvisorActive && !busArbiter.enabled)
+         if (perfAdvisorJustStarted && !busArbiter.enabled)
             perf_advisor_log_line("[adviser] Performance Adviser is on but "
                                   "DRAM Timing is off: bus shares read "
                                   "zero. Set DRAM Timing to Measured for "
@@ -3941,9 +3953,6 @@ static void check_variables(void)
       }
       bus_profile_configure(bp_mask, bp_path, bus_profile_log_line);
    }
-   perf_advisor_configure(perfAdvisorWanted, perfAdvisorPath,
-                          perfAdvisorEvery, perfAdvisorSkip,
-                          perf_advisor_log_line);
    /* No charging happens while disabled, so a carry left over from a
     * runtime toggle (or an older savestate) must not leak into the
     * first charged access when the option is re-enabled.  The

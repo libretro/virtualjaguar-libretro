@@ -100,6 +100,8 @@ struct PerfAdvFrame
                                   * bus profiler has no frame (0 = 60)        */
    int      bus_valid;           /* bus profiler closed a frame this field     */
    int      dram_timing;         /* DRAM Timing on (bus numbers are real)      */
+   int      dram_measured;       /* DRAM Timing "measured": blits are billed
+                                  * to the bus as they run (blit_hold)      */
    struct BusProfFrame bus;      /* that frame (bus_profile_last())            */
    uint32_t m68k_insns;          /* 68000 instructions executed; wraps         */
    int      gpu_pipe_timing;     /* GPU/DSP Pipeline Timing on                 */
@@ -152,6 +154,8 @@ struct PerfAdvReport
    uint32_t frames;             /* fields in this report                   */
    int      partial;            /* fewer fields than the interval          */
    int      bus_measured;       /* DRAM Timing was on for every field      */
+   int      blit_hold_measured; /* ...and "measured", so the blitter share
+                                 * is the profiler's blit_hold (else 0)    */
    double   field_clks;         /* average system clocks per field         */
    double   field_ms;
    double   share_pct[PERFADV_HOLD_COUNT];

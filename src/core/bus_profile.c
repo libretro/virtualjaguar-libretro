@@ -434,7 +434,7 @@ void bus_profile_configure(int mask, const char *json_path,
    req_mask = mask;
    req_path[0] = '\0';
    if (mask & BUSPROF_OUT_JSON)
-      strcpy(req_path, json_path);
+      snprintf(req_path, sizeof(req_path), "%s", json_path);
    out_log = log_fn;
    if (mask & BUSPROF_OUT_JSON)
    {

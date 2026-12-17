@@ -135,6 +135,7 @@ static uint64_t prev_dsp_raw[64], prev_dsp_score[64];
 
 /* The window. */
 static uint32_t w_frames, w_first, w_bus_frames, w_dram_frames;
+static uint32_t w_blit_hold_frames;
 static double w_field_clks;
 static double w_bus_x100[BUSPROF_CAT_COUNT];
 static double w_bus_count[BUSPROF_CAT_COUNT];
@@ -218,6 +219,7 @@ static void clear_field(void)
 static void clear_window(void)
 {
    w_frames = w_bus_frames = w_dram_frames = 0;
+   w_blit_hold_frames = 0;
    w_first = frames_seen;
    w_field_clks = 0.0;
    memset(w_bus_x100, 0, sizeof(w_bus_x100));
@@ -339,6 +341,8 @@ void perf_advisor_frame(const struct PerfAdvFrame *in)
       w_bus_frames++;
       if (in->dram_timing)
          w_dram_frames++;
+      if (in->dram_timing && in->dram_measured)
+         w_blit_hold_frames++;
       w_field_clks += (double)in->bus.frame_clks;
       for (i = 0; i < BUSPROF_CAT_COUNT; i++)
       {
@@ -686,6 +690,7 @@ static void build_report(struct PerfAdvReport *r, int partial)
    r->frames = w_frames;
    r->partial = partial;
    r->bus_measured = w_bus_frames == w_frames && w_dram_frames == w_frames;
+   r->blit_hold_measured = r->bus_measured && w_blit_hold_frames == w_frames;
    fc = w_field_clks / n;
    r->field_clks = fc;
    clk_ms = hz > 0.0 ? 1000.0 / hz : 0.0;    /* ms per system clock */
@@ -697,7 +702,14 @@ static void build_report(struct PerfAdvReport *r, int partial)
          + BUSC(BUSPROF_M68K_WAIT_IO);
    r->m68k_bus_clks_per_field = w_m68k_bus / n * M68K_BUS_CYCLE_CLKS + waits;
    r->share_pct[PERFADV_HOLD_OP]      = pct(BUSC(BUSPROF_OP_HOLD), fc);
-   r->share_pct[PERFADV_HOLD_BLITTER] = pct(w_blit_clks / n, fc);
+   /* The blitter's share is the bus time the profiler billed to it
+    * (blit_hold), like every other share: the launch-time durations
+    * (w_blit_clks) are not capped as the model's bill is, and are counted
+    * whatever the timing options say.  Blits hold the bus in the model
+    * only under DRAM Timing "measured"; otherwise the share is 0 and
+    * blit_hold_measured says so. */
+   r->share_pct[PERFADV_HOLD_BLITTER] = r->blit_hold_measured
+      ? pct(BUSC(BUSPROF_BLIT_HOLD), fc) : 0.0;
    r->share_pct[PERFADV_HOLD_GPU]     = pct(BUSC(BUSPROF_GPU_BUS), fc);
    r->share_pct[PERFADV_HOLD_DSP]     = pct(BUSC(BUSPROF_DSP_BUS), fc);
    r->share_pct[PERFADV_HOLD_M68K]    = pct(r->m68k_bus_clks_per_field, fc);
@@ -774,7 +786,10 @@ static void build_report(struct PerfAdvReport *r, int partial)
 /* --- output -------------------------------------------------------- */
 
 /* A JSON number with `dec` decimals, written from integers: "%.2f" prints
- * a comma under a comma-decimal LC_NUMERIC, which is not JSON. */
+ * a comma under a comma-decimal LC_NUMERIC, which is not JSON.  The whole
+ * and the decimal parts are converted apart, so neither leaves 32 bits
+ * (unsigned long is 32 bits on Windows and 32-bit ARM): values clamp at
+ * 4.0e9, which a runaway blit's clocks can reach.  `dec` is 0 to 3. */
 static void jnum(FILE *fp, double v, int dec)
 {
    unsigned long ip, fp_part, mul = 1;
@@ -787,9 +802,13 @@ static void jnum(FILE *fp, double v, int dec)
       v = 4.0e9;
    for (k = 0; k < dec; k++)
       mul *= 10ul;
-   ip = (unsigned long)(v * (double)mul + 0.5);
-   fp_part = ip % mul;
-   ip /= mul;
+   ip = (unsigned long)v;                      /* < 2^32 after the clamp */
+   fp_part = (unsigned long)((v - (double)ip) * (double)mul + 0.5);
+   if (fp_part >= mul)                         /* rounded up to the next */
+   {
+      fp_part -= mul;
+      ip++;
+   }
    if (neg && (ip || fp_part))
       fputc('-', fp);
    if (dec > 0)
@@ -875,10 +894,12 @@ static void write_json(FILE *fp, const struct PerfAdvReport *r)
    double ms = r->field_clks > 0.0 ? r->field_ms / r->field_clks : 0.0;
 
    fprintf(fp, "{\"report\":%lu,\"first_frame\":%lu,\"frames\":%lu,"
-               "\"partial\":%s,\"bus_measured\":%s,\"field_clks\":",
+               "\"partial\":%s,\"bus_measured\":%s,"
+               "\"blit_hold_measured\":%s,\"field_clks\":",
            (unsigned long)reports_done, (unsigned long)r->first_frame,
            (unsigned long)r->frames, r->partial ? "true" : "false",
-           r->bus_measured ? "true" : "false");
+           r->bus_measured ? "true" : "false",
+           r->blit_hold_measured ? "true" : "false");
    jnum(fp, r->field_clks, 0);
    fprintf(fp, ",\"field_ms\":");
    jnum(fp, r->field_ms, 3);
@@ -981,14 +1002,14 @@ static void write_json(FILE *fp, const struct PerfAdvReport *r)
    fprintf(fp, "]}\n");
 }
 
-static void stall_text(char *buf, const struct PerfAdvRisc *c)
+static void stall_text(char *buf, size_t size, const struct PerfAdvRisc *c)
 {
    if (!c->stall_measured)
    {
-      strcpy(buf, "stalls not measured");
+      snprintf(buf, size, "stalls not measured");
       return;
    }
-   sprintf(buf, "stalls %.1f%% (score %.0f raw %.0f port %.0f flags %.0f "
+   snprintf(buf, size, "stalls %.1f%% (score %.0f raw %.0f port %.0f flags %.0f "
            "extra %.0f other %.0f ticks/field)", c->stall_pct,
            c->stall_per_field[PERFADV_STALL_SCORE],
            c->stall_per_field[PERFADV_STALL_RAW],
@@ -1004,20 +1025,26 @@ static void write_log(const struct PerfAdvReport *r)
    char st[160];
    char ext[64];
    char gst[32], dst[32];
+   char bl[24];
    int i;
    double ms = r->field_clks > 0.0 ? r->field_ms / r->field_clks : 0.0;
 
-   sprintf(buf, "[adviser] %lu fields%s of %.2f ms: bus OP %.1f%% blitter "
-           "%.1f%% GPU %.1f%% DSP %.1f%% 68K %.1f%% refresh %.1f%% idle "
-           "%.1f%%%s",
-           (unsigned long)r->frames, r->partial ? " (partial)" : "",
-           r->field_ms,
-           r->share_pct[PERFADV_HOLD_OP], r->share_pct[PERFADV_HOLD_BLITTER],
-           r->share_pct[PERFADV_HOLD_GPU], r->share_pct[PERFADV_HOLD_DSP],
-           r->share_pct[PERFADV_HOLD_M68K],
-           r->share_pct[PERFADV_HOLD_REFRESH],
-           r->share_pct[PERFADV_HOLD_IDLE],
-           r->bus_measured ? "" : " (bus not measured: DRAM Timing is off)");
+   if (r->blit_hold_measured)
+      snprintf(bl, sizeof(bl), "%.1f%%", r->share_pct[PERFADV_HOLD_BLITTER]);
+   else
+      snprintf(bl, sizeof(bl), "n/m");
+   snprintf(buf, sizeof(buf), "[adviser] %lu fields%s of %.2f ms: bus OP "
+            "%.1f%% blitter %s GPU %.1f%% DSP %.1f%% 68K %.1f%% refresh "
+            "%.1f%% idle %.1f%%%s",
+            (unsigned long)r->frames, r->partial ? " (partial)" : "",
+            r->field_ms, r->share_pct[PERFADV_HOLD_OP], bl,
+            r->share_pct[PERFADV_HOLD_GPU], r->share_pct[PERFADV_HOLD_DSP],
+            r->share_pct[PERFADV_HOLD_M68K],
+            r->share_pct[PERFADV_HOLD_REFRESH],
+            r->share_pct[PERFADV_HOLD_IDLE],
+            !r->bus_measured ? " (bus not measured: DRAM Timing is off)"
+            : !r->blit_hold_measured ? " (blitter hold needs DRAM Timing "
+                                       "Measured)" : "");
    out_log(buf);
    sprintf(buf, "[adviser] 68K %.0f insn/field, bus wait %.1f%%, stopped "
            "%.1f%%", r->m68k_insns_per_field, r->m68k_wait_pct,
@@ -1026,11 +1053,11 @@ static void write_log(const struct PerfAdvReport *r)
    for (i = 0; i < 2; i++)
    {
       const struct PerfAdvRisc *c = i ? &r->dsp : &r->gpu;
-      stall_text(st, c);
+      stall_text(st, sizeof(st), c);
       if (c->ext_measured)
          sprintf(ext, "%.0f ext loads/stores/field", c->ext_per_field);
       else
-         strcpy(ext, "ext loads/stores not measured");
+         snprintf(ext, sizeof(ext), "ext loads/stores not measured");
       sprintf(buf, "[adviser] %s %.0f insn/field, running %.1f%%, %s, %s",
               i ? "DSP" : "GPU", c->insns_per_field, c->running_pct, ext, st);
       out_log(buf);
@@ -1055,11 +1082,11 @@ static void write_log(const struct PerfAdvReport *r)
    if (r->gpu.stall_measured)
       sprintf(gst, "%.2f", r->gpu.stall_ms);
    else
-      strcpy(gst, "n/m");
+      snprintf(gst, sizeof(gst), "n/m");
    if (r->dsp.stall_measured)
       sprintf(dst, "%.2f", r->dsp.stall_ms);
    else
-      strcpy(dst, "n/m");
+      snprintf(dst, sizeof(dst), "n/m");
    sprintf(buf, "[adviser] ms/field: 68K run %.2f wait %.2f | GPU run %.2f "
            "bus %.2f stall %s | DSP run %.2f bus %.2f stall %s | blitter "
            "%.2f | OP %.2f",
@@ -1172,7 +1199,7 @@ void perf_advisor_configure(int mask, const char *json_path, uint32_t every,
    req_skip = skip;
    req_path[0] = '\0';
    if (mask & PERFADV_OUT_JSON)
-      strcpy(req_path, json_path);
+      snprintf(req_path, sizeof(req_path), "%s", json_path);
    cfg_every = every;
    cfg_skip = skip;
    out_log = log_fn;

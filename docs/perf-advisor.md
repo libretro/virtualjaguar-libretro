@@ -33,7 +33,10 @@ For the full report also set:
   `enabled`).  The bus shares, the 68000's bus wait and the GPU/DSP external
   access counts come from the [bus profiler](bus-profiler.md), and it reads
   zero without DRAM Timing.  Without it the report sets
-  `"bus_measured":false` and says so in the log.
+  `"bus_measured":false` and says so in the log.  The blitter's share
+  needs `measured`: only there does the model bill blits to the bus as they
+  run.  Under `enabled` it reads 0 with `"blit_hold_measured":false` (the
+  log says `blitter n/m`).
 - **GPU/DSP Pipeline Timing** (`virtualjaguar_gpu_pipeline_timing`) to
   `enabled` for the stall breakdown.  Without it the stalls read
   `null` / "not measured".  Note that this option changes the emulation's
@@ -71,7 +74,7 @@ Every number is an average per field over the report's window.
 
 | Measure | Source |
 |---|---|
-| Bus-holder shares: OP, blitter, GPU, DSP, 68000, refresh, idle | Bus profiler (`op_hold`, `blit_hold`, `gpu_bus`, `dsp_bus`, `refresh_hold`), 68000 = bus accesses x 8 system clocks + its wait states. Idle = 100 minus the rest, clamped at 0. If the shares add up to more than 100 the report sets `oversubscribed` (the profiler's tallies overlap, see [`bus-profiler.md`](bus-profiler.md)). |
+| Bus-holder shares: OP, blitter, GPU, DSP, 68000, refresh, idle | Bus profiler (`op_hold`, `blit_hold`, `gpu_bus`, `dsp_bus`, `refresh_hold`), 68000 = bus accesses x 8 system clocks + its wait states. The blitter's is what the model billed (`blit_hold`, after its one-field cap), only under DRAM Timing `measured`, else 0. Idle = 100 minus the rest, clamped at 0. If the shares add up to more than 100 the report sets `oversubscribed` (the profiler's tallies overlap, see [`bus-profiler.md`](bus-profiler.md)). |
 | 68000 instructions per field | A count in the 68000 instruction hook |
 | 68000 bus wait | `m68k_stalled` + its wait states, as a share of the field |
 | 68000 stopped | Share of halflines on which the 68000 was in STOP |
@@ -158,6 +161,7 @@ that was not measured is `null`.
 | `frames` | Fields in the window |
 | `partial` | `true` for a last report written at unload with fewer fields than the interval |
 | `bus_measured` | DRAM Timing was on for every field |
+| `blit_hold_measured` | DRAM Timing was `measured` for every field, so `bus_share_pct.blitter` is the billed blitter hold (otherwise it is 0) |
 | `field_clks`, `field_ms` | Average system clocks and milliseconds per field |
 | `game` | `fps` (new pictures per second), `fps_source` (`picture`, or `field_rate` when no field had a picture), `fields_per_second`, `new_pictures` (fields whose picture changed), `picture_fields` (fields with a picture) |
 | `bus_share_pct` | `op`, `blitter`, `gpu`, `dsp`, `m68k`, `refresh`, `idle`, % of the field |
