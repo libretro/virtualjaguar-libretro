@@ -926,6 +926,11 @@ static uint32_t gpu_releaseTimeSlice_flag = 0;
  * under deterministic slice budgets (the Super Burnout false positive,
  * issue #378 pilot).  Wraparound is fine: consumers compare deltas. */
 uint32_t gpu_exec_opcode_count = 0;
+/* Delay-slot instructions the jump/jr bodies run inline (above), which
+ * gpu_exec_opcode_count leaves out.  Diagnostic only, never read by the
+ * emulation: GPUGetPipeCounters() adds it so the performance adviser
+ * (src/core/perf_advisor.c) sees every executed instruction.  Wraps. */
+static uint32_t gpu_exec_delay_slots = 0;
 
 #ifdef VJ_TRACE
 /* GPU busy-time census (timing campaign S0, docs/timing-campaign-plan.md).
@@ -1907,6 +1912,27 @@ void GPUResetStats(void)
 int GPUIsRunning(void)
 {
    return GPU_RUNNING ? 1 : 0;
+}
+
+/* See risc_pipe_counters.h.  A plain copy of the diagnostic counters
+ * above; the emulation never reads them. */
+void GPUGetPipeCounters(struct RiscPipeCounters *out)
+{
+   if (!out)
+      return;
+   out->opcodes     = gpu_exec_opcode_count + gpu_exec_delay_slots;
+   out->delay_slots = gpu_exec_delay_slots;
+   out->issue       = gpu_pipe_issue_total;
+   out->ticks       = gpu_pipe_ticks_total;
+   out->stall_total = gpu_pipe_stall_total;
+   out->stall_score = gpu_pipe_stall_score;
+   out->stall_raw   = gpu_pipe_stall_raw;
+   out->stall_port  = gpu_pipe_stall_port;
+   out->stall_flags = gpu_pipe_stall_flags;
+   out->stall_extra = gpu_pipe_stall_extra;
+   out->ext         = gpu_pipe_ext_total;
+   out->raw_by_op   = gpu_pipe_raw_by_op;
+   out->score_by_op = gpu_pipe_score_by_op;
 }
 
 /* See gpu.h: matches the assert-drop condition in GPUSetIRQLine (a
@@ -3331,6 +3357,7 @@ INLINE static void gpu_opcode_jump(void)
       if (vjs.gpuPipelineTiming)
          GPUPipeCheckUse(ds_index);
       executeOpcode(ds_index);
+      gpu_exec_delay_slots++;
       if (vjs.gpuPipelineTiming)
       {
          /* The inlined delay slot is never charged by the outer exec
@@ -3395,6 +3422,7 @@ INLINE static void gpu_opcode_jr(void)
       if (vjs.gpuPipelineTiming)
          GPUPipeCheckUse(ds_index);
       executeOpcode(ds_index);
+      gpu_exec_delay_slots++;
       if (vjs.gpuPipelineTiming)
       {
          /* Delay-slot charge + taken-JR refill (~3 dead ticks, R13):

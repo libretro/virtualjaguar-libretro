@@ -8,6 +8,7 @@
 #include <boolean.h>
 
 #include "vjag_memory.h"
+#include "../core/risc_pipe_counters.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -42,6 +43,9 @@ void DSPWriteWord(uint32_t offset, uint16_t data, uint32_t who);
 void DSPWriteLong(uint32_t offset, uint32_t data, uint32_t who);
 void DSPReleaseTimeslice(void);
 bool DSPIsRunning(void);
+/* Copy the pipeline/stall diagnostic counters (risc_pipe_counters.h,
+ * docs/risc-pipeline-counters.md).  Readable in every build. */
+void DSPGetPipeCounters(struct RiscPipeCounters *out);
 uint8_t *DSPGetRAM(void);
 uint32_t DSPGetFlags(void);
 void DSPSetFlags(uint32_t v);

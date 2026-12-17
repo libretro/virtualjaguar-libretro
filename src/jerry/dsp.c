@@ -1586,6 +1586,28 @@ bool DSPIsRunning(void)
 	return (DSP_RUNNING ? true : false);
 }
 
+/* See risc_pipe_counters.h.  A plain copy of the diagnostic counters;
+ * the emulation never reads them.  dsp_exec_opcode_count already
+ * includes delay slots. */
+void DSPGetPipeCounters(struct RiscPipeCounters *out)
+{
+	if (!out)
+		return;
+	out->opcodes     = dsp_exec_opcode_count;
+	out->delay_slots = 0;	/* included in the count, not split out */
+	out->issue       = dsp_pipe_issue_total;
+	out->ticks       = dsp_pipe_ticks_total;
+	out->stall_total = dsp_pipe_stall_total;
+	out->stall_score = dsp_pipe_stall_score;
+	out->stall_raw   = dsp_pipe_stall_raw;
+	out->stall_port  = dsp_pipe_stall_port;
+	out->stall_flags = dsp_pipe_stall_flags;
+	out->stall_extra = dsp_pipe_stall_extra;
+	out->ext         = dsp_pipe_ext_total;
+	out->raw_by_op   = dsp_pipe_raw_by_op;
+	out->score_by_op = dsp_pipe_score_by_op;
+}
+
 uint8_t * DSPGetRAM(void)
 {
 	return dsp_ram_8;
