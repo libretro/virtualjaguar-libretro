@@ -250,7 +250,7 @@ static DSP_NOINLINE void DSP_UNTIMED_NAME(int32_t cycles)
 		/* Hot-spot profiler (hotspot.h).  DSPExec() also picks this
 		 * instance while the profiler counts, so the plain loop pays
 		 * nothing for it.  A taken branch's delay slot is counted by
-		 * the branch handler (HOTSPOT_RISC_SLOT). */
+		 * the branch handler (dsp_delay_slot_counted). */
 		HOTSPOT_RISC_PC(HOTSPOT_DSP, pcThis, 0);
 #endif
 

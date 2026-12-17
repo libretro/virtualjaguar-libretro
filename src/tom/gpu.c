@@ -3287,6 +3287,32 @@ INLINE static void executeOpcode(uint32_t index) {
    */
 
 
+/* A taken jump/jr's delay slot while the hot-spot profiler counts: the
+ * interlock check and the slot itself, as the handlers below run them,
+ * then the slot counted at its own PC with the stall ticks charged while
+ * it ran (hotspot_risc_slot() takes them, and the issue ticks the
+ * handler charges for it, off the branch).  Out of line, so the handlers
+ * keep their shape with the profiler off. */
+#if defined(__GNUC__) || defined(__clang__)
+#define GPU_NOINLINE __attribute__((noinline))
+#elif defined(_MSC_VER) && _MSC_VER >= 1400
+#define GPU_NOINLINE __declspec(noinline)
+#else
+#define GPU_NOINLINE
+#endif
+static GPU_NOINLINE void gpu_delay_slot_counted(uint32_t ds_index)
+{
+   uint32_t ds_pc  = gpu_pc - 2;
+   uint32_t stall0 = gpu_bus_stall + gpu_pipe_core_stall;
+
+   if (vjs.gpuPipelineTiming)
+      GPUPipeCheckUse(ds_index);
+   executeOpcode(ds_index);
+   hotspot_risc_slot(HOTSPOT_GPU, ds_pc,
+                     gpu_bus_stall + gpu_pipe_core_stall - stall0,
+                     vjs.gpuPipelineTiming ? gpu_opcode_cycles[ds_index] : 0u);
+}
+
 INLINE static void gpu_opcode_jump(void)
 {
    /* normalize flags */
@@ -3303,7 +3329,6 @@ INLINE static void gpu_opcode_jump(void)
       uint32_t delayed_pc = RM;
       uint16_t ds_opcode;
       uint32_t ds_index;
-      uint32_t ds_pc, ds_stall0;
       /* The delay slot is the second instruction behind such a store,
        * past the retire window: commit the bank switch before it runs.
        * Interrupt recognition waits until after the redirect below --
@@ -3328,22 +3353,20 @@ INLINE static void gpu_opcode_jump(void)
       gpu_slot_check(ds_index);
       gpu_opcode_first_parameter  = (ds_opcode >> 5) & 0x1F;
       gpu_opcode_second_parameter = ds_opcode & 0x1F;
-      /* For the hot-spot profiler: where the slot is and the stall ticks
-       * charged before it, so its own are told apart from the branch's. */
-      ds_pc = gpu_pc;
-      ds_stall0 = gpu_bus_stall + gpu_pipe_core_stall;
       gpu_pc += 2;
       gpu_in_delay_slot = 1;
       gpu_ds_branch_target = delayed_pc;
       gpu_ds_irq_dispatched = 0;
-      if (vjs.gpuPipelineTiming)
-         GPUPipeCheckUse(ds_index);
-      executeOpcode(ds_index);
-      /* Hot-spot profiler (hotspot.h): the exec loop never sees the slot.
-       * One never-taken branch when off. */
-      HOTSPOT_RISC_SLOT(HOTSPOT_GPU, ds_pc,
-                        gpu_bus_stall + gpu_pipe_core_stall - ds_stall0,
-                        vjs.gpuPipelineTiming ? gpu_opcode_cycles[ds_index] : 0u);
+      /* Hot-spot profiler (hotspot.h): the exec loop never sees the
+       * slot, so it is counted here.  One never-taken branch when off. */
+      if (hotspotActive)
+         gpu_delay_slot_counted(ds_index);
+      else
+      {
+         if (vjs.gpuPipelineTiming)
+            GPUPipeCheckUse(ds_index);
+         executeOpcode(ds_index);
+      }
       if (vjs.gpuPipelineTiming)
       {
          /* The inlined delay slot is never charged by the outer exec
@@ -3381,7 +3404,6 @@ INLINE static void gpu_opcode_jr(void)
       int32_t delayed_pc = gpu_pc + (offset * 2);
       uint16_t ds_opcode;
       uint32_t ds_index;
-      uint32_t ds_pc, ds_stall0;
       /* Same retire-window commits as gpu_opcode_jump. */
       if (gpuFlagsRetireDelay)
       {
@@ -3402,22 +3424,20 @@ INLINE static void gpu_opcode_jr(void)
       gpu_slot_check(ds_index);
       gpu_opcode_first_parameter  = (ds_opcode >> 5) & 0x1F;
       gpu_opcode_second_parameter = ds_opcode & 0x1F;
-      /* For the hot-spot profiler: where the slot is and the stall ticks
-       * charged before it, so its own are told apart from the branch's. */
-      ds_pc = gpu_pc;
-      ds_stall0 = gpu_bus_stall + gpu_pipe_core_stall;
       gpu_pc += 2;
       gpu_in_delay_slot = 1;
       gpu_ds_branch_target = (uint32_t)delayed_pc;
       gpu_ds_irq_dispatched = 0;
-      if (vjs.gpuPipelineTiming)
-         GPUPipeCheckUse(ds_index);
-      executeOpcode(ds_index);
-      /* Hot-spot profiler (hotspot.h): the exec loop never sees the slot.
-       * One never-taken branch when off. */
-      HOTSPOT_RISC_SLOT(HOTSPOT_GPU, ds_pc,
-                        gpu_bus_stall + gpu_pipe_core_stall - ds_stall0,
-                        vjs.gpuPipelineTiming ? gpu_opcode_cycles[ds_index] : 0u);
+      /* Hot-spot profiler (hotspot.h): the exec loop never sees the
+       * slot, so it is counted here.  One never-taken branch when off. */
+      if (hotspotActive)
+         gpu_delay_slot_counted(ds_index);
+      else
+      {
+         if (vjs.gpuPipelineTiming)
+            GPUPipeCheckUse(ds_index);
+         executeOpcode(ds_index);
+      }
       if (vjs.gpuPipelineTiming)
       {
          /* Delay-slot charge + taken-JR refill (~3 dead ticks, R13):

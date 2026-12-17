@@ -497,13 +497,17 @@ as it does for a GDB breakpoint.  That copy is built even when a
 benchmark build compiles the GDB stub's DSP hook out
 (`VJ_GDB_STUB_DISABLE_HOOKS` / `VJ_GDB_STUB_DISABLE_DSP_HOOK`), so DSP code
 is counted in those builds too.  Delay slots are counted by the taken
-branch of the GPU and DSP `jump`/`jr` handlers (`HOTSPOT_RISC_SLOT`).  So
-with the profiler off, the plain DSP loop carries nothing for it, the 68K
-and GPU loops carry one never-taken branch each, and a taken `jump`/`jr`
-one more.  Measured with cachegrind (`frame_hash_ab`,
-`jagniccc.j64`, 400 frames, profiler off): +0.75% instructions in all,
-all of it the GPU loop's branch (`GPUExec` +1.8%); the plain DSP loop is
-unchanged to the instruction.  Unit test: `test/test_hotspot` (in `make test`);
+branch of the GPU and DSP `jump`/`jr` handlers, which run the slot
+through an out-of-line helper (`gpu_delay_slot_counted`,
+`dsp_delay_slot_counted[_t]`) only while the profiler counts.  So with
+the profiler off, the plain DSP loop itself carries nothing for it, the
+68K and GPU loops carry one never-taken branch each, and a taken
+`jump`/`jr` one more.  Measured with cachegrind (`frame_hash_ab`,
+`jagniccc.j64`, 400 frames, profiler off, against develop): +1.3%
+instructions in all.  `GPUExec` +2.9% (its loop's branch and the taken
+`jump`/`jr`s'), `dsp_executeOpcode` +1.9% (the DSP's taken `jump`/`jr`s)
+and `m68k_execute` +7.7% of a small total (the 68K hook); `DSPExecUntimed`
+is unchanged to the instruction.  Unit test: `test/test_hotspot` (in `make test`);
 end-to-end: `test/tools/vjbench_test.sh`.
 
 ## Linux — `perf` + flamegraph

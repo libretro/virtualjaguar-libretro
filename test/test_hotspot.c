@@ -9,7 +9,7 @@
  * shutdown reports the partial window as final.
  *
  * Also: odd RISC PCs are kept apart from the even word they sit in; a
- * branch's delay slot (HOTSPOT_RISC_SLOT) is counted at its own PC and its
+ * branch's delay slot (hotspot_risc_slot) is counted at its own PC and its
  * stall ticks come off the branch's, nested slots included; on POSIX, the
  * report's temporary file never writes through a symlink planted under its
  * name, leaves no temporary file behind, and a report that cannot be put
@@ -348,7 +348,7 @@ int main(void)
      * issue ticks the model charges the branch for them, come off the
      * branch's charge. */
     check(hotspot_count(HOTSPOT_GPU, 0xF03100, NULL) == 0, "new window");
-    HOTSPOT_RISC_SLOT(HOTSPOT_GPU, 0xF03102, 2, 1);   /* jr's slot     */
+    hotspot_risc_slot(HOTSPOT_GPU, 0xF03102, 2, 1);   /* jr's slot     */
     HOTSPOT_RISC_PC(HOTSPOT_GPU, 0xF03100, 6);         /* jr: 3 own     */
     check(hotspot_count(HOTSPOT_GPU, 0xF03102, &stall) == 1 && stall == 2,
           "delay slot counted with its own stalls");
@@ -356,8 +356,8 @@ int main(void)
           "branch keeps only its own stalls");
     /* jump B (own 4) -> slot J, itself a taken jump (own 1 + refill 2)
      * -> slot X (1 stall, 1 issue charged by J). */
-    HOTSPOT_RISC_SLOT(HOTSPOT_GPU, 0xF03300, 1, 1);   /* X             */
-    HOTSPOT_RISC_SLOT(HOTSPOT_GPU, 0xF03202, 1 + 1 + 1 + 2, 1); /* J   */
+    hotspot_risc_slot(HOTSPOT_GPU, 0xF03300, 1, 1);   /* X             */
+    hotspot_risc_slot(HOTSPOT_GPU, 0xF03202, 1 + 1 + 1 + 2, 1); /* J   */
     HOTSPOT_RISC_PC(HOTSPOT_GPU, 0xF03200, 4 + 5 + 1); /* B             */
     HOTSPOT_RISC_PC(HOTSPOT_GPU, 0xF03400, 7);         /* next, no slot */
     check(hotspot_count(HOTSPOT_GPU, 0xF03300, &stall) == 1 && stall == 1,
@@ -368,7 +368,7 @@ int main(void)
           "outer branch: its own stall");
     check(hotspot_count(HOTSPOT_GPU, 0xF03400, &stall) == 1 && stall == 7,
           "nothing carried to the next instruction");
-    HOTSPOT_RISC_SLOT(HOTSPOT_DSP, 0xF1B202, 0, 0);
+    hotspot_risc_slot(HOTSPOT_DSP, 0xF1B202, 0, 0);
     HOTSPOT_RISC_PC(HOTSPOT_DSP, 0xF1B200, 0);
     check(hotspot_count(HOTSPOT_DSP, 0xF1B202, NULL) == 1
           && hotspot_count(HOTSPOT_DSP, 0xF1B200, NULL) == 1,
