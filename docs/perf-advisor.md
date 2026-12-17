@@ -92,9 +92,15 @@ not JTRM figures:
 
 | Master | Clocks per write | Why |
 |---|---|---|
-| 68000 | 8 per 16-bit write | One 68000 bus cycle is 4 CPU clocks = 8 system clocks |
-| GPU | 2 per 32-bit write | The blitter is on TOM's local bus; the core's GPU local load/store engine takes one op per 2 ticks |
-| DSP | 5 per 32-bit write | A split 16-bit transfer on JERRY's interface in the core's model: 2 + 1 pause + 2 |
+| 68000 | 8 per 16-bit or 8-bit write | One 68000 bus cycle is 4 CPU clocks = 8 system clocks |
+| GPU | 2 per 32-bit or 8-bit write | The blitter is on TOM's local bus; the core's GPU local load/store engine takes one op per 2 ticks |
+| DSP | 5 per 32-bit or 8-bit write | A split 16-bit transfer on JERRY's interface in the core's model: 2 + 1 pause + 2 |
+
+A write is counted once per access the master makes: a byte write
+(`storeb`, `move.b`) is one, a 68000 word is one and a 68000 long is two
+(two bus cycles).  A GPU/DSP long reaches the blitter as two words and is
+counted once, on its high word; a lone GPU/DSP `storew` to the low word
+of a register is therefore not counted.
 
 `overhead_pct` = setup clocks / (setup clocks + blit clocks).
 
