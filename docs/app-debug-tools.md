@@ -302,6 +302,14 @@ reset), not on every frame.
 Left and right waveforms and peak meters of the audio block the core produces, tapped in the app before volume and mute.
 App only: nothing is recorded and the core is not involved; while the window is closed the tap is one flag test per audio block.
 
+### Hardware-state dump (interface only)
+
+`hw_dump()` (appended to `struct vj_debug_iface`) returns the whole machine decoded into named fields, as text or JSON:
+TOM video mode and timing with the derived line and field rates, the display list walked from `OLP` with loop detection,
+the blitter, JERRY timers and I2S, interrupt routing, both GPU/DSP register banks and the 68000.  It only reads, so it
+can be called every frame without changing the emulation.  No app window uses it yet; `test/tools/vjbench --dump-hw N`
+does.  Fields and guarantees: [`hw-state-dump.md`](hw-state-dump.md).
+
 ## Break, continue, step (F9, F10)
 
 **F9** breaks into the game at the next instruction of the 68000 (or continues when already halted); **F10** steps one
