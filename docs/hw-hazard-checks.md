@@ -6,17 +6,22 @@ this core, so a bug that only shows on hardware is hard to find here. This optio
 | value | what it does |
 | --- | --- |
 | Off (default) | nothing; no per-instruction cost on the default DSP path |
-| Warn | logs each place once (`[hazard]` lines at warning level); emulation output is unchanged |
+| Warn | logs each place once per rule (`[hazard]` lines at warning level); emulation output is unchanged |
 | Strict | logs, and where the hardware failure is well described also makes it fail the way the console does |
 
 Each line names the processor, the PC, the emulated clock cycle (system clock ticks run since the core was loaded; not reset by a reset or a savestate load), how many
-instructions that processor had run, and the rule:
+instructions that processor had run, and the rule. The cycle is the processor's own place in the running slice; a GPU
+run the Object Processor makes inline from a halfline event, outside any slice, is stamped at that event plus the run's
+own progress.
 
 ```
 [hazard] GPU $F0310A (cycle 1203456, instruction 1802): moveq overwrites r0 right after a divide into it: ...
 ```
 
-At most 64 places are logged per processor between resets; after that one line says the rest are not.
+A place is a PC and a rule. One instruction that breaks two rules gets one line for each, because each line names
+a different cause: an `mmult` right after a register write, with an external load also pending, logs rules 4 and 5.
+The same rule at the same PC is logged once. At most 64 places are logged per processor between resets; after that one
+line says the rest are not.
 
 ## What is checked
 
@@ -37,10 +42,19 @@ score-board protection applies to writes"), so when two instructions write one r
 the first one's result lands last. `move`/`moveq` write their destination without reading it, so nothing holds them
 behind a load or divide still writing it (`move rN,rN` reads rN and is not reported). Reported when the previous
 instruction was a load or a `div` into that register, or -- with GPU/DSP pipeline timing on -- when the model's
-scoreboard still has a load or divide pending for it. ALU and multiply results are not reported: they are written back
-ahead of the next instruction's ([`gpu-timing-spec.md`](gpu-timing-spec.md) R1, R2).
+scoreboard still has a load or divide pending for it.
+
+Only loads and divides count, on the GPU and the DSP alike. This is narrower than "a move after any write to that
+register" on purpose: bug 13 needs a write that finishes after a later instruction's, and only the scoreboard-held
+results do that. These are not reported ([`gpu-timing-spec.md`](gpu-timing-spec.md)):
+- ALU results (`add`, shifts, `sat*`, the moves themselves) and `mult`/`imult`: written back in the stage after
+  execute, ahead of the next instruction's; the write-write is resolved by write-back priority (R1, R2).
+- `imacn`/`resmac`: the sequence is atomic with the next instruction (R1).
+- `mmult`: one atomic sequence whose sum is written like `resmac`'s when it ends (R17).
 The pipeline model tracks a pending result by register number only. If a flags store switches the register bank
-while a result is pending, the move in the other bank writes a different register and is not reported.
+while a result is pending, the move in the other bank writes a different register and is not reported. The bank a
+pending result was issued in is recorded at every switch whatever the option is set to, so this holds when the option
+is turned on between the switch and the move.
 - External load right before: this core already makes the load data land last, in every mode (#811). The log says so.
 - Divide right before: strict puts the quotient back after the move, as the hardware would (16 ticks of divide,
   R15, against a one-tick move). Off and warn keep the move's value, as before.

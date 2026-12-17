@@ -27,6 +27,8 @@ void GPUExec(int32_t);
 void GPUBeginSlice(uint32_t riscCycles);
 int32_t GPUSliceRemaining(void);
 double GPUSliceElapsedUs(void);
+/* The running GPUExec() call's own progress (log stamps outside a slice). */
+double GPURunElapsedUs(void);
 void GPUSyncToM68K(void);
 void GPUUpdateRegisterBanks(void);
 /* Add wall-time system clocks to the current GPU instruction's bus

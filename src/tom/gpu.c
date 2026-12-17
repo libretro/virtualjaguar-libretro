@@ -1640,8 +1640,12 @@ void GPUUpdateRegisterBanks(void)
       gpu_reg = gpu_reg_bank_0, gpu_alternate_reg = gpu_reg_bank_1;
 
    /* Hazard checks (#1309): tag what the pipeline model still has pending
-    * with the bank it was issued in.  Diagnostics only. */
-   if (gpu_reg != was && hwHazards != HAZARDS_OFF && vjs.gpuPipelineTiming)
+    * with the bank it was issued in.  Diagnostics only (nothing in
+    * emulation reads the tags), but kept whatever the option is set to:
+    * a result issued before the checks were turned on must still be
+    * attributed to its own bank.  A bank switch is rare, not per
+    * instruction. */
+   if (gpu_reg != was && vjs.gpuPipelineTiming)
       gpu_hz_bank_switch(was == gpu_reg_bank_1);
 }
 
@@ -1780,7 +1784,10 @@ static void GPUFlagsRetire(void)
  * The GPU side of src/jerry/dsp.c's dsp_slot_check / dsp_flags_redirect:
  * each place logged once (warn, strict); strict also fails the way the
  * console can. */
-/* kind: GPU_HZ_*; each (place, kind) logged once, stamped with the
+/* kind: GPU_HZ_*; each (place, kind) logged once -- one line per rule,
+ * so an instruction that breaks two rules (an mmult after a register
+ * write with an external load also pending) logs both: each names a
+ * different cause, and gpu_hazard_places counts per kind.  Stamped with the
  * system-clock cycle (JaguarClockCycles: emulated time at the GPU's place
  * in the slice) and the number of instructions the GPU has run, and once
  * the table is full one note that the rest are not */
@@ -1867,11 +1874,17 @@ static void gpu_hz_pre(uint32_t pc, uint32_t index)
     * out of order.  A move/moveq writes its destination without reading
     * it (gpu-timing-spec R2), so nothing holds it behind a load or divide
     * still writing that register; `move rN,rN` reads it and waits.
-    * Only results that are written back late are a hazard: an ALU or
-    * multiply result goes out ahead of the next instruction's (R1, R2:
-    * "the write-write is resolved by write-back priority"), so those are
-    * not reported.  The previous instruction, or -- with the pipeline
-    * timing model on -- any load/divide its scoreboard still has pending. */
+    * Only results that are written back late are a hazard, so the check
+    * is deliberately narrower than "any write": an ALU op (moves, shifts,
+    * sat...) or a mult/imult goes out in the stage after execute, ahead
+    * of the next instruction's (R1, R2: "the write-write is resolved by
+    * write-back priority, not a stall"); imacn/resmac are atomic with the
+    * next instruction (R1); an mmult is one atomic sequence whose sum is
+    * written like resmac's when it ends (R17).  None of them is held by
+    * the scoreboard, so none can land after a later move: not reported.
+    * The DSP check (dsp_hz_pre) is the same.  The previous instruction,
+    * or -- with the pipeline timing model on -- any load/divide its
+    * scoreboard still has pending. */
    if ((index == 34 && p1 != p2) || index == 35)
    {
       kind = 0;
@@ -2283,16 +2296,31 @@ int32_t GPUSliceRemaining(void)
  * (HC, PIT) made by the GPU itself.  Negative when it is not running.
  * gpuExecSliceBudget/Remaining are the running GPUExec()'s budget and
  * what is left of it at the current instruction (see their comment). */
-double GPUSliceElapsedUs(void)
+static double GPUCyclesToUs(int32_t ran)
 {
    double tick = vjs.hardwareTypeNTSC ? RISC_CYCLE_IN_USEC : RISC_CYCLE_PAL_IN_USEC;
-   int32_t ran;
-
-   if (!gpu_in_exec)
-      return -1.0;
-   ran = gpuSliceSpent + (gpuExecSliceBudget - gpuExecSliceRemaining);
    /* Executed cycles are scaled cycles; wall time is unscaled. */
    return (double)ran * 100.0 / (double)riscClockScalePct * tick;
+}
+
+double GPUSliceElapsedUs(void)
+{
+   if (!gpu_in_exec)
+      return -1.0;
+   return GPUCyclesToUs(gpuSliceSpent
+                        + (gpuExecSliceBudget - gpuExecSliceRemaining));
+}
+
+/* How far the running GPUExec() call alone has got, without what earlier
+ * runs spent of the slice: for a GPU run outside any scheduler slice (the
+ * Object Processor's inline run from a halfline event), where gpuSliceSpent
+ * still holds a finished slice's 68K syncs.  Negative when it is not
+ * running. */
+double GPURunElapsedUs(void)
+{
+   if (!gpu_in_exec)
+      return -1.0;
+   return GPUCyclesToUs(gpuExecSliceBudget - gpuExecSliceRemaining);
 }
 
 /* Advance the GPU to the 68000's position inside the current slice.  Called

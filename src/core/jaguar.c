@@ -1846,17 +1846,23 @@ double JaguarClockUs(void)
  * place in the running slice when `who` is the GPU or the DSP and it is
  * executing, else at the 68K's.  Whatever DRAM timing mode is on, unlike
  * JaguarSliceElapsedUs().  For log stamps ([hazard] lines); nothing in
- * emulation reads it. */
+ * emulation reads it.
+ *
+ * Outside a slice (the OP's inline GPU run from a halfline event, after
+ * jaguarRunUs took in the slice) the stamp is the event's time plus that
+ * run's own progress: the finished slice's GPU/DSP share (its 68K syncs,
+ * still in gpuSliceSpent) is already in jaguarRunUs. */
 uint64_t JaguarClockCycles(uint32_t who)
 {
    double tick = vjs.hardwareTypeNTSC ? RISC_CYCLE_IN_USEC
                                       : RISC_CYCLE_PAL_IN_USEC;
    double us = -1.0;
+   int inSlice = m68kSliceActive || sliceDoneUs > 0.0;
 
    if (who == GPU)
-      us = GPUSliceElapsedUs();
+      us = inSlice ? GPUSliceElapsedUs() : GPURunElapsedUs();
    else if (who == DSP)
-      us = DSPSliceElapsedUs();
+      us = inSlice ? DSPSliceElapsedUs() : DSPRunElapsedUs();
    if (us < 0.0)
       us = JaguarSliceElapsedUs(M68K);
    return (uint64_t)((jaguarRunUs + us) / tick + 0.5);

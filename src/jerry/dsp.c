@@ -1525,8 +1525,11 @@ void DSPUpdateRegisterBanks(void)
 		dsp_reg = dsp_reg_bank_0, dsp_alternate_reg = dsp_reg_bank_1;
 
 	/* Hazard checks (#1309): tag what the pipeline model still has
-	 * pending with the bank it was issued in.  Diagnostics only. */
-	if (dsp_reg != was && hwHazards != HAZARDS_OFF && vjs.gpuPipelineTiming)
+	 * pending with the bank it was issued in.  Diagnostics only, but kept
+	 * whatever the option is set to, so a result issued before the checks
+	 * were turned on is still attributed to its own bank (see
+	 * GPUUpdateRegisterBanks). */
+	if (dsp_reg != was && vjs.gpuPipelineTiming)
 		dsp_hz_bank_switch(was == dsp_reg_bank_1);
 }
 
@@ -1823,16 +1826,27 @@ int32_t DSPSliceRemaining(void)
 
 /* How far the DSP has got into the current slice, for a counter read
  * (HC, PIT) made by the DSP itself.  Negative when it is not running. */
-double DSPSliceElapsedUs(void)
+static double DSPCyclesToUs(int32_t ran)
 {
 	double tick = vjs.hardwareTypeNTSC ? RISC_CYCLE_IN_USEC : RISC_CYCLE_PAL_IN_USEC;
-	int32_t ran;
-
-	if (!dsp_in_exec)
-		return -1.0;
-	ran = dspSliceSpent + (dspExecBudget - dspExecRemaining);
 	/* Executed cycles are scaled cycles; wall time is unscaled. */
 	return (double)ran * 100.0 / (double)riscClockScalePct * tick;
+}
+
+double DSPSliceElapsedUs(void)
+{
+	if (!dsp_in_exec)
+		return -1.0;
+	return DSPCyclesToUs(dspSliceSpent + (dspExecBudget - dspExecRemaining));
+}
+
+/* The running DSPExec() call's own progress, without earlier runs' share
+ * of the slice (mirror of GPURunElapsedUs).  Negative when not running. */
+double DSPRunElapsedUs(void)
+{
+	if (!dsp_in_exec)
+		return -1.0;
+	return DSPCyclesToUs(dspExecBudget - dspExecRemaining);
 }
 
 /* Advance the DSP to the 68000's position inside the current slice.
@@ -3064,7 +3078,9 @@ INLINE static void dsp_executeOpcode(uint32_t index)
  * that this core otherwise runs cleanly.  Each place is logged once (warn,
  * strict); strict also fails the way the console can. */
 
-/* kind: DSP_HZ_*; each (place, kind) logged once, stamped with the
+/* kind: DSP_HZ_*; each (place, kind) logged once -- one line per rule,
+ * as gpu_hazard does, so one instruction breaking two rules logs both.
+ * Stamped with the
  * system-clock cycle (JaguarClockCycles, at the DSP's place in the slice)
  * and the number of instructions the DSP has run, and once the table is
  * full one note that the rest are not */
@@ -3140,7 +3156,10 @@ static void dsp_hz_pre(uint32_t pc, uint32_t index)
 	unsigned kind;
 	int r, extPending;
 
-	/* 1. bug 13: move/moveq over a load or divide result still to come */
+	/* 1. bug 13: move/moveq over a load or divide result still to come.
+	 * ALU, mult/imult, imacn/resmac and mmult results are not reported:
+	 * none is held by the scoreboard, so none lands after a later move
+	 * (gpu-timing-spec R1, R2, R17; the full reasoning is at gpu_hz_pre). */
 	if ((index == 34 && p1 != p2) || index == 35)
 	{
 		kind = 0;

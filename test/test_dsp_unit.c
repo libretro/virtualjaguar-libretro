@@ -1775,6 +1775,42 @@ static void test_risc_hazards_review(void)
               p_dsp_hazard_places[2], r ? 0u : 1u);
    }
 
+   /* ...and with the divide and the switch run while the checks are off,
+    * then the option turned on for the moveq: the bank is still known */
+   for (r = 0; r <= 1; r++)
+   {
+      *p_hwHazards = 0;
+      p_vjs->pipetiming = true;
+      hz_setup(0);
+      if (p_DSPPipeTimingReset) p_DSPPipeTimingReset();
+      p_dsp_reg_bank_0[0] = 100;
+      p_dsp_reg_bank_0[1] = 7;
+      p_dsp_reg_bank_0[2] = r ? REGPAGE : 0;
+      p_dsp_reg_bank_0[3] = DSP_FLAGS_ADDR;
+      write_dsp_ram16(0x100, OP_DIV(1, 0));
+      write_dsp_ram16(0x102, OP_STORE(3, 2));
+      write_dsp_ram16(0x104, OP_NOP);
+      write_dsp_ram16(0x106, OP_NOP);
+      write_dsp_ram16(0x108, OP_MOVEQ(5, 0));
+      write_idle(0x10A);
+      p_DSPWriteLong(DSP_PC_ADDR, DSP_RAM_BASE + 0x100, 6);
+      p_DSPWriteLong(DSP_CTRL_ADDR, DSPGO, 6);
+      for (t = 0; t < 8 && *p_dsp_pc != DSP_RAM_BASE + 0x108; t++)
+         p_DSPExec(1);                       /* off: div, store, nops */
+      *p_hwHazards = 1;
+      p_DSPExec(1);                          /* warn: the moveq */
+      p_DSPWriteLong(DSP_CTRL_ADDR, 0, 6);
+      p_vjs->pipetiming = false;
+      *p_hwHazards = 0;
+      if (p_dsp_hazard_places[2] == (r ? 0u : 1u))
+         PASS("off, then warn: divide pending, %s, moveq r0 -> %s",
+              r ? "bank switch" : "same bank", r ? "not logged" : "logged");
+      else
+         FAIL("off then warn, %s: logged=%u (expected %u)",
+              r ? "bank switch" : "same bank", p_dsp_hazard_places[2],
+              r ? 0u : 1u);
+   }
+
    /* a debugger write of D_FLAGS counts as written */
    if (p_DSPSetFlags)
    {

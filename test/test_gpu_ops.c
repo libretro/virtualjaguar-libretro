@@ -17,6 +17,9 @@
 #include <stdarg.h>
 #include <stdbool.h>
 #include "../libretro-common/include/libretro.h"
+/* struct regstruct only (regs.remainingCycles); the core's `regs` is
+ * reached through dlsym. */
+#include "../src/m68000/cpudefs.h"
 
 #ifdef __APPLE__
 #define CORE_FILENAME "virtualjaguar_libretro.dylib"
@@ -1199,6 +1202,35 @@ static void test_risc_hazards_1309(void)
 struct vjs_head { bool ntsc, bios, fastblit, blittiming, pipetiming; };
 static struct vjs_head *p_vjs;
 static void (*p_GPUPipeTimingReset)(void);
+static void (*p_GPUBeginSlice)(uint32_t);
+static int32_t (*p_GPUSliceRemaining)(void);
+static void (*p_GPUSyncToM68K)(void);
+static int (*p_m68k_cycles_run)(void);
+static struct regstruct *p_regs;
+
+/* The first [hazard] line's cycle stamp after running the review test's
+ * load / moveq program from $100 for 9 cycles (-1 if none was logged). */
+static double load_moveq_stamp(void)
+{
+   double c = -1.0;
+   hazard_lines[0][0] = 0;
+   hazard_lines_n = 0;
+   run(9);
+   sscanf(hazard_lines[0], "[hazard] GPU $%*x (cycle %lf", &c);
+   return c;
+}
+
+static void load_moveq_prog(void)
+{
+   prep();
+   p_GPUWriteLong(GPU_FLAGS_ADDR, 0, 1);
+   gw32(0x800, 0x12345678);
+   gwmovei(0x100, GPU_RAM_BASE + 0x800, 2);
+   gw16(0x106, OP_LOAD(2, 3));
+   gw16(0x108, OP_MOVEQ(1, 3));          /* the hazard */
+   gw_idle(0x10A);
+   gw_idle(0x200);
+}
 
 /* movei #100,r0 / moveq #7,r1 / div r1,r0 / moveq #3,r0 / idle at $100,
  * started (GO) but not run. */
@@ -1470,6 +1502,83 @@ static void test_risc_hazards_review(void)
    else
       FAIL("cycle stamp: '%s' / '%s' -> %.0f / %.0f (instr %u / %u)",
            hazard_lines[0], hazard_lines[1], c1, c2, i1, i2);
+
+   /* 7. A GPU run outside any slice -- the Object Processor's inline run
+    * from a halfline event, which is how these tests call GPUExec -- is
+    * stamped at its own progress, not plus what a finished slice's 68K
+    * syncs had spent (gpuSliceSpent, still set until the next slice). */
+   if (p_GPUBeginSlice && p_GPUSliceRemaining && p_GPUSyncToM68K
+       && p_m68k_cycles_run && p_regs)
+   {
+      int32_t initial, saved, left;
+      *p_hwHazards = 1;
+      load_moveq_prog();
+      c1 = load_moveq_stamp();           /* no sync: the reference */
+      load_moveq_prog();
+      p_GPUBeginSlice(400);
+      p_GPUWriteLong(GPU_PC_ADDR, GPU_RAM_BASE + 0x200, 1);
+      p_GPUWriteLong(GPU_CTRL_ADDR, GPUGO, 1);
+      saved   = p_regs->remainingCycles;
+      initial = p_m68k_cycles_run() + saved;
+      p_regs->remainingCycles = initial - 100;  /* the 68K is 100 cycles in */
+      p_GPUSyncToM68K();                 /* -> the GPU runs 200 of the slice */
+      p_regs->remainingCycles = saved;
+      left = p_GPUSliceRemaining();
+      p_GPUWriteLong(GPU_CTRL_ADDR, 0, 1);
+      c2 = load_moveq_stamp();           /* then an out-of-slice run */
+      *p_hwHazards = 0;
+      if (left == 200 && c1 >= 0.0 && c2 == c1)
+         PASS("out-of-slice run after a slice's 68K sync: stamp %.0f, as without it",
+              c2);
+      else
+         FAIL("out-of-slice stamp: synced %d of 400, %.0f vs %.0f without the sync",
+              400 - left, c2, c1);
+   }
+   else
+      printf("  SKIP: slice / m68k symbols not exported (out-of-slice stamp)\n");
+
+   /* 8. Bank attribution kept while the checks are off (Qodo): a divide
+    * and a bank switch run with the option off, then it is turned on for
+    * a moveq to the same register number in the other bank -- not a write
+    * over that result.  Without a switch the same moveq is one. */
+   if (p_vjs && p_gpu_pc)
+   {
+      for (r = 0; r <= 1; r++)
+      {
+         int n;
+         *p_hwHazards = 0;
+         p_vjs->pipetiming = true;
+         prep();
+         if (p_GPUPipeTimingReset) p_GPUPipeTimingReset();
+         p_GPUWriteLong(GPU_FLAGS_ADDR, 0, 1);
+         REG(0) = 100;
+         REG(1) = 7;
+         REG(2) = r ? G_REGPAGE : 0;
+         REG(3) = GPU_FLAGS_ADDR;
+         gw16(0x100, OP_DIV_(1, 0));
+         gw16(0x102, OP_STORE(3, 2));
+         gw16(0x104, OP_NOP);
+         gw16(0x106, OP_MOVEQ(5, 0));
+         gw_idle(0x108);
+         go_from_100();
+         for (n = 0; n < 8 && *p_gpu_pc != GPU_RAM_BASE + 0x106; n++)
+            p_GPUExec(1);                /* checks off: div, store, nop */
+         *p_hwHazards = 1;
+         p_GPUExec(1);                   /* checks on: the moveq */
+         p_GPUWriteLong(GPU_CTRL_ADDR, 0, 1);
+         p_vjs->pipetiming = false;
+         *p_hwHazards = 0;
+         if (p_gpu_hazard_places[2] == (r ? 0u : 1u))
+            PASS("off, then warn: divide pending, %s, moveq r0 -> %s",
+                 r ? "bank switch" : "same bank", r ? "not logged" : "logged");
+         else
+            FAIL("off then warn, %s: logged=%u (expected %u)",
+                 r ? "bank switch" : "same bank", p_gpu_hazard_places[2],
+                 r ? 0u : 1u);
+      }
+   }
+   else
+      printf("  SKIP: vjs not exported (bank attribution while off)\n");
 }
 
 static void test_flags_window_savestate(void)
@@ -1637,6 +1746,11 @@ int main(int argc, char *argv[])
    p_gpu_hazard_places = (uint32_t *)dlsym(handle, "gpu_hazard_places");
    p_vjs = (struct vjs_head *)dlsym(handle, "vjs");
    p_GPUPipeTimingReset = (void (*)(void))dlsym(handle, "GPUPipeTimingReset");
+   p_GPUBeginSlice = (void (*)(uint32_t))dlsym(handle, "GPUBeginSlice");
+   p_GPUSliceRemaining = (int32_t (*)(void))dlsym(handle, "GPUSliceRemaining");
+   p_GPUSyncToM68K = (void (*)(void))dlsym(handle, "GPUSyncToM68K");
+   p_m68k_cycles_run = (int (*)(void))dlsym(handle, "m68k_cycles_run");
+   p_regs = (struct regstruct *)dlsym(handle, "regs");
    p_gpu_pc         = dlsym(handle, "gpu_pc");
    p_gpu_reg_bank_0 = dlsym(handle, "gpu_reg_bank_0");
    p_gpu_reg_bank_1 = dlsym(handle, "gpu_reg_bank_1");

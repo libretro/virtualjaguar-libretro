@@ -27,6 +27,7 @@ void DSPSetIRQLine(int irqline, int state);
 void DSPBeginSlice(uint32_t riscCycles);
 int32_t DSPSliceRemaining(void);
 double DSPSliceElapsedUs(void);
+double DSPRunElapsedUs(void);
 void DSPSyncToM68K(void);
 /* Zero the DSP pipeline/gateway timing model's transient state (option
  * toggle, reset; mirror of GPUPipeTimingReset). */
