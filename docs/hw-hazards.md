@@ -74,7 +74,7 @@ of the 68000, GPU and DSP has made progress. Per processor, sampled at each fram
 | `STOP, waits on an interrupt` | 68000 halted in STOP. |
 | `running, semaphore/poll loop near $X` | The frame-end PC stays within 64 bytes of `$X`. Up to a quarter of the samples may fall outside (an interrupt handler caught at the frame edge). GPU/DSP also print `imask`. |
 
-Any other sample is progress and re-arms the report. So does a read of JOYSTICK/JOYBUTS by any processor (a title
+Any other sample is progress and re-arms the report. So does a read of JOYSTICK/JOYBUTS by the program (68000, GPU or DSP; debugger and disassembler reads do not count) (a title
 waiting on the player is not deadlocked) and, for CD titles, a moving CD FIFO. The blitter is reported `hung` when a
 never-ending blit holds it (`BlitterIsHung()`), else `idle`. A DSP playing audio keeps moving its PC, so a deadlock
 with live audio is reported as `video_stall`, not as a deadlock. What a poll loop waits on (which address it reads)

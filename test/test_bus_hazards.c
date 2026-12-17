@@ -47,6 +47,12 @@ static void (*gpu_set_pc)(uint32_t);
 static void (*dsp_set_flags)(uint32_t);
 static uint32_t *hw_hazards;
 static uint32_t *dsp_ops;
+static uint32_t *joy_reads;
+static uint16_t (*jerry_read_word)(uint32_t, uint32_t);
+static uint8_t (*jerry_read_byte)(uint32_t, uint32_t);
+static uint8_t (*jaguar_read_byte)(uint32_t, uint32_t);
+static unsigned int (*m68k_read16)(unsigned int);
+static unsigned int (*m68k_disasm16)(unsigned int);
 
 static unsigned fails;
 
@@ -186,6 +192,35 @@ static void bus_cases(void)
    expect("cart byte at PC", BUS_HAZARD_RISC_CART_READ, 4);
 }
 
+/* The deadlock report's pad-poll counter counts the program's reads of
+ * JOYSTICK/JOYBUTS, through the real read paths, and not a debugger's or
+ * the 68000 disassembler's (#1318 review). */
+static void pad_read_case(const char *name, uint32_t before, uint32_t want)
+{
+   uint32_t got = *joy_reads - before;
+   if (got != want)
+   {
+      fprintf(stderr, "FAIL: %s: pad read counter moved by %u, want %u\n",
+              name, (unsigned)got, (unsigned)want);
+      fails++;
+   }
+}
+
+static void pad_cases(void)
+{
+   uint32_t n;
+
+   n = *joy_reads; m68k_read16(0xF14000);            pad_read_case("68K word", n, 1);
+   n = *joy_reads; m68k_read16(0xF14002);            pad_read_case("68K JOYBUTS", n, 1);
+   n = *joy_reads; jerry_read_word(0xF14000, GPU);   pad_read_case("GPU word", n, 1);
+   n = *joy_reads; jerry_read_byte(0xF14001, DSP);   pad_read_case("DSP byte", n, 1);
+   n = *joy_reads; m68k_disasm16(0xF14000);          pad_read_case("68K disassembler", n, 0);
+   n = *joy_reads; jaguar_read_byte(0xF14000, DEBUGGER); pad_read_case("debugger byte", n, 0);
+   n = *joy_reads; jerry_read_word(0xF14002, DEBUGGER);  pad_read_case("debugger word", n, 0);
+   /* and a real 68000 read right after a disassembler one still counts */
+   n = *joy_reads; m68k_read16(0xF14000);            pad_read_case("68K after disasm", n, 1);
+}
+
 static void spin_cases(void)
 {
    struct CrashDetectSpin s;
@@ -277,8 +312,15 @@ int main(int argc, char **argv)
    SYM(dsp_set_flags, "DSPSetFlags");
    SYM(hw_hazards, "hwHazards");
    SYM(dsp_ops, "dsp_exec_opcode_count");
+   SYM(joy_reads, "joystickReadCount");
+   SYM(jerry_read_word, "JERRYReadWord");
+   SYM(jerry_read_byte, "JERRYReadByte");
+   SYM(jaguar_read_byte, "JaguarReadByte");
+   SYM(m68k_read16, "m68k_read_memory_16");
+   SYM(m68k_disasm16, "m68k_read_disassembler_16");
 
    bus_cases();
+   pad_cases();
    spin_cases();
    *hw_hazards = 0;
 

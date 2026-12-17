@@ -1037,6 +1037,11 @@ unsigned int m68k_fetch_32(unsigned int address)
    return v;
 }
 
+int JaguarM68KReadIsDiagnostic(void)
+{
+   return m68kBusNoCharge != 0;
+}
+
 unsigned int m68k_read_disassembler_8(unsigned int address)
 {
    unsigned int v;
