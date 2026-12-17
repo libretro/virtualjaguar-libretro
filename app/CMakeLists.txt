@@ -451,6 +451,8 @@ set(VJ_APP_SOURCES
     src/debug/blitter_log.cpp
     src/debug/blitter_feed.cpp
     src/debug/blitter_ui.cpp
+    src/debug/bus_timeline_feed.cpp
+    src/debug/bus_timeline_ui.cpp
     src/debug/audio_ring.cpp
     src/debug/scope_ui.cpp
     src/debug/symbol_table.cpp

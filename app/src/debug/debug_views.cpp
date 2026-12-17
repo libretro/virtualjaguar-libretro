@@ -2,6 +2,7 @@
 #include "debug_views.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdio>
 
 #include "debug_session.h"   // DebugSession::kDramSize
@@ -161,6 +162,24 @@ void DebugViews::fillOne(const vj_debug_iface* iface, const DisasmFn& dfn, ViewB
                 if (iface->blit_log_get(i, &e)) b.blits.push_back(e);
                 else b.blitLost++;
             }
+            return;
+        }
+        case ViewRequest::Kind::BusTimeline: {
+            // Appended to the struct later: check `size` covers it.
+            if (iface->size < offsetof(vj_debug_iface, bus_timeline_get) + sizeof iface->bus_timeline_get ||
+                !iface->bus_timeline_get)
+                return;
+            if (iface->bus_timeline_get(&b.busFrame, nullptr, 0) < 0) return;   // nothing recorded yet
+            b.busSpans.resize(b.busFrame.nspans);
+            const int n = b.busFrame.nspans
+                              ? iface->bus_timeline_get(&b.busFrame, b.busSpans.data(), (int)b.busSpans.size())
+                              : 0;
+            if (n < 0) {
+                b.busSpans.clear();
+                return;
+            }
+            b.busSpans.resize((size_t)n);
+            b.ok = true;
             return;
         }
     }

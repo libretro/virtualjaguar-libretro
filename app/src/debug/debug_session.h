@@ -65,7 +65,7 @@ struct DebugCarry {
 // One Tools-menu entry.  A tool window registers itself (registerTool) with the same id as the
 // placeholder to replace it; an entry with no `toggle` is a greyed placeholder.
 struct DebugTool {
-    std::string id;                    // "memory", "clut", "scanner", "cpu", "objects", "blitter", "textures"
+    std::string id;                    // "memory", "clut", "scanner", "cpu", "objects", "blitter", "bustimeline", "textures"
     std::string label;                 // "Memory viewer..."
     std::string shortcut;              // shown on the menu item, e.g. "F9"; display only
     std::function<bool()> isOpen;      // checkmark; may be empty
@@ -262,6 +262,8 @@ public:
     bool buildCryTable(std::vector<uint32_t>& out) const;
     void opSnapshotArm();
     void blitLogEnable(bool on);
+    // The bus timeline's recording (one wait).  False: the core has none, or could not allocate it.
+    bool busTimelineEnable(bool on, unsigned firstLine, unsigned lastLine);
     int texReplaceReload();                                  // 1 active, 0 inactive, -1 not supported
 
     // ---- Tools menu registry -------------------------------------------------------------------------------

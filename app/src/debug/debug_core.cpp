@@ -330,6 +330,33 @@ int DebugCore::texReplaceReload() {
     return f->texreplace_reload();
 }
 
+bool DebugCore::busTimelineSupported() const {
+    const vj_debug_iface* f = iface();
+    // bus_timeline_enable / _get were appended after the first release of the struct: check `size` first.
+    return f && f->size >= offsetof(vj_debug_iface, bus_timeline_get) + sizeof f->bus_timeline_get &&
+           f->bus_timeline_enable && f->bus_timeline_get;
+}
+
+bool DebugCore::busTimelineEnable(bool on, unsigned firstLine, unsigned lastLine) {
+    return busTimelineSupported() && iface()->bus_timeline_enable(on ? 1 : 0, firstLine, lastLine) == 1;
+}
+
+int DebugCore::busTimelineGet(vj_debug_bus_frame& info, std::vector<vj_debug_bus_span>& out) const {
+    out.clear();
+    if (!busTimelineSupported()) return -1;
+    const vj_debug_iface* f = iface();
+    // The header first (it says how many spans there are), then exactly that many.
+    if (f->bus_timeline_get(&info, nullptr, 0) < 0) return -1;
+    out.resize(info.nspans);
+    const int n = info.nspans ? f->bus_timeline_get(&info, out.data(), (int)out.size()) : 0;
+    if (n < 0) {
+        out.clear();
+        return -1;
+    }
+    out.resize((size_t)n);
+    return n;
+}
+
 unsigned DebugCore::frameNumber() const {
     const vj_debug_iface* f = iface();
     return f && f->frame_number ? f->frame_number() : 0u;
