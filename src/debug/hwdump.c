@@ -249,12 +249,31 @@ static void HWB(HWOut *o, const char *key, int b) {
 	HWValue(o, o->json ? (b ? "true" : "false") : (b ? "yes" : "no"));
 }
 
+/* A fixed-point number with a '.' whatever LC_NUMERIC the host set: printf
+ * writes the locale's radix (',' in de_DE, a two-byte one in some), which is
+ * no JSON number.  %f writes no grouping, so everything that is not a sign
+ * or a digit is the radix; it is replaced by one '.'.  The caller's locale is
+ * left alone (setlocale is process-wide and not thread-safe). */
 static void HWF(HWOut *o, const char *key, double v, int prec) {
-	char t[48];
+	char t[400], f[400];
+	const char *s;
+	char *d = f;
+	int radix = 0;
 
 	HWKey(o, key);
+	if (v != v || v > 1e300 || v < -1e300)
+		v = 0.0; /* never: every caller divides by a non-zero count */
 	sprintf(t, "%.*f", prec, v);
-	HWValue(o, t);
+	for (s = t; *s; s++) {
+		if ((*s >= '0' && *s <= '9') || *s == '-')
+			*d++ = *s;
+		else if (!radix) {
+			*d++ = '.';
+			radix = 1;
+		}
+	}
+	*d = '\0';
+	HWValue(o, f);
 }
 
 /* Static strings only (names from the tables below): nothing to escape. */
@@ -779,9 +798,11 @@ typedef struct
 	unsigned p0h, p0l, p1h, p1l, p2h, p2l;
 	int type; /* 0-7, or -1: a phrase could not be read     */
 	int nsucc;
-	uint32_t succ[2]; /* bitmap/scaled: link; GPU: next phrase;
-                              branch: [0] fall-through, [1] taken link  */
-	int succ_idx[2];  /* object index, or -1 (not walked: limit)    */
+	uint32_t succ[2]; /* bitmap/scaled: link; GPU, undefined (5-7):
+                              next phrase; branch: [0] fall-through,
+                              [1] taken link                            */
+	int succ_idx[2];  /* object index, or -1 (zero: the list ends
+                              there; or not walked: limit)              */
 	int succ_loop[2]; /* this edge closes a cycle                   */
 } HWOpNode;
 
@@ -976,6 +997,7 @@ static void HWOpObject(HWOut *o, const HWOpNode *n, int idx) {
 		HWB(o, "interrupt", (n->p0l >> 3) & 1u);
 		break;
 	default:
+		HWOpEdge(o, "next", "next_obj", "next_loop", n, 0);
 		break;
 	}
 	HWX64(o, "p0", n->p0h, n->p0l);
@@ -1014,8 +1036,12 @@ static void HWDumpOp(HWOut *o) {
 	}
 
 	/* Depth first, each object once, BOTH arms of every branch (the OP takes
-    * one per halfline).  The fall-through arm is listed first. */
-	stack[sp++] = olp & 0xFFFFF8u;
+    * one per halfline).  The fall-through arm is listed first.  A zero
+    * pointer ends the list (OPProcessList: while (op_pointer)), so neither a
+    * zero OLP nor a zero successor is fetched; a successor keeps its address
+    * in the output with no object behind it. */
+	if (olp)
+		stack[sp++] = olp & 0xFFFFF8u;
 	while (sp > 0) {
 		uint32_t addr = stack[--sp];
 		HWOpNode *n;
@@ -1046,6 +1072,11 @@ static void HWDumpOp(HWOut *o) {
 			n->nsucc = 1;
 			break;
 		case 2:
+		case 5:
+		case 6:
+		case 7:
+			/* GPU and undefined objects: the OP goes on at the next phrase
+			 * (op.c: the default case falls out of the switch). */
 			n->succ[0] = (addr + 8u) & 0xFFFFF8u;
 			n->nsucc = 1;
 			break;
@@ -1055,16 +1086,17 @@ static void HWDumpOp(HWOut *o) {
 			n->nsucc = 2;
 			break;
 		default:
-			n->nsucc = 0; /* stop, undefined: the arm ends */
+			n->nsucc = 0; /* stop, unreadable: the arm ends */
 			break;
 		}
 		for (k = n->nsucc - 1; k >= 0; k--)
-			stack[sp++] = n->succ[k];
+			if (n->succ[k])
+				stack[sp++] = n->succ[k];
 	}
 
 	for (i = 0; i < count; i++)
 		for (k = 0; k < nodes[i].nsucc; k++)
-			nodes[i].succ_idx[k] = HWOpFind(nodes, count, nodes[i].succ[k]);
+			nodes[i].succ_idx[k] = nodes[i].succ[k] ? HWOpFind(nodes, count, nodes[i].succ[k]) : -1;
 	for (i = 0; i < count; i++)
 		for (k = 0; k < nodes[i].nsucc; k++) {
 			int v = nodes[i].succ_idx[k];

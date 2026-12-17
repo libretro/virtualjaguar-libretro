@@ -18,9 +18,13 @@
  *      and a two-bitmap cycle are found and marked (loop_edges), a run of 600
  *      GPU objects stops at the 512-object limit (truncated), and an OLP
  *      that points at no memory is reported unreadable, not followed.
- *      Bitmap DEPTH 5 and 6 report 24 and 0 bits per pixel.
+ *      Bitmap DEPTH 5 and 6 report 24 and 0 bits per pixel.  A zero OLP or
+ *      zero link ends the list (no object read at address 0), and undefined
+ *      types 5-7 continue at the next phrase like the OP, stop ends it.
  *   G) MEMCON1/2, OBF and the OB0-OB3 phrase poked through the debug
  *      interface come back decoded into named fields, raw values kept.
+ *   L) under a decimal-comma LC_NUMERIC (when one is installed) the JSON
+ *      numbers keep a '.' radix and the caller's locale is untouched.
  *   E) read-only: a save state taken before a dump is byte-identical to one
  *      taken after it (text and JSON).
  *   F) zero effect on the emulation: 120 frames with a text AND a JSON dump
@@ -38,6 +42,7 @@
 #include "vj_debug_iface.h"
 
 #include <stddef.h>
+#include <locale.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -436,6 +441,81 @@ static void partD(harness_config *cfg)
     }
     free(j);
 
+    /* D5: OLP zero is an empty list (OPProcessList: while (op_pointer)):
+     * no object, and nothing read from address 0 (Qodo review on #1328). */
+    set_olp(0);
+    j = dump(VJ_DBG_HWDUMP_JSON);
+    t = dump(0);
+    CHECK(j && t);
+    if (j && t) {
+        CHECK(jnum(j, "op_list", "olp") == 0);
+        CHECK(jnum(j, "op_list", "objects") == 0);
+        CHECK(jnum(j, "op_list", "loop_edges") == 0);
+        CHECK(strstr(j, "\"list\":[]") != NULL);
+        CHECK(strstr(j, "\"address\":0,") == NULL);
+        CHECK(strstr(t, "address=$000000") == NULL);
+        CHECK(json_balanced(j));
+    }
+    free(j);
+    free(t);
+
+    /* D6: a zero successor ends the list too: a bitmap whose link is 0 and
+     * a branch whose taken link is 0 (fall-through: a stop).  The link
+     * keeps its address in the output, resolved to no object. */
+    put_phrase(base + 0x300, 0, (4u << 14) | (50u << 3) | 0u);   /* bitmap, link 0 */
+    put_phrase(base + 0x308, 0, (3u << 12) | 1u);
+    set_olp(base + 0x300);
+    j = dump(VJ_DBG_HWDUMP_JSON);
+    t = dump(0);
+    CHECK(j && t);
+    if (j && t) {
+        CHECK(jnum(j, "op_list", "objects") == 1);
+        CHECK(strstr(j, "\"link\":0,\"link_obj\":-1,\"link_loop\":false") != NULL);
+        CHECK(strstr(t, "type=bitmap") != NULL);
+        CHECK(json_balanced(j));
+    }
+    free(j);
+    free(t);
+    put_phrase(base + 0x340, 0, (0u << 14) | (70u << 3) | 3u);   /* branch, link 0 */
+    put_phrase(base + 0x348, 0, 4u);
+    set_olp(base + 0x340);
+    j = dump(VJ_DBG_HWDUMP_JSON);
+    CHECK(j != NULL);
+    if (j) {
+        CHECK(jnum(j, "op_list", "objects") == 2);
+        CHECK(strstr(j, "\"next\":1049416,\"next_obj\":1,\"next_loop\":false,"
+                        "\"link\":0,\"link_obj\":-1,\"link_loop\":false") != NULL);
+        CHECK(strstr(j, "\"type\":\"stop\"") != NULL);
+    }
+    free(j);
+
+    /* D7: an undefined type (5-7) is skipped by the OP, which goes on at the
+     * next phrase (op.c: default case), so what follows it is walked: type 5,
+     * type 7, a bitmap, then the stop its link names.  A stop stays the end. */
+    put_phrase(base + 0x400, 0, (11u << 3) | 5u);
+    put_phrase(base + 0x408, 0, (12u << 3) | 7u);
+    put_phrase(base + 0x410, link_hi(base + 0x420), link_lo(base + 0x420) | (2u << 14) | (90u << 3) | 0u);
+    put_phrase(base + 0x418, 0, (3u << 12) | 3u);
+    put_phrase(base + 0x420, 0, 4u);
+    put_phrase(base + 0x428, 0, 2u);   /* after the stop: never reached */
+    set_olp(base + 0x400);
+    j = dump(VJ_DBG_HWDUMP_JSON);
+    t = dump(0);
+    CHECK(j && t);
+    if (j && t) {
+        CHECK(jnum(j, "op_list", "objects") == 4);
+        CHECK(strstr(j, "\"type\":\"undefined\",\"ypos\":11,"
+                        "\"next\":1049608,\"next_obj\":1,\"next_loop\":false") != NULL);
+        CHECK(strstr(j, "\"type\":\"undefined\",\"ypos\":12,"
+                        "\"next\":1049616,\"next_obj\":2,\"next_loop\":false") != NULL);
+        CHECK(strstr(j, "\"type\":\"bitmap\",\"ypos\":90") != NULL);
+        CHECK(strstr(j, "\"type\":\"gpu\"") == NULL);
+        CHECK(strstr(t, "#3 address=$100420 type=stop") != NULL);
+        CHECK(json_balanced(j));
+    }
+    free(j);
+    free(t);
+
     /* D4: OLP at the TOM registers: nothing the OP could fetch from. */
     set_olp(0xF00000);
     j = dump(VJ_DBG_HWDUMP_JSON);
@@ -445,6 +525,70 @@ static void partD(harness_config *cfg)
         CHECK(strstr(j, "\"type\":\"unreadable\"") != NULL);
     }
     free(j);
+}
+
+/* ---- L: numbers under a decimal-comma locale --------------------------------- */
+/* Is the JSON value at "key": a plain number with a '.' radix? */
+static int jdecimal(const char *doc, const char *section, const char *key)
+{
+    const char *p = jfind(doc, section, key);
+    int digits = 0, dot = 0;
+
+    if (!p)
+        return 0;
+    if (*p == '-')
+        p++;
+    for (; *p; p++) {
+        if (*p >= '0' && *p <= '9')
+            digits++;
+        else if (*p == '.' && !dot && digits)
+            dot = 1;
+        else
+            break;
+    }
+    return digits && dot && (*p == ',' || *p == '}');
+}
+
+static void partL(void)
+{
+    static const char *const names[] = {
+        "de_DE.UTF-8", "de_DE.utf8", "de_DE", "fr_FR.UTF-8", "fr_FR.utf8", "fr_FR",
+        "nl_NL.UTF-8", "ru_RU.UTF-8", "German_Germany.1252", "German"
+    };
+    char probe[16];
+    char *j, *t;
+    size_t k;
+    const char *got = NULL;
+
+    for (k = 0; k < sizeof names / sizeof names[0] && !got; k++)
+        if (setlocale(LC_NUMERIC, names[k])) {
+            snprintf(probe, sizeof probe, "%.1f", 1.5);
+            if (strcmp(probe, "1.5") != 0)
+                got = names[k];
+        }
+    if (!got) {
+        setlocale(LC_NUMERIC, "C");
+        printf("hw_dump: L skipped (no decimal-comma locale installed)\n");
+        return;
+    }
+    j = dump(VJ_DBG_HWDUMP_JSON);
+    t = dump(0);
+    CHECK(j && t);
+    if (j && t) {
+        CHECK(json_balanced(j));
+        CHECK(jdecimal(j, "timing", "line_rate_hz"));
+        CHECK(jdecimal(j, "timing", "halfline_us"));
+        CHECK(jdecimal(j, "timing", "field_rate_hz"));
+        CHECK(jdecimal(j, "i2s", "sample_rate_hz"));
+        CHECK(strstr(t, "line_rate_hz") != NULL);
+    }
+    free(j);
+    free(t);
+    /* the dump left the caller's locale alone */
+    snprintf(probe, sizeof probe, "%.1f", 1.5);
+    CHECK(strcmp(probe, "1.5") != 0);
+    setlocale(LC_NUMERIC, "C");
+    printf("hw_dump: L ran under %s\n", got);
 }
 
 /* ---- G: MEMCON1/2, OBF and the OB0-3 phrase decoded ------------------------- */
@@ -622,6 +766,7 @@ int main(int argc, char **argv)
     partC(&cfg);
     partD(&cfg);
     partG(&cfg);
+    partL();
     harness_shutdown(&cfg);
 
     partF(argc, argv);

@@ -27,6 +27,10 @@ the ROM loads).  `--frames`/`--warmup` must cover frame `N`.  The benchmark
 report still goes to stdout (or `--out`) and is byte-identical to a run
 without `--dump-hw`.
 
+In the standalone app: **Tools > Dump hardware state** writes the JSON dump
+to `debug/<game>_hw_frame<N>.json` in the app's data folder
+([`app-debug-tools.md`](app-debug-tools.md)).
+
 From a frontend: the app debug interface
 ([`app-debug-tools.md`](app-debug-tools.md), `src/debug/vj_debug_iface.h`)
 has
@@ -80,7 +84,9 @@ joined by `|` (`-` when none); display-list objects are one line each.
 line.  Every number is a plain JSON number (decimal), including registers
 and addresses; 64-bit values (data registers, object phrases) are strings
 `"0x0123456789ABCDEF"` because a JSON number cannot hold 64 bits exactly.
-Flag sets are arrays of names; booleans are `true`/`false`.
+Rates and times (`line_rate_hz`, `halfline_us`, ...) always use `.` as the
+decimal point, whatever `LC_NUMERIC` the host process has set; the dump does
+not change the process locale.  Flag sets are arrays of names; booleans are `true`/`false`.
 
 `meta.format_version` is 1.  Fields may be added without raising it; it is
 raised when a field is removed or changes meaning.
@@ -154,6 +160,7 @@ when the phrase is not in readable memory) and, by type:
 | gpu | `ypos`, `data` (bits 14-63, shifted down), `next` (the following phrase) |
 | branch | `ypos`, `cc`, `condition` (`ypos==vc`, `ypos>vc`, `ypos<vc`, `obf_set`, `second_half`), `next` (fall-through), `link` (taken) |
 | stop | `interrupt` |
+| undefined | `ypos`, `next` (the following phrase: the OP skips types 5-7 and goes on there) |
 
 `bpp` is the bits per pixel of `depth`: 1, 2, 4, 8, 16, then 24 for depth 5
 (24-bit RGB, stored 32 bits per pixel), and 0 for 6 and 7, which the OP has
@@ -161,7 +168,11 @@ no rendering path for (`src/tom/op.c`; docs/jtrm-object-processor.md lists
 0-5 only).
 
 Every successor has a `*_obj` (the index it resolved to, `-1` when the walk
-stopped before it) and a `*_loop` flag (the edge closes a cycle).  The raw
+stopped before it) and a `*_loop` flag (the edge closes a cycle).  A zero
+pointer ends the list, as in the OP (`while (op_pointer)` in `src/tom/op.c`):
+an `OLP` of 0 gives an empty `list`, and a zero `link` or `next` keeps its
+value with `*_obj` -1; address 0 is never read as an object.  Only `stop`
+(and `unreadable`) ends an arm; the undefined types do not.  The raw
 phrases are `p0` (and `p1`, `p2`).  Link decoding is the OP's own, including
 its mirror rule for bitmap links between $200000 and $7FFFFF (`src/tom/op.c`).
 
@@ -251,4 +262,6 @@ current stack pointer).  In JSON the registers are the arrays `d` and `a`.
 `snprintf` contract, every section in both formats, balanced JSON, values
 against `get_regs()` and poked registers, the display-list walk on crafted
 lists (a self-loop, a two-bitmap cycle, 600 objects against the 512 limit,
-an unreadable `OLP`), and the read-only checks above.
+an unreadable `OLP`, a zero `OLP` and zero links, undefined types followed
+by real objects), JSON numbers under a decimal-comma locale (when one is
+installed; skipped otherwise), and the read-only checks above.
