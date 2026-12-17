@@ -1597,19 +1597,31 @@ uint8_t * DSPGetRAM(void)
 	return dsp_ram_8;
 }
 
+/* The D_FLAGS register value with the live N/C/Z bits (dsp_flag_n/c/z)
+ * merged in, storing nothing -- see GPUGetFlags in src/tom/gpu.c. */
 uint32_t DSPGetFlags(void)
 {
-	return dsp_flags;
+	return (dsp_flags & 0xFFFFFFF8) | ((uint32_t)dsp_flag_n << 2)
+		| ((uint32_t)dsp_flag_c << 1) | (uint32_t)dsp_flag_z;
 }
 
-/* Write side of DSPGetFlags, added for the GDB stub (issue #652). A raw
- * poke of dsp_flags -- see GPUSetFlags in src/tom/gpu.c for why this
- * bypasses the D_FLAGS MMIO write path (interrupt-mask side effects a
- * debugger write should not trigger as a side effect of merely wanting
- * to see a different N/C/Z combination). */
+/* Write side of DSPGetFlags, added for the GDB stub (issue #652) and
+ * used by the debug interface's set_reg.  Leaves the flags word, the
+ * live N/C/Z bits and the register bank as a host write of the same
+ * value to D_FLAGS leaves them -- see GPUSetFlags in src/tom/gpu.c for
+ * what it deliberately does not do (latch clears via the CINT strobes,
+ * IMASK set by a bus write being ignored).  An IMASK this clears arms
+ * the same deferred re-check a host write arms (IMASKCleared): nothing
+ * is dispatched here, DSPExec services it at its next boundary. */
 void DSPSetFlags(uint32_t v)
 {
-	dsp_flags = v;
+	IMASKCleared = IMASKCleared
+		|| ((dsp_flags & IMASK) && !(v & IMASK));
+	dsp_flags  = v;
+	dsp_flag_z = (uint8_t)(v & ZERO_FLAG);
+	dsp_flag_c = (uint8_t)((v & CARRY_FLAG) >> 1);
+	dsp_flag_n = (uint8_t)((v & NEGA_FLAG) >> 2);
+	DSPUpdateRegisterBanks();
 }
 
 /* DSPGetPC/DSPSetPC, added for the GDB stub (issue #652): dsp_pc had no

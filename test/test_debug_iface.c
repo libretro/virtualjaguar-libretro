@@ -937,6 +937,143 @@ static void partK(int argc, char **argv)
  * own savestate chunk (RBF set, a byte waiting); the CD latch is found in
  * CDROM's chunk by watching which byte a real 16-bit DSCNTRL read clears, so
  * the test does not depend on that chunk's layout. */
+/* ---- part Q, RISC flags --------------------------------------------------
+ * The GPU / DSP keep the live N/C/Z bits in their own variables, outside
+ * the flags word; a bus read of $F02100 / $F1A100 folds them back into
+ * it.  Hand-assembled programs run straight on the core (exported
+ * GPUExec / DSPExec), started and stopped with host writes to G_CTRL /
+ * D_CTRL; the whole machine is put back from a savestate afterwards. */
+#define WHO_M68K           6u   /* enum { UNKNOWN, JAGUAR, DSP, GPU, TOM, JERRY, M68K, ... } */
+#define RISC_OP(op, a, b)  ((unsigned)(((op) << 10) | (((a) & 0x1F) << 5) | ((b) & 0x1F)))
+#define RISC_JR(cc, off)   RISC_OP(53, (off), (cc))
+#define RISC_NOP           RISC_OP(57, 0, 0)
+#define RISC_MOVEQ(n, rd)  RISC_OP(35, (n), (rd))
+#define RISC_SUB(rs, rd)   RISC_OP(4, (rs), (rd))
+
+struct risc_core {
+    int target;
+    unsigned ram, ctrl, flags_reg;
+    void (*write_long)(uint32_t, uint32_t, uint32_t);
+    void (*exec)(int32_t);
+};
+
+/* Eight instruction words at RAM + $100 (two per long store). */
+static void risc_load(const struct risc_core *c, const unsigned *w)
+{
+    unsigned i;
+    for (i = 0; i < 8; i += 2)
+        c->write_long(c->ram + 0x100u + 2u * i, (w[i] << 16) | w[i + 1], WHO_M68K);
+}
+
+/* Set the flags through the debug interface, run from RAM + $100. */
+static void risc_run(const struct risc_core *c, unsigned flags)
+{
+    CHECK(g_if->set_reg(c->target, VJ_DBG_REG_RISC_PC, c->ram + 0x100u));
+    CHECK(g_if->set_reg(c->target, VJ_DBG_REG_RISC_FLAGS, flags));
+    c->write_long(c->ctrl, 1u, WHO_M68K);      /* GO */
+    c->exec(64);
+    c->write_long(c->ctrl, 0u, WHO_M68K);
+}
+
+static void risc_flags(harness_config *cfg, uint16_t (*read_word)(uint32_t, uint32_t),
+                       bool (*ser)(void *, size_t), size_t sn,
+                       unsigned char *s0, unsigned char *s1)
+{
+    /* {condition taken when the flag is set, taken when it is clear}:
+     * EQ/NE on Z, CS/CC on C, MI/PL on N. */
+    static const unsigned cc[3][2] = { { 0x02, 0x01 }, { 0x08, 0x04 }, { 0x18, 0x14 } };
+    static const unsigned bit[3] = { 1u, 2u, 4u };
+    static unsigned char saved[1 << 22];
+    bool (*unser)(const void *, size_t);
+    struct risc_core core[2];
+    unsigned char word[4];
+    char text[96];
+    unsigned len;
+    int i;
+
+    unser = (bool (*)(const void *, size_t))harness_dlsym(cfg, "retro_unserialize");
+    core[0].target = VJ_DBG_TARGET_GPU;
+    core[0].ram = 0xF03000u; core[0].ctrl = 0xF02114u; core[0].flags_reg = 0xF02100u;
+    core[0].write_long = (void (*)(uint32_t, uint32_t, uint32_t))harness_dlsym(cfg, "GPUWriteLong");
+    core[0].exec = (void (*)(int32_t))harness_dlsym(cfg, "GPUExec");
+    core[1].target = VJ_DBG_TARGET_DSP;
+    core[1].ram = 0xF1B000u; core[1].ctrl = 0xF1A114u; core[1].flags_reg = 0xF1A100u;
+    core[1].write_long = (void (*)(uint32_t, uint32_t, uint32_t))harness_dlsym(cfg, "DSPWriteLong");
+    core[1].exec = (void (*)(int32_t))harness_dlsym(cfg, "DSPExec");
+    CHECK(unser && core[0].write_long && core[0].exec && core[1].write_long && core[1].exec);
+    if (!unser || !core[0].write_long || !core[0].exec || !core[1].write_long || !core[1].exec)
+        return;
+    CHECK(sn <= sizeof saved && ser(saved, sn));
+
+    for (i = 0; i < 2; i++) {
+        const struct risc_core *c = &core[i];
+        struct vj_debug_regs r;
+        unsigned prog[8];
+        unsigned flags, k, want;
+
+        /* A flags write is what the RISC branches on, and what get_regs
+         * shows: every condition code against all-set and all-clear N/C/Z,
+         * both the condition that must be taken and its opposite.
+         *   $100 jr cc,$10A ; nop ; moveq #1,r5 ; jr T,* ; nop
+         *   $10A moveq #2,r5 ; jr T,* ; nop */
+        prog[1] = RISC_NOP;
+        prog[2] = RISC_MOVEQ(1, 5);
+        prog[3] = RISC_JR(0, 0x1F);
+        prog[4] = RISC_NOP;
+        prog[5] = RISC_MOVEQ(2, 5);
+        prog[6] = RISC_JR(0, 0x1F);
+        prog[7] = RISC_NOP;
+        for (flags = 0; flags <= 7; flags += 7) {
+            CHECK(g_if->set_reg(c->target, VJ_DBG_REG_RISC_FLAGS, flags));
+            CHECK(g_if->get_regs(c->target, &r) && (r.flags & 0x4008u) == 0 && r.cur_bank == 0);
+            CHECK((r.flags & 7u) == flags);
+            for (k = 0; k < 6; k++) {
+                unsigned set = (flags & bit[k / 2]) ? 1u : 0u;
+                /* k even: the condition that holds; k odd: its opposite */
+                prog[0] = RISC_JR(cc[k / 2][(k & 1) ? set : !set], 4);
+                want = (k & 1) ? 1u : 2u;
+                risc_load(c, prog);
+                CHECK(g_if->set_reg(c->target, VJ_DBG_REG_RISC_BANK0 + 5, 0));
+                risc_run(c, flags);
+                CHECK(g_if->get_regs(c->target, &r) && r.bank0[5] == want);
+                if (r.bank0[5] != want)
+                    fprintf(stderr, "  target %d flags %u cc $%02X: r5=%u, want %u\n",
+                            c->target, flags, (prog[0] & 0x1Fu), r.bank0[5], want);
+            }
+        }
+
+        /* A flags write lands in the word as well: a real bus read, which
+         * folds the live bits into the word, then changes nothing. */
+        CHECK(g_if->set_reg(c->target, VJ_DBG_REG_RISC_FLAGS, 0));
+        CHECK(ser(s0, sn));
+        CHECK((read_word(c->flags_reg + 2u, WHO_M68K) & 7u) == 0);
+        CHECK(ser(s1, sn) && memcmp(s0, s1, sn) == 0);
+
+        /* Now make the word stale the way the RISC does, with an ALU op
+         * (sub r6,r6: Z set, word still Z clear).  get_regs shows the live
+         * bits; a peek and the disassembly of the register must not fold
+         * them into the word (the savestate must not move), while a real
+         * bus read does -- which shows the word really was stale. */
+        prog[0] = RISC_SUB(6, 6);
+        prog[1] = RISC_JR(0, 0x1F);
+        prog[2] = RISC_NOP;
+        prog[3] = RISC_NOP;
+        risc_load(c, prog);
+        CHECK(g_if->set_reg(c->target, VJ_DBG_REG_RISC_BANK0 + 6, 5));
+        risc_run(c, 0);
+        CHECK(g_if->get_regs(c->target, &r) && r.bank0[6] == 0 && (r.flags & 7u) == 1u);
+        CHECK(ser(s0, sn));
+        CHECK(g_if->peek(c->flags_reg, word, 4) == 4 && (word[3] & 7u) == 1u);
+        CHECK(g_if->disasm_risc(c->target, c->flags_reg, text, sizeof text, &len));
+        CHECK(g_if->disasm_risc(c->target, c->flags_reg + 2u, text, sizeof text, &len));
+        CHECK(ser(s1, sn) && memcmp(s0, s1, sn) == 0);
+        CHECK((read_word(c->flags_reg + 2u, WHO_M68K) & 7u) == 1u);
+        CHECK(ser(s1, sn) && memcmp(s0, s1, sn) != 0);
+    }
+
+    CHECK(unser(saved, sn));
+}
+
 static void partQ(int argc, char **argv)
 {
     harness_config cfg;
@@ -1005,27 +1142,8 @@ static void partQ(int argc, char **argv)
     CHECK(uart_peek(0xF10030) == 0x5A && (uart_peek(0xF10032) & 0x0080) != 0);
     CHECK(sn <= sizeof s1 && ser(s1, sn) && memcmp(s0, s1, sn) == 0);   /* nothing else moved */
 
-    /* G_FLAGS / D_FLAGS: the live N/C/Z bits sit outside the flags word,
-     * and a bus read of $F02100 / $F1A100 folds them back into it.  Make
-     * the word's copy differ from them (a raw flags write leaves N/C/Z
-     * alone; of the word as found and the word with its low bits flipped,
-     * at least one disagrees), then peek and disassemble the register: the
-     * savestate must not move. */
-    for (t = VJ_DBG_TARGET_GPU; t <= VJ_DBG_TARGET_DSP; t++) {
-        struct vj_debug_regs r;
-        unsigned freg = (t == VJ_DBG_TARGET_GPU) ? 0xF02100u : 0xF1A100u;
-        int flip;
-
-        CHECK(g_if->get_regs(t, &r));
-        for (flip = 1; flip >= 0; flip--) {
-            CHECK(g_if->set_reg(t, VJ_DBG_REG_RISC_FLAGS, r.flags ^ (flip ? 7u : 0u)));
-            CHECK(ser(s0, sn));
-            CHECK(g_if->peek(freg, jerry, 4) == 4);
-            CHECK(g_if->disasm_risc(t, freg, text, sizeof text, &len));
-            CHECK(g_if->disasm_risc(t, freg + 2, text, sizeof text, &len));
-            CHECK(ser(s1, sn) && memcmp(s0, s1, sn) == 0);
-        }
-    }
+    /* G_FLAGS / D_FLAGS through set_reg / get_regs, then peeks of them. */
+    risc_flags(&cfg, read_word, ser, sn, s0, s1);
 
     /* CD: find the DSA pending latch -- the one byte a real 16-bit DSCNTRL
      * read takes from 1 to 0. */
