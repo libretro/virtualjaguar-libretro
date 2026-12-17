@@ -1030,6 +1030,23 @@ static void GDBAsyncHaltRequest(int reason)
            reason == GDB_STOP_INTERRUPT ? "interrupt (^C)" : "stop query (?)");
 }
 
+/* The client's step ('s' / vCont;s) on stepTarget. A ^C or `?` already
+ * armed on the 68K in the same pump pass wins: the step would halt the
+ * 68K on the very same instruction boundary, and the client is owed the
+ * interrupt's stop reply (T02 for a ^C), not a T05 that reads as a
+ * finished step. Either packet order gives that answer, since
+ * GDBAsyncHaltRequest() overwrites a step one-shot armed before it. */
+static void GDBArmClientStep(int stepTarget)
+{
+   if (gdbAsyncHaltPending && stepTarget == GDB_TGT_68K &&
+       gdbBp[GDB_TGT_68K].oneShot)
+      return;
+   gdbBp[stepTarget].oneShot       = 1;
+   gdbBp[stepTarget].oneShotReason = GDB_STOP_STEP;
+   gdbBp[stepTarget].oneShotClient = 1;
+   GDBRecomputeArmed(stepTarget);
+}
+
 /* A stop reply just went to the socket client: it answers every request
  * the client had in flight -- a step, a ^C, a `?` -- whichever processor
  * the stop was on. So any one-shot still armed on the client's behalf is
@@ -1196,6 +1213,36 @@ static int GDBPumpOnce(int *resumeRequested, int *resumeIsStep)
          }
       }
 
+      /* A raw ^C inside the packet's frame (payload or checksum) means
+       * the client abandoned that packet and interrupted: it is never
+       * payload, since this stub takes no binary packets (no X, no
+       * vFile; GDBDecodePacket() does no '}' unescaping), and a client
+       * sends its ^C only after the bytes of any packet it finished.
+       * Left in place, it sat behind the incomplete packet unscanned and
+       * the halt it asked for never came. Honour it and drop the broken
+       * packet up to it; whatever follows is parsed afresh. */
+      {
+         int frameEnd = (hashAt < 0 || hashAt + 3 > gdbRxLen) ? gdbRxLen : hashAt + 3;
+         int intrAt   = -1;
+
+         for (i = dollarAt + 1; i < frameEnd; i++)
+         {
+            if (gdbRxBuf[i] == 0x03)
+            {
+               intrAt = i;
+               break;
+            }
+         }
+         if (intrAt >= 0)
+         {
+            GDBScanOutOfBand(gdbRxBuf + intrAt, 1, *resumeRequested);
+            remaining = gdbRxLen - (intrAt + 1);
+            memmove(gdbRxBuf, gdbRxBuf + intrAt + 1, (size_t)remaining);
+            gdbRxLen = remaining;
+            continue;
+         }
+      }
+
       if (hashAt < 0 || (hashAt + 2) >= gdbRxLen)
       {
          if (dollarAt > 0)
@@ -1309,14 +1356,7 @@ void GDBTargetServicePoll(void)
    if (GDBPumpOnce(&resumeRequested, &resumeIsStep))
       return;
    if (resumeRequested && resumeIsStep)
-   {
-      int stepTarget = GDBSessionStepTarget(&gdbSession);
-
-      gdbBp[stepTarget].oneShot       = 1;
-      gdbBp[stepTarget].oneShotReason = GDB_STOP_STEP;
-      gdbBp[stepTarget].oneShotClient = 1;
-      GDBRecomputeArmed(stepTarget);
-   }
+      GDBArmClientStep(GDBSessionStepTarget(&gdbSession));
 
    /* ^C / `?` whose one-shot has not fired for GDB_ASYNC_HALT_FRAMES
     * frames (a 68K in STOP never reaches its hook): halt here, between
@@ -1517,13 +1557,9 @@ void GDBHalt(int target, int reason, unsigned int pc)
          {
             /* The processor the client is debugging (monitor target), which
              * need not be the one that halted: stepping the GPU from a 68K
-             * breakpoint halts it before its next instruction. */
-            int stepTarget = GDBSessionStepTarget(&gdbSession);
-
-            gdbBp[stepTarget].oneShot       = 1;
-            gdbBp[stepTarget].oneShotReason = GDB_STOP_STEP;
-            gdbBp[stepTarget].oneShotClient = 1;
-            GDBRecomputeArmed(stepTarget);
+             * breakpoint halts it before its next instruction. A ^C sent
+             * right behind the 's' (already armed by the pump) wins. */
+            GDBArmClientStep(GDBSessionStepTarget(&gdbSession));
          }
          break;
       }

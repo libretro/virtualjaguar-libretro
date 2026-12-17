@@ -7,7 +7,9 @@
  * real register file, that 's' advances the 68K by exactly one
  * instruction, that a Z0 breakpoint stops the 68K on its address, that
  * `monitor target gpu` re-points registers / stepping / breakpoints at
- * the GPU, and that a raw ^C (0x03) halts a running machine with T02.
+ * the GPU, and that a raw ^C (0x03) halts a running machine with T02 --
+ * also when it shares a pump pass with a step, or follows a packet the
+ * client abandoned part-way.
  *
  * The app's debug interface (vj_debug_iface.h) is attached alongside the
  * socket client, as a frontend with its debugger open would be: an app
@@ -457,6 +459,78 @@ static void session(step_ctx *c)
     n = wait_stop(c, "s", r, sizeof(r));
     n = cmd(c, "p11", r, sizeof(r));
     check(c, n > 0 && strcmp(r, "0000101a") == 0, "s after ^C executes bra.s * (pc stays)", r);
+
+    /* A step and a ^C in one pump pass, the 68K being the debugged
+     * target: whatever the order, the ^C's T02 answers both -- the step
+     * must not overwrite the armed interrupt and come back as T05. Halted
+     * first ('s' then ^C: the ^C targets the run the 's' starts), then
+     * running (^C then 's', and 's' then ^C). */
+    {
+        static const char stepThenIntr[] = "$s#73\x03";
+        static const char intrThenStep[] = "\x03$s#73";
+
+        send(c->fd, stepThenIntr, sizeof(stepThenIntr) - 1, 0);
+        n = wait_stop(c, NULL, r, sizeof(r));
+        check(c, n > 0 && strncmp(r, "T02", 3) == 0,
+              "halted: s then ^C in one pass answers T02", r);
+        /* Halted, ^C first: that ^C is stale, the 's' a plain step. */
+        send(c->fd, intrThenStep, sizeof(intrThenStep) - 1, 0);
+        n = wait_stop(c, NULL, r, sizeof(r));
+        check(c, n > 0 && strncmp(r, "T05", 3) == 0,
+              "halted: a stale ^C ahead of s leaves a plain step (T05)", r);
+
+        if (send_packet(c, "c") < 0)
+            c->failed++;
+        usleep(100000);
+        send(c->fd, intrThenStep, sizeof(intrThenStep) - 1, 0);
+        n = wait_stop(c, NULL, r, sizeof(r));
+        check(c, n > 0 && strncmp(r, "T02", 3) == 0,
+              "running: ^C then s in one pass answers T02", r);
+        if (send_packet(c, "c") < 0)
+            c->failed++;
+        usleep(100000);
+        send(c->fd, stepThenIntr, sizeof(stepThenIntr) - 1, 0);
+        n = wait_stop(c, NULL, r, sizeof(r));
+        check(c, n > 0 && strncmp(r, "T02", 3) == 0,
+              "running: s then ^C in one pass answers T02", r);
+        if (send_packet(c, "c") < 0)
+            c->failed++;
+        check(c, expect_silence(c, 300, r, sizeof(r)),
+              "no stray stop reply after c (the step one-shot is gone)", r);
+        send(c->fd, "\x03", 1, 0);
+        n = wait_stop(c, NULL, r, sizeof(r));
+        check(c, n > 0 && strncmp(r, "T02", 3) == 0, "^C halts it again", r);
+    }
+
+    /* A packet that arrives in pieces still decodes; one abandoned
+     * part-way and followed by a ^C does not swallow the ^C. */
+    {
+        char frag[16];
+
+        snprintf(frag, sizeof(frag), "#%02x", cksum("p11", 3));
+        send(c->fd, "$p1", 3, 0);
+        usleep(50000);
+        send(c->fd, "1", 1, 0);
+        usleep(50000);
+        if (send(c->fd, frag, strlen(frag), 0) < 0)
+            c->failed++;
+        n = recv_packet(c, r, sizeof(r));
+        check(c, n > 0 && strcmp(r, "0000101a") == 0,
+              "a packet sent in three pieces decodes", r);
+
+        if (send_packet(c, "c") < 0)
+            c->failed++;
+        usleep(100000);
+        send(c->fd, "$m10", 4, 0);   /* never finished */
+        usleep(50000);
+        send(c->fd, "\x03", 1, 0);
+        n = wait_stop(c, NULL, r, sizeof(r));
+        check(c, n > 0 && strncmp(r, "T02", 3) == 0,
+              "^C behind an abandoned partial packet halts with T02", r);
+        n = cmd(c, "p11", r, sizeof(r));
+        check(c, n > 0 && strcmp(r, "0000101a") == 0,
+              "the abandoned partial packet was dropped (next packet answers)", r);
+    }
 
     n = cmd(c, "D", r, sizeof(r));
     check(c, n > 0 && strcmp(r, "OK") == 0, "D detaches", r);
