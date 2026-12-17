@@ -4,6 +4,7 @@
  * The adviser is standalone: it takes one PerfAdvFrame of cumulative
  * counters per field plus a few hook calls.  This test feeds it synthetic
  * fields with known numbers and checks the aggregation (per-field averages,
+ * OP objects per line, fps from the picture-changed signal,
  * shares, ms), the rules (each hint fires on its documented threshold and
  * not below it), the ranking, "not measured" when Pipeline Timing is off,
  * counter resets, the warm-up skip, partial reports, and the JSON Lines
@@ -45,6 +46,7 @@ static void count_log(const char *line)
 static struct PerfAdvFrame st;
 /* Also load the DSP enough to fire its three rules (every rule fires). */
 static int dsp_busy = 0;
+static unsigned field_no = 0;
 static uint64_t gpu_raw_by_op[64], gpu_score_by_op[64];
 static uint64_t dsp_raw_by_op[64], dsp_score_by_op[64];
 
@@ -122,6 +124,15 @@ static void run_field(int busy, int pipe)
             perf_advisor_blit(20000);
         }
     }
+
+    /* OP: 240 lines, 10 objects a line busy, 2 when not.  The picture:
+     * busy fields present one, new every other field (30 fps at 60
+     * fields/s); idle fields have none (presentation skipped). */
+    st.op_lines += 240;
+    st.op_objects += busy ? 2400 : 480;
+    st.picture_valid = busy;
+    st.picture_changed = busy && (field_no & 1) == 0;
+    field_no++;
 
     st.gpu.opcodes += 100000;
     st.gpu.delay_slots += 25000;   /* part of the 100000 */
@@ -218,6 +229,17 @@ int main(void)
     check(near(r->field_ms, FIELD_CLKS / HZ * 1000.0, 0.001), "field ms");
     check(near(r->m68k_insns_per_field, 5000.0, 0.01),
           "68K insns per field (across the 32-bit wrap)");
+    check(near(r->op_lines_per_field, 240.0, 0.01)
+          && near(r->op_objects_per_field, 2400.0, 0.01)
+          && near(r->op_objects_per_line, 10.0, 0.001),
+          "OP lines/field, objects/field, objects/line");
+    check(near(r->fields_per_second, 1000.0 / r->field_ms, 0.0001)
+          && near(r->fields_per_second, HZ / FIELD_CLKS, 0.001),
+          "fields per second from the average field length");
+    check(r->fps_from_picture && r->picture_fields == 10
+          && r->new_pictures == 5
+          && near(r->fps, r->fields_per_second / 2.0, 0.0001),
+          "fps: a new picture every other field = half the field rate");
     check(near(r->m68k_wait_pct, 50.0, 0.01), "68K bus wait 45% + 5%");
     check(near(r->m68k_stopped_pct, 0.0, 0.01), "68K never stopped");
     check(near(r->gpu.running_pct, 100.0, 0.01), "GPU running every halfline");
@@ -301,6 +323,11 @@ int main(void)
           "stalls not measured with Pipeline Timing off");
     check(r && r->nhints == 0, "an idle field fires no rule");
     check(r && near(r->m68k_stopped_pct, 100.0, 0.01), "68K stopped");
+    check(r && !r->fps_from_picture && r->picture_fields == 0
+          && near(r->fps, r->fields_per_second, 0.0001),
+          "no picture measured: fps falls back to the field rate");
+    check(r && near(r->op_objects_per_line, 2.0, 0.001),
+          "OP objects/line, idle fields");
 
     /* ---- machine reset: counters go back to zero ---- */
     st.gpu.issue = st.gpu.ticks = st.gpu.stall_total = 0;
@@ -399,6 +426,14 @@ int main(void)
               "JSON names the top RAW opcode");
         check(strstr(line, "\"delay_slots_per_field\":25000") != NULL,
               "JSON carries the GPU delay slots");
+        check(strstr(line, "\"op\":{\"lines_per_field\":240.0,"
+                           "\"objects_per_field\":2400.0,"
+                           "\"objects_per_line\":10.00}") != NULL,
+              "JSON op object");
+        check(strstr(line, "\"fps_source\":\"picture\"") != NULL
+              && strstr(line, "\"new_pictures\":5,\"picture_fields\":10}")
+                 != NULL,
+              "JSON game object, fps from the picture");
         check(strstr(line, "\"id\":\"m68k_bus_wait\"") != NULL
               && strstr(line, "\"saving_kind\":\"upper_bound\"") != NULL,
               "JSON hint fields");
@@ -407,6 +442,9 @@ int main(void)
         check(strstr(line, "\"stalls_measured\":false,\"stalls\":null") != NULL
               && strstr(line, "\"gpu_stall\":null") != NULL,
               "JSON: stalls null when not measured");
+    if (fp && line[0])
+        check(strstr(line, "\"fps_source\":\"field_rate\"") != NULL,
+              "JSON: fps_source field_rate with no picture");
     if (fp)
         fclose(fp);
     remove(path);

@@ -82,6 +82,9 @@ Every number is an average per field over the report's window.
 | Stalls by cause | Pipeline counters (see [`risc-pipeline-counters.md`](risc-pipeline-counters.md)): `score`, `raw`, `port`, `flags`, `extra`, and `other` = the unclassified rest (memory access waits and branch delay-slot and refill ticks) |
 | Blits per field, clocks per blit | Counted at each blit launch, with the clocks from the blitter bus-time model |
 | Blit setup | Writes to blitter registers per blit, by master, times an estimated cost per write (below) |
+| OP objects per line | Objects the Object Processor fetched from its list (every type: bitmap, scaled, GPU, branch, stop) divided by the lines it walked the list on (one list pass per line, blanking-line passes included), counted in `OPProcessList()` while the adviser runs |
+| Fields per second | `1000 / field_ms`, from the average field length |
+| fps while the picture changes | New pictures per second: the fields whose picture differs from the one before, over the fields that had a picture, times fields per second.  The picture-changed signal is a 32-bit FNV-1a hash of the picture the core hands the frontend (`videoBuffer`, presented width x height), taken in `retro_run` just before `video_cb` while the adviser runs.  A field whose video was not rendered (frameskip, or a frontend that discards the video, as run-ahead does) has no picture and is left out.  With no picture in the whole window, `fps` is the field rate and `fps_source` says `field_rate`.  Same definition as `vjbench`'s `game_fps` (a game that draws at 30 fps on a 60 Hz console reads about 30) |
 | ms per field per processor | Run time = running share x field time; bus time and stall time from the clocks above |
 
 ### Setup cost estimates
@@ -134,6 +137,8 @@ the gain on hardware.
 [adviser] GPU 176831 insn/field, running 99.9%, 226 ext loads/stores/field, stalls 74.6% (score 2934 raw 249 port 220 flags 63 extra 620 other 353143 ticks/field)
 [adviser] DSP 0 insn/field, running 0.0%, 0 ext loads/stores/field, stalls not measured
 [adviser] blitter 11.9 blits/field, 2993 clks/blit, 10.0 setup writes/blit (0.7% of each blit)
+[adviser] OP 8.63 objects/line over 241 lines/field (2081 objects/field)
+[adviser] game 56.25 fps while the picture changes (new picture on 281 of 300 fields at 60.05 fields/s)
 [adviser] ms/field: 68K run 1.58 wait 4.13 | GPU run 16.63 bus 1.44 stall 13.43 | DSP run 0.00 bus 0.00 stall n/m | blitter 1.34 | OP 2.36
 [adviser] no hints: no rule fired
 ```
@@ -154,12 +159,14 @@ that was not measured is `null`.
 | `partial` | `true` for a last report written at unload with fewer fields than the interval |
 | `bus_measured` | DRAM Timing was on for every field |
 | `field_clks`, `field_ms` | Average system clocks and milliseconds per field |
+| `game` | `fps` (new pictures per second), `fps_source` (`picture`, or `field_rate` when no field had a picture), `fields_per_second`, `new_pictures` (fields whose picture changed), `picture_fields` (fields with a picture) |
 | `bus_share_pct` | `op`, `blitter`, `gpu`, `dsp`, `m68k`, `refresh`, `idle`, % of the field |
 | `oversubscribed` | The shares added up to more than 100 |
 | `m68k` | `insns_per_field`, `bus_wait_pct`, `stopped_pct`, `bus_clks_per_field` |
 | `gpu`, `dsp` | `insns_per_field`, `delay_slots_per_field`, `running_pct`, `ext_per_field`, `ext_clks_per_field`, (GPU) `blit_wait_clks_per_field`, `stalls_measured`, `stalls` |
 | `gpu.stalls`, `dsp.stalls` | `null`, or `ticks_per_field`, `stall_pct`, `per_field` {`score`, `raw`, `port`, `flags`, `extra`, `other`}, `top_raw_op`, `top_score_op` (opcode names or `null`) |
 | `blitter` | `blits_per_field`, `clks_per_blit`, `setup_writes_per_blit`, `setup_clks_per_field`, `overhead_pct` |
+| `op` | `lines_per_field` (OP list passes), `objects_per_field`, `objects_per_line` |
 | `ms_per_field` | `field`, `m68k_run`, `m68k_bus_wait`, `gpu_run`, `gpu_bus`, `gpu_stall`, `dsp_run`, `dsp_bus`, `dsp_stall`, `blitter`, `op` |
 | `hints` | Array, highest cost first: `rank`, `id`, `processor`, `cost_clks_per_field`, `cost_ms_per_field`, `saving_clks_per_field`, `saving_ms_per_field`, `saving_kind` (`upper_bound` or `not_estimated`), `rule` (the measured values against the thresholds), `advice`, `ref` |
 
@@ -196,6 +203,12 @@ read changes nothing.  Before, they were only reachable through the
   They are counted only with DRAM Timing or Pipeline Timing on.
 - 68000 bus accesses are counted only with DRAM Timing on.
 - The blit setup costs and every saving are estimates (see above).
+- `fps` counts changed pictures.  A game that redraws an identical picture
+  reads as not changing, and frameskip leaves its skipped fields out.  The
+  picture hash costs one pass over the presented pixels per field, host
+  time only, while the adviser is on.
+- `objects_per_line` counts list objects fetched, not pixels drawn: a
+  bitmap object outside the current line still counts (the OP fetched it).
 - If the bus profiler has no frame for a field, the field length falls back
   to the core's nominal field rate (about 1/60 s NTSC, 1/50 s PAL).
 - No JTRM PDFs were at hand when this was written.  The hardware references

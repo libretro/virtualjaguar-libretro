@@ -15,7 +15,9 @@
  *     by cause (docs/risc-pipeline-counters.md); "not measured" otherwise;
  *   - the blitter: blits per field, system clocks per blit, and the share
  *     of each blit that is register setup;
- *   - a summary in game terms: milliseconds per field per processor;
+ *   - the Object Processor: objects it fetched per line;
+ *   - a summary in game terms: frames per second while the picture
+ *     changes, and milliseconds per field per processor;
  *
  * and turns it into a ranked list of hints, each with its cost per field,
  * an estimated saving, the rule that fired and where the rule comes from.
@@ -103,6 +105,11 @@ struct PerfAdvFrame
    int      gpu_pipe_timing;     /* GPU/DSP Pipeline Timing on                 */
    struct RiscPipeCounters gpu;
    struct RiscPipeCounters dsp;
+   uint32_t op_lines;            /* OP list passes (lines it walked); wraps    */
+   uint32_t op_objects;          /* objects it fetched on them; wraps          */
+   /* Per field, not cumulative: the picture this field presented. */
+   int      picture_valid;       /* rendered and hashed (0: skipped / unknown) */
+   int      picture_changed;     /* differs from the picture before it         */
 };
 
 /* One slot per rule that can fire: m68k_bus_wait, blit_batch, gpu_ and
@@ -166,6 +173,19 @@ struct PerfAdvReport
    double   blit_overhead_pct;  /* setup / (setup + blit), %               */
    double   blit_ms;
    double   op_ms;
+
+   double   op_lines_per_field;   /* OP list passes per field              */
+   double   op_objects_per_field;
+   double   op_objects_per_line;  /* objects / lines, 0 with no line       */
+
+   /* Game terms. */
+   double   fields_per_second;    /* 1000 / field_ms                       */
+   double   fps;                  /* new pictures per second (below)       */
+   int      fps_from_picture;     /* 1: fps = new pictures / picture fields
+                                   * x fields_per_second; 0: no field had
+                                   * a picture, fps = fields_per_second   */
+   uint32_t new_pictures;         /* fields whose picture changed          */
+   uint32_t picture_fields;       /* fields with a known picture           */
 
    int      nhints;
    struct PerfAdvHint hints[PERFADV_MAX_HINTS];

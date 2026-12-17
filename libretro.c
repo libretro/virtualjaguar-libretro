@@ -26,6 +26,7 @@ int64_t rfread(void* buffer, size_t elem_size, size_t elem_count, RFILE* stream)
 #include "bus_arbiter.h"
 #include "bus_profile.h"
 #include "perf_advisor.h"
+#include "op.h"
 #include "file.h"
 #include "jagbios.h"
 #include "jagbios_m.h"
@@ -3405,6 +3406,57 @@ static void perf_advisor_gather(struct PerfAdvFrame *f)
    f->gpu_pipe_timing = vjs.gpuPipelineTiming ? 1 : 0;
    GPUGetPipeCounters(&f->gpu);
    DSPGetPipeCounters(&f->dsp);
+   f->op_lines = opAdvLines;
+   f->op_objects = opAdvObjects;
+}
+
+/* The adviser's picture-changed signal: a hash of the picture in
+ * videoBuffer, compared with the last one hashed.  Computed only while
+ * the adviser runs, one pass over the presented pixels per field; a read
+ * of the host output buffer, nothing emulated depends on it. */
+static uint32_t perfAdvPicHash = 0;
+static unsigned perfAdvPicW = 0, perfAdvPicH = 0;
+static int perfAdvHavePic = 0;
+
+static uint32_t perf_advisor_picture_hash(void)
+{
+   uint32_t h = 2166136261u;   /* FNV-1a, 32-bit */
+   uint32_t n = (uint32_t)game_width * (uint32_t)game_height;
+   uint32_t i;
+   for (i = 0; i < n; i++)
+   {
+      uint32_t v = videoBuffer[i] & 0x00FFFFFFu;
+      h = (h ^ (v & 0xFFu)) * 16777619u;
+      h = (h ^ ((v >> 8) & 0xFFu)) * 16777619u;
+      h = (h ^ (v >> 16)) * 16777619u;
+   }
+   return h;
+}
+
+/* Hash this field's picture into `f` (picture_valid / picture_changed)
+ * when `valid`; with f == NULL only remember it (the baseline). */
+static void perf_advisor_picture(struct PerfAdvFrame *f, int valid)
+{
+   uint32_t h;
+   int changed;
+
+   if (f)
+      f->picture_valid = f->picture_changed = 0;
+   if (!valid || !videoBuffer || game_width <= 0 || game_height <= 0)
+      return;
+   h = perf_advisor_picture_hash();
+   changed = !perfAdvHavePic || h != perfAdvPicHash
+          || perfAdvPicW != (unsigned)game_width
+          || perfAdvPicH != (unsigned)game_height;
+   perfAdvPicHash = h;
+   perfAdvPicW = (unsigned)game_width;
+   perfAdvPicH = (unsigned)game_height;
+   perfAdvHavePic = 1;
+   if (f)
+   {
+      f->picture_valid = 1;
+      f->picture_changed = changed;
+   }
 }
 
 /* A whole decimal number from the environment, or `dflt`. */
@@ -8683,15 +8735,12 @@ void retro_run(void)
       struct PerfAdvFrame paf;
       perf_advisor_gather(&paf);
       perf_advisor_baseline(&paf);
+      /* The picture on screen: the first field compares with it. */
+      perfAdvHavePic = 0;
+      perf_advisor_picture(NULL, 1);
    }
    JaguarExecuteNew();
    BUSPROF_END_FRAME();
-   if (perfAdvisorActive)
-   {
-      struct PerfAdvFrame paf;
-      perf_advisor_gather(&paf);
-      perf_advisor_frame(&paf);
-   }
    cheat_apply_all();
    /* Mix far-end voice into sampleBuffer after emulation, before the
     * frontend batch submit -- dac.c untouched; not in any savestate. */
@@ -8813,6 +8862,19 @@ void retro_run(void)
     * retro_serialize / unserialize / deinit read mtMem via MTStateSave,
     * not eeprom_save_buf, so they do not need a flush. */
    mt_flush_save_buf();
+
+   /* Performance adviser: close the field here, once videoBuffer holds
+    * the picture this field presents (its picture-changed signal).  The
+    * counters it reads stopped with JaguarExecuteNew() above.  A field
+    * whose video was not rendered (frameskip, presentation skip) has no
+    * picture. */
+   if (perfAdvisorActive)
+   {
+      struct PerfAdvFrame paf;
+      perf_advisor_gather(&paf);
+      perf_advisor_picture(&paf, !tomSkipVideoPresent);
+      perf_advisor_frame(&paf);
+   }
 
    /* A frameskip-skipped frame is handed to the frontend as NULL ("dupe
     * last frame", the standard libretro frameskip contract -- gpsp does

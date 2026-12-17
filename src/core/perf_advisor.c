@@ -128,6 +128,7 @@ static uint32_t fr_blit_writes[PERFADV_MASTER_COUNT];
 /* The previous field's cumulative counters. */
 static int have_prev = 0;
 static uint32_t prev_m68k_insns;
+static uint32_t prev_op_lines, prev_op_objects;
 static struct RiscPipeCounters prev_gpu, prev_dsp;
 static uint64_t prev_gpu_raw[64], prev_gpu_score[64];
 static uint64_t prev_dsp_raw[64], prev_dsp_score[64];
@@ -139,6 +140,8 @@ static double w_bus_x100[BUSPROF_CAT_COUNT];
 static double w_bus_count[BUSPROF_CAT_COUNT];
 static double w_hl, w_stopped, w_gpu_run, w_dsp_run;
 static double w_m68k_insns, w_m68k_bus;
+static double w_op_lines, w_op_objects;
+static uint32_t w_pictures, w_picture_fields;
 static double w_blits, w_blit_clks;
 static double w_blit_writes[PERFADV_MASTER_COUNT];
 static struct RiscSum w_gpu, w_dsp;
@@ -221,6 +224,8 @@ static void clear_window(void)
    memset(w_bus_count, 0, sizeof(w_bus_count));
    w_hl = w_stopped = w_gpu_run = w_dsp_run = 0.0;
    w_m68k_insns = w_m68k_bus = 0.0;
+   w_op_lines = w_op_objects = 0.0;
+   w_pictures = w_picture_fields = 0;
    w_blits = w_blit_clks = 0.0;
    memset(w_blit_writes, 0, sizeof(w_blit_writes));
    memset(&w_gpu, 0, sizeof(w_gpu));
@@ -247,6 +252,8 @@ static void copy_ops(uint64_t *dst, const uint64_t *src)
 static void take_snapshot(const struct PerfAdvFrame *in)
 {
    prev_m68k_insns = in->m68k_insns;
+   prev_op_lines = in->op_lines;
+   prev_op_objects = in->op_objects;
    prev_gpu = in->gpu;
    prev_dsp = in->dsp;
    copy_ops(prev_gpu_raw, in->gpu.raw_by_op);
@@ -349,6 +356,14 @@ void perf_advisor_frame(const struct PerfAdvFrame *in)
    w_dsp_run += fr_dsp_run;
    w_m68k_insns += (double)(uint32_t)(in->m68k_insns - prev_m68k_insns);
    w_m68k_bus += (double)fr_m68k_bus;
+   w_op_lines += (double)(uint32_t)(in->op_lines - prev_op_lines);
+   w_op_objects += (double)(uint32_t)(in->op_objects - prev_op_objects);
+   if (in->picture_valid)
+   {
+      w_picture_fields++;
+      if (in->picture_changed)
+         w_pictures++;
+   }
    w_blits += fr_blits;
    w_blit_clks += (double)fr_blit_clks;
    for (i = 0; i < PERFADV_MASTER_COUNT; i++)
@@ -736,6 +751,23 @@ static void build_report(struct PerfAdvReport *r, int partial)
    r->op_ms = BUSC(BUSPROF_OP_HOLD) * clk_ms;
 #undef BUSC
 
+   /* Object Processor. */
+   r->op_lines_per_field = w_op_lines / n;
+   r->op_objects_per_field = w_op_objects / n;
+   r->op_objects_per_line = w_op_lines > 0.0 ? w_op_objects / w_op_lines
+                                             : 0.0;
+
+   /* Game terms: new pictures per second of emulated time, over the
+    * fields whose picture is known (docs/perf-advisor.md). */
+   r->fields_per_second = r->field_ms > 0.0 ? 1000.0 / r->field_ms : 0.0;
+   r->new_pictures = w_pictures;
+   r->picture_fields = w_picture_fields;
+   r->fps_from_picture = w_picture_fields > 0;
+   r->fps = r->fps_from_picture
+          ? (double)w_pictures / (double)w_picture_fields
+            * r->fields_per_second
+          : r->fields_per_second;
+
    build_hints(r, n);
 }
 
@@ -850,6 +882,13 @@ static void write_json(FILE *fp, const struct PerfAdvReport *r)
    jnum(fp, r->field_clks, 0);
    fprintf(fp, ",\"field_ms\":");
    jnum(fp, r->field_ms, 3);
+   fprintf(fp, ",\"game\":{\"fps\":");
+   jnum(fp, r->fps, 3);
+   fprintf(fp, ",\"fps_source\":\"%s\",\"fields_per_second\":",
+           r->fps_from_picture ? "picture" : "field_rate");
+   jnum(fp, r->fields_per_second, 3);
+   fprintf(fp, ",\"new_pictures\":%lu,\"picture_fields\":%lu}",
+           (unsigned long)r->new_pictures, (unsigned long)r->picture_fields);
    fprintf(fp, ",\"bus_share_pct\":{");
    for (i = 0; i < PERFADV_HOLD_COUNT; i++)
    {
@@ -879,6 +918,12 @@ static void write_json(FILE *fp, const struct PerfAdvReport *r)
    jnum(fp, r->setup_clks_per_field, 1);
    fprintf(fp, ",\"overhead_pct\":");
    jnum(fp, r->blit_overhead_pct, 2);
+   fprintf(fp, "},\"op\":{\"lines_per_field\":");
+   jnum(fp, r->op_lines_per_field, 1);
+   fprintf(fp, ",\"objects_per_field\":");
+   jnum(fp, r->op_objects_per_field, 1);
+   fprintf(fp, ",\"objects_per_line\":");
+   jnum(fp, r->op_objects_per_line, 2);
    fprintf(fp, "},\"ms_per_field\":{\"field\":");
    jnum(fp, r->field_ms, 3);
    fprintf(fp, ",\"m68k_run\":");
@@ -993,6 +1038,19 @@ static void write_log(const struct PerfAdvReport *r)
    sprintf(buf, "[adviser] blitter %.1f blits/field, %.0f clks/blit, %.1f "
            "setup writes/blit (%.1f%% of each blit)", r->blits_per_field,
            r->clks_per_blit, r->setup_writes_per_blit, r->blit_overhead_pct);
+   out_log(buf);
+   sprintf(buf, "[adviser] OP %.2f objects/line over %.0f lines/field (%.0f "
+           "objects/field)", r->op_objects_per_line, r->op_lines_per_field,
+           r->op_objects_per_field);
+   out_log(buf);
+   if (r->fps_from_picture)
+      sprintf(buf, "[adviser] game %.2f fps while the picture changes (new "
+              "picture on %lu of %lu fields at %.2f fields/s)", r->fps,
+              (unsigned long)r->new_pictures,
+              (unsigned long)r->picture_fields, r->fields_per_second);
+   else
+      sprintf(buf, "[adviser] game %.2f fps: the field rate, no picture was "
+              "measured", r->fps);
    out_log(buf);
    if (r->gpu.stall_measured)
       sprintf(gst, "%.2f", r->gpu.stall_ms);

@@ -196,10 +196,20 @@ adv = c.get("advisor")
 expect(isinstance(adv, dict), "advisor is %r" % (adv,))
 expect(adv.get("partial") is False and adv.get("frames") == 90
        and adv.get("first_frame") == 30, "window is not the measured frames")
-for key in ("bus_share_pct", "m68k", "gpu", "dsp", "blitter",
+for key in ("bus_share_pct", "m68k", "gpu", "dsp", "blitter", "op", "game",
             "ms_per_field", "hints"):
     expect(key in adv, "missing advisor." + key)
 expect(adv.get("bus_measured") is True, "bus not measured")
+op = adv["op"]
+expect(op["lines_per_field"] > 0 and op["objects_per_line"] > 0,
+       "OP objects per line not counted: %r" % (op,))
+game = adv["game"]
+# The adviser's picture signal and vjbench's own frame hash must agree.
+expect(game["fps_source"] == "picture" and game["picture_fields"] == 90,
+       "fps not from the picture: %r" % (game,))
+expect(game["new_pictures"] == c["unique_frames"],
+       "adviser new_pictures %r != vjbench unique_frames %r"
+       % (game["new_pictures"], c["unique_frames"]))
 expect(isinstance(adv["hints"], list), "hints is not a list")
 for d in (a, c):
     d.pop("host", None)

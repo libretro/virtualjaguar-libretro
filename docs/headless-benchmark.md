@@ -176,7 +176,9 @@ the [Performance Adviser](perf-advisor.md)'s report on exactly the measured
 frames, copied as the core wrote it: one JSON object with the schema given
 in [`perf-advisor.md`](perf-advisor.md#json-schema).  `vjbench` sets
 `VJ_ADVISOR_SKIP` to `--warmup` and `VJ_ADVISOR_EVERY` to `--frames`, so the
-core's first complete report is the window.  `null` (and a line on stderr)
+core's first complete report is the window, and its `game.new_pictures`
+equals `unique_frames` (both count the frames whose picture changed).
+`null` (and a line on stderr)
 when the core wrote no complete report, for example a core built before the
 adviser existed.  Without `--advisor` the key is absent and the output is
 unchanged.
