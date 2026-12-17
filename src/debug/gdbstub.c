@@ -820,10 +820,11 @@ int GDBHandlePacket(struct GDBSession *s, const char *pay, int payLen,
       cmdLen = GDBHexDecodeToText(pay + 6, payLen - 6, cmd, (int)sizeof(cmd) - 1);
       if (cmdLen < 0)
          return GDBCopyReply("E01", reply, replyMax);
+      cmd[cmdLen] = '\0'; /* the decoder leaves no terminator at outMax */
 
       /* `monitor target [68k|gpu|dsp]` is session state, so the engine
        * answers it itself rather than the target's monitor op. */
-      if (strncmp(cmd, "target", 6) == 0 &&
+      if (cmdLen >= 6 && strncmp(cmd, "target", 6) == 0 &&
           (cmd[6] == '\0' || cmd[6] == ' '))
          textLen = GDBMonitorTarget(s, cmd + 6, text, (int)sizeof(text));
       else
