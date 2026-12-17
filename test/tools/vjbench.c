@@ -20,6 +20,11 @@
  * virtualjaguar_dram_timing defaults to "measured" here unless the caller
  * passes their own --option virtualjaguar_dram_timing=...
  *
+ * --advisor adds the Performance Adviser's report on the measured frames
+ * (docs/perf-advisor.md) as "advisor": the tool points VJ_ADVISOR at a temp
+ * file (or uses the path already set) with VJ_ADVISOR_SKIP = --warmup and
+ * VJ_ADVISOR_EVERY = --frames, and copies the first complete report.
+ *
  * Needs only the retro_* ABI: works with a plain `make` core and with a
  * TEST_EXPORTS=1 core alike.
  *
@@ -108,8 +113,73 @@ static void usage(void)
         "  --load-state F    restore a save state after the ROM loads\n"
         "  --bios            boot through the BIOS\n"
         "  --system-dir DIR  where the BIOS is looked up (default /tmp)\n"
+        "  --advisor         add the Performance Adviser's report on the\n"
+        "                    measured frames (docs/perf-advisor.md)\n"
         "Schema: docs/headless-benchmark.md\n",
         DEFAULT_WARMUP);
+}
+
+/* The Performance Adviser's report on the measured window: the first
+ * complete ("partial":false) JSON line in its output file, copied whole
+ * into *line (malloc'd, no newline).  0 when the file holds none. */
+static int read_advisor_report(const char *path, char **line)
+{
+    FILE *fp;
+    char *buf = NULL, *p, *end;
+    size_t len = 0, cap = 0, n;
+
+    *line = NULL;
+    fp = fopen(path, "rb");
+    if (!fp)
+        return 0;
+    for (;;)
+    {
+        if (len + 4096 + 1 > cap)
+        {
+            char *nb;
+            cap = cap ? cap * 2 : 65536;
+            nb = (char *)realloc(buf, cap);
+            if (!nb)
+            {
+                free(buf);
+                fclose(fp);
+                return 0;
+            }
+            buf = nb;
+        }
+        n = fread(buf + len, 1, 4096, fp);
+        len += n;
+        if (n < 4096)
+            break;
+    }
+    fclose(fp);
+    if (!buf)
+        return 0;
+    buf[len] = '\0';
+    for (p = buf; *p; p = end + (*end ? 1 : 0))
+    {
+        end = strchr(p, '\n');
+        if (!end)
+            end = p + strlen(p);
+        if (end > p && p[0] == '{' && end[-1] == '}')
+        {
+            char save = *end;
+            *end = '\0';
+            if (strstr(p, "\"partial\":false"))
+            {
+                *line = (char *)malloc((size_t)(end - p) + 1);
+                if (*line)
+                    memcpy(*line, p, (size_t)(end - p) + 1);
+                free(buf);
+                return *line != NULL;
+            }
+            *end = save;
+        }
+        if (!*end)
+            break;
+    }
+    free(buf);
+    return 0;
 }
 
 /* Largest frame count or frame number a flag may carry.  Two of them
@@ -444,7 +514,8 @@ int main(int argc, char **argv)
     const char *press[MAX_PRESS];
     const char *out_path = NULL, *env_profile, *dram_timing = NULL;
     const char *tmpdir;
-    char profile_path[1024];
+    char profile_path[1024], advisor_path[1024];
+    char *advisor_line = NULL;
     char core_name[128], core_version[128];
     char **hargv;
     double *ms, *sorted;
@@ -455,6 +526,8 @@ int main(int argc, char **argv)
     unsigned num_press = 0, warmup = DEFAULT_WARMUP, i, total;
     unsigned unique = 0, runs = 0, run_len = 0, run_worst = 0;
     int have_prev = 0, own_profile = 0, hargc = 0, positionals = 0, a, fd;
+    int want_advisor = 0, own_advisor = 0;
+    const char *env_advisor;
     FILE *out;
 
     /* Take our own flags out before the harness sees argv: it skips flags
@@ -475,6 +548,11 @@ int main(int argc, char **argv)
         if (!strcmp(arg, "--bios"))
         {
             hargv[hargc++] = argv[a];
+            continue;
+        }
+        if (!strcmp(arg, "--advisor"))
+        {
+            want_advisor = 1;
             continue;
         }
         if (arg[0] != '-')
@@ -604,6 +682,51 @@ int main(int argc, char **argv)
         return 2;
     }
 
+    /* The Performance Adviser: one report covering exactly the measured
+     * frames.  Like the bus profile it must be in the environment before
+     * the ROM loads; a VJ_ADVISOR path the caller set also turns it on. */
+    env_advisor = getenv("VJ_ADVISOR");
+    if (env_advisor && env_advisor[0]
+        && strlen(env_advisor) < sizeof(advisor_path))
+    {
+        want_advisor = 1;
+        strcpy(advisor_path, env_advisor);
+        if (remove(advisor_path) != 0 && errno != ENOENT)
+        {
+            fprintf(stderr, "vjbench: cannot replace the adviser report "
+                            "at '%s'\n", advisor_path);
+            goto fail;
+        }
+    }
+    else if (want_advisor)
+    {
+        tmpdir = getenv("TMPDIR");
+        if (!tmpdir || !tmpdir[0] || strlen(tmpdir) > 900)
+            tmpdir = "/tmp";
+        snprintf(advisor_path, sizeof(advisor_path),
+                 "%s/vjbench-adv-XXXXXX", tmpdir);
+        fd = mkstemp(advisor_path);
+        if (fd < 0)
+        {
+            fprintf(stderr, "vjbench: cannot create a temp file in %s\n",
+                    tmpdir);
+            goto fail;
+        }
+        close(fd);
+        /* The core creates it; none left if it never does. */
+        remove(advisor_path);
+        own_advisor = 1;
+        setenv("VJ_ADVISOR", advisor_path, 1);
+    }
+    if (want_advisor)
+    {
+        char num[16];
+        snprintf(num, sizeof(num), "%u", cfg.frames);
+        setenv("VJ_ADVISOR_EVERY", num, 1);
+        snprintf(num, sizeof(num), "%u", warmup);
+        setenv("VJ_ADVISOR_SKIP", num, 1);
+    }
+
     /* Bus numbers are zero without DRAM Timing: default it on. */
     /* The harness gives the core the first match, so report that one. */
     for (i = 0; i < cfg.num_options && !dram_timing; i++)
@@ -711,6 +834,14 @@ int main(int argc, char **argv)
         goto fail;
     if (own_profile)
         remove(profile_path);
+    if (want_advisor)
+    {
+        if (!read_advisor_report(advisor_path, &advisor_line))
+            fprintf(stderr, "vjbench: the adviser wrote no complete report "
+                            "(\"advisor\" is null)\n");
+        if (own_advisor)
+            remove(advisor_path);
+    }
 
     for (i = 0; i < cfg.frames; i++)
     {
@@ -776,6 +907,9 @@ int main(int argc, char **argv)
             (double)cfg.frames / (double)runs * 1000.0 / refresh_hz,
             (double)run_worst * 1000.0 / refresh_hz);
     write_bus(out, &bt);
+    if (want_advisor)
+        fprintf(out, ",\n\"advisor\":%s",
+                advisor_line ? advisor_line : "null");
     fprintf(out, ",\n\"host\":{\"deterministic\":false,"
                  "\"retro_run_ms_avg\":%.3f,\"retro_run_ms_p50\":%.3f,"
                  "\"retro_run_ms_p95\":%.3f,\"retro_run_ms_worst\":%.3f,"
@@ -792,10 +926,13 @@ int main(int argc, char **argv)
     free(ms);
     free(sorted);
     free(hargv);
+    free(advisor_line);
     return 0;
 
 fail:
     if (own_profile)
         remove(profile_path);
+    if (own_advisor)
+        remove(advisor_path);
     return 1;
 }

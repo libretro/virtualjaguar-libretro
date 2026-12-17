@@ -174,6 +174,41 @@ if [ -s "$WORK/b.stdout" ]; then
     exit 1
 fi
 
+# (e) --advisor: an "advisor" object for exactly the measured window, and
+# every other emulated number unchanged (the adviser only observes).
+"$BENCH" "$CORE" "$ROM" "${ARGS[@]}" --advisor --out "$WORK/c.json" \
+    2> "$WORK/c.err" || {
+    echo "FAIL: vjbench --advisor exited non-zero" >&2
+    cat "$WORK/c.err" >&2
+    exit 1
+}
+python3 - "$WORK/a.json" "$WORK/c.json" <<'PY'
+import json
+import sys
+
+a, c = (json.load(open(p)) for p in sys.argv[1:3])
+def expect(cond, what):
+    if not cond:
+        sys.exit("FAIL: --advisor: " + what)
+
+expect("advisor" not in a, "advisor present without --advisor")
+adv = c.get("advisor")
+expect(isinstance(adv, dict), "advisor is %r" % (adv,))
+expect(adv.get("partial") is False and adv.get("frames") == 90
+       and adv.get("first_frame") == 30, "window is not the measured frames")
+for key in ("bus_share_pct", "m68k", "gpu", "dsp", "blitter",
+            "ms_per_field", "hints"):
+    expect(key in adv, "missing advisor." + key)
+expect(adv.get("bus_measured") is True, "bus not measured")
+expect(isinstance(adv["hints"], list), "hints is not a list")
+for d in (a, c):
+    d.pop("host", None)
+    d.pop("advisor", None)
+expect(a == c, "the emulated numbers changed with the adviser on")
+print("vjbench_test: --advisor ok, %d hint(s), emulation unchanged"
+      % len(adv["hints"]))
+PY
+
 # (d) a rejected ROM: non-zero exit, a message, no JSON.
 head -c 64 "$ROM" > "$WORK/bad.j64"
 if "$BENCH" "$CORE" "$WORK/bad.j64" --frames 5 --warmup 0 \

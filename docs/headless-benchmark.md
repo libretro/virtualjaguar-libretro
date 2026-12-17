@@ -35,6 +35,7 @@ core and with a `TEST_EXPORTS=1` core alike.
 | `--load-state FILE` | Restore a save state right after the ROM loads |
 | `--bios` | Boot through the BIOS instead of HLE |
 | `--system-dir DIR` | Where the BIOS is looked up (default `/tmp`) |
+| `--advisor` | Add the Performance Adviser's report on the measured frames as `advisor` (see below) |
 
 `--press` frame numbers count from the first frame of the run, **warmup
 included**: frame 1 is the first frame the core runs.  Every frame number in
@@ -170,6 +171,16 @@ the 68000 as `risc_hold`).  Holds are charged when they happen and paid by
 the 68000 a little later, so `m68k_stalled_pct` need not equal the sum of
 the holds.
 
+`advisor` (only with `--advisor`, or when `VJ_ADVISOR` is set; deterministic):
+the [Performance Adviser](perf-advisor.md)'s report on exactly the measured
+frames, copied as the core wrote it: one JSON object with the schema given
+in [`perf-advisor.md`](perf-advisor.md#json-schema).  `vjbench` sets
+`VJ_ADVISOR_SKIP` to `--warmup` and `VJ_ADVISOR_EVERY` to `--frames`, so the
+core's first complete report is the window.  `null` (and a line on stderr)
+when the core wrote no complete report, for example a core built before the
+adviser existed.  Without `--advisor` the key is absent and the output is
+unchanged.
+
 `host` (not deterministic):
 
 | Key | Type | Meaning |
@@ -199,6 +210,8 @@ The time the tool itself spends hashing each frame is subtracted.
 - If `VJ_BUS_PROFILE` is already set, the tool writes the profile there and
   leaves the file in place, with all frames in it, warmup included.
   Otherwise it uses a temporary file and removes it.
+- In the same way, if `VJ_ADVISOR` is already set, `--advisor` is implied,
+  the adviser writes its report there and the file is left in place.
 
 ## Test
 
