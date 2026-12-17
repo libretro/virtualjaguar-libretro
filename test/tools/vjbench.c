@@ -24,7 +24,8 @@
  * hot-spot profiler (docs/profiling.md) also runs: the tool points it at a
  * temp file with one window that is exactly the measured frames
  * (VJ_HOTSPOT_SKIP = warmup, VJ_HOTSPOT_FRAMES = frames), and copies that
- * report into the output as "hotspots".
+ * report into the output as "hotspots".  A VJ_HOTSPOT_PROFILE path the
+ * caller set gets the file once the run succeeds.
  *
  * Needs only the retro_* ABI: works with a plain `make` core and with a
  * TEST_EXPORTS=1 core alike.
@@ -379,6 +380,18 @@ static int read_bus_profile(const char *path, unsigned warmup,
     return 1;
 }
 
+/* Move this run's file `from` over `to`.  rename() does not replace an
+ * existing file on every platform: retry once after removing it.  1 on
+ * success. */
+static int replace_file(const char *from, const char *to)
+{
+    if (rename(from, to) == 0)
+        return 1;
+    if (remove(to) != 0 && errno != ENOENT)
+        return 0;
+    return rename(from, to) == 0;
+}
+
 /* Read the hot-spot report back: one JSON object whose window must be the
  * measured frames exactly.  Returns a malloc'd copy with trailing white
  * space removed, or NULL with a message on stderr. */
@@ -517,7 +530,7 @@ int main(int argc, char **argv)
     const char *out_path = NULL, *env_profile, *dram_timing = NULL;
     const char *tmpdir;
     char profile_path[1024];
-    char hs_path[1024], num[32];
+    char hs_path[1024], hs_dest[1024], num[32];
     char *hotspots = NULL;
     const char *env_hs;
     unsigned hs_top = 0;
@@ -667,31 +680,37 @@ int main(int argc, char **argv)
         setenv("VJ_BUS_PROFILE", profile_path, 1);
     }
 
-    /* Hot-spot report: the same arrangement as the bus profile. */
+    /* Hot-spot report.  A VJ_HOTSPOT_PROFILE path the caller set turns it
+     * on.  The core always writes to a temp file of ours, so this run's
+     * report is the only one read back.  A path the caller set is replaced
+     * only once the run has succeeded (the temp sits beside it so the
+     * rename stays on one filesystem): a run that fails leaves it as it
+     * was. */
     env_hs = getenv("VJ_HOTSPOT_PROFILE");
     hs_path[0] = '\0';
-    if (env_hs && env_hs[0] && strlen(env_hs) < sizeof(hs_path))
+    hs_dest[0] = '\0';
+    if (env_hs && env_hs[0] && strlen(env_hs) + 16 < sizeof(hs_dest))
     {
         want_hs = 1;
-        strcpy(hs_path, env_hs);
-        if (remove(hs_path) != 0 && errno != ENOENT)
-        {
-            fprintf(stderr, "vjbench: cannot replace the hot-spot report "
-                            "at '%s'\n", hs_path);
-            goto fail;
-        }
+        snprintf(hs_dest, sizeof(hs_dest), "%s", env_hs);
     }
-    else if (want_hs)
+    if (want_hs)
     {
-        tmpdir = getenv("TMPDIR");
-        if (!tmpdir || !tmpdir[0] || strlen(tmpdir) > 900)
-            tmpdir = "/tmp";
-        snprintf(hs_path, sizeof(hs_path), "%s/vjbench-hs-XXXXXX", tmpdir);
+        if (hs_dest[0])
+            snprintf(hs_path, sizeof(hs_path), "%s.vjbench-XXXXXX", hs_dest);
+        else
+        {
+            tmpdir = getenv("TMPDIR");
+            if (!tmpdir || !tmpdir[0] || strlen(tmpdir) > 900)
+                tmpdir = "/tmp";
+            snprintf(hs_path, sizeof(hs_path), "%s/vjbench-hs-XXXXXX",
+                     tmpdir);
+        }
         fd = mkstemp(hs_path);
         if (fd < 0)
         {
-            fprintf(stderr, "vjbench: cannot create a temp file in %s\n",
-                    tmpdir);
+            fprintf(stderr, "vjbench: cannot create a temp file for the "
+                            "hot-spot report ('%s')\n", hs_path);
             goto fail;
         }
         close(fd);
@@ -853,11 +872,20 @@ int main(int argc, char **argv)
     if (want_hs)
     {
         hotspots = read_hotspots(hs_path, warmup, cfg.frames);
-        if (own_hs)
-            remove(hs_path);
-        own_hs = 0;
         if (!hotspots)
             goto fail;
+        if (hs_dest[0])
+        {
+            if (!replace_file(hs_path, hs_dest))
+            {
+                fprintf(stderr, "vjbench: cannot replace the hot-spot "
+                                "report at '%s'\n", hs_dest);
+                goto fail;
+            }
+        }
+        else
+            remove(hs_path);
+        own_hs = 0;
     }
 
     for (i = 0; i < cfg.frames; i++)

@@ -12,7 +12,9 @@
 #       the "host" object (wall-clock numbers) is removed;
 #   (d) a ROM the core rejects gives a non-zero exit and no JSON;
 #   (e) --hotspots adds a "hotspots" report whose window is exactly the
-#       measured frames, deterministic, and changes nothing else.
+#       measured frames, deterministic, and changes nothing else;
+#   (f) a failed run leaves an earlier VJ_HOTSPOT_PROFILE report as it
+#       was, and a run that succeeds replaces it, with no temp files left.
 #
 # Works with a plain `make` core and with a TEST_EXPORTS=1 core.
 #
@@ -287,6 +289,49 @@ expect(gpu["instructions"] > 0 and gpu["top"]
 expect(procs["m68k"]["instructions"] > 0, "no 68K instructions counted")
 print("vjbench_test: hotspots ok, GPU top %s %.1f%%"
       % (gpu["top"][0]["pc"], gpu["top"][0]["pct"]))
+PY
+
+# (f) A report left at VJ_HOTSPOT_PROFILE by an earlier run survives a run
+# that fails (here: no core) byte for byte, and no temp file is left
+# beside it.
+mkdir "$WORK/hs"
+printf '{"earlier":true}\n' > "$WORK/hs/report.json"
+cp "$WORK/hs/report.json" "$WORK/hs-earlier.json"
+if VJ_HOTSPOT_PROFILE="$WORK/hs/report.json" "$BENCH" "$WORK/no-such-core.so" \
+        "$ROM" --frames 5 > "$WORK/hsf.json" 2> "$WORK/hsf.err"; then
+    echo "FAIL: vjbench exited 0 without a core (VJ_HOTSPOT_PROFILE)" >&2
+    exit 1
+fi
+if ! cmp -s "$WORK/hs/report.json" "$WORK/hs-earlier.json"; then
+    echo "FAIL: a failed run removed or changed the earlier hot-spot report" >&2
+    exit 1
+fi
+if [ "$(ls -A "$WORK/hs")" != "report.json" ]; then
+    echo "FAIL: temp files left beside VJ_HOTSPOT_PROFILE: $(ls -A "$WORK/hs")" >&2
+    exit 1
+fi
+# A run that succeeds replaces it with this run's report, which is the
+# same report as "hotspots", and leaves no temp file beside it.
+VJ_HOTSPOT_PROFILE="$WORK/hs/report.json" "$BENCH" "$CORE" "$ROM" \
+    "${ARGS[@]}" > "$WORK/hss.json" 2> "$WORK/hss.err" || {
+    echo "FAIL: vjbench with VJ_HOTSPOT_PROFILE set exited non-zero" >&2
+    cat "$WORK/hss.err" >&2
+    exit 1
+}
+if [ "$(ls -A "$WORK/hs")" != "report.json" ]; then
+    echo "FAIL: temp files left beside VJ_HOTSPOT_PROFILE: $(ls -A "$WORK/hs")" >&2
+    exit 1
+fi
+python3 - "$WORK/hss.json" "$WORK/hs/report.json" <<'PY'
+import json
+import sys
+
+bench = json.load(open(sys.argv[1]))
+report = json.load(open(sys.argv[2]))
+if "earlier" in report:
+    sys.exit("FAIL: VJ_HOTSPOT_PROFILE still holds the earlier report")
+if bench.get("hotspots") != report:
+    sys.exit("FAIL: VJ_HOTSPOT_PROFILE file and \"hotspots\" disagree")
 PY
 
 echo "vjbench_test: PASS"

@@ -214,8 +214,11 @@ The time the tool itself spends hashing each frame is subtracted.
   one pixel every frame reads the full refresh rate.
 - If `VJ_BUS_PROFILE` is already set, the tool writes the profile there and
   leaves the file in place, with all frames in it, warmup included.
-  Otherwise it uses a temporary file and removes it.  `VJ_HOTSPOT_PROFILE`
-  works the same way for the hot-spot report (and turns it on).
+  Otherwise it uses a temporary file and removes it.
+- If `VJ_HOTSPOT_PROFILE` is already set, the hot-spot report is turned on
+  and left in that file.  The core writes to a temporary file beside it,
+  which replaces it only when the run succeeds: a failed run leaves an
+  earlier report there untouched.
 
 ## Test
 
