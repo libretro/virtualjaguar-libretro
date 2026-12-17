@@ -18,6 +18,8 @@ void JERRYReset(void);
 void JERRYDone(void);
 
 uint8_t JERRYReadByte(uint32_t offset, uint32_t who);
+/* JERRYReadByte(offset, DEBUGGER) without any register read side effect. */
+uint8_t JERRYPeekByte(uint32_t offset);
 uint16_t JERRYReadWord(uint32_t offset, uint32_t who);
 void JERRYWriteByte(uint32_t offset, uint8_t data, uint32_t who);
 void JERRYWriteWord(uint32_t offset, uint16_t data, uint32_t who);

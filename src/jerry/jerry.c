@@ -571,6 +571,54 @@ uint8_t JERRYReadByte(uint32_t offset, uint32_t who/*=UNKNOWN*/)
 }
 
 
+/*
+ * JERRY byte read for the debugger (src/debug/vjdebug.c): the value
+ * JERRYReadByte(offset, DEBUGGER) returns, without the side effects a few
+ * of JERRY's registers have on any read whoever asks -- ASIDATA drains the
+ * UART receiver and ASISTAT pumps the link transport, $F14000 steps a
+ * non-pad input device, $F14801 clocks the EEPROM shifter and $F15001
+ * raises its chip select, the EEPROM's DO read ends a BUSY handshake, and
+ * the GameDrive SPI data register drains its rx latch.  Everything else
+ * is already free of side effects for who == DEBUGGER and goes through
+ * JERRYReadByte unchanged.  The branch order mirrors JERRYReadByte.
+ */
+uint8_t JERRYPeekByte(uint32_t offset)
+{
+   if ((offset >= DSP_CONTROL_RAM_BASE) && (offset < DSP_CONTROL_RAM_BASE+0x20))
+      return JERRYReadByte(offset, DEBUGGER);
+   else if ((offset >= DSP_WORK_RAM_BASE) && (offset < DSP_WORK_RAM_BASE+0x2000))
+      return JERRYReadByte(offset, DEBUGGER);
+   else if (offset >= 0xF1A148 && offset <= 0xF1A153)
+      return JERRYReadByte(offset, DEBUGGER);
+   else if ((offset >= 0xF10030) && (offset <= 0xF10035))
+   {
+      uint16_t value = UARTPeekWord(offset & 0xFFFFFFFE);
+      return (offset & 0x01) ? (uint8_t)(value & 0xFF)
+                             : (uint8_t)(value >> 8);
+   }
+   else if ((offset >= 0xF10036) && (offset <= 0xF1003D))
+      return JERRYReadByte(offset, DEBUGGER);
+   else if (offset >= 0xF14000 && offset <= 0xF14003)
+   {
+      uint16_t value = JoystickPeekWord(offset & 0xFE);
+
+      if (offset & 0x01)
+         value &= 0xFF;
+      else
+         value >>= 8;
+      return (uint8_t)(value | EepromPeekByte(offset));
+   }
+   else if (jgdActive && offset >= JGD_REG_FIRST && offset <= JGD_REG_LAST)
+      return JGDControlPeekByte(offset);
+   else if (offset >= 0xF17C00 && offset <= 0xF17FFF)
+      return JERRYReadByte(offset, DEBUGGER);
+   else if (offset >= 0xF14000 && offset <= 0xF1A0FF)
+      return EepromPeekByte(offset);
+
+   return JERRYReadByte(offset, DEBUGGER);
+}
+
+
 //
 // JERRY word access (read)
 //

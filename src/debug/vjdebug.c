@@ -9,7 +9,8 @@
  * Memory is read through JaguarReadByte(..., DEBUGGER) -- the byte path the
  * GDB stub uses, which has no side effect on the emulated machine (the 16/
  * 32-bit paths do on a few CD registers; see the note at the top of
- * gdbtarget.c).  Writes go through JaguarWrite{Byte,Word}(..., DEBUGGER)
+ * gdbtarget.c) -- except JERRY's window, which goes through JERRYPeekByte
+ * because a few JERRY registers change state on any read (VJDbgReadByte).  Writes go through JaguarWrite{Byte,Word}(..., DEBUGGER)
  * under the policy documented at VJ_DBG_POKE_* in the header.
  *
  * Strict C89 (the core builds under MSVC 2005): declarations at the top of
@@ -28,6 +29,7 @@
 #include "cpudefs.h"
 #include "gpu.h"
 #include "dsp.h"
+#include "jerry.h"
 #include "op.h"
 #include "blitter.h"
 #include "texreplace.h"
@@ -119,6 +121,21 @@ static int VJDbgRegion(int idx, struct vj_debug_region *o)
 /* Memory                                                               */
 /* ------------------------------------------------------------------ */
 
+/* One bus byte for the debugger.  JaguarReadByte(..., DEBUGGER) is free of
+ * side effects everywhere except a handful of JERRY registers whose read
+ * handlers change state whoever reads them (UART receive drain and link
+ * pump, input-device clock, EEPROM clock/select, GameDrive SPI latch), so
+ * JERRY's window goes through JERRYPeekByte, which returns the same value
+ * without them.  BUTCH ($DFFF00) is safe on this byte path: only its
+ * 16/32-bit read acks DSCNTRL. */
+static unsigned char VJDbgReadByte(unsigned int addr)
+{
+   addr &= 0xFFFFFFu;
+   if (addr >= 0xF10000u && addr < 0xF20000u)
+      return JERRYPeekByte(addr);
+   return JaguarReadByte(addr, DEBUGGER);
+}
+
 static int VJDbgPeek(unsigned int addr, unsigned char *dst, unsigned int n)
 {
    unsigned int i;
@@ -136,7 +153,7 @@ static int VJDbgPeek(unsigned int addr, unsigned char *dst, unsigned int n)
    }
 
    for (i = 0; i < n; i++)
-      dst[i] = JaguarReadByte(addr + i, DEBUGGER);
+      dst[i] = VJDbgReadByte(addr + i);
    return (int)n;
 }
 
@@ -344,11 +361,21 @@ static int VJDbgSetReg(int target, int reg, unsigned int v)
    return 0;
 }
 
+/* An instruction word for disassembly.  Local RAM is read through the
+ * processor's own word path (a plain array read); anything else goes
+ * byte by byte through VJDbgReadByte, because the 16-bit bus path has
+ * read side effects the byte path avoids -- a word read of BUTCH's
+ * DSCNTRL ($DFFF04) acks the pending DSA response, and JERRY's UART,
+ * EEPROM and input registers change state on any read. */
 static unsigned short VJDbgRiscWord(int target, unsigned int addr)
 {
-   if (target == VJ_DBG_TARGET_GPU)
+   addr &= 0xFFFFFFu;
+   if (target == VJ_DBG_TARGET_GPU && addr >= 0xF03000u && addr < 0xF04000u - 1u)
       return (unsigned short)GPUReadWord(addr, DEBUGGER);
-   return (unsigned short)DSPReadWord(addr, DEBUGGER);
+   if (target == VJ_DBG_TARGET_DSP && addr >= 0xF1B000u && addr < 0xF1D000u - 1u)
+      return (unsigned short)DSPReadWord(addr, DEBUGGER);
+   return (unsigned short)(((unsigned int)VJDbgReadByte(addr) << 8)
+                           | VJDbgReadByte(addr + 1u));
 }
 
 static int VJDbgDisasmRisc(int target, unsigned int addr, char *out, int max,

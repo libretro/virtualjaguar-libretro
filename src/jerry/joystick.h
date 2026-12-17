@@ -69,6 +69,8 @@ void JoystickDone(void);
 void JoystickWriteWord(uint32_t, uint16_t);
 //uint8_t JoystickReadByte(uint32_t);
 uint16_t JoystickReadWord(uint32_t);
+/* The same value without stepping a non-pad device: for the debugger. */
+uint16_t JoystickPeekWord(uint32_t);
 void JoystickExec(void);
 
 /* Attach / detach a Team Tap on `port` (0 = port 1, 1 = port 2).

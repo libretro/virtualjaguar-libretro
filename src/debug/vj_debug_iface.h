@@ -25,9 +25,11 @@
  *   - Addresses are the 24-bit Jaguar bus ($000000-$FFFFFF); all multi-byte
  *     values in this header are host `unsigned` (32 bit) in host order; memory
  *     image bytes are big-endian bus order, exactly as the 68000 sees them.
- *   - peek() never has a side effect on the emulated machine (it is the same
- *     byte path the GDB stub uses, who == DEBUGGER).  poke() only ever writes
- *     where the policy documented at VJ_DBG_POKE_* allows.
+ *   - peek() and disasm_risc() never have a side effect on the emulated
+ *     machine: they read the byte path the GDB stub uses (who == DEBUGGER),
+ *     with JERRY's read-sensitive registers (UART, input, EEPROM, GameDrive
+ *     SPI) answered from side-effect-free peeks of the same state.  poke()
+ *     only ever writes where the policy documented at VJ_DBG_POKE_* allows.
  *   - Detached cost is zero: attach() stores a pointer; nothing on a per
  *     instruction or per pixel path looks at it.
  */

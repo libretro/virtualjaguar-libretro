@@ -27,6 +27,9 @@
  *   H) texreplace_reload: a pack installed AFTER the game loaded is found by the
  *      reload (the base path and the option survive it), removing it again is
  *      seen too, and with the option off the reload never activates anything.
+ *   Q) peek / disasm_risc of read-sensitive registers (UART ASIDATA/ASISTAT,
+ *      BUTCH DSCNTRL) leave the UART receiver, the DSA response latch and
+ *      the whole savestate exactly as they were.
  *   G) zero effect on the machine: 150 frames with everything on -- host
  *      attached, a halt/step/continue, peeks every frame, the OP snapshot
  *      armed, the blit log on -- end in the same frame hash AND the same
@@ -867,6 +870,112 @@ static void partP(int argc, char **argv)
     remove(path);
 }
 
+/* ---- Q: debugger reads of read-sensitive registers change nothing ---------------------- */
+/* A few registers change state on ANY read, whoever asks: ASIDATA drains the
+ * UART receiver and ASISTAT pumps the link; a 16-bit read of BUTCH's DSCNTRL
+ * ($DFFF04) acks the pending DSA response latch.  peek() and disasm_risc()
+ * must read them without any of that.  The UART state is armed through its
+ * own savestate chunk (RBF set, a byte waiting); the CD latch is found in
+ * CDROM's chunk by watching which byte a real 16-bit DSCNTRL read clears, so
+ * the test does not depend on that chunk's layout. */
+static void partQ(int argc, char **argv)
+{
+    harness_config cfg;
+    size_t (*uart_save)(uint8_t *);
+    size_t (*uart_load)(const uint8_t *, uint32_t);
+    uint16_t (*uart_peek)(uint32_t);
+    size_t (*cd_save)(uint8_t *);
+    size_t (*cd_load)(const uint8_t *, uint32_t);
+    uint16_t (*read_word)(uint32_t, uint32_t);
+    size_t (*ser_size)(void);
+    bool (*ser)(void *, size_t);
+    static unsigned char jerry[0x10000], butch[0x100];
+    static uint8_t u0[1 << 16], u1[1 << 16], c0[1 << 16], c1[1 << 16], c2[1 << 16];
+    static unsigned char s0[1 << 22], s1[1 << 22];
+    size_t un, cn, sn, k;
+    long latch = -1;
+    unsigned a;
+    unsigned len;
+    char text[96];
+    int t;
+
+    CHECK(start(&cfg, argc, argv, VJ_CAP_EVENTS | VJ_CAP_DEBUG));
+    run_frames(&cfg, 20);
+    CHECK(g_if != NULL);
+    uart_save = (size_t (*)(uint8_t *))harness_dlsym(&cfg, "UARTStateSave");
+    uart_load = (size_t (*)(const uint8_t *, uint32_t))harness_dlsym(&cfg, "UARTStateLoad");
+    uart_peek = (uint16_t (*)(uint32_t))harness_dlsym(&cfg, "UARTPeekWord");
+    cd_save = (size_t (*)(uint8_t *))harness_dlsym(&cfg, "CDROMStateSave");
+    cd_load = (size_t (*)(const uint8_t *, uint32_t))harness_dlsym(&cfg, "CDROMStateLoad");
+    read_word = (uint16_t (*)(uint32_t, uint32_t))harness_dlsym(&cfg, "JaguarReadWord");
+    ser_size = (size_t (*)(void))harness_dlsym(&cfg, "retro_serialize_size");
+    ser = (bool (*)(void *, size_t))harness_dlsym(&cfg, "retro_serialize");
+    CHECK(uart_save && uart_load && uart_peek && cd_save && cd_load && read_word && ser_size && ser);
+    if (!g_if || !uart_save || !uart_load || !uart_peek || !cd_save || !cd_load
+        || !read_word || !ser_size || !ser) {
+        harness_shutdown(&cfg);
+        return;
+    }
+
+    /* UART: a received byte waits in ASIDATA (layout: asiCtrl, asiClk,
+     * asiErr as u16, then uartRxData, uartRxFull as u8 -- confirmed below
+     * through UARTPeekWord before anything relies on it). */
+    un = uart_save(u0);
+    CHECK(un > 8 && un <= sizeof u0);
+    u0[6] = 0x5A;
+    u0[7] = 1;
+    uart_load(u0, 0xFFFFFFFFu);
+    CHECK(uart_peek(0xF10030) == 0x5A);
+    CHECK((uart_peek(0xF10032) & 0x0080) != 0);                    /* RBF */
+
+    sn = ser_size();
+    CHECK(sn > 0 && sn <= sizeof s0);
+    CHECK(sn <= sizeof s0 && ser(s0, sn));
+
+    /* the whole JERRY window, then the UART words through both RISC
+     * disassemblers (the 16-bit path) */
+    CHECK(g_if->peek(0xF10000, jerry, sizeof jerry) == (int)sizeof jerry);
+    CHECK(jerry[0x30] == 0x00 && jerry[0x31] == 0x5A);           /* ASIDATA shows the byte */
+    CHECK((jerry[0x33] & 0x80) != 0);                             /* ASISTAT RBF            */
+    for (t = VJ_DBG_TARGET_GPU; t <= VJ_DBG_TARGET_DSP; t++)
+        for (a = 0xF10030; a < 0xF10036; a += 2)
+            CHECK(g_if->disasm_risc(t, a, text, sizeof text, &len));
+    CHECK(g_if->peek(0xF10030, jerry, 6) == 6 && jerry[1] == 0x5A);
+
+    CHECK(uart_save(u1) == un && memcmp(u0, u1, un) == 0);       /* still full, same byte */
+    CHECK(uart_peek(0xF10030) == 0x5A && (uart_peek(0xF10032) & 0x0080) != 0);
+    CHECK(sn <= sizeof s1 && ser(s1, sn) && memcmp(s0, s1, sn) == 0);   /* nothing else moved */
+
+    /* CD: find the DSA pending latch -- the one byte a real 16-bit DSCNTRL
+     * read takes from 1 to 0. */
+    cn = cd_save(c0);
+    CHECK(cn > 0 && cn <= sizeof c0);
+    for (k = 0; k < cn && latch < 0; k++) {
+        if (c0[k] != 0)
+            continue;
+        memcpy(c1, c0, cn);
+        c1[k] = 1;
+        cd_load(c1, 0xFFFFFFFFu);
+        (void)read_word(0xDFFF04, 6 /* M68K */);
+        cd_save(c2);
+        if (c2[k] == 0)
+            latch = (long)k;
+    }
+    CHECK(latch >= 0);
+    if (latch >= 0) {
+        memcpy(c1, c0, cn);
+        c1[latch] = 1;
+        cd_load(c1, 0xFFFFFFFFu);
+        for (t = VJ_DBG_TARGET_GPU; t <= VJ_DBG_TARGET_DSP; t++)
+            for (a = 0xDFFF00; a < 0xE00000; a += 2)
+                CHECK(g_if->disasm_risc(t, a, text, sizeof text, &len));
+        CHECK(g_if->peek(0xDFFF00, butch, sizeof butch) == (int)sizeof butch);
+        CHECK(cd_save(c2) == cn && memcmp(c1, c2, cn) == 0);      /* latch still pending */
+    }
+    cd_load(c0, 0xFFFFFFFFu);
+    harness_shutdown(&cfg);
+}
+
 int main(int argc, char **argv)
 {
     partA(argc, argv);
@@ -876,6 +985,7 @@ int main(int argc, char **argv)
     partH(argc, argv);
     partW(argc, argv);
     partP(argc, argv);
+    partQ(argc, argv);
     partG(argc, argv);
     harness_set_env_hook(NULL);
     printf("debug_iface: %d checks, %d failed\n", g_checks, g_fail);
