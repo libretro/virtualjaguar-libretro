@@ -2961,6 +2961,10 @@ int App::run(const CliArgs& a) {
     devWatch_ = a.watch;
     devSpecsPending_ = !devBreaks_.empty() || !devWatch_.empty();
     if (!a.symbols.empty()) debug.symbols().setPicked(absolutePath(a.symbols), true);
+    if (!a.listing.empty()) {
+        debug.listing().setPicked(absolutePath(a.listing), true);
+        devListingPending_ = true;
+    }
     // The headless TV script steps host.runFrame() itself and never starts the thread, so it always runs inline.
     if (a.headless && !a.tvTestScript.empty() && emuThreadThisRun_) {
         emuThreadThisRun_ = false;

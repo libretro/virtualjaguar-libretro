@@ -1,0 +1,342 @@
+// Source lines from rmac listings (app/src/debug/source_listing.*, #1313): the listing's columns, includes, macro
+// expansions and page headers (tests/fixtures/listing), then code found by its bytes after it was relocated and copied
+// to GPU RAM, ambiguity, the disassembly rows, and the store.  No window, no core.
+#include "source_listing.h"
+
+#include <cstdio>
+#include <cstring>
+#include <map>
+#include <string>
+#include <vector>
+
+using namespace vj;
+
+static int g_fail = 0, g_checks = 0;
+#define CHECK(cond)                                                                \
+    do {                                                                           \
+        g_checks++;                                                                \
+        if (!(cond)) {                                                             \
+            g_fail++;                                                              \
+            std::fprintf(stderr, "FAIL %s:%d  %s\n", __FILE__, __LINE__, #cond);   \
+        }                                                                          \
+    } while (0)
+
+using Bytes = std::vector<uint8_t>;
+
+static std::string fixturePath(const char* name) { return std::string(VJ_LISTING_FIXTURES) + "/" + name; }
+
+static std::string fixture(const char* name) {
+    std::string out;
+    if (FILE* f = std::fopen(fixturePath(name).c_str(), "rb")) {
+        char buf[4096];
+        size_t n;
+        while ((n = std::fread(buf, 1, sizeof buf, f)) > 0) out.append(buf, n);
+        std::fclose(f);
+    }
+    if (out.empty()) std::fprintf(stderr, "FAIL missing fixture %s\n", name);
+    CHECK(!out.empty());
+    return out;
+}
+
+static ListingParse parse(SourceListing& l, const std::string& text, const std::string& name) {
+    return l.parse(text.data(), text.size(), name);
+}
+
+// The code whose listing location is `loc`, or null.
+static const ListingCode* codeAt(const SourceListing& l, uint32_t loc) {
+    for (const ListingCode& c : l.codes())
+        if (c.location == loc) return &c;
+    return nullptr;
+}
+
+static std::string whereAt(const SourceListing& l, uint32_t loc) {
+    const ListingCode* c = codeAt(l, loc);
+    return c ? l.where(l.lines()[c->source]) : std::string("(none)");
+}
+
+// ---- the listing's columns -------------------------------------------------------------------------------------------
+
+static void testParse() {
+    SourceListing l;
+    CHECK(parse(l, fixture("game.prn"), "/src/game.prn") == ListingParse::Ok);
+    CHECK(l.files().size() == 2 && l.files()[0] == "game.s" && l.files()[1] == "jaguar.inc");
+    // 39 lines of game.s, 4 of jaguar.inc, one macro expansion
+    CHECK(l.lines().size() == 44);
+    CHECK(l.runs().size() == 2);                       // ds.l leaves a hole between the 68000 code and the GPU code
+    CHECK(l.runs()[0].location == 0x00 && l.runs()[0].bytes.size() == 0x3C);
+    CHECK(l.runs()[1].location == 0x4C && l.runs()[1].bytes.size() == 0x20);
+    CHECK(l.codeBytes() == 0x5C);
+
+    CHECK(whereAt(l, 0x00) == "game.s:9");
+    CHECK(whereAt(l, 0x10) == "game.s:12");
+    CHECK(l.lines()[codeAt(l, 0x10)->source].text == ".copy:  move.l  (a0)+,(a1)+");   // tabs expanded
+    // the relocated bytes are wildcards
+    const ListingCode* jsr = codeAt(l, 0x16);
+    CHECK(jsr && jsr->len == 6);
+    if (jsr) {
+        const ListingRun& r = l.runs()[jsr->run];
+        CHECK(r.known[jsr->pos] && r.known[jsr->pos + 1] && !r.known[jsr->pos + 2] && !r.known[jsr->pos + 5]);
+        CHECK(r.bytes[jsr->pos] == 0x4E && r.bytes[jsr->pos + 1] == 0xB9);
+    }
+    // a macro expansion is the line that invoked it
+    const ListingCode* mac = codeAt(l, 0x1C);
+    CHECK(mac && l.lines()[mac->source].expanded && l.lines()[mac->source].tag == '@' && l.where(l.lines()[mac->source]) == "game.s:15");
+    CHECK(mac && l.lines()[mac->source].text == "        move.w  #$1234,BG");
+    // ten bytes per row: the string's last four are on a row of their own
+    const ListingCode* msg = codeAt(l, 0x2E);
+    CHECK(msg && msg->len == 14 && whereAt(l, 0x2E) == "game.s:20");
+    CHECK(!codeAt(l, 0x38));
+    // after the page break, the header names game.s again
+    CHECK(whereAt(l, 0x4C) == "game.s:25");
+    CHECK(whereAt(l, 0x5A) == "game.s:30");
+    CHECK(whereAt(l, 0x6A) == "game.s:38");
+    // the include: lines 1-4 of jaguar.inc, then back to line 3 of game.s
+    int incLines = 0;
+    for (const SourceLine& s : l.lines())
+        if (s.file == 1) incLines++;
+    CHECK(incLines == 4);
+    bool backAt3 = false, equ = false, end = false;
+    for (const SourceLine& s : l.lines()) {
+        if (s.file == 0 && s.line == 3 && s.text == "        .68000") backAt3 = true;
+        if (s.file == 1 && s.line == 3 && s.text.find("BG") == 0) equ = true;
+        if (s.file == 0 && s.line == 39 && s.text == "; the end") end = true;   // no number printed: the one after 38
+    }
+    CHECK(backAt3);
+    CHECK(equ);
+    CHECK(end);
+
+    // An include whose last line is listed without a number (its number is the includer's next one), then a nop.
+    const std::string quirk =
+        "    1                                   \t.include \"a.inc\"\n"
+        "    1                                   ; a1\n"
+        "                                        ; a2\n"
+        "    2  00000000  4E71                   \tnop\n"
+        "    3  00000002  4E75                   \trts\n";
+    SourceListing q;
+    CHECK(parse(q, quirk, "/p/x.lst") == ListingParse::Ok && q.files().size() == 2);
+    CHECK(q.lines().size() == 5 && q.where(q.lines()[2]) == "a.inc:2" && q.where(q.lines()[3]) == "x.s:2");
+    CHECK(whereAt(q, 0x02) == "x.s:3");
+
+    // -l*: the same lines without headers; the file is named after the listing
+    SourceListing p;
+    CHECK(parse(p, fixture("game-nopage.lst"), "C:\\work\\game-nopage.lst") == ListingParse::Ok);
+    CHECK(p.lines().size() == l.lines().size() && p.codes().size() == l.codes().size() && p.codeBytes() == l.codeBytes());
+    CHECK(p.files().size() == 2 && p.files()[0] == "game-nopage.s" && p.files()[1] == "jaguar.inc");
+    CHECK(whereAt(p, 0x10) == "game-nopage.s:12" && whereAt(p, 0x4C) == "game-nopage.s:25");
+
+    // CRLF line ends read the same
+    std::string crlf;
+    for (char c : fixture("game.prn")) {
+        if (c == '\n') crlf += '\r';
+        crlf += c;
+    }
+    SourceListing w;
+    CHECK(parse(w, crlf, "game.prn") == ListingParse::Ok && w.lines().size() == l.lines().size() && whereAt(w, 0x58) == "game.s:29");
+}
+
+static void testNotListings() {
+    SourceListing l;
+    CHECK(parse(l, "", "x.lst") == ListingParse::NotListing);
+    CHECK(parse(l, "hello world\nthis is not a listing\n", "x.lst") == ListingParse::NotListing && l.empty());
+    std::string bin("\x01\x50\x00\x03\x00\x00\x00\x00\xFF\xFE", 10);
+    CHECK(parse(l, bin, "x.cof") == ListingParse::NotListing);
+    // a source file is not a listing
+    CHECK(parse(l, fixture("game.s"), "game.s") == ListingParse::NotListing);
+    // the listing's columns, but nothing emitted
+    const std::string onlyEqu =
+        "    1           =00F02110               G_PC\tequ\t$F02110\n"
+        "    2                                   ; nothing else\n";
+    CHECK(parse(l, onlyEqu, "regs.lst") == ListingParse::NoCode && l.empty() && l.lines().size() == 2);
+    // bytes with no location, or a broken byte pair, do not fit
+    CHECK(parse(l, "    1            4E75                   rts\n", "x.lst") == ListingParse::NotListing);
+    CHECK(parse(l, "    1  00000000  4E7                    rts\n", "x.lst") == ListingParse::NotListing);
+}
+
+// ---- code found by its bytes -----------------------------------------------------------------------------------------
+
+struct Machine {
+    Bytes text;   // the 68000 code as linked at $802000 (fixups filled in)
+    Bytes gpu;    // GPU RAM at $F03000 after the copy, with what was there before in front
+    static constexpr uint32_t kText = 0x802000, kGpu = 0xF03000;
+    static constexpr size_t kGpuPad = 16;
+};
+
+static Machine machine(const SourceListing& l) {
+    Machine m;
+    m.text = l.runs()[0].bytes;
+    m.text.resize(0x3C + 16, 0);   // ds.l 4
+    const Bytes& g = l.runs()[1].bytes;
+    m.text.insert(m.text.end(), g.begin(), g.end());
+    auto put32 = [&m](size_t at, uint32_t v) {
+        for (int i = 0; i < 4; i++) m.text[at + i] = (uint8_t)(v >> (24 - 8 * i));
+    };
+    put32(0x02, Machine::kText + 0x4C);   // move.l #gpu_code,a0
+    put32(0x18, Machine::kText + 0x28);   // jsr init
+    m.gpu.assign(Machine::kGpuPad, 0);
+    m.gpu.insert(m.gpu.end(), g.begin(), g.end());
+    return m;
+}
+
+static SourceHit at(const SourceListing& l, const Bytes& mem, size_t off, uint32_t addr) {
+    return l.match(mem.data() + off, off, mem.size() - off, addr);
+}
+
+static void testMatch() {
+    SourceListing l;
+    CHECK(parse(l, fixture("game.prn"), "game.prn") == ListingParse::Ok);
+    const Machine m = machine(l);
+
+    // the 68000 code where it was linked: the listing says 0, memory says $802000
+    SourceHit h = at(l, m.text, 0x10, Machine::kText + 0x10);
+    CHECK(h.found() && l.where(h) == "game.s:12" && h.candidates == 1);
+    h = at(l, m.text, 0x00, Machine::kText);
+    CHECK(h.found() && l.where(h) == "game.s:9");                // its own bytes differ from the listing's xx
+    h = at(l, m.text, 0x16, Machine::kText + 0x16);
+    CHECK(h.found() && l.where(h) == "game.s:14");               // jsr init
+    h = at(l, m.text, 0x1C, Machine::kText + 0x1C);
+    CHECK(h.found() && l.lineOf(h)->expanded && l.where(h) == "game.s:15");
+    h = at(l, m.text, 0x2C, Machine::kText + 0x2C);
+    CHECK(h.found() && l.where(h) == "game.s:19");               // a lone rts, placed by what is around it
+
+    // the GPU code copied to GPU RAM: no address agrees, the bytes do
+    for (uint32_t k = 0; k < 6; k++) {
+        static const uint32_t offs[6] = {0, 6, 8, 10, 12, 14};
+        static const char* const want[6] = {"game.s:25", "game.s:26", "game.s:27", "game.s:28", "game.s:29", "game.s:30"};
+        h = at(l, m.gpu, Machine::kGpuPad + offs[k], Machine::kGpu + offs[k]);
+        CHECK(h.found() && l.where(h) == want[k]);
+    }
+    // ...and in the cartridge copy it came from (the same lines)
+    h = at(l, m.text, 0x4C, Machine::kText + 0x4C);
+    CHECK(h.found() && l.where(h) == "game.s:25");
+
+    // the same code twice: with only its own bytes to go on, both fit
+    const Bytes dup(m.text.begin() + 0x5C, m.text.begin() + 0x64);
+    h = l.match(dup.data(), 0, dup.size(), 0x80205C);
+    CHECK(!h.found() && h.candidates == 2 && h.score == 8);
+    // ...the listing's own address settles it (an absolute build)
+    h = l.match(dup.data(), 0, dup.size(), 0x64);
+    CHECK(h.found() && l.where(h) == "game.s:36");
+    // ...and so does what is around it
+    h = at(l, m.text, 0x5C, Machine::kText + 0x5C);
+    CHECK(h.found() && l.where(h) == "game.s:33");
+    h = at(l, m.text, 0x64, Machine::kText + 0x64);
+    CHECK(h.found() && l.where(h) == "game.s:36");
+
+    // too little to go on: a lone RTS or NOP matches nothing
+    const Bytes rts = {0x4E, 0x75};
+    h = l.match(rts.data(), 0, rts.size(), 0x2C);
+    CHECK(!h.found() && h.candidates == 0);
+    // code that differs from the listing (patched, or another build) is not claimed
+    Bytes patched = m.text;
+    patched[0x13] ^= 0xFF;   // dbra's displacement
+    h = at(l, patched, 0x12, Machine::kText + 0x12);
+    CHECK(!h.found());
+    h = at(l, patched, 0x10, Machine::kText + 0x10);
+    CHECK(h.found() && l.where(h) == "game.s:12");   // the line before still matches (its context stops at the patch)
+    // not an instruction start in the listing (the middle of lea)
+    h = at(l, m.text, 0x08, Machine::kText + 0x08);
+    CHECK(!h.found());
+    // nothing readable
+    CHECK(!l.match(nullptr, 0, 0, 0).found());
+    CHECK(!l.match(m.text.data(), 0, 0, 0).found());
+    // an instruction the window cuts short is not matched against the whole line
+    h = l.match(m.text.data() + 0x06, 0, 4, Machine::kText + 6);
+    CHECK(!h.found());
+}
+
+static void testRows() {
+    SourceListing l;
+    CHECK(parse(l, fixture("game.prn"), "game.prn") == ListingParse::Ok);
+    // the CPU debugger's GPU tab at $F03000: the disassembler's bytes, words apart
+    std::vector<CodeRow> rows = {
+        {0xF03000, "9801 0058 00F0"}, {0xF03006, "8C02"}, {0xF03008, "0822"}, {0xF0300A, "BC22"},
+        {0xF0300C, "D7A0"},           {0xF0300E, "E400"}, {0xF03010, "0000"}, {0xF03012, ""},
+        {0xF03020, "4E75"},
+    };
+    std::vector<SourceHit> hits = l.matchRows(rows);
+    CHECK(hits.size() == rows.size());
+    static const char* const want[6] = {"game.s:25", "game.s:26", "game.s:27", "game.s:28", "game.s:29", "game.s:30"};
+    for (size_t i = 0; i < 6; i++) CHECK(hits[i].found() && l.where(hits[i]) == want[i]);
+    CHECK(!hits[6].found() && !hits[7].found() && !hits[8].found());   // past the code, no bytes, a lone rts elsewhere
+    // a row that does not follow the one above starts new context: dup2's rts alone is ambiguous with dup1's
+    rows = {{0x802060, "5242"}, {0x802062, "4E75"}, {0x900000, "343C 5555"}, {0x900004, "5242"}, {0x900006, "4E75"}};
+    hits = l.matchRows(rows);
+    CHECK(!hits[0].found() && hits[0].candidates == 2);   // 5242 4E75 fits both blocks
+    CHECK(!hits[2].found() && hits[2].candidates == 2);
+    // bad hex is no bytes
+    rows = {{0x802010, "22D8"}, {0x802012, "51C8 FFFG"}};
+    hits = l.matchRows(rows);
+    CHECK(!hits[1].found());
+    // an empty listing answers nothing
+    SourceListing none;
+    CHECK(none.matchRows(rows).size() == 2 && !none.matchRows(rows)[0].found());
+
+    Bytes b;
+    CHECK(parseCodeHex("4EB9 0080 2340", b) && b.size() == 6 && b[0] == 0x4E && b[5] == 0x40);
+    CHECK(!parseCodeHex("4EB", b) && !parseCodeHex("4G", b));
+    CHECK(parseCodeHex("", b) && b.empty());
+}
+
+// ---- the store -------------------------------------------------------------------------------------------------------
+
+static void testStore() {
+    std::map<std::string, std::string> files;
+    files["/w/game.prn"] = fixture("game.prn");
+    files["/w/other.lst"] = fixture("game-nopage.lst");
+    files["/w/bad.lst"] = "not a listing\n";
+    int reads = 0;
+    ListingStore st;
+    st.reader = [&](const std::string& path, std::vector<unsigned char>& out) {
+        reads++;
+        auto it = files.find(path);
+        if (it == files.end()) return false;
+        out.assign(it->second.begin(), it->second.end());
+        return true;
+    };
+    CHECK(st.stale() && !st.ensure() && !st.statusIsError() && st.status() == "No game is loaded");
+    // beside the content: .lst first, then .prn
+    st.setContent("/w/game.j64");
+    CHECK(st.ensure() && st.sourcePath() == "/w/game.prn" && !st.statusIsError());
+    CHECK(st.status().find("44 source lines") == 0 && st.status().find("game.prn") != std::string::npos);
+    const uint64_t gen = st.generation();
+    const int before = reads;
+    CHECK(st.ensure() && reads == before && st.generation() == gen);   // read once
+    st.invalidate();
+    CHECK(st.ensure() && reads > before && st.generation() == gen + 1);
+    // a content with no listing beside it
+    st.setContent("/w/nothing.j64");
+    CHECK(!st.ensure() && !st.statusIsError() && st.status().find("No listing") == 0);
+    // picked by hand: wins, and goes with the content
+    st.setPicked("/w/other.lst");
+    CHECK(st.ensure() && st.sourcePath() == "/w/other.lst");
+    st.setContent("/w/game.j64");
+    CHECK(st.ensure() && st.sourcePath() == "/w/game.prn");
+    // pinned (--listing): stays across contents
+    st.setPicked("/w/other.lst", true);
+    st.setContent("/w/nothing.j64");
+    CHECK(st.ensure() && st.sourcePath() == "/w/other.lst");
+    st.dropPicked();
+    CHECK(st.pickedPath() == "/w/other.lst");
+    // a picked file that is not a listing, or not there: an error, and nothing to match
+    st.setPicked("/w/bad.lst");
+    CHECK(!st.ensure() && st.statusIsError() && st.status().find("not an rmac listing") != std::string::npos && st.empty());
+    st.setPicked("/w/gone.lst");
+    CHECK(!st.ensure() && st.statusIsError() && st.status().find("Could not read") == 0);
+    st.dropPicked();
+    CHECK(st.pickedPath().empty() && st.stale());
+
+    // the default reader, from disk
+    ListingStore disk;
+    disk.setPicked(fixturePath("game.prn"));
+    CHECK(disk.ensure() && disk.listing().codes().size() == 24);
+}
+
+int main() {
+    testParse();
+    testNotListings();
+    testMatch();
+    testRows();
+    testStore();
+    std::printf("debug_listing_test: %d checks, %d failed\n", g_checks, g_fail);
+    return g_fail ? 1 : 0;
+}

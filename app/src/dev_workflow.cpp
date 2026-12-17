@@ -1,5 +1,5 @@
 // The developer loop around the debugger (docs/app-debug-tools.md, "Homebrew workflow"): Break at start, breakpoints
-// that survive a rebuild, reload when the file changes, and the command line's --break / --watch / --symbols.
+// that survive a rebuild, reload when the file changes, and the command line's --break / --watch / --symbols / --listing.
 //
 // A load has three debugger steps, because the core lives on the emulation thread and the breakpoint list on the UI's:
 //   planDebugBoot       UI thread, before the load call: what to arm (the list of the program being reloaded, moved to
@@ -49,6 +49,15 @@ App::DebugBoot App::planDebugBoot(const std::string& path) {
     b.sameProgram = !path.empty() && host.isLoaded() && path == host.loadedPath();
     sym.setContent(path);
     sym.invalidate();   // read again on first use: the same path can be a new build
+    debug.listing().setContent(path);
+    debug.listing().invalidate();   // likewise the listing: a rebuild writes a new one
+    if (devListingPending_ && !path.empty() && toolsAllowedNextGame()) {   // --listing: say once what it holds, or why not
+        devListingPending_ = false;
+        ListingStore& lst = debug.listing();
+        lst.ensure();
+        if (lst.statusIsError()) b.notes.push_back("--listing: " + lst.status());
+        else std::fprintf(stderr, "[debug] --listing: %s\n", lst.status().c_str());
+    }
     if (!toolsAllowedNextGame()) return b;   // hardcore: no tools, so nothing to arm (and no halt)
     if (b.sameProgram) {
         b.carry = debug.carry();

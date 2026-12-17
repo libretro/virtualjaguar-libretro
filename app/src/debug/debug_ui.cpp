@@ -22,6 +22,10 @@ void SDLCALL symbolFilePicked(void*, const char* const* files, int) {
     if (files && files[0]) symbolsToolFilePicked(files[0]);
 }
 
+void SDLCALL listingFilePicked(void*, const char* const* files, int) {
+    if (files && files[0]) symbolsToolListingPicked(files[0]);
+}
+
 }  // namespace
 
 void drawToolsMenu(App& app) {
@@ -142,8 +146,13 @@ void addDebugTools(App& app) {
                        SymbolsUiContext ctx;
                        ctx.contentPath = [&app] { return app.host.contentPath(); };
                        ctx.pickFile = [&app] {
-                           static const SDL_DialogFileFilter flt[2] = {{"Jaguar executables", "cof;abs"}, {"All files", "*"}};
-                           vj::files::openFile(symbolFilePicked, nullptr, app.window(), flt, 2, nullptr, false);
+                           static const SDL_DialogFileFilter flt[3] = {
+                               {"Jaguar executables", "cof;abs"}, {"Symbol lists", "sym;txt"}, {"All files", "*"}};
+                           vj::files::openFile(symbolFilePicked, nullptr, app.window(), flt, 3, nullptr, false);
+                       };
+                       ctx.pickListing = [&app] {
+                           static const SDL_DialogFileFilter flt[2] = {{"rmac listings", "prn;lst"}, {"All files", "*"}};
+                           vj::files::openFile(listingFilePicked, nullptr, app.window(), flt, 2, nullptr, false);
                        };
                        ctx.showCpu = [&s](int target, unsigned addr) { showCpuAt(s, target, addr); };
                        ctx.showMemory = [&s](unsigned addr) { showMemoryAt(s, addr); };

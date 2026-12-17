@@ -1,0 +1,170 @@
+// Source-level debugging from rmac listings (#1313): which line of the program's source emitted the code at an
+// address.  No ImGui and no core, so it unit-tests on text and bytes (app/tests/debug_listing_test.cpp, fixtures in
+// app/tests/fixtures/listing).
+//
+// The listing is what `rmac -l` writes (rmac's listing.c; the default name is <source>.prn, `-lNAME` picks another,
+// `-l*` leaves out the page headers).  One line per source line, at fixed columns:
+//
+//   0    0    1    1    2    2    3    3    4
+//   0....5....0....5....0....5....0....5....0....
+//   nnnnn  aaaaaaaa  dddddddddddddddddddd T source text
+//          aaaaaaaa  dddd                       (the same line's next bytes: no number, no source)
+//   nnnnn           =vvvvvvvv                   (equ / set)
+//
+// nnnnn is the line number in its file (left blank inside a macro or rept expansion), aaaaaaaa the location counter
+// when the line emitted or reserved something, then the bytes it emitted in memory order -- two hex digits each, at
+// most ten per row, "xx" for a byte a relocation fills in at link time -- and a tag: ' ', '@' a macro expansion,
+// '#' a rept block, '.' a macro definition, '-' a line in a false conditional.  Pages start with a form feed, a header
+// that names the file being assembled ("... game.s  Page 2  ...  RMAC 2.x.y (platform)"), a subtitle line and a blank
+// line.
+//
+// The location is the section's own counter, not where the code runs: a relocatable object starts at 0, and GPU / DSP
+// code assembled at $F03000 / $F1B000 sits somewhere in the cartridge or main RAM until the 68000 copies it there.  So
+// code is found by its bytes, not by its address: the bytes of contiguous lines are kept as runs, and a window of
+// memory around an address is compared with every place in the runs that starts with the same instruction word.  The
+// place that agrees over the most known bytes wins ("xx" matches anything and counts for nothing); a tie is ambiguous
+// (the same code assembled twice) unless the listing's own address settles it.
+//
+// Which file a line belongs to: the page header names the file when the page starts; between headers an `include`
+// line followed by a line 1 enters the included file, and the line after the include line returns to the includer.
+// Without headers (`-l*`) the first file is the listing's name with `.s`.
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace vj {
+
+struct SourceLine {
+    uint32_t file = 0;       // index into SourceListing::files()
+    uint32_t line = 0;       // the line number in that file; an expansion has the number of the line that invoked it
+    bool expanded = false;   // a macro or rept expansion line (the listing printed no number)
+    char tag = ' ';
+    std::string text;        // the source text, tabs expanded
+};
+
+// The bytes one source line emitted.
+struct ListingCode {
+    uint32_t source = 0;     // index into lines()
+    uint32_t location = 0;   // the listing's location counter (section-relative for a relocatable object)
+    uint32_t run = 0;        // index into runs()
+    uint32_t pos = 0;        // where its bytes start in that run
+    uint32_t len = 0;
+};
+
+// Bytes of lines that follow each other in memory.
+struct ListingRun {
+    uint32_t location = 0;          // the location counter of the first byte
+    std::vector<uint8_t> bytes;
+    std::vector<uint8_t> known;     // 0: "xx" in the listing (a relocation): matches any byte
+};
+
+// Where an address came from.
+struct SourceHit {
+    int code = -1;           // index into codes(): the line whose bytes start at the address; -1: none (or ambiguous)
+    unsigned candidates = 0; // places that agree as well as the best one (2 or more: the same code is in several places)
+    unsigned score = 0;      // known bytes that agree around the address
+    bool found() const { return code >= 0; }
+};
+
+// One disassembled instruction: its address and its bytes as hex ("4E75", "4EB9 0080 2340").
+struct CodeRow {
+    uint32_t addr = 0;
+    std::string hex;
+};
+
+enum class ListingParse {
+    Ok,          // lines and code
+    NotListing,  // no line has the listing's columns
+    NoCode,      // a listing, but nothing in it emitted a byte (only equates, or a listing of a data-less file)
+};
+
+class SourceListing {
+public:
+    // `name` is the listing's own path: its stem names the source when no page header does.  Replaces everything.
+    ListingParse parse(const char* text, size_t size, const std::string& name);
+    void clear();
+
+    const std::vector<std::string>& files() const { return files_; }
+    const std::vector<SourceLine>& lines() const { return lines_; }
+    const std::vector<ListingCode>& codes() const { return codes_; }
+    const std::vector<ListingRun>& runs() const { return runs_; }
+    bool empty() const { return codes_.empty(); }
+    size_t codeBytes() const;
+
+    // Fewer known bytes than this never make a match: a lone RTS or NOP is everywhere.
+    static constexpr unsigned kMinScore = 4;
+
+    // The instruction at `mem[0]`, whose address is `addr`: mem[-before .. after) are readable bytes of memory around it.
+    SourceHit match(const uint8_t* mem, size_t before, size_t after, uint32_t addr) const;
+    // A disassembly listing, top to bottom: every row is matched with the rows around it as its context (rows that do
+    // not follow each other in memory, or have no bytes, split the context).  One hit per row.
+    std::vector<SourceHit> matchRows(const std::vector<CodeRow>& rows) const;
+
+    const SourceLine* lineOf(const SourceHit& h) const;
+    // "game.s:42" (the file's name without its folders), "" for no line.
+    std::string where(const SourceHit& h) const;
+    std::string where(const SourceLine& l) const;
+
+private:
+    void buildIndex();
+
+    std::vector<std::string> files_;
+    std::vector<SourceLine> lines_;
+    std::vector<ListingCode> codes_;
+    std::vector<ListingRun> runs_;
+    std::vector<std::pair<uint16_t, uint32_t>> index_;   // (first two bytes, code), sorted
+    std::vector<uint32_t> loose_;                        // codes whose first two bytes are not both known
+};
+
+// The listing the session uses, shared by the CPU debugger and the command line.  Where it comes from, in order: a file
+// chosen by hand (Symbols > Load listing..., or --listing), then a .lst or .prn with the content's name beside it.
+// Nothing is read until ensure().  UI thread only.
+class ListingStore {
+public:
+    // Reads a whole file; false when it is missing, not a regular file or implausibly large.  Empty: a plain binary read
+    // with a 64 MiB cap (the Symbols window installs one that goes through the app's own file access).
+    using Reader = std::function<bool(const std::string& path, std::vector<unsigned char>& out)>;
+    Reader reader;
+
+    void setContent(const std::string& path);   // a changed path forgets a file picked by hand (not a pinned one)
+    void setPicked(const std::string& path, bool pinned = false);
+    void dropPicked();
+    void invalidate() { stale_ = true; }        // the file may have changed (a rebuild): the next ensure() reads again
+    bool ensure();                              // reads if stale; true when there is code to match
+    bool stale() const { return stale_; }
+
+    const SourceListing& listing() const { return listing_; }
+    bool empty() const { return listing_.empty(); }
+    const std::string& contentPath() const { return contentPath_; }
+    const std::string& pickedPath() const { return pickedPath_; }
+    const std::string& sourcePath() const { return sourcePath_; }   // where the current listing came from, "" for none
+    const std::string& status() const { return status_; }
+    bool statusIsError() const { return statusIsError_; }
+    uint64_t generation() const { return generation_; }             // bumps on every read
+
+private:
+    ListingParse read(const std::string& path, bool& readable);
+    void load();
+    void setStatus(const std::string& m, bool err) {
+        status_ = m;
+        statusIsError_ = err;
+    }
+
+    std::string contentPath_, pickedPath_, sourcePath_;
+    bool pinned_ = false;
+    bool stale_ = true;
+    SourceListing listing_;
+    std::string status_;
+    bool statusIsError_ = false;
+    uint64_t generation_ = 0;
+};
+
+// The bytes of a hex string, spaces ignored ("4EB9 0080 2340"); false when it holds anything else or an odd digit.
+bool parseCodeHex(const std::string& hex, std::vector<uint8_t>& out);
+
+}  // namespace vj

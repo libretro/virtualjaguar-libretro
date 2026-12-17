@@ -3,6 +3,7 @@
 
 #include "debug_session.h"
 #include "paths.h"
+#include "source_listing.h"
 #include "symbol_store.h"
 #include "symbol_table.h"
 #include "ui_util.h"
@@ -43,8 +44,14 @@ struct State {
     std::string status;
     bool statusIsError = false;
 
+    ListingStore* listing = nullptr;   // the session's listing (DebugSession::listing()): the CPU debugger's source lines
+    uint64_t listingGen = ~0ull;
+    std::string listingStatus;
+    bool listingIsError = false;
+
     std::mutex pendingLock;        // the dialog's answer can arrive on another thread
     std::string pendingPath;
+    std::string pendingListing;
 };
 State g;
 
@@ -80,6 +87,24 @@ void syncSource(bool reload = false) {
     }
     if (reload) st.invalidate();
     st.ensure();
+    if (g.listing) {
+        ListingStore& ls = *g.listing;
+        ls.setContent(g.ctx.contentPath ? g.ctx.contentPath() : std::string());
+        {
+            std::lock_guard<std::mutex> lk(g.pendingLock);
+            if (!g.pendingListing.empty()) {
+                ls.setPicked(g.pendingListing);
+                g.pendingListing.clear();
+            }
+        }
+        if (reload) ls.invalidate();
+        ls.ensure();
+        if (g.listingGen != ls.generation()) {
+            g.listingGen = ls.generation();
+            g.listingStatus = "Listing: " + ls.status();
+            g.listingIsError = ls.statusIsError();
+        }
+    }
     if (g.storeGen == st.generation() && g.shown) return;
     g.shown = true;
     g.storeGen = st.generation();
@@ -196,10 +221,11 @@ void drawRow(DebugSession& s, const Symbol& sym) {
     ImGui::TextDisabled("%s", dbgTargetName(target));
 }
 
-void drawTable(DebugSession& s) {
+void drawTable(DebugSession& s, int statusLines) {
     const ImGuiTableFlags flags = ImGuiTableFlags_Sortable | ImGuiTableFlags_ScrollY | ImGuiTableFlags_RowBg |
                                   ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_Resizable | ImGuiTableFlags_SizingFixedFit;
-    if (!ImGui::BeginTable("##symbols", 5, flags, ImVec2(0, -ImGui::GetFrameHeightWithSpacing()))) return;
+    const float below = ImGui::GetFrameHeightWithSpacing() + ImGui::GetTextLineHeightWithSpacing() * (float)(statusLines - 1);
+    if (!ImGui::BeginTable("##symbols", 5, flags, ImVec2(0, -below))) return;
     ImGui::TableSetupScrollFreeze(0, 1);
     ImGui::TableSetupColumn("BP", ImGuiTableColumnFlags_NoSort | ImGuiTableColumnFlags_WidthFixed, ui::em(2.0f), kColBreak);
     ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_DefaultSort | ImGuiTableColumnFlags_WidthFixed, ui::em(5.5f), kColValue);
@@ -233,18 +259,30 @@ void drawWindow(DebugSession& s) {
     const bool shown = ui::beginWindow("Symbols", &g.open);
     ui::keepOnScreen();
     if (shown) {
-        const float buttons = ui::em(9.0f);
+        const float buttons = ui::em(17.0f);
         ImGui::SetNextItemWidth(-buttons);
         if (ImGui::InputTextWithHint("##symbol_search", "Search names or hex values", g.search, sizeof g.search)) g.viewDirty = true;
         ImGui::SameLine();
         ImGui::BeginDisabled(!g.ctx.pickFile);
         if (ImGui::Button("Load...")) g.ctx.pickFile();
         ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Names from a .cof, .abs or .sym list");
+        ImGui::SameLine();
+        ImGui::BeginDisabled(!g.ctx.pickListing);
+        if (ImGui::Button("Load listing...")) g.ctx.pickListing();
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("Source lines for the CPU debugger from an rmac listing (rmac -l writes a .prn)");
         ImGui::SameLine();
         if (ImGui::Button("Reload")) syncSource(true);
-        drawTable(s);
+        const bool listingLine = !g.listingStatus.empty();
+        drawTable(s, listingLine ? 2 : 1);
         if (g.statusIsError) ImGui::TextColored(ui::vec4(ui::pal().warning), "%s", g.status.c_str());
         else ImGui::TextDisabled("%s", g.status.c_str());
+        if (listingLine) {
+            if (g.listingIsError) ImGui::TextColored(ui::vec4(ui::pal().warning), "%s", g.listingStatus.c_str());
+            else ImGui::TextDisabled("%s", g.listingStatus.c_str());
+        }
     }
     ImGui::End();
 }
@@ -258,6 +296,9 @@ void forget() {
     g.storeGen = ~0ull;
     g.shown = false;
     if (g.store) g.store->dropPicked();
+    if (g.listing) g.listing->dropPicked();
+    g.listingGen = ~0ull;
+    g.listingStatus.clear();
     setStatus("", false);
 }
 
@@ -273,12 +314,15 @@ void registerSymbolsTool(DebugSession& s, const SymbolsUiContext& ctx) {
     s.registerTool(t);
     g.store = &s.symbols();
     g.store->reader = readSymbolFile;
+    g.listing = &s.listing();
+    g.listing->reader = readSymbolFile;
     if (g.hooked) return;   // one session per process; the hook is added once
     g.hooked = true;
     s.onForcedClose.push_back([](const char* why) {
         // A reload of the same program keeps the window: App marked the table stale, the next draw reads the new build.
         if (why && !std::strcmp(why, "reload")) {
             g.storeGen = ~0ull;
+            g.listingGen = ~0ull;
             return;
         }
         forget();
@@ -294,6 +338,11 @@ void drawSymbolsTool(DebugSession& s) {
 void symbolsToolFilePicked(const std::string& path) {
     std::lock_guard<std::mutex> lk(g.pendingLock);
     g.pendingPath = path;
+}
+
+void symbolsToolListingPicked(const std::string& path) {
+    std::lock_guard<std::mutex> lk(g.pendingLock);
+    g.pendingListing = path;
 }
 
 namespace symbols_test {
@@ -316,6 +365,7 @@ void toggleBreakpoint(DebugSession& s, size_t row) {
 }
 const std::string& status() { return g.status; }
 bool statusIsError() { return g.statusIsError; }
+const std::string& listingStatus() { return g.listingStatus; }
 }  // namespace symbols_test
 
 }  // namespace vj

@@ -1,0 +1,45 @@
+    1                                   ; listing fixture for debug_listing_test (#1313)
+    2                                   	.include	"jaguar.inc"
+    1                                   ; two registers
+    2           =00F02110               G_PC	equ	$F02110
+    3           =00F00058               BG	equ	$F00058
+    4                                   ; end of jaguar.inc
+    3                                   	.68000
+    4                                   	.text
+    5                                   	.macro	setbg
+    6                                 . 	move.w	#\1,BG
+    7                                 . 	.endm
+    8                                   start:
+    9  00000000  207Cxxxxxxxx           	move.l	#gpu_code,a0	; relocated
+   10  00000006  43F900F03000           	lea	$F03000,a1
+   11  0000000C  303C0003               	move.w	#(gpu_end-gpu_code)/4-1,d0
+   12  00000010  22D8                   .copy:	move.l	(a0)+,(a1)+
+   13  00000012  51C8FFFC               	dbra	d0,.copy
+   14  00000016  4EB9xxxxxxxx           	jsr	init
+   15                                   	setbg	$1234
+       0000001C  33FC123400F00058     @ 	move.w	#$1234,BG
+   16  00000024  4E71                   loop:	nop
+   17  00000026  60FC                   	bra.s	loop
+   18  00000028  323C1234               init:	move.w	#$1234,d1
+   19  0000002C  4E75                   	rts
+   20  0000002E  48656C6C6F204A616775   msg:	dc.b	"Hello Jaguar!",0
+       00000038  61722100               
+   21  0000003C                         	ds.l	4
+   22                                   	.gpu
+   23                                   	.org	$F03000
+   24                                   gpu_code:
+   25  0000004C  9801005800F0           	movei	#BG,r1
+   26  00000052  8C02                   	moveq	#0,r2
+   27  00000054  0822                   gloop:	addq	#1,r2
+   28  00000056  BC22                   	store	r2,(r1)
+   29  00000058  D7A0                   	jr	gloop
+   30  0000005A  E400                   	nop
+   31                                   gpu_end:
+   32                                   	.68000
+   33  0000005C  343C5555               dup1:	move.w	#$5555,d2
+   34  00000060  5242                   	addq.w	#1,d2
+   35  00000062  4E75                   	rts
+   36  00000064  343C5555               dup2:	move.w	#$5555,d2
+   37  00000068  5242                   	addq.w	#1,d2
+   38  0000006A  4E75                   	rts
+                                        ; the end

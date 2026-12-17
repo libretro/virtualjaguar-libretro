@@ -6,6 +6,7 @@
 #include "debug_mock.h"
 #include "debug_session.h"
 #include "debug_ui_fixture.h"
+#include "source_listing.h"
 
 #include "imgui.h"
 
@@ -145,6 +146,42 @@ int main() {
         CHECK(!s.watch().set && s.breakpoints().empty() && CountingIface::offCore() == 0);
         s.symbols().setContent("");
         settle(s, 2);
+    }
+
+    // 5c. Source lines (#1313): the fixture listing's 68000 code, linked at $2000 (its listing says 0), resolves row by
+    //     row by its bytes; drawing them costs no core call.
+    {
+        s.listing().setPicked(std::string(VJ_LISTING_FIXTURES) + "/game.prn");
+        CHECK(s.listing().ensure() && !s.listing().statusIsError());
+        const ListingRun run = s.listing().listing().runs().at(0);
+        std::vector<uint8_t>& ram = fx.mock.dram();
+        for (size_t i = 0; i < run.bytes.size(); i++) ram[0x2000 + i] = run.bytes[i];
+        auto put32 = [&ram](unsigned at, unsigned v) {
+            for (int i = 0; i < 4; i++) ram[at + (unsigned)i] = (uint8_t)(v >> (24 - 8 * i));
+        };
+        put32(0x2002, 0x204C);   // move.l #gpu_code,a0
+        put32(0x2018, 0x2028);   // jsr init
+        showCpuAt(s, VJ_DBG_TARGET_M68K, 0x2000);
+        settle(s, 8);
+        CHECK(cpu_test::rowCount() >= 8);
+        CHECK(cpu_test::sourceAt(s, 0x2000) == "game.s:9  move.l  #gpu_code,a0    ; relocated");
+        CHECK(cpu_test::sourceAt(s, 0x2010) == "game.s:12  .copy:  move.l  (a0)+,(a1)+");
+        CHECK(cpu_test::sourceAt(s, 0x2016) == "game.s:14  jsr     init");
+        CHECK(cpu_test::sourceAt(s, 0x201C) == "game.s:15  move.w  #$1234,BG");   // the macro's line
+        CHECK(cpu_test::sourceAt(s, 0x2008).empty());                             // not a row (inside the lea)
+        const UiFixture::Mark src = fx.mark();
+        for (int i = 0; i < 30; i++) frame(s);
+        CHECK(fx.quietSince(src) && CountingIface::offCore() == 0);
+        // a patched instruction is no longer that line
+        ram[0x2013] ^= 0xFF;
+        s.requestRefresh();
+        settle(s, 4);
+        CHECK(cpu_test::sourceAt(s, 0x2012).empty() && cpu_test::sourceAt(s, 0x2010) == "game.s:12  .copy:  move.l  (a0)+,(a1)+");
+        ram[0x2013] ^= 0xFF;
+        // no listing: no source lines
+        s.listing().setPicked("");
+        settle(s, 3);
+        CHECK(cpu_test::sourceAt(s, 0x2010).empty());
     }
 
     // 6. Closing the window drops its requests: the copier has nothing to serve.
