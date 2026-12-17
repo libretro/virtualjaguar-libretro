@@ -222,6 +222,8 @@ std::string serverProblem(const std::string& serverIn)
             const size_t amp = query.find('&', i);
             const std::string part = query.substr(i, amp == std::string::npos ? std::string::npos : amp - i);
             const std::string name = part.substr(0, part.find('='));
+            // rtmp://host/app?KEY: a bare word is a key to the redactor (stream_redact.cpp), so it is not kept in the settings either.
+            if (!part.empty() && name == part && (p == StreamProto::Rtmp || p == StreamProto::Rtmps)) return "Take the stream key out of the address and put it in the key field.";
             if (!name.empty() && sensitiveQueryName(name)) return "Take the key, token or passphrase out of the address and put it in the key field.";
             if (amp == std::string::npos) break;
             i = amp + 1;

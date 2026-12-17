@@ -3808,7 +3808,7 @@ static void check_variables(void)
       if (bp_env && bp_env[0] && strlen(bp_env) < sizeof(bp_path))
       {
          bp_mask |= BUSPROF_OUT_JSON;
-         snprintf(bp_path, sizeof(bp_path), "%s", bp_env);
+         memcpy(bp_path, bp_env, strlen(bp_env) + 1);   /* length checked above */
       }
       else if (bp_mask & BUSPROF_OUT_JSON)
       {
