@@ -158,7 +158,7 @@ when the phrase is not in readable memory) and, by type:
 |---|---|
 | bitmap, scaled | `ypos`, `height`, `data` (address), `xpos` (signed), `depth`, `bpp`, `pitch`, `dwidth`, `iwidth`, `palette_index`, `reflect`, `rmw`, `trans`, `release`, `firstpix`, `link`; scaled adds `hscale`, `vscale`, `remainder` |
 | gpu | `ypos`, `data` (bits 14-63, shifted down), `next` (the following phrase) |
-| branch | `ypos`, `cc`, `condition` (`ypos==vc`, `ypos>vc`, `ypos<vc`, `obf_set`, `second_half`), `next` (fall-through), `link` (taken) |
+| branch | `ypos`, `cc`, `condition` (`ypos==vc`, `ypos>vc`, `ypos<vc`, `obf_set`, `second_half`; cc 0 with `ypos` $7FF is `always`, since the OP takes it on every line), `next` (fall-through), `link` (taken) |
 | stop | `interrupt` |
 | undefined | `ypos`, `next` (the following phrase: the OP skips types 5-7 and goes on there) |
 

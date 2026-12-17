@@ -886,10 +886,13 @@ static const char *HWOpTypeName(int type) {
 	}
 }
 
-static const char *HWBranchCond(unsigned cc) {
+/* cc 0 also matches every VC when YPOS is $7FF (op.c: halfline == ypos ||
+ * ypos == 0x7FF; docs/jtrm-object-processor.md), so that branch is always
+ * taken and is reported as such. */
+static const char *HWBranchCond(unsigned cc, unsigned ypos) {
 	switch (cc) {
 	case 0:
-		return "ypos==vc";
+		return ypos == 0x7FFu ? "always" : "ypos==vc";
 	case 1:
 		return "ypos>vc";
 	case 2:
@@ -933,7 +936,7 @@ static void HWOpLatched(HWOut *o, unsigned hi, unsigned lo) {
 		break;
 	case 3:
 		HWU(o, "cc", (lo >> 14) & 7u);
-		HWS(o, "condition", HWBranchCond((lo >> 14) & 7u));
+		HWS(o, "condition", HWBranchCond((lo >> 14) & 7u, (lo >> 3) & 0x7FFu));
 		HWX(o, "link", HWOpBranchLink(hi, lo), 6);
 		break;
 	case 4:
@@ -994,7 +997,7 @@ static void HWOpObject(HWOut *o, const HWOpNode *n, int idx) {
 		break;
 	case 3:
 		HWU(o, "cc", (n->p0l >> 14) & 7u);
-		HWS(o, "condition", HWBranchCond((n->p0l >> 14) & 7u));
+		HWS(o, "condition", HWBranchCond((n->p0l >> 14) & 7u, (n->p0l >> 3) & 0x7FFu));
 		HWOpEdge(o, "next", "next_obj", "next_loop", n, 0);
 		HWOpEdge(o, "link", "link_obj", "link_loop", n, 1);
 		break;

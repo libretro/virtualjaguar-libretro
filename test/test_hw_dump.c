@@ -382,6 +382,19 @@ static void partD(harness_config *cfg)
     free(j);
     free(t);
 
+    /* D1b: cc 0 with YPOS $7FF is taken on every line (op.c), so its
+     * condition is "always", not "ypos==vc" (Qodo review on #1328). */
+    put_phrase(base + 0x80, link_hi(base + 0x88), link_lo(base + 0x88) | (0u << 14) | (0x7FFu << 3) | 3u);
+    put_phrase(base + 0x88, 0, 4u);
+    set_olp(base + 0x80);
+    j = dump(VJ_DBG_HWDUMP_JSON);
+    CHECK(j != NULL);
+    if (j) {
+        CHECK(strstr(j, "\"type\":\"branch\",\"ypos\":2047,\"cc\":0,\"condition\":\"always\",") != NULL);
+        CHECK(strstr(j, "\"condition\":\"ypos==vc\"") == NULL);
+    }
+    free(j);
+
     /* D2: two bitmaps linking to each other. */
     put_phrase(base + 0x100, link_hi(base + 0x110), link_lo(base + 0x110) | (20u << 14) | (40u << 3) | 0u);
     put_phrase(base + 0x108, 0, (3u << 12) | 5u);           /* depth 3 (8 bpp), xpos 5 */
