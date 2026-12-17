@@ -182,7 +182,7 @@ static void it_flush(void)
                  (unsigned long)r->clock, (unsigned long)r->pc,
                  (unsigned)r->opcode, text, (unsigned long)r->next_pc,
                  (unsigned long)r->rn,
-                 (unsigned long)(r->base + r->wait),
+                 (unsigned long)r->base + (unsigned long)r->wait,
                  (unsigned long)r->base, (unsigned long)r->wait,
                  reason[0] ? reason : "-");
          for (k = 0; k < P__N; k++)
@@ -306,7 +306,7 @@ int instr_trace_configure(unsigned cpu_mask, const char *path,
       it_emit();
       return 0;
    }
-   strcpy(it_path, path);
+   snprintf(it_path, sizeof(it_path), "%s", path);
    it_mask      = cpu_mask;
    it_start_arg = start_frame;
    it_start     = start_frame ? start_frame : it_frame + 1;

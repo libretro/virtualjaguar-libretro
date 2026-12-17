@@ -3407,7 +3407,7 @@ static void check_instr_trace(void)
    }
    if (env && env[0] && strlen(env) < sizeof(path))
    {
-      strcpy(path, env);
+      snprintf(path, sizeof(path), "%s", env);
       e = getenv("VJ_INSTR_TRACE_CPU");
       if (e && instr_trace_parse_cpu(e))
          mask = instr_trace_parse_cpu(e);
@@ -3808,7 +3808,7 @@ static void check_variables(void)
       if (bp_env && bp_env[0] && strlen(bp_env) < sizeof(bp_path))
       {
          bp_mask |= BUSPROF_OUT_JSON;
-         strcpy(bp_path, bp_env);
+         snprintf(bp_path, sizeof(bp_path), "%s", bp_env);
       }
       else if (bp_mask & BUSPROF_OUT_JSON)
       {
