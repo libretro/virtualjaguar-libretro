@@ -18,6 +18,7 @@
  *      and a two-bitmap cycle are found and marked (loop_edges), a run of 600
  *      GPU objects stops at the 512-object limit (truncated), and an OLP
  *      that points at no memory is reported unreadable, not followed.
+ *      Bitmap DEPTH 5 and 6 report 24 and 0 bits per pixel.
  *   E) read-only: a save state taken before a dump is byte-identical to one
  *      taken after it (text and JSON).
  *   F) zero effect on the emulation: 120 frames with a text AND a JSON dump
@@ -390,6 +391,32 @@ static void partD(harness_config *cfg)
         CHECK(strstr(j, "\"xpos\":-1,\"depth\":4,\"bpp\":16") != NULL);
     }
     free(j);
+
+    /* D2b: DEPTH codes 5 and 6 (Qodo review on #1328): 5 is 24-bit RGB,
+     * not 1 << 5; 6 is no depth the OP renders (op.c has no path) -> 0.
+     * A bitmap at depth 5 links to a scaled bitmap at depth 6, then a stop. */
+    put_phrase(base + 0x200, link_hi(base + 0x210), link_lo(base + 0x210) | (8u << 14) | (30u << 3) | 0u);
+    put_phrase(base + 0x208, 0, (5u << 12) | 7u);           /* depth 5, xpos 7 */
+    put_phrase(base + 0x210, link_hi(base + 0x228), link_lo(base + 0x228) | (8u << 14) | (31u << 3) | 1u);
+    put_phrase(base + 0x218, 0, (6u << 12) | 9u);           /* depth 6, xpos 9 */
+    put_phrase(base + 0x220, 0, 0x2020u);                   /* hscale/vscale 1.0 */
+    put_phrase(base + 0x228, 0, 4u);
+    set_olp(base + 0x200);
+    j = dump(VJ_DBG_HWDUMP_JSON);
+    t = dump(0);
+    CHECK(j && t);
+    if (j && t) {
+        CHECK(jnum(j, "op_list", "objects") == 3);
+        CHECK(strstr(j, "\"type\":\"bitmap\",\"ypos\":30") != NULL);
+        CHECK(strstr(j, "\"xpos\":7,\"depth\":5,\"bpp\":24") != NULL);
+        CHECK(strstr(j, "\"type\":\"scaled\",\"ypos\":31") != NULL);
+        CHECK(strstr(j, "\"xpos\":9,\"depth\":6,\"bpp\":0") != NULL);
+        CHECK(strstr(j, "\"bpp\":32") == NULL);
+        CHECK(strstr(t, " depth=5 bpp=24 ") != NULL);
+        CHECK(strstr(t, " depth=6 bpp=0 ") != NULL);
+    }
+    free(j);
+    free(t);
 
     /* D3: 600 GPU objects in a row, then a stop: the walk stops at 512. */
     for (i = 0; i < 600; i++)

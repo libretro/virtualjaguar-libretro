@@ -138,6 +138,11 @@ when the phrase is not in readable memory) and, by type:
 | branch | `ypos`, `cc`, `condition` (`ypos==vc`, `ypos>vc`, `ypos<vc`, `obf_set`, `second_half`), `next` (fall-through), `link` (taken) |
 | stop | `interrupt` |
 
+`bpp` is the bits per pixel of `depth`: 1, 2, 4, 8, 16, then 24 for depth 5
+(24-bit RGB, stored 32 bits per pixel), and 0 for 6 and 7, which the OP has
+no rendering path for (`src/tom/op.c`; docs/jtrm-object-processor.md lists
+0-5 only).
+
 Every successor has a `*_obj` (the index it resolved to, `-1` when the walk
 stopped before it) and a `*_loop` flag (the edge closes a cycle).  The raw
 phrases are `p0` (and `p1`, `p2`).  Link decoding is the OP's own, including

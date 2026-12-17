@@ -407,6 +407,12 @@ static const char *const hwLfuNames[16] =
         "S&D", "~(S^D)", "D", "~S|D", "S", "S|~D", "S|D", "ONE"};
 static const char *const hwVideoModeNames[4] =
     {"CRY16", "RGB24", "DIRECT16", "RGB16"};
+/* OP bitmap DEPTH (phrase 1 bits 12-14) -> bits per pixel.  0-5 per
+ * docs/jtrm-object-processor.md and the render paths in src/tom/op.c; code 5
+ * is 24-bit RGB, stored 32 bits per pixel (two pixels per phrase).  op.c
+ * renders nothing for 6 and 7 (no depth path, phraseWidthToPixels 0), so they
+ * report 0.  Not a power of two: 1 << 5 would say 32. */
+static const unsigned hwOpDepthBpp[8] = {1, 2, 4, 8, 16, 24, 0, 0};
 
 /* ------------------------------------------------------------------ */
 /* Sections                                                             */
@@ -848,7 +854,7 @@ static void HWOpObject(HWOut *o, const HWOpNode *n, int idx) {
 		HWX(o, "data", (n->p0h >> 11) << 3, 6);
 		HWI(o, "xpos", (n->p1l & 0x800u) ? (int)(n->p1l & 0xFFFu) - 0x1000 : (int)(n->p1l & 0xFFFu));
 		HWU(o, "depth", depth);
-		HWU(o, "bpp", depth <= 5 ? (1u << depth) : 0u);
+		HWU(o, "bpp", hwOpDepthBpp[depth]);
 		HWU(o, "pitch", (n->p1l >> 15) & 7u);
 		HWU(o, "dwidth", (n->p1l >> 18) & 0x3FFu);
 		HWU(o, "iwidth", ((n->p1l >> 28) & 0xFu) | ((n->p1h & 0x3Fu) << 4));
