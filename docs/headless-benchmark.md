@@ -212,8 +212,10 @@ The time the tool itself spends hashing each frame is subtracted.
 - If `VJ_BUS_PROFILE` is already set, the tool writes the profile there and
   leaves the file in place, with all frames in it, warmup included.
   Otherwise it uses a temporary file and removes it.
-- In the same way, if `VJ_ADVISOR` is already set, `--advisor` is implied,
-  the adviser writes its report there and the file is left in place.
+- In the same way, if `VJ_ADVISOR` is already set, `--advisor` is implied
+  and the report is left in that file.  The adviser writes to a temporary
+  file beside it, which replaces it only when the run succeeds: a failed
+  run leaves an earlier report there untouched.
 
 ## Test
 

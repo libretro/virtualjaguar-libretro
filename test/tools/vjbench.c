@@ -22,8 +22,9 @@
  *
  * --advisor adds the Performance Adviser's report on the measured frames
  * (docs/perf-advisor.md) as "advisor": the tool points VJ_ADVISOR at a temp
- * file (or uses the path already set) with VJ_ADVISOR_SKIP = --warmup and
- * VJ_ADVISOR_EVERY = --frames, and copies the first complete report.
+ * file with VJ_ADVISOR_SKIP = --warmup and VJ_ADVISOR_EVERY = --frames, and
+ * copies the first complete report.  A VJ_ADVISOR path the caller set gets
+ * the file once the run succeeds.
  *
  * Needs only the retro_* ABI: works with a plain `make` core and with a
  * TEST_EXPORTS=1 core alike.
@@ -117,6 +118,24 @@ static void usage(void)
         "                    measured frames (docs/perf-advisor.md)\n"
         "Schema: docs/headless-benchmark.md\n",
         DEFAULT_WARMUP);
+}
+
+/* Move this run's file `from` to `to`, replacing what was there.  When
+ * `from` was never written (the adviser made no report), `to` is removed
+ * so an earlier run's report does not pass for this one's.  rename()
+ * does not replace an existing file on every platform: retry once after
+ * removing it.  1 on success. */
+static int replace_file(const char *from, const char *to)
+{
+    FILE *fp = fopen(from, "rb");
+    if (!fp)
+        return remove(to) == 0 || errno == ENOENT;
+    fclose(fp);
+    if (rename(from, to) == 0)
+        return 1;
+    if (remove(to) != 0 && errno != ENOENT)
+        return 0;
+    return rename(from, to) == 0;
 }
 
 /* The Performance Adviser's report on the measured window: the first
@@ -514,7 +533,7 @@ int main(int argc, char **argv)
     const char *press[MAX_PRESS];
     const char *out_path = NULL, *env_profile, *dram_timing = NULL;
     const char *tmpdir;
-    char profile_path[1024], advisor_path[1024];
+    char profile_path[1024], advisor_path[1024], advisor_dest[1024];
     char *advisor_line = NULL;
     char core_name[128], core_version[128];
     char **hargv;
@@ -627,7 +646,7 @@ int main(int argc, char **argv)
     if (env_profile && env_profile[0]
         && strlen(env_profile) < sizeof(profile_path))
     {
-        strcpy(profile_path, env_profile);
+        snprintf(profile_path, sizeof(profile_path), "%s", env_profile);
         /* A file left there by an earlier run must not be read back as
          * this run's if the core turns out to write none. */
         if (remove(profile_path) != 0 && errno != ENOENT)
@@ -684,32 +703,37 @@ int main(int argc, char **argv)
 
     /* The Performance Adviser: one report covering exactly the measured
      * frames.  Like the bus profile it must be in the environment before
-     * the ROM loads; a VJ_ADVISOR path the caller set also turns it on. */
+     * the ROM loads; a VJ_ADVISOR path the caller set also turns it on.
+     * The core always writes to a temp file of ours, so this run's report
+     * is the only one read back.  A path the caller set is replaced only
+     * once the run has succeeded (the temp sits beside it so the rename
+     * stays on one filesystem): a run that fails leaves it as it was. */
+    advisor_dest[0] = '\0';
     env_advisor = getenv("VJ_ADVISOR");
     if (env_advisor && env_advisor[0]
-        && strlen(env_advisor) < sizeof(advisor_path))
+        && strlen(env_advisor) + 16 < sizeof(advisor_dest))
     {
         want_advisor = 1;
-        strcpy(advisor_path, env_advisor);
-        if (remove(advisor_path) != 0 && errno != ENOENT)
-        {
-            fprintf(stderr, "vjbench: cannot replace the adviser report "
-                            "at '%s'\n", advisor_path);
-            goto fail;
-        }
+        snprintf(advisor_dest, sizeof(advisor_dest), "%s", env_advisor);
     }
-    else if (want_advisor)
+    if (want_advisor)
     {
-        tmpdir = getenv("TMPDIR");
-        if (!tmpdir || !tmpdir[0] || strlen(tmpdir) > 900)
-            tmpdir = "/tmp";
-        snprintf(advisor_path, sizeof(advisor_path),
-                 "%s/vjbench-adv-XXXXXX", tmpdir);
+        if (advisor_dest[0])
+            snprintf(advisor_path, sizeof(advisor_path),
+                     "%s.vjbench-XXXXXX", advisor_dest);
+        else
+        {
+            tmpdir = getenv("TMPDIR");
+            if (!tmpdir || !tmpdir[0] || strlen(tmpdir) > 900)
+                tmpdir = "/tmp";
+            snprintf(advisor_path, sizeof(advisor_path),
+                     "%s/vjbench-adv-XXXXXX", tmpdir);
+        }
         fd = mkstemp(advisor_path);
         if (fd < 0)
         {
-            fprintf(stderr, "vjbench: cannot create a temp file in %s\n",
-                    tmpdir);
+            fprintf(stderr, "vjbench: cannot create a temp file for the "
+                            "adviser report ('%s')\n", advisor_path);
             goto fail;
         }
         close(fd);
@@ -834,13 +858,21 @@ int main(int argc, char **argv)
         goto fail;
     if (own_profile)
         remove(profile_path);
+    own_profile = 0;
     if (want_advisor)
     {
         if (!read_advisor_report(advisor_path, &advisor_line))
             fprintf(stderr, "vjbench: the adviser wrote no complete report "
                             "(\"advisor\" is null)\n");
-        if (own_advisor)
+        if (advisor_dest[0] && !replace_file(advisor_path, advisor_dest))
+        {
+            fprintf(stderr, "vjbench: cannot replace the adviser report "
+                            "at '%s'\n", advisor_dest);
+            goto fail;
+        }
+        if (!advisor_dest[0])
             remove(advisor_path);
+        own_advisor = 0;
     }
 
     for (i = 0; i < cfg.frames; i++)

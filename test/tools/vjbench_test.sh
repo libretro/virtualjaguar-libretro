@@ -279,4 +279,42 @@ if [ -e "$WORK/stale.jsonl" ]; then
     exit 1
 fi
 
+# A report left at VJ_ADVISOR by an earlier run survives a run that fails
+# (here: no core), and no temp file is left beside it.
+mkdir "$WORK/adv"
+echo '{"earlier":true}' > "$WORK/adv/report.jsonl"
+if VJ_ADVISOR="$WORK/adv/report.jsonl" "$BENCH" "$WORK/no-such-core.so" \
+        "$ROM" --frames 5 > "$WORK/adv.json" 2> "$WORK/adv.err"; then
+    echo "FAIL: vjbench exited 0 without a core (VJ_ADVISOR)" >&2
+    exit 1
+fi
+if [ "$(cat "$WORK/adv/report.jsonl")" != '{"earlier":true}' ]; then
+    echo "FAIL: a failed run removed or changed the earlier adviser report" >&2
+    exit 1
+fi
+# A run that succeeds replaces it with this run's report, and the JSON
+# carries the same report.
+VJ_ADVISOR="$WORK/adv/report.jsonl" "$BENCH" "$CORE" "$ROM" --warmup 5 \
+    --frames 10 > "$WORK/adv.json" 2> "$WORK/adv.err" || {
+    echo "FAIL: vjbench with VJ_ADVISOR set exited non-zero" >&2
+    cat "$WORK/adv.err" >&2
+    exit 1
+}
+if [ "$(ls -A "$WORK/adv")" != "report.jsonl" ]; then
+    echo "FAIL: temp files left beside VJ_ADVISOR: $(ls -A "$WORK/adv")" >&2
+    exit 1
+fi
+python3 - "$WORK/adv.json" "$WORK/adv/report.jsonl" <<'PY'
+import json
+import sys
+
+bench = json.load(open(sys.argv[1]))
+lines = [json.loads(l) for l in open(sys.argv[2]) if l.strip()]
+if "earlier" in lines[0]:
+    sys.exit("FAIL: VJ_ADVISOR still holds the earlier report")
+full = [l for l in lines if l.get("partial") is False]
+if not full or bench.get("advisor") != full[0]:
+    sys.exit("FAIL: VJ_ADVISOR file and \"advisor\" disagree")
+PY
+
 echo "vjbench_test: PASS"
