@@ -732,6 +732,52 @@ TEST(explicit_threads_2_and_3_still_name_gpu_dsp) {
     ASSERT_EQ(GDBSessionStepTarget(&g_sess), GDB_TGT_68K);
 }
 
+TEST(vcont_step_thread_picks_the_step_target) {
+    char reply[GDB_PACKET_MAX];
+    int resume, step;
+    setup_two_targets();   /* 68K selected, Hc left at thread 1 */
+
+    /* Explicit thread 2: the GPU steps, whatever thread 1 stands for. */
+    resume = step = 0;
+    GDBHandlePacket(&g_sess, "vCont;s:2", 9, reply, sizeof(reply), &resume, &step);
+    ASSERT_EQ(resume, 1);
+    ASSERT_EQ(step, 1);
+    ASSERT_EQ(GDBSessionStepTarget(&g_sess), GDB_TGT_GPU);
+
+    /* The first step action decides, wherever it sits in the batch. */
+    resume = step = 0;
+    GDBHandlePacket(&g_sess, "vCont;c:2;s:3", 13, reply, sizeof(reply), &resume, &step);
+    ASSERT_EQ(step, 1);
+    ASSERT_EQ(GDBSessionStepTarget(&g_sess), GDB_TGT_DSP);
+
+    /* No thread, "all" and "any" fall back to Hc / the selected target. */
+    GDBHandlePacket(&g_sess, "vCont;s", 7, reply, sizeof(reply), &resume, &step);
+    ASSERT_EQ(GDBSessionStepTarget(&g_sess), GDB_TGT_68K);
+    GDBHandlePacket(&g_sess, "vCont;s:-1", 10, reply, sizeof(reply), &resume, &step);
+    ASSERT_EQ(GDBSessionStepTarget(&g_sess), GDB_TGT_68K);
+    GDBHandlePacket(&g_sess, "vCont;s:0;c", 11, reply, sizeof(reply), &resume, &step);
+    ASSERT_EQ(GDBSessionStepTarget(&g_sess), GDB_TGT_68K);
+    TF_Handle(&g_sess, "Hc2", 3, reply, sizeof(reply));
+    GDBHandlePacket(&g_sess, "vCont;s", 7, reply, sizeof(reply), &resume, &step);
+    ASSERT_EQ(GDBSessionStepTarget(&g_sess), GDB_TGT_GPU);
+
+    /* Thread 1 is the selected target; a later plain 's' is Hc's again. */
+    TF_Handle(&g_sess, "Hc1", 3, reply, sizeof(reply));
+    TF_Monitor("target gpu", reply, sizeof(reply));
+    GDBHandlePacket(&g_sess, "vCont;s:1", 9, reply, sizeof(reply), &resume, &step);
+    ASSERT_EQ(GDBSessionStepTarget(&g_sess), GDB_TGT_GPU);
+    TF_Monitor("target 68k", reply, sizeof(reply));
+    GDBHandlePacket(&g_sess, "vCont;s:2", 9, reply, sizeof(reply), &resume, &step);
+    GDBHandlePacket(&g_sess, "s", 1, reply, sizeof(reply), &resume, &step);
+    ASSERT_EQ(GDBSessionStepTarget(&g_sess), GDB_TGT_68K);
+
+    /* A continue-only batch is not a step. */
+    resume = step = 0;
+    GDBHandlePacket(&g_sess, "vCont;c:2", 9, reply, sizeof(reply), &resume, &step);
+    ASSERT_EQ(resume, 1);
+    ASSERT_EQ(step, 0);
+}
+
 TEST(stop_replies_name_signal_and_reason) {
     char out[64]; int n;
     n = GDBFormatStopReply(GDB_STOP_INTERRUPT, out, sizeof(out));
@@ -1049,6 +1095,7 @@ int main(void) {
     RUN(monitor_target_gpu_repoints_thread_1);
     RUN(monitor_target_rejects_unknown_and_unavailable);
     RUN(explicit_threads_2_and_3_still_name_gpu_dsp);
+    RUN(vcont_step_thread_picks_the_step_target);
     RUN(stop_replies_name_signal_and_reason);
     total_fail += REPORT();
 

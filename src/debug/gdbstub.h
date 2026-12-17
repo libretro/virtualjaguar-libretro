@@ -158,6 +158,10 @@ struct GDBSession
     * "any"/unset and is treated as thread 1. */
    int threadG;
    int threadC;
+   /* The thread the last resume packet's step action named explicitly
+    * (`vCont;s:2`), or 0 when it named none ('s', `vCont;s`, -1/0):
+    * then threadC decides. Set by every 'c'/'s'/vCont. */
+   int stepThread;
    /* The processor RSP thread 1 stands for (GDB_TGT_*): `monitor target
     * <68k|gpu|dsp>`. g/G/p/P, s, Z/z and the qXfer target description all
     * follow it. Default the 68K. Deliberately survives a detach/reconnect
@@ -201,8 +205,9 @@ int GDBHandlePacket(struct GDBSession *s, const char *pay, int payLen,
 
 int GDBParseHexU32(const char *s, int len, unsigned int *out);
 
-/* The processor a 's' / 'vCont;s' just issued should step: thread 1 (or
- * "any") is the selected target (selTarget), threads 2/3 the GPU/DSP. */
+/* The processor a 's' / 'vCont;s' just issued should step: the thread a
+ * vCont step action named, else the Hc thread. Thread 1 (or "any") is the
+ * selected target (selTarget), threads 2/3 the GPU/DSP. */
 int GDBSessionStepTarget(const struct GDBSession *s);
 
 /* Builds a stop reply ("T05thread:1;", "T02thread:1;" for ^C, with

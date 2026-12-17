@@ -1516,6 +1516,7 @@ void GDBTargetResetState(void)
    gdbClientAttachEventPending = 0;
    gdbSession.threadG = 1;
    gdbSession.threadC = 1;
+   gdbSession.stepThread = 0;
    gdbSession.detachRequested = 0;
    /* RSP mandates that every connection starts in ack mode: a new
     * client's first reply must carry the leading '+' until IT has

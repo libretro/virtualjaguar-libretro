@@ -277,6 +277,11 @@ Consequences and mitigations:
 
 ### Single-step
 
+The processor that steps is the thread a `vCont` step action names
+(`vCont;s:2` steps the GPU even while thread 1 is the 68K), else the `Hc`
+thread; thread 1 (and "any"/"all") is whichever processor `monitor target`
+selected.
+
 `s` / `vCont;s` for thread 1 uses the 68K's existing `SPCFLAG_DEBUGGER` path.
 For threads 2 and 3 the stub sets a one-shot internal breakpoint at "any next
 instruction" by arming the target's counter and having `GDBCheckPC()` return

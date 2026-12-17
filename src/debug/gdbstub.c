@@ -165,6 +165,7 @@ void GDBSessionInit(struct GDBSession *s, const struct GDBTargetOps *ops68k,
    s->sendCtx    = NULL;
    s->threadG   = 1;
    s->threadC   = 1;
+   s->stepThread = 0;
    s->selTarget = GDB_TGT_68K;
 }
 
@@ -269,7 +270,8 @@ static int GDBThreadToTarget(const struct GDBSession *s, int threadId)
 
 int GDBSessionStepTarget(const struct GDBSession *s)
 {
-   return GDBThreadToTarget(s, s->threadC);
+   /* A vCont step action that named its thread wins over Hc. */
+   return GDBThreadToTarget(s, s->stepThread > 0 ? s->stepThread : s->threadC);
 }
 
 int GDBFormatStopReply(int reason, char *out, int outMax)
@@ -351,24 +353,40 @@ static int GDBHexEncodeText(const char *text, int textLen, char *out, int outMax
    return textLen * 2;
 }
 
-/* Scans a "vCont;action[:tid];action[:tid]..." payload for whether any
- * action is a step ('s') -- if so the caller treats the whole batch as a
- * step, otherwise a continue. Good enough for this stub's halt-everyone-
- * together model: only ever one processor is actually halted, so only
- * its own action (however GDB addressed it) matters, and GDBHalt() acts
- * on behalf of whichever processor is blocked, not on a thread ID parsed
- * here. */
-static int GDBVContHasStep(const char *pay, int payLen)
+/* Scans a "vCont;action[:tid];action[:tid]..." payload for its first
+ * step ('s') action. Returns -1 if there is none (the batch is a
+ * continue), otherwise the thread that action names -- 0 when it names
+ * none, or "all" (-1) / "any" (0), and so applies to whatever Hc chose.
+ * Only one processor is ever actually halted, so one step action is all
+ * this stub's halt-everyone-together model needs; but which processor it
+ * names matters: `vCont;s:2` steps the GPU even while thread 1 is the
+ * 68K (GDBSessionStepTarget()). */
+static int GDBVContStepThread(const char *pay, int payLen)
 {
    int i;
 
    for (i = 0; i < payLen; i++)
    {
-      if (pay[i] == ';' && i + 1 < payLen && pay[i + 1] == 's')
-         return 1;
+      int end;
+      unsigned int tid = 0;
+
+      if (pay[i] != ';' || i + 1 >= payLen || pay[i + 1] != 's')
+         continue;
+      if (i + 2 >= payLen || pay[i + 2] != ':')
+         return 0;   /* "s" with no thread: every thread */
+
+      for (end = i + 3; end < payLen && pay[end] != ';'; end++)
+         ;
+      /* "-1" (all), a malformed or multiprocess "p<pid>.<tid>" id: no
+       * particular thread. */
+      if (end - (i + 3) <= 0 || pay[i + 3] == '-' ||
+          GDBParseHexU32(pay + i + 3, end - (i + 3), &tid) < 0 ||
+          tid > 0x7FFFFFFFu)
+         return 0;
+      return (int)tid;
    }
 
-   return 0;
+   return -1;
 }
 
 static const char *const gdbTargetNames[GDB_NUM_TARGETS] = { "68k", "gpu", "dsp" };
@@ -767,6 +785,7 @@ int GDBHandlePacket(struct GDBSession *s, const char *pay, int payLen,
     * band, by GDBHalt() when the processor actually halts again. */
    if (pay[0] == 'c' || pay[0] == 's')
    {
+      s->stepThread    = 0;   /* 's' steps the Hc thread */
       *resumeRequested = 1;
       *resumeIsStep     = (pay[0] == 's');
       return 0;
@@ -779,8 +798,11 @@ int GDBHandlePacket(struct GDBSession *s, const char *pay, int payLen,
 
       if (payLen >= 6 && pay[5] == ';')
       {
+         int stepThread = GDBVContStepThread(pay, payLen);
+
+         s->stepThread    = stepThread > 0 ? stepThread : 0;
          *resumeRequested = 1;
-         *resumeIsStep     = GDBVContHasStep(pay, payLen);
+         *resumeIsStep     = stepThread >= 0;
          return 0;
       }
 

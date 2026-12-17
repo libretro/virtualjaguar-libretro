@@ -282,6 +282,22 @@ static void session(step_ctx *c)
     n = wait_stop(c, "s", r, sizeof(r));
     n = cmd(c, "p20", r, sizeof(r));
     check(c, n > 0 && strcmp(r, "00f03002") == 0, "GPU s advanced its pc by one instruction", r);
+
+    /* vCont;s:2 names the GPU explicitly: it is the GPU that steps, even
+     * with the 68K selected as thread 1 and no Hc2 sent. */
+    monitor_hex("target 68k", pkt);
+    n = cmd(c, pkt, r, sizeof(r));
+    check(c, n > 0 && strcmp(r, "OK") == 0, "monitor target 68k (GPU still halted)", r);
+    n = wait_stop(c, "vCont;s:2", r, sizeof(r));
+    check(c, n > 0 && strncmp(r, "T05", 3) == 0, "vCont;s:2 stops with T05", r);
+    n = cmd(c, "Hg2", r, sizeof(r));
+    n = cmd(c, "p20", r, sizeof(r));
+    check(c, n > 0 && strcmp(r, "00f03004") == 0,
+          "vCont;s:2 stepped the GPU by one instruction (not the 68K)", r);
+    n = cmd(c, "Hg0", r, sizeof(r));
+    monitor_hex("target gpu", pkt);
+    n = cmd(c, pkt, r, sizeof(r));
+    check(c, n > 0 && strcmp(r, "OK") == 0, "monitor target gpu again", r);
     n = cmd(c, "Z0,f03006,2", r, sizeof(r));
     check(c, n > 0 && strcmp(r, "OK") == 0, "Z0 on the GPU at $F03006", r);
     n = wait_stop(c, "c", r, sizeof(r));

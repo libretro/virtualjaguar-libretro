@@ -464,7 +464,8 @@ conflicting enabled responses`. Work around it with `set architecture m68k` and
   is covered by `test/tools/test_gdbstub_step` in `make test`.
 - gdb ignores the stub's `vCont?` reply and drives `c`/`s` instead; this is harmless. A `vCont` that
   names different actions for different threads is treated as one action (step if any action is
-  a step), since only one processor is debugged at a time.
+  a step), since only one processor is debugged at a time; the thread that step action names
+  (`vCont;s:2` = GPU) is the one that steps.
 - No debugging across a savestate load: breakpoints stay armed at addresses that may no longer
   mean anything once new content or a different program state loads.
 - No support for run-ahead: a second core instance under run-ahead will simply fail to bind the
