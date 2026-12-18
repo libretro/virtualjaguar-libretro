@@ -39,6 +39,7 @@
 #include "bus_arbiter.h"
 #include "bus_timeline.h"
 #include "bus_profile.h"
+#include "hotspot.h"
 #include "bus_trace.h"
 #include "perf_advisor.h"
 #include "memtrack.h"
@@ -433,7 +434,7 @@ void M68KInstructionHook(void)
 #endif
 
    if (m68kPC & 0x01)		// Oops! We're fetching an odd address!
-      return;
+      goto sample;
 
    /* The three hooks below each do a cheap internal check and return
     * false for the overwhelming majority of titles (plain cart games:
@@ -453,21 +454,28 @@ void M68KInstructionHook(void)
        * Returns true if the hook handled the call (PC/registers
        * updated). */
       if (JaguarCDHLEHook(m68kPC))
-         return;
+         goto sample;
 
       /* Memory Track NVM BIOS dispatcher ($2404) — active for CD content
        * in BOTH boot modes; the module is RAM-resident on hardware,
        * independent of which CD BIOS variant booted the disc. */
       if (NVMBiosHook(m68kPC))
-         return;
+         goto sample;
 
       /* CD boot strategy hook (cart strategy has no instruction_hook;
        * HLE/BIOS strategies trap specific PCs to inject boot stubs,
        * patch auth checks, etc.). */
       if (bootConfig.strategy && bootConfig.strategy->instruction_hook
             && bootConfig.strategy->instruction_hook(m68kPC))
-         return;
+         goto sample;
    }
+
+sample:
+   /* Hot-spot profiler (hotspot.h): one never-taken branch when off.
+    * Taken last, from regs.pc: a hook above may have moved the PC (a
+    * trap, the CD boot handoff), and the instruction about to be
+    * dispatched is fetched from where it now points. */
+   HOTSPOT_M68K_PC(regs.pc);
 }
 
 /* Custom UAE 68000 read/write/IRQ functions */
@@ -2081,6 +2089,33 @@ double JaguarClockUs(void)
    return jaguarRunUs + JaguarSliceElapsedUs(M68K);
 }
 
+/* The same clock in system-clock cycles (the RISC clock), at `who`'s own
+ * place in the running slice when `who` is the GPU or the DSP and it is
+ * executing, else at the 68K's.  Whatever DRAM timing mode is on, unlike
+ * JaguarSliceElapsedUs().  For log stamps ([hazard] lines); nothing in
+ * emulation reads it.
+ *
+ * Outside a slice (the OP's inline GPU runs from a halfline event, after
+ * jaguarRunUs took in the slice) the stamp is the event's time plus the
+ * GPU's progress since the slice ended, earlier inline runs included, so
+ * stamps go on rising across the OP's steps: the finished slice's GPU/DSP
+ * share (its 68K syncs, still in gpuSliceSpent) is already in jaguarRunUs. */
+uint64_t JaguarClockCycles(uint32_t who)
+{
+   double tick = vjs.hardwareTypeNTSC ? RISC_CYCLE_IN_USEC
+                                      : RISC_CYCLE_PAL_IN_USEC;
+   double us = -1.0;
+   int inSlice = m68kSliceActive || sliceDoneUs > 0.0;
+
+   if (who == GPU)
+      us = inSlice ? GPUSliceElapsedUs() : GPURunElapsedUs();
+   else if (who == DSP)
+      us = inSlice ? DSPSliceElapsedUs() : DSPRunElapsedUs();
+   if (us < 0.0)
+      us = JaguarSliceElapsedUs(M68K);
+   return (uint64_t)((jaguarRunUs + us) / tick + 0.5);
+}
+
 /* The bus trace's clock: where a master is in emulated time, in system
  * clocks since power-on.  The GPU and the DSP at their own place in their
  * slice when they are running one, everyone else (and they otherwise) at
@@ -2446,6 +2481,7 @@ void JaguarExecuteNew(void)
          VJP_LEAVE(VJP_M68K);
          sliceDoneUs = timeDelta;
          GPUExec(GPUSliceRemaining());
+         GPUEndSlice();
          DSPExec(DSPSliceRemaining());
          sliceDoneUs = 0.0;
          jaguarRunUs += timeDelta;
@@ -2469,6 +2505,7 @@ void JaguarExecuteNew(void)
          VJP_LEAVE(VJP_M68K);
          sliceDoneUs = timeDelta;
          GPUExec(GPUSliceRemaining());
+         GPUEndSlice();
          DSPExec(DSPSliceRemaining());
          sliceDoneUs = 0.0;
          jaguarRunUs += timeDelta;

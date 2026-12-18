@@ -108,6 +108,12 @@ Build: `cc -O2 -Wall -std=c99 $(INCFLAGS) -o test_foo test_foo.c test/harness/ha
   `--dump-hw N [--dump-hw-format json] [--dump-hw-out F]` adds a decoded hardware-state dump
   (TOM/OP list/blitter/JERRY/IRQs/GPU/DSP/68K) once frame N has run, without changing the
   emulation (`video_hash` identical); fields in `docs/hw-state-dump.md`.
+- `test/tools/vjagent` — headless JSON-lines debug session for agents and scripts
+  (`make test/tools/vjagent`, plain or TEST_EXPORTS core; `docs/agent-session.md`). One command
+  per stdin line (`break`, `continue`, `step`, `until`, `regs`, `dis`, `mem`, `write`, `watch`,
+  `hw`, `advise`, `shot`, `pad`, ...), one JSON object per stdout line, through
+  `vj_debug_iface` only. `test/tools/vjagent_test.sh` (protocol + bus profile byte-identical to
+  vjbench's after a session that stops, steps and inspects) runs in `make test`.
 - `test/tools/corpus_ab_sweep.sh` — A/B two cores across a ROM corpus, comparing the **full**
   framebuffer hash stream: `corpus_ab_sweep.sh <base-core> <new-core> [rom-dir]`
   (`FRAMES`, `TMO`, `VJ_ROMS`). Use it before merging anything that touches rendering. Two guards,
@@ -312,6 +318,9 @@ summary first:
 `test/roms/yarc.j64`, 600 frames), prints FPS / ms-per-frame. Use as a same-host
 commit-to-commit delta — don't compare across machines. Full guide: `docs/profiling.md`
 (Instruments / `perf` / flame graphs, SIMD A/B knob).
+Emulated-code hot spots (which 68K/GPU/DSP PCs run or stall most, #1314):
+`virtualjaguar_hotspot_profile` / `VJ_HOTSPOT_PROFILE=<path>` / `vjbench --hotspots N`; unit test
+`test/test_hotspot`. Forces RISC idle skip off while on (bit-exact). See `docs/profiling.md`.
 
 **Measurement hazards:** concurrent `make` swaps the dylib mid-sweep; sequential A/B measures
 host drift (an -O3 "+12.5%" flipped to -11.7% when interleaved) — always A/B/B/A, check `uptime`

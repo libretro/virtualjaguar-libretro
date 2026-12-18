@@ -408,7 +408,10 @@ uint8_t BlitterReadByte(uint32_t offset, uint32_t who/*=UNKNOWN*/)
 {
    offset &= 0xFF;
 
-   BlitterTimingChargeAccess(who);
+   /* A debugger read (the GDB stub, vj_debug_iface peek) is not a bus
+    * access: it must not pay or close the blit's busy window. */
+   if (who != DEBUGGER)
+      BlitterTimingChargeAccess(who);
 
    /* Hung (a never-ending blit is still running, #800): not idle. */
    if (blitterHung && offset >= COMMAND && offset <= (COMMAND + 3))

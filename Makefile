@@ -1355,7 +1355,8 @@ $(CORE_DIR)/libretro.o: $(VERSION_H)
 
 clean:
 	rm -f $(TARGET) $(TARGET_NRO) $(OBJECTS) $(BUILD_CONFIG_STAMP) $(LEGACY_LINK_MODE_STAMP) \
-		test/test_cheat test/test_event_queue test/test_blitter_simd test/test_bus_profile test/test_bus_trace test/test_perf_advisor test/test_bus_timeline \
+		test/test_cheat test/test_event_queue test/test_blitter_simd test/test_bus_profile test/test_bus_trace test/test_perf_advisor test/test_bus_timeline test/test_hotspot \
+		test/test_instr_trace test/test_instr_trace_core \
 		test/test_dsp_mac40 test/test_m68k_ops test/test_m68k_irq_ssp test/test_m68k_prefetch test/test_gpu_ops test/test_gpu_interleave test/test_mmult test/test_tom_readback test/test_jerry_readback \
 		test/test_dsp_ops test/test_dsp_unit test/test_hle_bios \
 		test/test_subsystem_init test/test_subsystem_timeline \
@@ -1376,7 +1377,7 @@ clean:
 		test/tools/test_bus_trace_core \
 		test/tools/test_disk_control test/tools/cd_wedge_probe \
 		test/test_biosdb test/test_cart_bios_loader \
-		test/test_titledb test/test_titlehook test/tools/test_hook_gate test/tools/test_upload_illegal_park test/tools/test_flipout_851 test/tools/test_ffyl_856 test/tools/test_ruiner_866 test/tools/test_raw_binary_boot test/tools/test_blitter_hung test/tools/test_club_drive_611 test/tools/test_doom_pace_gate test/tools/test_cf_canary test/tools/bus_census_probe test/tools/vjbench \
+		test/test_titledb test/test_titlehook test/tools/test_hook_gate test/tools/test_upload_illegal_park test/tools/test_flipout_851 test/tools/test_ffyl_856 test/tools/test_ruiner_866 test/tools/test_raw_binary_boot test/tools/test_blitter_hung test/tools/test_club_drive_611 test/tools/test_doom_pace_gate test/tools/test_cf_canary test/tools/bus_census_probe test/tools/vjbench test/tools/vjagent \
 		test/tools/test_wedge_spin test/tools/test_music_demo_dsp_bank test/tools/test_texdump test/tools/test_texreplace test/test_voicechat test/test_voice_netpacket test/tools/test_voicechat_inertness test/tools/voicechat_pair test/tools/i2s_lag_probe test/tools/kart_line_probe \
 		test/tools/dsp_idle_probe_falsify test/tools/dsp_idle_ab \
 		test/tools/gpu_idle_probe_falsify test/tools/gpu_idle_ab test/tools/idle_skip_scale_ab \
@@ -1434,7 +1435,7 @@ test: export VJ_EXPECT_BUILD := $(shell ./scripts/build-id.sh)
 # invocations get different values.
 test: EEPROM_GEN_TOOL := /tmp/vj_gen_eeprom_test_rom_$(shell echo $$PPID)
 test: EEPROM_FIXTURE := /tmp/vj_eeprom_lifecycle_$(shell echo $$PPID).j64
-test: test/test_dram_timing test/test_bus_profile test/test_bus_trace test/test_perf_advisor test/test_bus_timeline test/test_almanac_timing test/tools/vjbench test/test_cheat test/test_event_queue test/test_jlink test/test_jlink_tcp test/test_jlink_discover test/test_voicechat test/test_jlink_netpacket test/test_voicemodem_netpacket test/test_voice_netpacket test/test_uart_loopback test/test_jlink_negotiate test/test_blitter_simd test/test_dsp_mac40 test/test_titledb test/test_titlehook test/test_biosdb test/tools/test_gdbstub_proto \
+test: test/test_dram_timing test/test_bus_profile test/test_bus_trace test/test_perf_advisor test/test_bus_timeline test/test_hotspot test/test_instr_trace test/test_instr_trace_core test/test_almanac_timing test/tools/vjbench test/tools/vjagent test/test_cheat test/test_event_queue test/test_jlink test/test_jlink_tcp test/test_jlink_discover test/test_voicechat test/test_jlink_netpacket test/test_voicemodem_netpacket test/test_voice_netpacket test/test_uart_loopback test/test_jlink_negotiate test/test_blitter_simd test/test_dsp_mac40 test/test_titledb test/test_titlehook test/test_biosdb test/tools/test_gdbstub_proto \
 		$(TARGET) test/test_m68k_ops test/test_m68k_irq_ssp test/test_m68k_prefetch test/test_gpu_ops test/test_gpu_interleave test/test_mmult test/test_tom_readback test/test_jerry_readback test/test_dsp_ops \
 		test/test_dsp_unit test/test_hle_bios test/test_subsystem_init \
 		test/test_subsystem_timeline test/test_irq_cascade test/test_boot_patterns \
@@ -1482,6 +1483,7 @@ test: test/test_dram_timing test/test_bus_profile test/test_bus_trace test/test_
 	./test/test_bus_trace
 	./test/test_perf_advisor
 	./test/test_bus_timeline
+	./test/test_hotspot
 	./test/test_almanac_timing
 	./test/test_cheat
 	./test/test_event_queue
@@ -1594,6 +1596,10 @@ test: test/test_dram_timing test/test_bus_profile test/test_bus_trace test/test_
 	@# profile present, and the emulated numbers byte-identical across two
 	@# runs.  In-tree test/roms/yarc.j64 only.
 	bash test/tools/vjbench_test.sh ./$(TARGET)
+	@# vjagent: the JSON-lines debug session answers every command with one
+	@# JSON line, and a session that stops, steps and inspects leaves the bus
+	@# profile byte-identical to vjbench's (docs/agent-session.md).
+	bash test/tools/vjagent_test.sh ./$(TARGET)
 	@# Boot-matrix shared logic (matrix_common.sh): core-fault verdicts must
 	@# never be blamed on a title, and the row cache must ignore docs-only
 	@# changes. Synthetic logs only -- no ROMs, no core, runs in <1s.
@@ -1625,6 +1631,10 @@ test: test/test_dram_timing test/test_bus_profile test/test_bus_trace test/test_
 	./test/test_m68k_prefetch
 	./test/test_gpu_ops
 	./test/test_gpu_interleave
+	@# Instruction trace (#1323, docs/instruction-trace.md): the module on
+	@# its own, then through the real GPU/DSP exec loops.
+	./test/test_instr_trace
+	./test/test_instr_trace_core
 	./test/test_mmult
 	./test/test_tom_readback
 	./test/test_jerry_readback
@@ -2752,6 +2762,9 @@ test/test_bus_trace: test/test_bus_trace.c src/core/bus_arbiter.c src/core/bus_a
 test/test_perf_advisor: test/test_perf_advisor.c src/core/perf_advisor.c src/core/perf_advisor.h src/core/bus_profile.h src/core/risc_pipe_counters.h
 	$(CC) -O2 -Wall -std=c99 -o $@ test/test_perf_advisor.c src/core/perf_advisor.c -lm
 
+test/test_hotspot: test/test_hotspot.c src/core/hotspot.c src/core/hotspot.h
+	$(CC) -O2 -Wall -std=c99 -o $@ test/test_hotspot.c src/core/hotspot.c
+
 test/test_almanac_timing: test/test_almanac_timing.c test/almanac_timing.h src/core/bus_arbiter.c src/core/bus_arbiter.h src/core/bus_profile.c src/core/bus_profile.h src/core/bus_trace.c src/core/bus_trace.h src/core/event.h src/core/jaguar.h $(BUS_TIMELINE_SRC)
 	$(CC) -O2 -Wall -std=c99 $(INCFLAGS) -o $@ test/test_almanac_timing.c src/core/bus_arbiter.c src/core/bus_profile.c src/core/bus_trace.c $(BUS_TIMELINE_SRC)
 
@@ -2830,6 +2843,17 @@ test/test_gpu_ops: test/test_gpu_ops.c
 test/test_gpu_interleave: test/test_gpu_interleave.c
 	$(CC) -O2 -Wall -Wno-unused-function -std=c99 $(INCFLAGS) \
 		-o $@ test/test_gpu_interleave.c -ldl
+
+# Instruction trace (#1323): the module alone (it reads the GPU/DSP stall
+# counters and TOM's VC, which the test defines), and through the core.
+test/test_instr_trace: test/test_instr_trace.c src/core/instr_trace.c src/core/instr_trace.h \
+		src/debug/gdbdisasm.h
+	$(CC) -O2 -Wall -std=c99 $(INCFLAGS) \
+		-o $@ test/test_instr_trace.c src/core/instr_trace.c
+
+test/test_instr_trace_core: test/test_instr_trace_core.c
+	$(CC) -O2 -Wall -Wno-unused-function -std=c99 $(INCFLAGS) \
+		-o $@ test/test_instr_trace_core.c -ldl
 
 test/test_dsp_ops: test/test_dsp_ops.c
 	$(CC) -O2 -Wall -Wno-unused-function -std=c99 $(INCFLAGS) \
@@ -3570,12 +3594,30 @@ tools/jagcd/jagcd-chd-check: tools/jagcd/jagcd-chd-check.c $(SOURCES_LIBCHDR)
 # variable, so it lives outside the TEST_EXPORTS=1 branch and runs against
 # a plain `make` core as well as the wide-ABI one `make test` builds.
 test/tools/vjbench: test/tools/vjbench.c src/core/crc32.c src/core/crc32.h \
-		src/core/vj_frontend_ext.h src/debug/vj_debug_iface.h \
+		src/core/instr_trace.h src/core/vj_frontend_ext.h src/debug/vj_debug_iface.h \
 		test/harness/harness.c test/harness/harness.h
 	$(CC) -O2 -Wall -std=c99 $(INCFLAGS) \
 		-o $@ test/tools/vjbench.c test/harness/harness.c \
 		src/core/crc32.c \
 		$(if $(filter Linux,$(shell uname -s)),-ldl) -lm
+
+# Headless JSON-lines debug session for agents and scripts
+# (docs/agent-session.md): one command per line on stdin, one JSON object
+# per line on stdout.  Drives the core through its debug interface
+# (src/debug/vj_debug_iface.h), handed over the private frontend channel,
+# so like vjbench it runs against a plain `make` core as well as a
+# TEST_EXPORTS=1 one.  The 68000 listing uses the app's vendored Musashi
+# disassembler (app/third_party/musashi), compiled into the tool only.
+test/tools/vjagent: test/tools/vjagent.c test/harness/harness.c test/harness/harness.h \
+		src/debug/vj_debug_iface.h src/core/vj_frontend_ext.h \
+		app/third_party/musashi/m68kdasm.c app/third_party/musashi/vj_m68kdasm.c \
+		app/third_party/musashi/vj_m68kdasm.h app/third_party/musashi/m68k.h
+	$(CC) -O2 -w -std=c99 -c -o $@-m68kdasm.o app/third_party/musashi/m68kdasm.c
+	$(CC) -O2 -Wall -std=c99 $(INCFLAGS) \
+		-o $@ test/tools/vjagent.c test/harness/harness.c \
+		app/third_party/musashi/vj_m68kdasm.c $@-m68kdasm.o \
+		$(if $(filter Linux,$(shell uname -s)),-ldl) -lm
+	rm -f $@-m68kdasm.o
 
 lint:
 	@scripts/c89-lint.sh

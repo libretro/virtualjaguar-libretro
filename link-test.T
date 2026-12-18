@@ -26,6 +26,7 @@
       FindRomIdentifier;
       FindVerifiedRomVariant;
       busArbiter;
+      hotspot*;
       busTrace*;
       bus_trace_*;
       riscClockScalePct;
@@ -35,6 +36,7 @@
       pcQueue;
       pcQPtr;
       startM68KTracing;
+      M68KInstructionHook;
       a6Queue;
       d0Queue;
       GPU*;
@@ -136,9 +138,20 @@
        * own translation unit and its own name prefix. */
       TitleHook*;
       vjtrace_*;
+      /* Instruction trace (#1323): test/test_instr_trace_core.c. */
+      instr_trace_*;
+      instrTrace*;
     VJPerf*;
     vjPerfActive;
     VJDebug*;
     vjDebugFrame;
+    /* test_debug_iface part K: the RSP client's Z0/z0 backend and the
+     * 68K armed count, to check breakpoint ownership between clients. */
+    GDBJaguarOps;
+    gdbArmed68K;
+    GDBTargetClientGone;
+    /* test_debug_iface part Q: the GPU/DSP register-file ops ('G'). */
+    GDBGpuOps;
+    GDBDspOps;
    local: *;
 };

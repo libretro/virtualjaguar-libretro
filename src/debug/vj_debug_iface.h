@@ -25,9 +25,11 @@
  *   - Addresses are the 24-bit Jaguar bus ($000000-$FFFFFF); all multi-byte
  *     values in this header are host `unsigned` (32 bit) in host order; memory
  *     image bytes are big-endian bus order, exactly as the 68000 sees them.
- *   - peek() never has a side effect on the emulated machine (it is the same
- *     byte path the GDB stub uses, who == DEBUGGER).  poke() only ever writes
- *     where the policy documented at VJ_DBG_POKE_* allows.
+ *   - peek() and disasm_risc() never have a side effect on the emulated
+ *     machine: they read the byte path the GDB stub uses (who == DEBUGGER),
+ *     with JERRY's read-sensitive registers (UART, input, EEPROM, GameDrive
+ *     SPI) answered from side-effect-free peeks of the same state.  poke()
+ *     only ever writes where the policy documented at VJ_DBG_POKE_* allows.
  *   - Detached cost is zero: attach() stores a pointer; nothing on a per
  *     instruction or per pixel path looks at it.
  */
@@ -158,6 +160,22 @@ struct vj_debug_blit
    unsigned engine;      /* 0 fast, 1 accurate                                        */
 };
 
+/* ---- bus profiler, last closed frame --------------------------------------------- */
+/* The categories of the core's bus profiler (src/core/bus_profile.h, docs/bus-profiler.md),
+ * in its order: m68k_wait_rom, m68k_wait_dram, m68k_wait_io, gpu_bus, dsp_bus, op_hold,
+ * refresh_hold, risc_hold, blit_hold, blit_gpu_wait, m68k_stalled. */
+#define VJ_DBG_BUS_CATS 11
+
+struct vj_debug_bus_frame
+{
+   unsigned frame;            /* profiler frame number (0 = first frame profiled)          */
+   unsigned frame_clks;       /* frame length, system clocks                               */
+   unsigned x100[VJ_DBG_BUS_CATS];  /* bus time per category, HUNDREDTHS of a system clock */
+   unsigned count[VJ_DBG_BUS_CATS]; /* events behind each category                         */
+   unsigned worst_line;       /* scanline with the most OP + refresh + RISC hold           */
+   unsigned worst_line_clks;  /* ...and that hold, system clocks                           */
+};
+
 /* ---- bus ownership timeline (docs/bus-timeline.md) ------------------------------ */
 /* Masters, in row order (the same as BusTlMaster in src/core/bus_timeline.h). */
 #define VJ_DBG_BUS_M68K     0
@@ -178,7 +196,7 @@ struct vj_debug_bus_span
    unsigned master;      /* VJ_DBG_BUS_*                                              */
 };
 
-struct vj_debug_bus_frame
+struct vj_debug_bus_tl_frame
 {
    unsigned frame;       /* 1 = the first frame after bus_timeline_enable()           */
    unsigned frame_clks;  /* system clocks the frame lasted                            */
@@ -291,6 +309,12 @@ struct vj_debug_iface
     * the length of the WHOLE dump (excluding the NUL); out may be NULL when
     * max is 0 (a size query).  VJ_DBG_ERR_STATE without content. */
    int      (*hw_dump)(char *out, unsigned max, unsigned flags);
+   /* The bus profiler's last CLOSED frame (the numbers its JSON Lines file
+    * writes for that frame).  Returns 1 and fills *o, or 0 when the profiler
+    * is off (it runs only while its option or VJ_BUS_PROFILE asks for
+    * output) or has closed no frame yet.  Read only; profiling stays as the
+    * frontend configured it. */
+   int      (*bus_last)(struct vj_debug_bus_frame *o);
    /* The bus ownership timeline: while on, the core records every frame over
     * scanlines [first_line, last_line] (clamped to 0..1023) and keeps the
     * newest.  Takes precedence over the core option while on; off hands back
@@ -300,7 +324,7 @@ struct vj_debug_iface
    /* The newest recorded frame: fills *info and copies up to `max` spans, by
     * start clock, into out[] (may be NULL with max 0).  Returns the number
     * copied, or -1 when no frame has been recorded since it was turned on. */
-   int      (*bus_timeline_get)(struct vj_debug_bus_frame *info,
+   int      (*bus_timeline_get)(struct vj_debug_bus_tl_frame *info,
                                 struct vj_debug_bus_span *out, int max);
 };
 

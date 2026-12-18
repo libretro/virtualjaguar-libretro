@@ -131,7 +131,7 @@ public:
     bool busEnableFails = false;
     bool busHaveFrame = false;
     unsigned busSpanReads = 0;                           // bus_timeline_get() calls that copied spans out
-    vj_debug_bus_frame busFrame{};
+    vj_debug_bus_tl_frame busFrame{};
     std::vector<vj_debug_bus_span> busSpans;
     bool watchArmed = false;                             // the one watchpoint slot, as watch_set() left it
     unsigned watchAddr = 0, watchLen = 0, watchKind = 0;
@@ -170,7 +170,7 @@ public:
     // Bus timeline: one recorded frame over the range in effect, as the core keeps it: frame `n`, 1000 clocks, the window the whole
     // frame; per range line one OP span at its start, an idle gap, a 68000 span and a GPU span overlapping it.
     void recordBusFrame(unsigned n) {
-        busFrame = vj_debug_bus_frame{};
+        busFrame = vj_debug_bus_tl_frame{};
         busSpans.clear();
         busFrame.frame = n;
         busFrame.first_line = busFirst;
@@ -495,7 +495,7 @@ private:
         m->busHaveFrame = false;   // a new recording (or none): nothing until the next frame
         return 1;
     }
-    static int sBusGet(vj_debug_bus_frame* info, vj_debug_bus_span* out, int max) {
+    static int sBusGet(vj_debug_bus_tl_frame* info, vj_debug_bus_span* out, int max) {
         MockDebugIface* m = M();
         if (!m || !m->busOn || !m->busHaveFrame) return -1;
         if (info) *info = m->busFrame;

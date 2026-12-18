@@ -341,7 +341,7 @@ bool DebugCore::busTimelineEnable(bool on, unsigned firstLine, unsigned lastLine
     return busTimelineSupported() && iface()->bus_timeline_enable(on ? 1 : 0, firstLine, lastLine) == 1;
 }
 
-int DebugCore::busTimelineGet(vj_debug_bus_frame& info, std::vector<vj_debug_bus_span>& out) const {
+int DebugCore::busTimelineGet(vj_debug_bus_tl_frame& info, std::vector<vj_debug_bus_span>& out) const {
     out.clear();
     if (!busTimelineSupported()) return -1;
     const vj_debug_iface* f = iface();

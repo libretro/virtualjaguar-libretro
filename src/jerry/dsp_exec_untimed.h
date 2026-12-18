@@ -4,23 +4,46 @@
  * and once with 1, to make two separate out-of-line functions:
  *
  *   DSPExecUntimed       no GDB code at all -- the path every user runs;
- *   DSPExecUntimedArmed  per-instruction breakpoint test, idle skip off.
+ *   DSPExecUntimedArmed  per-instruction breakpoint test and hot-spot
+ *                        profiler hook (#1314), idle skip off.
  *
- * DSPExec() picks one per slice from gdbArmedDSP, so a DSP breakpoint
+ * The armed copy is built even when a benchmark build compiles the GDB
+ * stub's DSP hook out (DSP_GDB_HOOK 0, see dsp.c): it then carries only
+ * the profiler hook, and DSPExec() picks it only while the profiler
+ * counts.
+ *
+ * DSPExec() picks one per slice from gdbArmedDSP (or hotspotActive, for
+ * the hot-spot profiler), so a DSP breakpoint
  * set while a plain slice is on the stack (from a watchpoint halt, say)
  * takes effect at the next slice.  That is the same once-per-slice
  * sampling the single loop already had: it cached gdbArmedDSP in a local
  * at slice entry and re-read it only after its own GDBHalt().
  *
- * The includer defines DSP_UNTIMED_NAME and DSP_UNTIMED_GDB; this file
- * #undefs both.  dsp.c is the only includer; no include guard, by design.
+ * A third instance, DSPExecUntimedHazards (DSP_UNTIMED_HAZ 1), adds the
+ * virtualjaguar_hw_hazards per-instruction checks (#1309); DSPExec takes
+ * it only while that option is on.  The armed instance has them too,
+ * gated on the option at slice entry.
+ *
+ * DSP_UNTIMED_TRACE adds the instruction-trace hook (instr_trace.h).  Only
+ * the armed instance has it; since that instance is built with or without
+ * the GDB hook, the trace works in a build without the debugger too
+ * (DSPExecUntimedTraced is the armed loop's other name in dsp.c).
+ *
+ * The includer defines DSP_UNTIMED_NAME, DSP_UNTIMED_GDB, DSP_UNTIMED_HAZ
+ * and DSP_UNTIMED_TRACE; this file #undefs all four.  dsp.c is the only includer; no include guard, by design.
  */
 static DSP_NOINLINE void DSP_UNTIMED_NAME(int32_t cycles)
 {
 	int idleSkipActive;
-#if DSP_UNTIMED_GDB
+#if DSP_UNTIMED_GDB && DSP_GDB_HOOK
 	int gdbArmedSlice;
 #endif
+#if DSP_UNTIMED_HAZ
+	int hazOn = (hwHazards != HAZARDS_OFF);
+#endif
+	/* strict: a divide's quotient is still owed (#1309).  Constant 0 in
+	 * the instance without the checks, so its loop test folds away. */
+	int hzDivArmed = 0;
 	/* Issue #811 late load write-back, armed for exactly the next
 	 * instruction (see dsp_ldx_slot). */
 	uint32_t *ldxArmed = NULL;
@@ -42,7 +65,7 @@ static DSP_NOINLINE void DSP_UNTIMED_NAME(int32_t cycles)
 
 	dsp_releaseTimeSlice_flag = 0;
 
-#if DSP_UNTIMED_GDB
+#if DSP_UNTIMED_GDB && DSP_GDB_HOOK
 	/* Same shape as GPUExec's cached locals (issue #532): a hot global
 	 * read per emulated instruction with an opaque opcode call in
 	 * between.  Only GDBHalt() can re-arm inside a slice. */
@@ -104,15 +127,26 @@ static DSP_NOINLINE void DSP_UNTIMED_NAME(int32_t cycles)
 	if (vjtrace_armed || vjtrace_nwatch)
 		idleSkipActive = 0;
 #endif
+#if DSP_UNTIMED_TRACE
+	/* The instruction trace records every instruction; the fast-forward
+	 * skips them (bit-exact, so turning it off changes nothing else).
+	 * DSPExec() sends every traced untimed slice here.  Not tied to the
+	 * GDB gate below, which VJ_GDB_STUB_DISABLE_IDLE_GATE removes. */
+	if (instrTraceDSP)
+		idleSkipActive = 0;
+#endif
 #if DSP_UNTIMED_GDB && !defined(VJ_GDB_STUB_DISABLE_IDLE_GATE)
 	/* GDB stub (issue #652): DSPIdleLoopProbe() extrapolates the PC
 	 * forward over many idle-loop iterations without visiting each one,
 	 * exactly the class of per-instruction side effect the #569 idle-skip
 	 * gate list above already disables for (blit memo, busArbiter,
 	 * vjtrace watch). A DSP breakpoint or pending step would be stepped
-	 * clean over.  DSPExec() only enters this instance with gdbArmedDSP
-	 * set, so the gate is unconditional here and absent from the plain
-	 * instance. */
+	 * clean over.  DSPExec() enters this instance only with gdbArmedDSP
+	 * set or while the hot-spot profiler counts (hotspotActive, #1314;
+	 * also in builds without the GDB hook).  Both need the gate: idle
+	 * skip would also hide the skipped loop iterations from the
+	 * profiler's counts.  So it is unconditional here and absent from
+	 * the plain instance. */
 	idleSkipActive = 0;
 #endif
 	/* Probe + reject memo are re-derived from scratch every call, so
@@ -125,7 +159,7 @@ static DSP_NOINLINE void DSP_UNTIMED_NAME(int32_t cycles)
 	/* An armed late write-back runs one instruction past the budget so a
 	 * load/overwrite pair never straddles a slice (see dsp_ldx_slot);
 	 * likewise a divide/indexed-store pair (see dsp_div_store_fixups). */
-	while ((cycles > 0 || ldxArmed || divArmed) && DSP_RUNNING)
+	while ((cycles > 0 || ldxArmed || divArmed || hzDivArmed) && DSP_RUNNING)
 	{
       uint16_t opcode;
       uint32_t index;
@@ -181,7 +215,7 @@ static DSP_NOINLINE void DSP_UNTIMED_NAME(int32_t cycles)
 
 		pcThis = dsp_pc;
 
-#if DSP_UNTIMED_GDB
+#if DSP_UNTIMED_GDB && DSP_GDB_HOOK
 		/* GDB stub (issue #652): checked after the IRQ dispatch and the
 		 * PC-escape bail, so a breakpoint on an ISR's first instruction
 		 * still fires.  GDBHalt() blocks in place (does not unwind this
@@ -210,6 +244,10 @@ static DSP_NOINLINE void DSP_UNTIMED_NAME(int32_t cycles)
 		dsp_opcode_second_parameter = opcode & 0x1F;
 		dsp_pc += 2;
 		dsp_exec_opcode_count++;
+#if DSP_UNTIMED_HAZ
+		if (hazOn)
+			dsp_hz_pre(pcThis, index);
+#endif
 		if (divArmed && pcThis == divPc
 		      && &dsp_reg[dsp_opcode_second_parameter] == divArmed)
 		{
@@ -238,7 +276,21 @@ static DSP_NOINLINE void DSP_UNTIMED_NAME(int32_t cycles)
 			dsp_executeOpcode(index);
 			divArmed = NULL;
 		}
+#if DSP_UNTIMED_HAZ
+		if (hazOn)
+		{
+			dsp_hz_post(index);
+			hzDivArmed = dsp_hz_div_owed();
+		}
+#endif
 		cycles -= dsp_opcode_cycles[index];
+#if DSP_UNTIMED_GDB
+		/* Hot-spot profiler (hotspot.h).  DSPExec() also picks this
+		 * instance while the profiler counts, so the plain loop pays
+		 * nothing for it.  A taken branch's delay slot is counted by
+		 * the branch handler (dsp_delay_slot_counted). */
+		HOTSPOT_RISC_PC(HOTSPOT_DSP, pcThis, 0);
+#endif
 
 		/* Issue #811: the previous instruction was an external load and
 		 * this one overwrote its target -- the load data lands last. */
@@ -257,6 +309,16 @@ static DSP_NOINLINE void DSP_UNTIMED_NAME(int32_t cycles)
 			ldxArmed = DSPLoadOverwritePeek(&ldxVal, &ldxPc);
 			dsp_ldx_slot = NULL;
 		}
+#if DSP_UNTIMED_TRACE
+		/* Instruction trace (instr_trace.h): DSPExec sends a traced
+		 * untimed slice here, so the plain instance carries no hook.
+		 * Untimed: every instruction costs its table cycles, no stall. */
+		if (instrTraceDSP)
+			instr_trace_record(ITRACE_CPU_DSP, pcThis, dsp_pc, opcode,
+			                   dsp_reg[opcode & 0x1F],
+			                   index == 38 ? DSPTraceMoveiImm() : 0u,
+			                   (uint32_t)dsp_opcode_cycles[index], 0, 0, 0);
+#endif
 
 		/* Idle-loop fast-forward (issue #569).  A taken `jr` that landed
 		 * on or behind its own address, up to its full reach of 15 words
@@ -279,6 +341,13 @@ static DSP_NOINLINE void DSP_UNTIMED_NAME(int32_t cycles)
 		}
 	}
 
+#if DSP_UNTIMED_HAZ
+	/* A strict divide still owed (the loop left early) is dropped, so
+	 * none outlives the slice. */
+	if (hzDivArmed)
+		dsp_hz_break();
+#endif
+
 	dsp_in_exec--;
 
 	VJP_LEAVE(VJP_DSP);
@@ -286,3 +355,5 @@ static DSP_NOINLINE void DSP_UNTIMED_NAME(int32_t cycles)
 
 #undef DSP_UNTIMED_NAME
 #undef DSP_UNTIMED_GDB
+#undef DSP_UNTIMED_TRACE
+#undef DSP_UNTIMED_HAZ

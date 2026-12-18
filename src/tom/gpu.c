@@ -22,6 +22,7 @@
 // Same problem with ADDC...
 //
 
+#include <compat/msvc.h>  /* vsnprintf shim for MSVC < 2015 (hazard log) */
 #include "gpu.h"
 
 #include <stdio.h>
@@ -39,7 +40,9 @@
 #include "settings.h"
 #include "blit_memo.h"
 #include "../core/vjtrace.h"
+#include "../core/instr_trace.h"
 #include "../core/crash_detect.h"
+#include "../core/hotspot.h"
 #include "perf_iface.h"
 #include "gdbstub.h"
 
@@ -185,6 +188,13 @@ static uint64_t gpu_reg_ready[32];     /* pending load/div result per reg */
 /* Domain of each pending result: nonzero = the wait is external
  * (wall time), zero = internal (core time). */
 static uint8_t  gpu_reg_ready_ext[32];
+/* Hazard checks only (#1309, never read by the model): which bank a
+ * pending result belongs to.  The model tracks register numbers, and a
+ * G_FLAGS bank switch does not reset it, so at each switch the results
+ * still pending are tagged with the bank they were issued in
+ * (gpu_hz_bank_switch); an untagged pending result is the live bank's. */
+static uint64_t gpu_reg_ready_tag[32];      /* the gpu_reg_ready it tags */
+static uint8_t  gpu_reg_ready_tag_bank[32]; /* ...issued in bank 0 / 1 */
 static uint8_t  gpu_pipe_prev_dest = 0xFF; /* prev instr's ALU dest, 0xFF none */
 static uint8_t  gpu_pipe_prev_flags = 0;   /* prev instr set the flags */
 
@@ -223,6 +233,10 @@ uint64_t gpu_pipe_stall_raw   = 0;
 uint64_t gpu_pipe_stall_port  = 0;
 uint64_t gpu_pipe_stall_flags = 0;
 uint64_t gpu_pipe_stall_extra = 0;   /* MOVEI/indexed issue extras (R16/R6/R7) */
+/* The part of `score` that waited on an EXTERNAL load's data, which is
+ * charged as wall time (gpu_bus_stall).  Lets the instruction trace
+ * (instr_trace.c) tell it apart from the external bus/memory stall. */
+uint64_t gpu_pipe_stall_score_ext = 0;
 uint64_t gpu_pipe_issue_total = 0;
 uint64_t gpu_pipe_ticks_total = 0;
 /* Of the stalls above, the wall-time ones (system clocks): waits on the
@@ -315,6 +329,8 @@ void GPUPipeTimingReset(void)
    {
       gpu_reg_ready[i]     = 0;
       gpu_reg_ready_ext[i] = 0;
+      gpu_reg_ready_tag[i] = 0;
+      gpu_reg_ready_tag_bank[i] = 0;
    }
 }
 
@@ -410,6 +426,7 @@ static void GPUPipeCheckUse(uint32_t index)
       if (wait_is_ext)
       {
          gpu_bus_stall += wait;
+         gpu_pipe_stall_score_ext += wait;
          gpu_pipe_stall_wall += wait;
          gpu_pipe_stall_score_wall += wait;  /* only a scoreboard wait
                                               * can be external */
@@ -854,8 +871,57 @@ static uint32_t gpuFlagsRetireDelay = 0;
 /* hardware hazard checks (virtualjaguar_hw_hazards): the delay slot being
  * run, and the places already logged */
 static uint32_t gpu_slot_pc;
-static uint64_t gpuHazardSeen[64];   /* pc << 1 | kind */
+static uint64_t gpuHazardSeen[64];   /* pc << 3 | kind */
 static unsigned gpuHazardSeenCount;
+/* Diagnostics (test ABI): places logged per hazard kind (GPU_HZ_*) since
+ * GPUReset.  Not serialized. */
+uint32_t gpu_hazard_places[8];
+/* Per-instruction hazard checks (#1309).  All transient: what the
+ * previous instruction left pending, the open mmult window and a strict
+ * fix-up for the instruction being run.  Reset with GPUReset and on a
+ * state load, never serialized; none of it touches emulation unless the
+ * option is 'strict' (gpuHzRestore).
+ *
+ * Why a state load may drop it: the one part that touches emulation is a
+ * divide whose quotient strict mode writes back after the next move, and
+ * that pair never straddles the end of a GPUExec call -- under strict a
+ * divide whose next instruction is a move/moveq into its register runs
+ * the slice one instruction past its budget, the way the #811 late load
+ * write-back does (hzDivArmed, gpu_hz_div_owed), and anything left at
+ * the end is dropped.  Savestates are taken between slices, so a state
+ * never holds one; a divide followed by anything else needs no fix-up.  What can be left pending is warn-only (loads, the
+ * mmult window) and only decides what is logged.
+ *
+ * The history is dropped (gpu_hz_break) wherever the instruction the
+ * hardware runs next is not the one after it in the program: an
+ * interrupt vectoring, the GPU being started, and the option changing
+ * between slices (gpuHzMode: history from before an off period, or from
+ * the other mode, is stale). */
+#define GPU_HZ_SLOT_INDEXED  0   /* indexed load/store in a delay slot */
+#define GPU_HZ_SLOT_FLAGS    1   /* bank-switching flags store there */
+#define GPU_HZ_LATE_WRITE    2   /* move/moveq over a pending result (bug 13) */
+#define GPU_HZ_MMULT_WRITE   3   /* register write between two mmults */
+#define GPU_HZ_MMULT_EXTLOAD 4   /* mmult with an external load pending */
+#define GPU_HZ_STALE_ENABLES 5   /* GO with G_FLAGS enables never written */
+static uint32_t *gpuHzPrevSlot;      /* register the previous op loads/divides into */
+static uint8_t   gpuHzPrevKind;      /* 0 none, 1 local load, 2 external load, 3 divide */
+static uint8_t   gpuHzMmultOpen;     /* an mmult ran, no jump since */
+static uint8_t   gpuHzMmultWrote;    /* ...and a register was written after it */
+static uint32_t  gpuHzMmultWritePc;
+static uint32_t *gpuHzRestore;       /* strict: put the quotient back after this op */
+static uint32_t  gpuHzRestoreVal;
+/* A taken jump/jr ran its delay slot through the checks, so the jump's
+ * own gpu_hz_post keeps what the slot left (the slot is the instruction
+ * right before the target). */
+static uint8_t   gpuHzSlotRan;
+/* hwHazards as of the last GPUExec slice; 0xFF = none since reset. */
+static uint8_t   gpuHzMode = 0xFF;
+/* G_FLAGS has been written (any width, by anyone) since GPUReset. */
+static uint8_t   gpuFlagsWritten;
+static void gpu_hazard(uint32_t pc, unsigned kind, const char *fmt, ...);
+static void gpu_hz_break(void);
+static int  gpu_hz_div_owed(void);
+static void gpu_hz_bank_switch(int oldBank);
 /* A GPU-issued G_FLAGS store cleared IMASK and interrupt recognition has
  * not re-opened yet.  The GPU's analog of the DSP's IMASKCleared: the
  * G_FLAGS store used to call GPUHandleIRQs itself, and now the retire
@@ -897,6 +963,14 @@ static uint8_t  gpuFlagsIRQPending = 0;
  * *when* within the slice they are spent moves. */
 static int32_t gpuSliceBudget;
 static int32_t gpuSliceSpent;
+/* Log stamps only (GPURunElapsedUs): RISC cycles the GPU ran in earlier
+ * GPUExec() calls since the scheduler's slice ended -- the Object
+ * Processor's inline steps from a halfline event -- so a later step's
+ * [hazard] line is not stamped from the same event time as an earlier one.
+ * gpuSliceOpen: between GPUBeginSlice() and GPUEndSlice(), when runs are
+ * counted in the slice instead.  Transient, not serialized. */
+static int32_t gpuEventSpent;
+static int     gpuSliceOpen;
 
 #define GPU_RUNNING	(gpu_control & 0x01)
 
@@ -942,6 +1016,10 @@ static uint32_t gpu_releaseTimeSlice_flag = 0;
  * under deterministic slice budgets (the Super Burnout false positive,
  * issue #378 pilot).  Wraparound is fine: consumers compare deltas. */
 uint32_t gpu_exec_opcode_count = 0;
+/* Delay-slot instructions run inline by a taken jump/jr, which the
+ * liveness counter above leaves out (the idle-skip probe relies on that).
+ * The hazard log adds the two to report how many instructions ran. */
+static uint32_t gpu_ds_opcode_count = 0;
 /* Delay-slot instructions the jump/jr bodies run inline (above), which
  * gpu_exec_opcode_count leaves out.  Diagnostic only, never read by the
  * emulation: GPUGetPipeCounters() adds it so the performance adviser
@@ -1158,6 +1236,9 @@ void GPUSetFlags(uint32_t v)
 	gpu_flag_c = (uint8_t)((v & CARRY_FLAG) >> 1);
 	gpu_flag_n = (uint8_t)((v & NEGA_FLAG) >> 2);
 	GPUUpdateRegisterBanks();
+	/* The enables now hold what the debugger chose, not what the boot
+	 * left: the stale-enables hazard check (#1309) must not fire. */
+	gpuFlagsWritten = 1;
 }
 
 /* See gpu.h.  Pure reads: nothing here is written. */
@@ -1289,6 +1370,17 @@ uint32_t GPUReadLong(uint32_t offset, uint32_t who/*=UNKNOWN*/)
 		switch (offset)
 		{
 			case 0x00:
+				/* A debugger read (vjdebug peek / RISC disassembly, the GDB
+				 * stub) gets the same value without folding the live N/C/Z
+				 * bits back into gpu_flags: that store is invisible to the
+				 * GPU but changes the savestate, and a peek must change
+				 * nothing. */
+				if (who == DEBUGGER)
+					return ((gpu_flags & 0xFFFFFFF8)
+						| ((uint32_t)(gpu_flag_n ? 1 : 0) << 2)
+						| ((uint32_t)(gpu_flag_c ? 1 : 0) << 1)
+						| (uint32_t)(gpu_flag_z ? 1 : 0)) & 0xFFFFC1FF;
+
 				gpu_flag_c = (gpu_flag_c ? 1 : 0);
 				gpu_flag_z = (gpu_flag_z ? 1 : 0);
 				gpu_flag_n = (gpu_flag_n ? 1 : 0);
@@ -1413,6 +1505,9 @@ void GPUWriteLong(uint32_t offset, uint32_t data, uint32_t who/*=UNKNOWN*/)
                uint32_t oldFlags = gpu_flags;
                bool wasIMASK = (gpu_flags & IMASK) ? 1 : 0;
                bool IMASKCleared = wasIMASK && !(data & IMASK);
+               /* any write sets the enables (word/byte writes come here
+                * as a read-modify-write of the whole long) */
+               gpuFlagsWritten = 1;
                gpu_flags = (data & ~IMASK) | ((data & IMASK) ? (gpu_flags & IMASK) : 0);
                /* virtualjaguar_hw_hazards: log only, changes nothing. */
                BusHazardFlagsWrite(GPU, oldFlags, gpu_flags, who);
@@ -1557,6 +1652,20 @@ void GPUWriteLong(uint32_t offset, uint32_t data, uint32_t who/*=UNKNOWN*/)
                {
                   VJT_EMIT(VJT_EV_GPU_GO, GPU, 0, gpu_pc);
                   CrashDetectNoteGPUGo(gpu_pc);
+                  /* Hazard check (#1309): started before anything wrote
+                   * G_FLAGS, so its interrupt enables (bits 4-8, JTRM v8
+                   * p.59) are whatever the boot left there.  The manual
+                   * gives no reset value for them, so this is warned only
+                   * (this core starts them at 0). */
+                  if (hwHazards != HAZARDS_OFF && !gpuFlagsWritten)
+                     gpu_hazard(gpu_pc, GPU_HZ_STALE_ENABLES, "GPU started with "
+                                "the G_FLAGS interrupt enables (bits 4-8) never "
+                                "written since reset: they hold whatever the boot "
+                                "left there until the program writes G_FLAGS; "
+                                "warned only");
+                  /* A (re)started GPU has nothing in flight from before
+                   * it stopped. */
+                  gpu_hz_break();
                }
                else if (wasRunning && !GPU_RUNNING)
                   VJT_EMIT(VJT_EV_GPU_STOP, GPU, 0, gpu_pc);
@@ -1605,6 +1714,7 @@ void GPUWriteLong(uint32_t offset, uint32_t data, uint32_t who/*=UNKNOWN*/)
 void GPUUpdateRegisterBanks(void)
 {
    int bank = (gpu_flags & REGPAGE);		// REGPAGE bit
+   uint32_t *was = gpu_reg;
 
    if (gpu_flags & IMASK)					// IMASK bit
       bank = 0;							// IMASK forces main bank to be bank 0
@@ -1613,6 +1723,15 @@ void GPUUpdateRegisterBanks(void)
       gpu_reg = gpu_reg_bank_1, gpu_alternate_reg = gpu_reg_bank_0;
    else
       gpu_reg = gpu_reg_bank_0, gpu_alternate_reg = gpu_reg_bank_1;
+
+   /* Hazard checks (#1309): tag what the pipeline model still has pending
+    * with the bank it was issued in.  Diagnostics only (nothing in
+    * emulation reads the tags), but kept whatever the option is set to:
+    * a result issued before the checks were turned on must still be
+    * attributed to its own bank.  A bank switch is rare, not per
+    * instruction. */
+   if (gpu_reg != was && vjs.gpuPipelineTiming)
+      gpu_hz_bank_switch(was == gpu_reg_bank_1);
 }
 
 void GPUHandleIRQs(void)
@@ -1680,6 +1799,10 @@ void GPUHandleIRQs(void)
 
    // set the interrupt flag
    gpu_flags |= IMASK;
+   /* Hazard checks (#1309): the vector sequence runs between the
+    * interrupted instruction and the handler's first, so nothing the
+    * former left pending is "the previous instruction" any more. */
+   gpu_hz_break();
    /* Taking an interrupt flushes the pipeline, so an un-retired G_FLAGS
     * store from before the vector fetch has no in-flight successor left to
     * shadow -- retire it rather than let it reach into the handler.  Its
@@ -1746,13 +1869,19 @@ static void GPUFlagsRetire(void)
  * The GPU side of src/jerry/dsp.c's dsp_slot_check / dsp_flags_redirect:
  * each place logged once (warn, strict); strict also fails the way the
  * console can. */
-/* kind: 0 an indexed load/store in a delay slot, 1 a bank-switching flags
- * store there; each (place, kind) logged once, and once the table is full
- * one note that the rest are not */
-static void gpu_hazard(uint32_t pc, unsigned kind, const char *what)
+/* kind: GPU_HZ_*; each (place, kind) logged once -- one line per rule,
+ * so an instruction that breaks two rules (an mmult after a register
+ * write with an external load also pending) logs both: each names a
+ * different cause, and gpu_hazard_places counts per kind.  Stamped with the
+ * system-clock cycle (JaguarClockCycles: emulated time at the GPU's place
+ * in the slice) and the number of instructions the GPU has run, and once
+ * the table is full one note that the rest are not */
+static void gpu_hazard(uint32_t pc, unsigned kind, const char *fmt, ...)
 {
    unsigned i;
-   uint64_t key = ((uint64_t)pc << 1) | (kind & 1);
+   char what[256];
+   va_list ap;
+   uint64_t key = ((uint64_t)pc << 3) | (kind & 7);
    for (i = 0; i < gpuHazardSeenCount && i < 64; i++)
       if (gpuHazardSeen[i] == key)
          return;
@@ -1765,7 +1894,314 @@ static void gpu_hazard(uint32_t pc, unsigned kind, const char *what)
       return;
    }
    gpuHazardSeen[gpuHazardSeenCount++] = key;
-   LOG_WRN("[hazard] GPU $%06X: %s\n", (unsigned)pc, what);
+   gpu_hazard_places[kind & 7]++;
+   va_start(ap, fmt);
+   vsnprintf(what, sizeof(what), fmt, ap);
+   va_end(ap);
+   /* %.0f: a 64-bit count without %llu, which MSVC < 2015 lacks (exact
+    * below 2^53 cycles, about ten years of emulated time). */
+   LOG_WRN("[hazard] GPU $%06X (cycle %.0f, instruction %u): %s\n",
+           (unsigned)pc, (double)JaguarClockCycles(GPU),
+           (unsigned)(gpu_exec_opcode_count + gpu_ds_opcode_count), what);
+}
+
+/* ---- per-instruction checks (#1309) ----
+ * Run from GPUExec around each instruction it dispatches when the option
+ * is on, and from a taken jump/jr around its delay-slot instruction
+ * (gpu_hz_slot_pre / gpu_hz_slot_post): the slot runs after the jump and
+ * right before the target. */
+
+/* A register write: the op writes its field-2 register (gpu_pipe_flags
+ * bit 2: ALU ops, moves, loads, mmult, resmac...) or, for moveta, the
+ * alternate bank's. */
+#define GPU_HZ_WRITES_REG(index) \
+   ((gpu_pipe_flags[(index)] & 4) || (index) == 36)
+#define GPU_HZ_IS_LOAD(index) \
+   (((index) >= 39 && (index) <= 44) || (index) == 58 || (index) == 59)
+
+/* Tag "bank" of a result still pending when a savestate was loaded: it
+ * was issued by the program that ran before the load, which is no bank
+ * of the loaded state, so it is never the live bank's (gpu_hz_forget). */
+#define GPU_HZ_TAG_PRELOAD 2
+
+/* The pipeline model's pending result for register number `r` is the
+ * live bank's: untagged, or tagged at a bank switch with the bank that is
+ * live again now (see gpu_reg_ready_tag). */
+static int gpu_hz_ready_live(uint32_t r)
+{
+   int live = (gpu_reg == gpu_reg_bank_1);
+   if (gpu_reg_ready_tag[r] == gpu_reg_ready[r])
+      return gpu_reg_ready_tag_bank[r] == live;
+   return 1;
+}
+
+/* The pending result for register number `r` predates a savestate load. */
+static int gpu_hz_ready_preload(uint32_t r)
+{
+   return gpu_reg_ready_tag[r] == gpu_reg_ready[r]
+       && gpu_reg_ready_tag_bank[r] == GPU_HZ_TAG_PRELOAD;
+}
+
+/* GPUStateLoad: the pipeline model is not in the state, so what it still
+ * has pending was issued before the load.  Retag it as such, and drop the
+ * bank tags of the run before (a tag left over from there would otherwise
+ * be read against the loaded state's bank).  Diagnostic state only: the
+ * model's own gpu_reg_ready, which emulation reads, is left as it is. */
+static void gpu_hz_forget(void)
+{
+   unsigned r;
+   for (r = 0; r < 32; r++)
+   {
+      if (gpu_reg_ready[r] > gpu_pipe_clock)
+      {
+         gpu_reg_ready_tag[r]      = gpu_reg_ready[r];
+         gpu_reg_ready_tag_bank[r] = GPU_HZ_TAG_PRELOAD;
+      }
+      else
+      {
+         gpu_reg_ready_tag[r]      = 0;
+         gpu_reg_ready_tag_bank[r] = 0;
+      }
+   }
+}
+
+/* GPUUpdateRegisterBanks switched away from bank `oldBank`: what is still
+ * pending and not yet tagged was issued there. */
+static void gpu_hz_bank_switch(int oldBank)
+{
+   unsigned r;
+   for (r = 0; r < 32; r++)
+      if (gpu_reg_ready[r] > gpu_pipe_clock
+          && gpu_reg_ready_tag[r] != gpu_reg_ready[r])
+      {
+         gpu_reg_ready_tag[r]      = gpu_reg_ready[r];
+         gpu_reg_ready_tag_bank[r] = (uint8_t)(oldBank ? 1 : 0);
+      }
+}
+
+/* Before instruction `index` at `pc` runs (operand fields decoded). */
+static void gpu_hz_pre(uint32_t pc, uint32_t index)
+{
+   uint32_t p1 = gpu_opcode_first_parameter;
+   uint32_t p2 = gpu_opcode_second_parameter;
+   unsigned kind;
+   int r, extPending;
+
+   /* 1. TOM/JERRY bug 13, "Scoreboard failure on successive writes"
+    * (JTRM v8 p.136, both Tom and Jerry), from p.35: "No score-board
+    * protection applies to writes", so when two instructions write one
+    * register and the first completes after the second, the writes land
+    * out of order.  A move/moveq writes its destination without reading
+    * it (gpu-timing-spec R2), so nothing holds it behind a load or divide
+    * still writing that register; `move rN,rN` reads it and waits.
+    * Only results that are written back late are a hazard, so the check
+    * is deliberately narrower than "any write": an ALU op (moves, shifts,
+    * sat...) or a mult/imult goes out in the stage after execute, ahead
+    * of the next instruction's (R1, R2: "the write-write is resolved by
+    * write-back priority, not a stall"); imacn/resmac are atomic with the
+    * next instruction (R1); an mmult is one atomic sequence whose sum is
+    * written like resmac's when it ends (R17).  None of them is held by
+    * the scoreboard, so none can land after a later move: not reported.
+    * The DSP check (dsp_hz_pre) is the same.  The previous instruction,
+    * or -- with the pipeline timing model on -- any load/divide its
+    * scoreboard still has pending. */
+   if ((index == 34 && p1 != p2) || index == 35)
+   {
+      kind = 0;
+      if (gpuHzPrevKind && gpuHzPrevSlot == &gpu_reg[p2])
+         kind = gpuHzPrevKind;
+      else if (vjs.gpuPipelineTiming && gpu_reg_ready[p2] > gpu_pipe_clock
+               && gpu_hz_ready_live(p2))
+         kind = gpu_reg_ready_ext[p2] ? 2 : 4;
+      switch (kind)
+      {
+         case 1:
+            gpu_hazard(pc, GPU_HZ_LATE_WRITE, "%s overwrites r%u while a local load "
+                       "into it is still pending: the load can land after it "
+                       "(TOM/JERRY bug 13, JTRM v8 p.136); warned only",
+                       index == 35 ? "moveq" : "move", (unsigned)p2);
+            break;
+         case 2:
+            gpu_hazard(pc, GPU_HZ_LATE_WRITE, "%s overwrites r%u while an external "
+                       "load into it is still pending: the load data lands after "
+                       "it (TOM/JERRY bug 13, JTRM v8 p.136), as this core already "
+                       "runs it for the instruction right after the load",
+                       index == 35 ? "moveq" : "move", (unsigned)p2);
+            break;
+         case 3:
+            gpu_hazard(pc, GPU_HZ_LATE_WRITE, "%s overwrites r%u right after a divide "
+                       "into it: the quotient is written back after it (no "
+                       "scoreboard on writes, JTRM v8 p.35; TOM/JERRY bug 13, "
+                       "p.136)%s", index == 35 ? "moveq" : "move", (unsigned)p2,
+                       hwHazards == HAZARDS_STRICT ? " -- strict: the quotient wins" : "");
+            /* Strict: the divide's result is what the register ends up
+             * holding.  This core wrote the quotient at once, so it is in
+             * the register now; put it back once the move has run. */
+            if (hwHazards == HAZARDS_STRICT)
+            {
+               gpuHzRestore    = &gpu_reg[p2];
+               gpuHzRestoreVal = gpu_reg[p2];
+            }
+            break;
+         case 4:
+            gpu_hazard(pc, GPU_HZ_LATE_WRITE, "%s overwrites r%u while a load or "
+                       "divide into it is still pending (pipeline model): that "
+                       "result can land after it (TOM/JERRY bug 13, JTRM v8 "
+                       "p.136); warned only", index == 35 ? "moveq" : "move",
+                       (unsigned)p2);
+            break;
+         default:
+            break;
+      }
+   }
+
+   if (index == 54)
+   {
+      /* 2. A register write between two mmults.  JTRM v8 p.140 ("Lies
+       * and Damned Lies") only reports this as an allegation about MMULT
+       * spacing (docs/jtrm-errata.md, section C), and the repo's docs do
+       * not say how far apart the two may be, so this is warned only and
+       * reads it narrowly: straight-line code (no jump/jr between) with a
+       * register write after one mmult and before the next. */
+      if (gpuHzMmultOpen && gpuHzMmultWrote)
+         gpu_hazard(pc, GPU_HZ_MMULT_WRITE, "mmult after a register write "
+                    "($%06X) since the previous mmult: reported to hang Tom "
+                    "(JTRM v8 p.140, unconfirmed); warned only",
+                    (unsigned)gpuHzMmultWritePc);
+      /* 3. mmult while an external load is still pending: wrong result
+       * some of the time (JTRM v8 p.140 MMULT allegations; the Software
+       * Reference's "no LOAD/STORE before MMULT", docs/jtrm-errata.md).
+       * The failure is not described, so warned only.  Pending = the
+       * previous instruction was an external load (>= 7 sysclks, B2), or
+       * the pipeline model still has an external load outstanding. */
+      extPending = (gpuHzPrevKind == 2);
+      if (!extPending && vjs.gpuPipelineTiming)
+         for (r = 0; r < 32; r++)
+            if (gpu_reg_ready_ext[r] && gpu_reg_ready[r] > gpu_pipe_clock
+                && !gpu_hz_ready_preload((uint32_t)r))
+            {
+               extPending = 1;
+               break;
+            }
+      if (extPending)
+         gpu_hazard(pc, GPU_HZ_MMULT_EXTLOAD, "mmult while an external load is "
+                    "still pending: the result can be wrong now and then "
+                    "(JTRM v8 p.140, Software Reference: no LOAD before MMULT); "
+                    "warned only");
+      gpuHzMmultOpen  = 1;
+      gpuHzMmultWrote = 0;
+   }
+   else if (gpuHzMmultOpen)
+   {
+      if (index == 52 || index == 53)
+         gpuHzMmultOpen = 0;
+      else if (!gpuHzMmultWrote && GPU_HZ_WRITES_REG(index))
+      {
+         gpuHzMmultWrote   = 1;
+         gpuHzMmultWritePc = pc;
+      }
+   }
+}
+
+/* After instruction `index` ran (gpu_ldx_slot still says whether a load
+ * went through the external gateway). */
+static void gpu_hz_post(uint32_t index)
+{
+   if (gpuHzRestore)
+   {
+      *gpuHzRestore = gpuHzRestoreVal;
+      gpuHzRestore  = NULL;
+   }
+   if (gpuHzSlotRan)
+   {
+      /* a taken jump/jr: its delay slot already left what the target
+       * sees (gpu_hz_slot_post) */
+      gpuHzSlotRan = 0;
+      return;
+   }
+   if (GPU_HZ_IS_LOAD(index))
+   {
+      gpuHzPrevKind = gpu_ldx_slot ? 2 : 1;
+      gpuHzPrevSlot = &gpu_reg[gpu_opcode_second_parameter];
+   }
+   else if (index == 21)
+   {
+      gpuHzPrevKind = 3;
+      gpuHzPrevSlot = &gpu_reg[gpu_opcode_second_parameter];
+   }
+   else
+   {
+      gpuHzPrevKind = 0;
+      gpuHzPrevSlot = NULL;
+   }
+}
+
+/* Strict: is the instruction about to run (at gpu_pc) a move/moveq into
+ * the register of the divide just run, so the divide's fix-up is owed?
+ * Only then does GPUExec run it past the slice budget (hzDivArmed); an
+ * unrelated instruction is left to the next slice.  The same test as
+ * gpu_hz_pre's case 3.  Code outside local RAM is not read here: assume
+ * it is owed. */
+static int gpu_hz_div_owed(void)
+{
+   uint32_t off, n, p1, p2;
+   uint16_t op;
+
+   if (gpuHzPrevKind != 3 || hwHazards != HAZARDS_STRICT)
+      return 0;
+   if (gpu_pc < GPU_WORK_RAM_BASE || gpu_pc >= GPU_WORK_RAM_BASE + 0x1000 - 1)
+      return 1;
+   off = gpu_pc - GPU_WORK_RAM_BASE;
+   op  = ((uint16_t)gpu_ram_8[off] << 8) | (uint16_t)gpu_ram_8[off + 1];
+   n   = op >> 10;
+   p1  = (op >> 5) & 0x1F;
+   p2  = op & 0x1F;
+   if (!((n == 34 && p1 != p2) || n == 35))
+      return 0;
+   return gpuHzPrevSlot == &gpu_reg[p2];
+}
+
+/* Forget the history: the next instruction does not follow the last one
+ * (interrupt, GO, the option changed).  An instruction's own strict
+ * fix-up (gpuHzRestore) is left to its gpu_hz_post. */
+static void gpu_hz_break(void)
+{
+   gpuHzPrevSlot     = NULL;
+   gpuHzPrevKind     = 0;
+   gpuHzMmultOpen    = 0;
+   gpuHzMmultWrote   = 0;
+   gpuHzMmultWritePc = 0;
+   gpuHzSlotRan      = 0;
+}
+
+/* Clear the per-instruction state (reset, state load). */
+static void gpu_hz_clear(void)
+{
+   gpu_hz_break();
+   gpuHzRestore      = NULL;
+   gpuHzRestoreVal   = 0;
+}
+
+/* A taken jump/jr is about to run its delay slot (`index` at `pc`,
+ * decoded).  The jump is the slot's previous instruction: a jump leaves
+ * nothing pending, so the history before it no longer counts. */
+static void gpu_hz_slot_pre(uint32_t pc, uint32_t index)
+{
+   if (hwHazards == HAZARDS_OFF)
+      return;
+   gpuHzPrevKind = 0;
+   gpuHzPrevSlot = NULL;
+   gpu_hz_pre(pc, index);
+}
+
+/* ...and has run it: what the slot leaves pending is what the branch
+ * target sees, so the jump's own gpu_hz_post keeps it. */
+static void gpu_hz_slot_post(uint32_t index)
+{
+   if (hwHazards == HAZARDS_OFF)
+      return;
+   gpu_hz_post(index);
+   gpuHzSlotRan = 1;
 }
 
 /* A taken branch's delay slot is about to run.  JTRM v8 p.140: "A jump
@@ -1778,7 +2214,7 @@ static void gpu_slot_check(uint32_t index)
       return;
    if (index == 43 || index == 44 || index == 49 || index == 50
        || (index >= 58 && index <= 61))
-      gpu_hazard(gpu_slot_pc, 0, "indexed load/store in a jump's delay slot "
+      gpu_hazard(gpu_slot_pc, GPU_HZ_SLOT_INDEXED, "indexed load/store in a jump's delay slot "
                  "with interrupts enabled (JTRM v8 p.140)");
 }
 
@@ -1799,7 +2235,7 @@ static void gpu_flags_redirect(void)
       after = (gpu_flags & IMASK) ? 0 : ((gpu_flags & REGPAGE) ? 1 : 0);
       if (now != after)
       {
-         gpu_hazard(gpu_slot_pc, 1, "G_FLAGS store in a taken jump's delay slot "
+         gpu_hazard(gpu_slot_pc, GPU_HZ_SLOT_FLAGS, "G_FLAGS store in a taken jump's delay slot "
                     "switches the register bank: the target can run in the old "
                     "bank (JTRM v8 p.140)");
          if (hwHazards == HAZARDS_STRICT)
@@ -1877,6 +2313,9 @@ void GPUReset(void)
    unsigned i;
 
    gpuHazardSeenCount = 0;
+   memset(gpu_hazard_places, 0, sizeof(gpu_hazard_places));
+   gpu_hz_clear();
+   gpuFlagsWritten = 0;
 
    GPUPipeTimingReset();
    /* Machine reset is the diagnostics' epoch (see their declaration). */
@@ -1887,6 +2326,7 @@ void GPUReset(void)
    gpu_pipe_stall_port  = 0;
    gpu_pipe_stall_flags = 0;
    gpu_pipe_stall_extra = 0;
+   gpu_pipe_stall_score_ext = 0;
    gpu_pipe_issue_total = 0;
    gpu_pipe_ticks_total = 0;
    gpu_pipe_stall_wall  = 0;
@@ -1932,6 +2372,8 @@ void GPUReset(void)
     * savestate boundary, so it is deliberately not serialized. */
    gpuSliceBudget        = 0;
    gpuSliceSpent         = 0;
+   gpuEventSpent         = 0;
+   gpuSliceOpen          = 0;
 
    gpu_reg = gpu_reg_bank_0;
    gpu_alternate_reg = gpu_reg_bank_1;
@@ -2015,6 +2457,15 @@ void GPUBeginSlice(uint32_t riscCycles)
 {
    gpuSliceBudget = (int32_t)riscCycles;
    gpuSliceSpent  = 0;
+   gpuSliceOpen   = 1;
+}
+
+/* Called by JaguarExecuteNew() after the slice's own GPUExec(): GPU runs
+ * from here to the next GPUBeginSlice() are inline runs from events. */
+void GPUEndSlice(void)
+{
+   gpuSliceOpen  = 0;
+   gpuEventSpent = 0;
 }
 
 /* RISC cycles of the current slice that the scheduler still owes the GPU. */
@@ -2028,16 +2479,33 @@ int32_t GPUSliceRemaining(void)
  * (HC, PIT) made by the GPU itself.  Negative when it is not running.
  * gpuExecSliceBudget/Remaining are the running GPUExec()'s budget and
  * what is left of it at the current instruction (see their comment). */
-double GPUSliceElapsedUs(void)
+static double GPUCyclesToUs(int32_t ran)
 {
    double tick = vjs.hardwareTypeNTSC ? RISC_CYCLE_IN_USEC : RISC_CYCLE_PAL_IN_USEC;
-   int32_t ran;
-
-   if (!gpu_in_exec)
-      return -1.0;
-   ran = gpuSliceSpent + (gpuExecSliceBudget - gpuExecSliceRemaining);
    /* Executed cycles are scaled cycles; wall time is unscaled. */
    return (double)ran * 100.0 / (double)riscClockScalePct * tick;
+}
+
+double GPUSliceElapsedUs(void)
+{
+   if (!gpu_in_exec)
+      return -1.0;
+   return GPUCyclesToUs(gpuSliceSpent
+                        + (gpuExecSliceBudget - gpuExecSliceRemaining));
+}
+
+/* How far the GPU has got since the scheduler's slice ended, without what
+ * runs in the slice spent: for a GPU run outside any scheduler slice (the
+ * Object Processor's inline runs from a halfline event), where gpuSliceSpent
+ * still holds a finished slice's 68K syncs.  The running GPUExec() call's
+ * progress plus the earlier inline calls' (gpuEventSpent).  Negative when it
+ * is not running. */
+double GPURunElapsedUs(void)
+{
+   if (!gpu_in_exec)
+      return -1.0;
+   return GPUCyclesToUs(gpuEventSpent
+                        + (gpuExecSliceBudget - gpuExecSliceRemaining));
 }
 
 /* Advance the GPU to the 68000's position inside the current slice.  Called
@@ -2942,6 +3410,30 @@ static int32_t GPUIdleLoopProbe(int32_t cycles, uint32_t head, uint32_t jrAddr)
 	return cycles;
 }
 
+/* Instruction trace (instr_trace.h): the 32-bit immediate the movei at
+ * `pc` executed, for the row's disassembly.  Rn after the instruction is
+ * not always that value: an external load's late write-back (issue #811,
+ * see gpu_ldx_slot) can land on the same register.  A movei whose
+ * immediate is in local RAM read it straight from gpu_ram_8 (its fast
+ * path), so it is read back from there the same way; any other one went
+ * through GPUReadWord, which may have side effects, so its slow path keeps
+ * the value it read in gpu_movei_imm_slow.  Called only while tracing,
+ * right after the movei ran. */
+static uint32_t gpu_movei_imm_slow = 0;
+
+static uint32_t GPUTraceMoveiImm(uint32_t pc)
+{
+   uint32_t a = pc + 2;
+
+   if (a >= GPU_WORK_RAM_BASE && a <= GPU_WORK_RAM_BASE + 0x0FFC)
+   {
+      a -= GPU_WORK_RAM_BASE;
+      return ((uint32_t)gpu_ram_8[a] << 8) | (uint32_t)gpu_ram_8[a + 1]
+           | ((uint32_t)gpu_ram_8[a + 2] << 24) | ((uint32_t)gpu_ram_8[a + 3] << 16);
+   }
+   return gpu_movei_imm_slow;
+}
+
 // Main GPU execution core
 
 void GPUExec(int32_t cycles)
@@ -2960,6 +3452,8 @@ void GPUExec(int32_t cycles)
     * inline from a halfline callback, see op.c) re-read on each entry for
     * the same reason. */
    int      pipeTiming;
+   int      hazOn;            /* virtualjaguar_hw_hazards, per slice */
+   int      hzDivArmed = 0;   /* strict: a divide's quotient is still owed */
    uint32_t riscScale;
    int      idleSkipActive;
    int      gdbArmedSlice;
@@ -2970,6 +3464,9 @@ void GPUExec(int32_t cycles)
     * instruction (see gpu_ldx_slot). */
    uint32_t *ldxArmed = NULL;
    uint32_t ldxVal = 0, ldxPc = 0;
+   /* Instruction trace (instr_trace.h), cached like gdbArmedSlice: it
+    * only changes at frame boundaries. */
+   int      traceSlice;
 
    if (!GPU_RUNNING)
       return;
@@ -3001,6 +3498,15 @@ void GPUExec(int32_t cycles)
 
    pipeTiming = vjs.gpuPipelineTiming ? 1 : 0;
    riscScale  = riscClockScalePct;
+   hazOn      = (hwHazards != HAZARDS_OFF);
+   /* Hazard history from before an off period or from the other mode is
+    * stale (see gpuHzMode).  Once per slice, so it costs the default path
+    * one compare. */
+   if (gpuHzMode != (uint8_t)hwHazards)
+   {
+      gpu_hz_clear();
+      gpuHzMode = (uint8_t)hwHazards;
+   }
 
    /* Idle-loop fast-forward gates (issue #569, GPU port).  Same
     * suppression list as DSPExec's -- every entry adds per-instruction
@@ -3030,6 +3536,11 @@ void GPUExec(int32_t cycles)
    if (vjtrace_armed || vjtrace_nwatch)
       idleSkipActive = 0;
 #endif
+   /* The instruction trace records every instruction; the fast-forward
+    * skips them (bit-exact, so turning it off changes nothing else). */
+   traceSlice = instrTraceGPU;
+   if (traceSlice)
+      idleSkipActive = 0;
 #if !defined(VJ_GDB_STUB_DISABLE_HOOKS) && !defined(VJ_GDB_STUB_DISABLE_IDLE_GATE)
    /* GDB stub (issue #652): a GPU breakpoint or pending step inside the
     * loop would be stepped clean over -- same reasoning as DSPExec. */
@@ -3057,8 +3568,10 @@ void GPUExec(int32_t cycles)
 #endif
 
    /* An armed late write-back runs one instruction past the budget so a
-    * load/overwrite pair never straddles a slice (see gpu_ldx_slot). */
-   while ((cycles > 0 || ldxArmed) && GPU_RUNNING)
+    * load/overwrite pair never straddles a slice (see gpu_ldx_slot); so
+    * does a strict divide/move pair (#1309, see gpuHzPrevSlot), which
+    * keeps that fix-up out of every savestate. */
+   while ((cycles > 0 || ldxArmed || hzDivArmed) && GPU_RUNNING)
    {
       uint16_t opcode;
       uint32_t index;
@@ -3109,6 +3622,10 @@ void GPUExec(int32_t cycles)
        * charged, via the same gpu_bus_stall channel as DRAM costs). */
       if (pipeTiming)
          GPUPipeCheckUse(index);
+      /* Hardware hazard checks (#1309): log only, except the strict
+       * divide fix-up gpu_hz_post applies. */
+      if (hazOn)
+         gpu_hz_pre(pcThis, index);
 #ifdef __GNUC__
       /* Direct-threaded dispatch (perf pass 2026-11): the handler runs as a
        * label inside this function, not through executeOpcode().  That call
@@ -3133,6 +3650,11 @@ void GPUExec(int32_t cycles)
 #else
       executeOpcode(index);
 #endif
+      if (hazOn)
+      {
+         gpu_hz_post(index);
+         hzDivArmed = gpu_hz_div_owed();
+      }
       /* Issue #811: the previous instruction was an external load and
        * this one overwrote its target -- the load data lands last. */
       if (ldxArmed)
@@ -3179,23 +3701,36 @@ void GPUExec(int32_t cycles)
        * same wall time at any RISC clock scale (bus_arbiter.h contract):
        * at 2x the budget holds twice the cycles per wall second, so the
        * same stall must consume twice the cycles.  Stock scale takes
-       * the identity branch — bit-exact pre-#318 behavior. */
+       * the identity -- bit-exact pre-#318 behavior. */
       /* gpu_pipe_core_stall is already in the GPU's own cycle domain
-       * (see the domain note at its declaration): deduct it unscaled
-       * in both branches.  Only gpu_bus_stall -- wall-time memory
-       * latency -- goes through the scale conversion. */
-      if (riscScale != 100u && gpu_bus_stall != 0)
+       * (see the domain note at its declaration): deduct it unscaled.
+       * Only gpu_bus_stall -- wall-time memory latency -- goes through
+       * the scale conversion. */
       {
-         uint32_t stall_scaled;
-         gpu_stall_scale_accum += gpu_bus_stall * riscScale;
-         stall_scaled = gpu_stall_scale_accum / 100u;
-         gpu_stall_scale_accum %= 100u;
-         cycles -= gpu_opcode_cycles[index] + (int32_t)stall_scaled
+         uint32_t stallCharged = gpu_bus_stall;
+         if (riscScale != 100u && gpu_bus_stall != 0)
+         {
+            gpu_stall_scale_accum += gpu_bus_stall * riscScale;
+            stallCharged = gpu_stall_scale_accum / 100u;
+            gpu_stall_scale_accum %= 100u;
+         }
+
+         /* Instruction trace: one never-taken branch when off.  It is
+          * given the stall as charged here, so its cycles match the
+          * slice deduction at any clock scale. */
+         if (traceSlice)
+            instr_trace_record(ITRACE_CPU_GPU, pcThis, gpu_pc, opcode,
+                               gpu_reg[opcode & 0x1F],
+                               index == 38 ? GPUTraceMoveiImm(pcThis) : 0u,
+                               (uint32_t)gpu_opcode_cycles[index],
+                               gpu_bus_stall, stallCharged,
+                               gpu_pipe_core_stall);
+
+         cycles -= gpu_opcode_cycles[index] + (int32_t)stallCharged
                  + (int32_t)gpu_pipe_core_stall;
       }
-      else
-         cycles -= gpu_opcode_cycles[index] + (int32_t)gpu_bus_stall
-                 + (int32_t)gpu_pipe_core_stall;
+      /* Hot-spot profiler (hotspot.h): one never-taken branch when off. */
+      HOTSPOT_RISC_PC(HOTSPOT_GPU, pcThis, gpu_bus_stall + gpu_pipe_core_stall);
 
 #ifdef VJ_TRACE
       if (busyArmedSlice)
@@ -3238,6 +3773,16 @@ void GPUExec(int32_t cycles)
       if (gpu_control & 0x08)
          break;
    }
+
+   /* A strict divide still owed here (the loop left early: stopped,
+    * single-step barrier) is dropped, so none outlives the slice. */
+   if (hzDivArmed)
+      gpu_hz_break();
+
+   /* An inline run from an event: the next one's log stamps go on from
+    * here (GPURunElapsedUs). */
+   if (!gpuSliceOpen && gpu_in_exec == 1 && gpuExecSliceBudget > cycles)
+      gpuEventSpent += gpuExecSliceBudget - cycles;
 
    gpu_in_exec--;
 
@@ -3373,6 +3918,32 @@ INLINE static void executeOpcode(uint32_t index) {
    */
 
 
+/* A taken jump/jr's delay slot while the hot-spot profiler counts: the
+ * interlock check and the slot itself, as the handlers below run them,
+ * then the slot counted at its own PC with the stall ticks charged while
+ * it ran (hotspot_risc_slot() takes them, and the issue ticks the
+ * handler charges for it, off the branch).  Out of line, so the handlers
+ * keep their shape with the profiler off. */
+#if defined(__GNUC__) || defined(__clang__)
+#define GPU_NOINLINE __attribute__((noinline))
+#elif defined(_MSC_VER) && _MSC_VER >= 1400
+#define GPU_NOINLINE __declspec(noinline)
+#else
+#define GPU_NOINLINE
+#endif
+static GPU_NOINLINE void gpu_delay_slot_counted(uint32_t ds_index)
+{
+   uint32_t ds_pc  = gpu_pc - 2;
+   uint32_t stall0 = gpu_bus_stall + gpu_pipe_core_stall;
+
+   if (vjs.gpuPipelineTiming)
+      GPUPipeCheckUse(ds_index);
+   executeOpcode(ds_index);
+   hotspot_risc_slot(HOTSPOT_GPU, ds_pc,
+                     gpu_bus_stall + gpu_pipe_core_stall - stall0,
+                     vjs.gpuPipelineTiming ? gpu_opcode_cycles[ds_index] : 0u);
+}
+
 INLINE static void gpu_opcode_jump(void)
 {
    /* normalize flags */
@@ -3389,6 +3960,7 @@ INLINE static void gpu_opcode_jump(void)
       uint32_t delayed_pc = RM;
       uint16_t ds_opcode;
       uint32_t ds_index;
+      uint32_t ds_pc;
       /* The delay slot is the second instruction behind such a store,
        * past the retire window: commit the bank switch before it runs.
        * Interrupt recognition waits until after the redirect below --
@@ -3410,16 +3982,27 @@ INLINE static void gpu_opcode_jump(void)
       else
          ds_opcode = GPUReadWord(gpu_pc, GPU);
       ds_index = ds_opcode >> 10;
+      gpu_ds_opcode_count++;
       gpu_slot_check(ds_index);
       gpu_opcode_first_parameter  = (ds_opcode >> 5) & 0x1F;
       gpu_opcode_second_parameter = ds_opcode & 0x1F;
+      ds_pc = gpu_pc;
       gpu_pc += 2;
       gpu_in_delay_slot = 1;
       gpu_ds_branch_target = delayed_pc;
       gpu_ds_irq_dispatched = 0;
-      if (vjs.gpuPipelineTiming)
-         GPUPipeCheckUse(ds_index);
-      executeOpcode(ds_index);
+      gpu_hz_slot_pre(ds_pc, ds_index);    /* hazard checks (#1309) */
+      /* Hot-spot profiler (hotspot.h): the exec loop never sees the
+       * slot, so it is counted here.  One never-taken branch when off. */
+      if (hotspotActive)
+         gpu_delay_slot_counted(ds_index);
+      else
+      {
+         if (vjs.gpuPipelineTiming)
+            GPUPipeCheckUse(ds_index);
+         executeOpcode(ds_index);
+      }
+      gpu_hz_slot_post(ds_index);
       gpu_exec_delay_slots++;
       if (vjs.gpuPipelineTiming)
       {
@@ -3458,6 +4041,7 @@ INLINE static void gpu_opcode_jr(void)
       int32_t delayed_pc = gpu_pc + (offset * 2);
       uint16_t ds_opcode;
       uint32_t ds_index;
+      uint32_t ds_pc;
       /* Same retire-window commits as gpu_opcode_jump. */
       if (gpuFlagsRetireDelay)
       {
@@ -3475,16 +4059,27 @@ INLINE static void gpu_opcode_jr(void)
       else
          ds_opcode = GPUReadWord(gpu_pc, GPU);
       ds_index = ds_opcode >> 10;
+      gpu_ds_opcode_count++;
       gpu_slot_check(ds_index);
       gpu_opcode_first_parameter  = (ds_opcode >> 5) & 0x1F;
       gpu_opcode_second_parameter = ds_opcode & 0x1F;
+      ds_pc = gpu_pc;
       gpu_pc += 2;
       gpu_in_delay_slot = 1;
       gpu_ds_branch_target = (uint32_t)delayed_pc;
       gpu_ds_irq_dispatched = 0;
-      if (vjs.gpuPipelineTiming)
-         GPUPipeCheckUse(ds_index);
-      executeOpcode(ds_index);
+      gpu_hz_slot_pre(ds_pc, ds_index);    /* hazard checks (#1309) */
+      /* Hot-spot profiler (hotspot.h): the exec loop never sees the
+       * slot, so it is counted here.  One never-taken branch when off. */
+      if (hotspotActive)
+         gpu_delay_slot_counted(ds_index);
+      else
+      {
+         if (vjs.gpuPipelineTiming)
+            GPUPipeCheckUse(ds_index);
+         executeOpcode(ds_index);
+      }
+      gpu_hz_slot_post(ds_index);
       gpu_exec_delay_slots++;
       if (vjs.gpuPipelineTiming)
       {
@@ -4016,7 +4611,13 @@ GPU_OP_HOT void gpu_opcode_movei(void)
          | ((uint32_t)gpu_ram_8[off + 2] << 24) | ((uint32_t)gpu_ram_8[off + 3] << 16);
    }
    else
-      RN = (uint32_t)GPUReadWord(gpu_pc, GPU) | ((uint32_t)GPUReadWord(gpu_pc + 2, GPU) << 16);
+   {
+      /* Kept for the instruction trace (GPUTraceMoveiImm): this path is
+       * the one it cannot read back without the reads' side effects. */
+      gpu_movei_imm_slow = (uint32_t)GPUReadWord(gpu_pc, GPU)
+                         | ((uint32_t)GPUReadWord(gpu_pc + 2, GPU) << 16);
+      RN = gpu_movei_imm_slow;
+   }
    gpu_pc += 4;
 }
 
@@ -4403,6 +5004,18 @@ size_t GPUStateLoad(const uint8_t *buf)
    STATE_LOAD_VAR(buf, gpu_opcode_second_parameter);
    STATE_LOAD_VAR(buf, gpu_in_exec);
    STATE_LOAD_VAR(buf, gpu_releaseTimeSlice_flag);
+
+   /* Hazard checks (#1309): not in the state, and nothing that changes
+    * emulation is lost by that -- a strict divide/move pair never
+    * straddles a slice, so no state is saved between the two (see
+    * gpuHzPrevSlot); the rest only decides what is logged.  A loaded
+    * state counts as having set G_FLAGS, so the stale-enables check does
+    * not fire on it.  What the pipeline model still has pending came from
+    * the run before the load and is not reported against the loaded
+    * program (gpu_hz_forget). */
+   gpu_hz_clear();
+   gpu_hz_forget();
+   gpuFlagsWritten = 1;
 
    return (size_t)(buf - start);
 }

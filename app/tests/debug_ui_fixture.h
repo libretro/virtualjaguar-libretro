@@ -144,7 +144,7 @@ private:
     static int tTexReload() { hit(TexReload); return in()->texreplace_reload(); }
     static unsigned tFrameNo() { hit(FrameNo); return in()->frame_number(); }
     static int tBusEnable(int on, unsigned a, unsigned b) { hit(BusEnable); return in()->bus_timeline_enable(on, a, b); }
-    static int tBusGet(vj_debug_bus_frame* f, vj_debug_bus_span* o, int max) { hit(BusGet); return in()->bus_timeline_get(f, o, max); }
+    static int tBusGet(vj_debug_bus_tl_frame* f, vj_debug_bus_span* o, int max) { hit(BusGet); return in()->bus_timeline_get(f, o, max); }
 
     vj_debug_iface iface_;
 };

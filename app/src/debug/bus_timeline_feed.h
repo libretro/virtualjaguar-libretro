@@ -22,7 +22,7 @@ const char* masterKey(unsigned master);     // the CSV / JSON names: "m68k", "gp
 // One recorded frame, indexed for drawing: each master's spans in start order, so the window can find the span
 // under the mouse by binary search and skip the ones scrolled out of view.
 struct Frame {
-    vj_debug_bus_frame info{};
+    vj_debug_bus_tl_frame info{};
     std::vector<vj_debug_bus_span> spans;               // as the core gave them: by start clock
     std::vector<uint32_t> rows[VJ_DBG_BUS_MASTERS];     // indices into spans, one row per master
     // First clock of each scanline seen in the frame (from the spans' own lines), for the ruler: (line, clock).

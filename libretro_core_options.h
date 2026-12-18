@@ -248,7 +248,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
       "virtualjaguar_hw_hazards",
       "Hardware Hazard Checks (Developers)",
       NULL,
-      "For homebrew developers: watch for code the Atari documentation says is unreliable on a real console, which this core otherwise runs cleanly. 'Warn' logs each place once and changes nothing. 'Strict' also makes it fail the way the console can, so a hazard shows up here instead of only on hardware. Checked now: a GPU/DSP flags store in the delay slot of a taken jump that switches the register bank (the branch target can run in the old bank; JTRM v8 p.140), an indexed load/store in a jump's delay slot with interrupts enabled (warned only), and GameDrive calls the real cartridge hangs on (a read into a buffer not on a 4-byte boundary, a read past the end of a file, a sixth open file, a second debug string with nothing reading the USB port). Bus checks, logged only in both modes: a DSP long store to DRAM with no external load after it, a DSP load/store with DMAEN set, a GPU load/store with DMAEN or a blit with BUSHI during active display (TRM bug 24, black stripes), a 68000 read of G_FLAGS, a GPU/DSP read of cartridge ROM during play, and a phrase-mode blit below 8bpp (never ends); each line gives processor, PC and cycle. Leave Off for playing games.",
+      "For homebrew developers: watch for code the Atari documentation says is unreliable on a real console, which this core otherwise runs cleanly. 'Warn' logs each place once per rule and changes nothing. 'Strict' also makes it fail the way the console can, so a hazard shows up here instead of only on hardware. Checked now: a GPU/DSP flags store in the delay slot of a taken jump that switches the register bank (the branch target can run in the old bank; JTRM v8 p.140), an indexed load/store in a jump's delay slot with interrupts enabled (warned only), a move/moveq to a register a load or divide is still writing (the late result lands last, JTRM bug 13; strict makes a divide's result win), a register write between two mmult instructions and an mmult with an external load still pending (both reported, unconfirmed, in JTRM v8 p.140; warned only), a GPU/DSP started before its flags register's interrupt enables were ever written (warned only), and GameDrive calls the real cartridge hangs on (a read into a buffer not on a 4-byte boundary, a read past the end of a file, a sixth open file, a second debug string with nothing reading the USB port). Bus checks, logged only in both modes: a DSP long store to DRAM with no external load after it, a DSP load/store with DMAEN set, a GPU load/store with DMAEN or a blit with BUSHI during active display (TRM bug 24, black stripes), a 68000 read of G_FLAGS, a GPU/DSP read of cartridge ROM during play, and a phrase-mode blit below 8bpp (never ends); each line gives processor, PC and cycle. Leave Off for playing games.",
       NULL,
       "diagnostics",
       {
@@ -274,6 +274,56 @@ struct retro_core_option_v2_definition option_defs_us[] = {
          { NULL, NULL },
       },
       "disabled"
+   },
+   {
+      "virtualjaguar_hotspot_profile",
+      "Hot-Spot Profiler (Developers)",
+      NULL,
+      "For homebrew developers: count which instruction addresses the 68000, GPU and DSP spend their time on. Every 300 frames (about 5 seconds) it reports the busiest addresses per processor, with their share of that processor's instructions and the memory region they are in (DRAM, cart, GPU RAM, DSP RAM). With GPU/DSP Pipeline Timing or DRAM Timing on, it also reports which addresses the GPU and DSP stall on. 'Log' writes the top addresses to the frontend log. 'JSON File' writes the latest report to virtualjaguar-hotspots.json in the save directory, for scripts and symbol lookup. RISC Idle-Loop Fast-Forward is switched off while it runs so wait loops are counted in full; that changes speed, not emulation. Leave Off for playing games.",
+      NULL,
+      "diagnostics",
+      {
+         { "disabled", "Off" },
+         { "log",      "Log" },
+         { "json",     "JSON File" },
+         { "both",     "Log + JSON File" },
+         { NULL, NULL },
+      },
+      "disabled"
+   },
+   {
+      "virtualjaguar_instr_trace",
+      "Instruction Trace (Developers)",
+      NULL,
+      "For homebrew developers: write every GPU and/or DSP instruction to virtualjaguar-instr-trace.csv in the save directory, one row each, with its frame, scanline, cycle count, address, disassembly and the cycles it took. A 'gap' breakdown says how many cycles it waited and why: a register still loading or dividing (score-board), the result of the instruction just before it (RAW), the register write-back port, the flags, the MOVEI/indexed extra cycles, or the external bus and memory. The reasons come from the timing model, so turn on GPU/DSP Pipeline Timing (and DRAM Timing for memory) to see them; with those off every instruction shows its plain cycle count. Recording starts at the next frame and lasts for Instruction Trace Length; turn it Off and on again for another window. Files get large (about 100 bytes an instruction, up to a million rows). Changes nothing about emulation. Leave Off for playing games.",
+      NULL,
+      "diagnostics",
+      {
+         { "disabled", "Off" },
+         { "gpu",      "GPU" },
+         { "dsp",      "DSP" },
+         { "both",     "GPU + DSP" },
+         { NULL, NULL },
+      },
+      "disabled"
+   },
+   {
+      "virtualjaguar_instr_trace_frames",
+      "Instruction Trace Length (Developers)",
+      NULL,
+      "How many frames Instruction Trace records, starting at the frame after it is turned on.",
+      NULL,
+      "diagnostics",
+      {
+         { "1",  "1 frame" },
+         { "2",  "2 frames" },
+         { "5",  "5 frames" },
+         { "10", "10 frames" },
+         { "30", "30 frames" },
+         { "60", "60 frames" },
+         { NULL, NULL },
+      },
+      "1"
    },
    {
       "virtualjaguar_bus_trace",

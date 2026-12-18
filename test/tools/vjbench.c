@@ -27,6 +27,23 @@
  * observes, so every other number, and "video_hash", is the same with it
  * or without it.
  *
+ * With --hotspots N (or VJ_HOTSPOT_PROFILE in the environment) the core's
+ * hot-spot profiler (docs/profiling.md) also runs: the tool points it at a
+ * temp file with one window that is exactly the measured frames
+ * (VJ_HOTSPOT_SKIP = warmup, VJ_HOTSPOT_FRAMES = frames), and copies that
+ * report into the output as "hotspots".  A VJ_HOTSPOT_PROFILE path the
+ * caller set gets the file once the run succeeds and its output is
+ * written; it must not be a directory or the --out path.
+ *
+ * --instr-trace FILE turns on the core's instruction trace
+ * (docs/instruction-trace.md) through VJ_INSTR_TRACE*, by default for the
+ * first measured frame and both RISCs, and reports the file and its row
+ * count under "instr_trace".  Those variables are vjbench's to set: any
+ * the caller exported are cleared before the core loads, and the core
+ * option virtualjaguar_instr_trace is refused without --instr-trace, so
+ * the trace is on only with --instr-trace, and only at a path vjbench has
+ * checked.
+ *
  * --bus-trace SPEC also records a per-access bus trace (#1311): the tool
  * sets VJ_BUS_TRACE / VJ_BUS_TRACE_SPEC before the core loads, keeps the
  * file, and names it with its access count under "bus_trace".  SPEC is
@@ -80,15 +97,22 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <sys/types.h>
+#include <sys/stat.h>
+#ifndef _WIN32
+#include <fcntl.h>
+#endif
 #include "../harness/harness.h"
 #include "../../libretro-common/include/libretro.h"
 #include "../../src/core/crc32.h"
+#include "../../src/core/instr_trace.h"   /* ITRACE_PATH_MAX, _PART_SUFFIX */
 #include "../../src/core/vj_frontend_ext.h"
 #include "../../src/debug/vj_debug_iface.h"
 
 #define VJBENCH_SCHEMA_VERSION 1
 #define DRAM_TIMING_KEY "virtualjaguar_dram_timing"
 #define DEFAULT_WARMUP 60
+#define HOTSPOT_MAX_TOP 64          /* the core's HOTSPOT_MAX_TOP */
 #define DEFAULT_TRACE_FILE "vjbench-bus-trace.txt"
 #define MAX_PRESS HARNESS_MAX_INPUT_EVENTS
 
@@ -161,6 +185,12 @@ static void usage(void)
         "  --timeline-csv FILE   write it as CSV (needs --timeline-frame)\n"
         "  --timeline-json FILE  write it as JSON (needs --timeline-frame)\n"
         "  --timeline-lines A:B  only scanlines A to B (default all)\n"
+        "  --hotspots N      add the top N PCs per processor (1-%d) as\n"
+        "                    \"hotspots\" (the core's hot-spot profiler)\n"
+        "  --instr-trace FILE        write a GPU/DSP instruction trace (CSV)\n"
+        "  --instr-trace-cpu C       gpu, dsp or both (default both)\n"
+        "  --instr-trace-frames S:N  N frames from frame S (default: the\n"
+        "                    first measured frame, 1 frame)\n"
         "  --bus-trace SPEC  also write a per-access bus trace:\n"
         "                    N[@FRAME][+CLK][,gpudsp[:WINDOW]] or\n"
         "                    N@gpudsp[:WINDOW] (docs/bus-profiler.md)\n"
@@ -173,7 +203,7 @@ static void usage(void)
         "  --dump-hw-format text|json   dump format (default text)\n"
         "  --dump-hw-out FILE           write the dump there (default stderr)\n"
         "Schema: docs/headless-benchmark.md\n",
-        DEFAULT_WARMUP, DEFAULT_TRACE_FILE);
+        DEFAULT_WARMUP, HOTSPOT_MAX_TOP, DEFAULT_TRACE_FILE);
 }
 
 /* Move this run's file `from` to `to`, replacing what was there.  When
@@ -267,6 +297,114 @@ static int read_advisor_report(const char *path, char **line)
 /* Largest frame count or frame number a flag may carry.  Two of them
  * still add up inside an unsigned. */
 #define MAX_COUNT 100000000L
+
+/* Data rows of an instruction trace CSV (lines after the header), or -1
+ * when there is no file, or none that is a plain file.  The core writes
+ * the trace to PATH.part and renames it to PATH only once every row is
+ * written and the file closed without an error, so a file at PATH is a
+ * whole trace.  Opened without blocking and checked once open: a FIFO
+ * put there since must not hang the run. */
+static long count_trace_rows(const char *path)
+{
+    FILE *f;
+    long lines = 0;
+    int c;
+#ifndef _WIN32
+    struct stat st;
+    int fd = open(path, O_RDONLY | O_NONBLOCK);
+    if (fd < 0)
+        return -1;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode))
+    {
+        close(fd);
+        return -1;
+    }
+    f = fdopen(fd, "r");
+    if (!f)
+    {
+        close(fd);
+        return -1;
+    }
+#else
+    f = fopen(path, "r");
+    if (!f)
+        return -1;
+#endif
+    while ((c = fgetc(f)) != EOF)
+        if (c == '\n')
+            lines++;
+    fclose(f);
+    return lines > 0 ? lines - 1 : 0;
+}
+
+/* An absolute spelling of PATH, with symlinks resolved, in OUT: the
+ * path's own when it exists, else its directory's plus its last part.
+ * Two spellings of one file ("t.csv", "./t.csv", a linked directory)
+ * then compare equal. */
+static void canon_path(const char *path, char *out, size_t max)
+{
+#ifdef _WIN32
+    if (!_fullpath(out, path, max))
+        snprintf(out, max, "%s", path);
+#else
+    const char *slash = strrchr(path, '/');
+    char *r = realpath(path, NULL);
+    char *dir;
+    size_t dl;
+
+    if (r)
+    {
+        snprintf(out, max, "%s", r);
+        free(r);
+        return;
+    }
+    dl = slash ? (size_t)(slash - path) : 0;
+    dir = (char *)malloc(dl + 2);
+    if (!dir)
+    {
+        snprintf(out, max, "%s", path);
+        return;
+    }
+    if (!slash)
+        strcpy(dir, ".");
+    else if (dl == 0)
+        strcpy(dir, "/");
+    else
+    {
+        memcpy(dir, path, dl);
+        dir[dl] = '\0';
+    }
+    r = realpath(dir, NULL);
+    free(dir);
+    if (r)
+    {
+        snprintf(out, max, "%s/%s", strcmp(r, "/") ? r : "",
+                 slash ? slash + 1 : path);
+        free(r);
+    }
+    else
+        snprintf(out, max, "%s", path);
+#endif
+}
+
+/* Nonzero when A and B name the same file, or would once created. */
+static int same_file(const char *a, const char *b)
+{
+    static char ca[4096], cb[4096];
+#ifndef _WIN32
+    struct stat sa, sb;
+    /* Two names of one existing file (a hard link included). */
+    if (stat(a, &sa) == 0 && stat(b, &sb) == 0)
+        return sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino;
+#endif
+    canon_path(a, ca, sizeof(ca));
+    canon_path(b, cb, sizeof(cb));
+#ifdef _WIN32
+    return _stricmp(ca, cb) == 0;
+#else
+    return strcmp(ca, cb) == 0;
+#endif
+}
 
 /* A whole decimal number in [lo, MAX_COUNT], nothing before or after it. */
 static int parse_count(const char *s, size_t len, long lo, unsigned *out)
@@ -598,6 +736,158 @@ static int read_bus_profile(const char *path, unsigned warmup,
     return 1;
 }
 
+/* Move this run's file `from` over `to`.  rename() does not replace an
+ * existing file on every platform.  There the caller's `to` is first moved
+ * aside, and put back if `from` still cannot take its place, so a failure
+ * never loses it.  `to` must not be a directory.  1 on success.  (The
+ * adviser's replace_file() above also clears `to` when `from` is empty.) */
+static int install_file(const char *from, const char *to)
+{
+    struct stat st;
+    char old[1100];
+    int fd;
+
+    if (rename(from, to) == 0)
+        return 1;
+    if (stat(from, &st) != 0 || !S_ISREG(st.st_mode))
+        return 0;
+    if (stat(to, &st) != 0 || S_ISDIR(st.st_mode))
+        return 0;
+    if ((size_t)snprintf(old, sizeof(old), "%s.vjbench-old-XXXXXX", to)
+            >= sizeof(old))
+        return 0;
+    fd = mkstemp(old);
+    if (fd < 0)
+        return 0;
+    close(fd);
+    if (remove(old) != 0 || rename(to, old) != 0)
+    {
+        remove(old);
+        return 0;
+    }
+    if (rename(from, to) != 0)
+    {
+        rename(old, to);
+        return 0;
+    }
+    remove(old);
+    return 1;
+}
+
+/* The directory part of `path` ("." when it has none) into `dir`.  0 when
+ * it does not fit. */
+static int parent_dir(const char *path, char *dir, size_t size)
+{
+    const char *slash = strrchr(path, '/');
+    size_t len;
+
+    if (!slash)
+    {
+        snprintf(dir, size, ".");
+        return 1;
+    }
+    len = slash == path ? 1 : (size_t)(slash - path);
+    if (len >= size)
+        return 0;
+    memcpy(dir, path, len);
+    dir[len] = '\0';
+    return 1;
+}
+
+/* 1 when paths `a` and `b` name the same file: the same text, the same
+ * existing file (device and inode, so "./x" and "x" and links match), or,
+ * when neither exists yet, the same name in the same directory. */
+static int same_destination(const char *a, const char *b)
+{
+    struct stat sa, sb;
+    char da[1024], db[1024];
+    const char *ba, *bb;
+    int ea, eb;
+
+    if (!strcmp(a, b))
+        return 1;
+    ea = stat(a, &sa) == 0;
+    eb = stat(b, &sb) == 0;
+    if (ea && eb)
+        return sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino;
+    if (ea || eb)
+        return 0;
+    ba = strrchr(a, '/');
+    bb = strrchr(b, '/');
+    ba = ba ? ba + 1 : a;
+    bb = bb ? bb + 1 : b;
+    if (strcmp(ba, bb))
+        return 0;
+    if (!parent_dir(a, da, sizeof(da)) || !parent_dir(b, db, sizeof(db)))
+        return 0;
+    if (stat(da, &sa) != 0 || stat(db, &sb) != 0)
+        return 0;
+    return sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino;
+}
+
+/* Read the hot-spot report back: one JSON object whose window must be the
+ * measured frames exactly.  Returns a malloc'd copy with trailing white
+ * space removed, or NULL with a message on stderr. */
+static char *read_hotspots(const char *path, unsigned warmup, unsigned frames)
+{
+    FILE *f = fopen(path, "rb");
+    char *buf = NULL;
+    const char *win;
+    double first = 0.0, n = 0.0;
+    long len;
+    size_t end;
+
+    if (!f)
+    {
+        fprintf(stderr, "vjbench: the core wrote no hot-spot report to "
+                        "'%s' -- it needs a core with the hot-spot profiler "
+                        "(docs/profiling.md)\n", path);
+        return NULL;
+    }
+    if (fseek(f, 0, SEEK_END) == 0 && (len = ftell(f)) > 0
+        && fseek(f, 0, SEEK_SET) == 0)
+    {
+        buf = (char *)malloc((size_t)len + 1);
+        if (buf && fread(buf, 1, (size_t)len, f) == (size_t)len)
+            buf[len] = '\0';
+        else
+        {
+            free(buf);
+            buf = NULL;
+        }
+    }
+    fclose(f);
+    if (!buf)
+    {
+        fprintf(stderr, "vjbench: cannot read the hot-spot report '%s'\n",
+                path);
+        return NULL;
+    }
+    end = strlen(buf);
+    while (end > 0 && (buf[end - 1] == '\n' || buf[end - 1] == '\r'
+                       || buf[end - 1] == ' '))
+        buf[--end] = '\0';
+    win = strstr(buf, "\"window\":{");
+    if (buf[0] != '{' || end == 0 || buf[end - 1] != '}' || !win
+        || !json_num(win, NULL, "first_frame", &first)
+        || !json_num(win, NULL, "frames", &n))
+    {
+        fprintf(stderr, "vjbench: the hot-spot report is not in the "
+                        "documented format\n");
+        free(buf);
+        return NULL;
+    }
+    if ((unsigned)first != warmup + 1 || (unsigned)n != frames)
+    {
+        fprintf(stderr, "vjbench: the hot-spot report covers frames %u+%u, "
+                        "expected %u+%u\n", (unsigned)first, (unsigned)n,
+                warmup + 1, frames);
+        free(buf);
+        return NULL;
+    }
+    return buf;
+}
+
 static double share_pct(double clks, double frame_clks)
 {
     return frame_clks > 0.0 ? clks * 100.0 / frame_clks : 0.0;
@@ -717,7 +1007,7 @@ static int same_dir_entry(const char *a, const char *b)
 /* Whether two paths name the same file: the same text, or (both
  * existing) the same device and inode, or (one not written yet) the same
  * name in the same directory.  Used for the bus trace path, which is
- * checked before the run; --dump-hw uses same_file() below. */
+ * checked before the run; --dump-hw uses dump_same_file() below. */
 static int same_path(const char *a, const char *b)
 {
     struct stat sa, sb;
@@ -886,55 +1176,6 @@ static long count_trace_lines(const char *path, int *complete)
     return n;
 }
 
-/* An absolute spelling of PATH, with symlinks resolved, in OUT: the
- * path's own when it exists, else its directory's plus its last part.
- * Two spellings of one file ("t.csv", "./t.csv", a linked directory)
- * then compare equal. */
-static void canon_path(const char *path, char *out, size_t max)
-{
-#ifdef _WIN32
-    snprintf(out, max, "%s", path);
-#else
-    const char *slash = strrchr(path, '/');
-    char *r = realpath(path, NULL);
-    char *dir;
-    size_t dl;
-
-    if (r)
-    {
-        snprintf(out, max, "%s", r);
-        free(r);
-        return;
-    }
-    dl = slash ? (size_t)(slash - path) : 0;
-    dir = (char *)malloc(dl + 2);
-    if (!dir)
-    {
-        snprintf(out, max, "%s", path);
-        return;
-    }
-    if (!slash)
-        strcpy(dir, ".");
-    else if (dl == 0)
-        strcpy(dir, "/");
-    else
-    {
-        memcpy(dir, path, dl);
-        dir[dl] = '\0';
-    }
-    r = realpath(dir, NULL);
-    free(dir);
-    if (r)
-    {
-        snprintf(out, max, "%s/%s", strcmp(r, "/") ? r : "",
-                 slash ? slash + 1 : path);
-        free(r);
-    }
-    else
-        snprintf(out, max, "%s", path);
-#endif
-}
-
 /* ---- --dump-hw: play the app's side of the private frontend channel ---- */
 static const struct vj_debug_iface *g_dbg;
 
@@ -1049,7 +1290,7 @@ static int tl_tmp_written(const char *tmp)
 }
 
 /* Nonzero when A and B name the same file, or would once created: the
- * timeline checks, made before either file exists.  (same_file() below
+ * timeline checks, made before either file exists.  (dump_same_file() below
  * is the --dump-hw one, which matches a not-yet-created file by string
  * only and asks again once the dump exists.) */
 static int same_target(const char *a, const char *b)
@@ -1070,8 +1311,10 @@ static int same_target(const char *a, const char *b)
  * names for one existing file (same device and inode; POSIX only, since
  * Windows' stat() reports no inode).  A name for a file that does not
  * exist yet can only match by string, so main() asks again once the dump
- * has been written and the file exists. */
-static int same_file(const char *a, const char *b)
+ * has been written and the file exists.  (same_file() above, which the
+ * instruction trace uses, also matches canonical paths of files that do
+ * not exist yet.) */
+static int dump_same_file(const char *a, const char *b)
 {
     if (!a || !b)
         return 0;
@@ -1101,6 +1344,11 @@ int main(int argc, char **argv)
     const char *out_path = NULL, *env_profile, *dram_timing = NULL;
     const char *tl_csv = NULL, *tl_json = NULL, *tl_lines = NULL;
     unsigned tl_frame = 0;
+    const char *itrace_path = NULL, *itrace_cpu = "both";
+    char itrace_frames[32] = "";
+    unsigned itrace_start = 0, itrace_count = 0;
+    char itrace_part[ITRACE_PATH_MAX + sizeof(ITRACE_PART_SUFFIX)];
+    long itrace_rows = -1;
     const char *trace_spec = NULL, *trace_out = NULL, *env_trace;
     long trace_lines = 0;
     int trace_complete = 0;
@@ -1109,6 +1357,11 @@ int main(int argc, char **argv)
     const char *tmpdir;
     char profile_path[1024], advisor_path[1024], advisor_dest[1024];
     char *advisor_line = NULL;
+    char hs_path[1024], hs_dest[1024], num[32], out_tmp[1100];
+    char *hotspots = NULL;
+    const char *env_hs;
+    unsigned hs_top = 0;
+    int want_hs = 0, own_hs = 0, own_out = 0;
     char core_name[128], core_version[128];
     char **hargv;
     double *ms = NULL, *sorted = NULL;
@@ -1182,11 +1435,16 @@ int main(int argc, char **argv)
         if (strcmp(arg, "--warmup") && strcmp(arg, "--out")
             && strcmp(arg, "--frames") && strcmp(arg, "--press")
             && strcmp(arg, "--option") && strcmp(arg, "--load-state")
-            && strcmp(arg, "--system-dir") && strcmp(arg, "--timeline-frame")
+            && strcmp(arg, "--system-dir") && strcmp(arg, "--hotspots")
+            && strcmp(arg, "--timeline-frame")
             && strcmp(arg, "--timeline-csv") && strcmp(arg, "--timeline-json")
-            && strcmp(arg, "--timeline-lines") && strcmp(arg, "--bus-trace")
-            && strcmp(arg, "--bus-trace-out") && strcmp(arg, "--dump-hw")
-            && strcmp(arg, "--dump-hw-format") && strcmp(arg, "--dump-hw-out"))
+            && strcmp(arg, "--timeline-lines")
+            && strcmp(arg, "--instr-trace")
+            && strcmp(arg, "--instr-trace-cpu")
+            && strcmp(arg, "--instr-trace-frames")
+            && strcmp(arg, "--bus-trace") && strcmp(arg, "--bus-trace-out")
+            && strcmp(arg, "--dump-hw") && strcmp(arg, "--dump-hw-format")
+            && strcmp(arg, "--dump-hw-out"))
         {
             fprintf(stderr, "vjbench: unknown option '%s'\n", arg);
             usage();
@@ -1247,6 +1505,58 @@ int main(int argc, char **argv)
                 goto done;
             }
             tl_lines = val;
+            continue;
+        }
+        if (!strcmp(arg, "--hotspots"))
+        {
+            if (!parse_count(val, strlen(val), 1, &hs_top)
+                || hs_top > HOTSPOT_MAX_TOP)
+            {
+                fprintf(stderr, "vjbench: bad --hotspots '%s' (want 1-%d)\n",
+                        val, HOTSPOT_MAX_TOP);
+                rc = 2;
+                goto done;
+            }
+            want_hs = 1;
+            continue;
+        }
+        if (!strcmp(arg, "--instr-trace"))
+        {
+            /* The core ignores a path it cannot hold; refuse it here,
+             * before an existing file of that name is replaced. */
+            if (!val[0] || strlen(val) >= ITRACE_PATH_MAX)
+            {
+                fprintf(stderr, "vjbench: bad --instr-trace path (want 1 to "
+                                "%d bytes)\n", ITRACE_PATH_MAX - 1);
+                { rc = 2; goto done; }
+            }
+            itrace_path = val;
+            continue;
+        }
+        if (!strcmp(arg, "--instr-trace-cpu"))
+        {
+            if (strcmp(val, "gpu") && strcmp(val, "dsp") && strcmp(val, "both"))
+            {
+                fprintf(stderr, "vjbench: bad --instr-trace-cpu '%s' (want "
+                                "gpu, dsp or both)\n", val);
+                { rc = 2; goto done; }
+            }
+            itrace_cpu = val;
+            continue;
+        }
+        if (!strcmp(arg, "--instr-trace-frames"))
+        {
+            const char *colon = strchr(val, ':');
+            if (!colon || strlen(val) >= sizeof(itrace_frames)
+                || !parse_count(val, (size_t)(colon - val), 1, &itrace_start)
+                || !parse_count(colon + 1, strlen(colon + 1), 1,
+                                &itrace_count))
+            {
+                fprintf(stderr, "vjbench: bad --instr-trace-frames '%s' (want "
+                                "START:COUNT, both from 1)\n", val);
+                { rc = 2; goto done; }
+            }
+            strcpy(itrace_frames, val);
             continue;
         }
         if ((!strcmp(arg, "--load-state") || !strcmp(arg, "--system-dir"))
@@ -1396,6 +1706,22 @@ int main(int argc, char **argv)
         unsetenv("VJ_BUS_TIMELINE_FRAME");
     }
 
+    /* The instruction trace is vjbench's to set, through --instr-trace*
+     * only: a VJ_INSTR_TRACE inherited from the caller would reach the
+     * core without the path checks below and could replace the ROM or
+     * another file of the run.  Clear it (and the settings that go with
+     * it) before the core loads; --instr-trace sets them again. */
+    if (unsetenv("VJ_INSTR_TRACE") != 0
+        || unsetenv("VJ_INSTR_TRACE_CPU") != 0
+        || unsetenv("VJ_INSTR_TRACE_FRAMES") != 0
+        || unsetenv("VJ_INSTR_TRACE_MAX") != 0
+        || unsetenv("VJ_INSTR_TRACE_PLAIN_ONLY") != 0)
+    {
+        fprintf(stderr, "vjbench: cannot clear VJ_INSTR_TRACE from the "
+                        "environment\n");
+        { rc = 1; goto done; }
+    }
+
     /* The bus profile path must be in the environment before the core
      * reads its options.  Honour a path the caller already set. */
     env_profile = getenv("VJ_BUS_PROFILE");
@@ -1403,6 +1729,22 @@ int main(int argc, char **argv)
         && strlen(env_profile) < sizeof(profile_path))
     {
         snprintf(profile_path, sizeof(profile_path), "%s", env_profile);
+        /* A trace path that names the profile is refused before the
+         * profile is removed below: the refusal must leave it as it was. */
+        if (itrace_path)
+        {
+            snprintf(itrace_part, sizeof(itrace_part), "%s%s", itrace_path,
+                     ITRACE_PART_SUFFIX);
+            if (same_file(itrace_path, profile_path)
+                || same_file(itrace_part, profile_path))
+            {
+                fprintf(stderr, "vjbench: --instr-trace '%s' (written via "
+                                "'%s') is the same file as the bus profile "
+                                "'%s'\n", itrace_path, itrace_part,
+                        profile_path);
+                { rc = 2; goto done; }
+            }
+        }
         /* Removed below, once the trace path has been checked against it
          * (a removed file has no inode to compare). */
         stale_profile = 1;
@@ -1444,6 +1786,81 @@ int main(int argc, char **argv)
         setenv("VJ_BUS_TIMELINE_LINES", tl_lines ? tl_lines : "", 1);
     }
 
+    /* Hot-spot report.  A VJ_HOTSPOT_PROFILE path the caller set turns it
+     * on.  The core always writes to a temp file of ours, so this run's
+     * report is the only one read back.  A path the caller set is replaced
+     * only once the run has succeeded (the temp sits beside it so the
+     * rename stays on one filesystem): a run that fails leaves it as it
+     * was. */
+    env_hs = getenv("VJ_HOTSPOT_PROFILE");
+    hs_path[0] = '\0';
+    hs_dest[0] = '\0';
+    if (env_hs && env_hs[0] && strlen(env_hs) + 16 >= sizeof(hs_dest))
+    {
+        fprintf(stderr, "vjbench: VJ_HOTSPOT_PROFILE is too long (%lu "
+                        "bytes, at most %lu)\n", (unsigned long)strlen(env_hs),
+                (unsigned long)(sizeof(hs_dest) - 17));
+        if (own_profile)
+            remove(profile_path);
+        rc = 2;
+        goto done;
+    }
+    if (env_hs && env_hs[0])
+    {
+        struct stat st;
+
+        want_hs = 1;
+        snprintf(hs_dest, sizeof(hs_dest), "%s", env_hs);
+        /* The report is a file: a directory here is the caller's, and
+         * must neither be replaced nor removed. */
+        if (stat(hs_dest, &st) == 0 && S_ISDIR(st.st_mode))
+        {
+            fprintf(stderr, "vjbench: VJ_HOTSPOT_PROFILE '%s' is a "
+                            "directory, not a file\n", hs_dest);
+            if (own_profile)
+                remove(profile_path);
+            rc = 2;
+            goto done;
+        }
+        /* --out would truncate the report it names: keep them apart. */
+        if (out_path && same_destination(out_path, hs_dest))
+        {
+            fprintf(stderr, "vjbench: --out and VJ_HOTSPOT_PROFILE name "
+                            "the same file ('%s'): give them different "
+                            "paths\n", out_path);
+            if (own_profile)
+                remove(profile_path);
+            rc = 2;
+            goto done;
+        }
+    }
+    if (want_hs)
+    {
+        if (hs_dest[0])
+            snprintf(hs_path, sizeof(hs_path), "%s.vjbench-XXXXXX", hs_dest);
+        else
+        {
+            tmpdir = getenv("TMPDIR");
+            if (!tmpdir || !tmpdir[0] || strlen(tmpdir) > 900)
+                tmpdir = "/tmp";
+            snprintf(hs_path, sizeof(hs_path), "%s/vjbench-hs-XXXXXX",
+                     tmpdir);
+        }
+        fd = mkstemp(hs_path);
+        if (fd < 0)
+        {
+            fprintf(stderr, "vjbench: cannot create a temp file for the "
+                            "hot-spot report ('%s')\n", hs_path);
+            goto fail;
+        }
+        close(fd);
+        /* The core writes the report only at the end of the window: an
+         * empty file left here would read as a broken report. */
+        remove(hs_path);
+        own_hs = 1;
+        setenv("VJ_HOTSPOT_PROFILE", hs_path, 1);
+    }
+
     /* The bus trace, like the profile, is configured when the core reads
      * its options.  Without --bus-trace, a VJ_BUS_TRACE the caller set
      * stays theirs: the core traces, and the JSON says nothing of it. */
@@ -1465,13 +1882,20 @@ int main(int argc, char **argv)
          * (a BIOS image the core loads from there) or a BIOS the core
          * would load through a link there, or from /tmp by default.  A
          * VJ_ADVISOR file the caller set is refused too: the adviser's
-         * report replaces it once the run succeeds. */
+         * report replaces it once the run succeeds.  So is a
+         * VJ_HOTSPOT_PROFILE file the caller set, for the same reason. */
         for (k = 0; k < num_other; k++)
             if (trace_clash(trace_out, other_files[k]))
                 break;
+        if (itrace_path)
+            snprintf(itrace_part, sizeof(itrace_part), "%s%s", itrace_path,
+                     ITRACE_PART_SUFFIX);
         if (k < num_other || trace_clash(trace_out, profile_path)
             || trace_clash(trace_out, getenv("VJ_ADVISOR"))
+            || (hs_dest[0] && trace_clash(trace_out, hs_dest))
             || trace_clash(trace_out, out_path)
+            || (itrace_path && (trace_clash(trace_out, itrace_path)
+                                || trace_clash(trace_out, itrace_part)))
             || existing_under_dir(trace_out, system_dir)
             || bios_clash(trace_out, system_dir ? system_dir : "/tmp"))
         {
@@ -1527,11 +1951,24 @@ int main(int argc, char **argv)
 
     /* Both are written: the dump first, then the report would truncate
      * it.  Catch it before the run where possible. */
-    if (want_dump && same_file(dump_path, out_path))
+    if (want_dump && dump_same_file(dump_path, out_path))
     {
         fprintf(stderr, "vjbench: --dump-hw-out and --out name the same "
                         "file '%s'\n", dump_path);
         usage();
+        if (own_profile)
+            remove(profile_path);
+        rc = 2;
+        goto done;
+    }
+    /* The hot-spot report replaces its destination after the dump has
+     * been written: keep them apart too. */
+    if (want_dump && dump_path && hs_dest[0]
+        && same_destination(dump_path, hs_dest))
+    {
+        fprintf(stderr, "vjbench: --dump-hw-out and VJ_HOTSPOT_PROFILE name "
+                        "the same file ('%s'): give them different paths\n",
+                dump_path);
         if (own_profile)
             remove(profile_path);
         rc = 2;
@@ -1564,6 +2001,114 @@ int main(int argc, char **argv)
             remove(profile_path);
         rc = 2;
         goto done;
+    }
+
+    /* The core option turns the trace on too (its off value is
+     * "disabled"; "off" is taken as the same), at a fixed path in the save
+     * directory that none of the checks below see.  Only --instr-trace
+     * may: its path then takes over from the option's. */
+    for (i = 0; i < cfg.num_options && !itrace_path; i++)
+        if (!strcmp(cfg.options[i].key, "virtualjaguar_instr_trace")
+            && strcmp(cfg.options[i].value, "disabled")
+            && strcmp(cfg.options[i].value, "off"))
+        {
+            fprintf(stderr, "vjbench: --option virtualjaguar_instr_trace=%s "
+                            "needs --instr-trace FILE (use that to choose "
+                            "the trace file)\n", cfg.options[i].value);
+            if (own_profile)
+                remove(profile_path);
+            { rc = 1; goto done; }
+        }
+
+    /* The instruction trace, like the bus profile, is switched on from the
+     * environment before the core reads its options (at load, below).
+     * Default window: the first measured frame. */
+    if (itrace_path)
+    {
+        struct stat st;
+        const char *taken[7], *what[7];
+        unsigned n_taken = 0, k;
+
+        /* An explicit window must end inside the run: frames after the
+         * last one never run, and the trace would hold none of them. */
+        if (itrace_count
+            && (unsigned long)itrace_start + itrace_count - 1
+               > (unsigned long)warmup + cfg.frames)
+        {
+            fprintf(stderr, "vjbench: --instr-trace-frames %s ends after "
+                            "the run's last frame (%lu: %u warmup + %u "
+                            "measured)\n", itrace_frames,
+                    (unsigned long)warmup + cfg.frames, warmup, cfg.frames);
+            if (own_profile)
+                remove(profile_path);
+            { rc = 2; goto done; }
+        }
+
+        /* The trace (and the .part file it is written to) replaces what
+         * is at its path: it must not be one of the run's inputs or its
+         * other outputs.  Checked before anything is removed. */
+        snprintf(itrace_part, sizeof(itrace_part), "%s%s", itrace_path,
+                 ITRACE_PART_SUFFIX);
+        taken[n_taken] = cfg.core_path;       what[n_taken++] = "the core";
+        taken[n_taken] = cfg.rom_path;        what[n_taken++] = "the ROM";
+        taken[n_taken] = cfg.load_state_path; what[n_taken++] = "--load-state";
+        taken[n_taken] = out_path;            what[n_taken++] = "--out";
+        taken[n_taken] = profile_path;        what[n_taken++] = "the bus profile";
+        taken[n_taken] = getenv("VJ_ADVISOR"); what[n_taken++] = "VJ_ADVISOR";
+        if (want_dump)
+        {
+            taken[n_taken] = dump_path;       what[n_taken++] = "--dump-hw-out";
+        }
+        for (k = 0; k < n_taken; k++)
+        {
+            if (!taken[k] || !taken[k][0])
+                continue;
+            if (same_file(itrace_path, taken[k])
+                || same_file(itrace_part, taken[k]))
+            {
+                fprintf(stderr, "vjbench: --instr-trace '%s' (written via "
+                                "'%s') is the same file as %s '%s'\n",
+                        itrace_path, itrace_part, what[k], taken[k]);
+                if (own_profile)
+                    remove(profile_path);
+                { rc = 2; goto done; }
+            }
+        }
+
+        /* Only a plain file can be replaced, and only a plain file tells
+         * a whole trace from a partial one (by the core's rename).  This
+         * check cannot stop the path changing before the core opens it,
+         * so VJ_INSTR_TRACE_PLAIN_ONLY below has the core refuse a path
+         * that is not a plain file by then, and never open the path
+         * itself (only a new FILE.part, renamed over it). */
+#ifdef _WIN32
+        if (stat(itrace_path, &st) == 0 && !(st.st_mode & S_IFREG))
+#else
+        if (lstat(itrace_path, &st) == 0 && !S_ISREG(st.st_mode))
+#endif
+        {
+            fprintf(stderr, "vjbench: --instr-trace '%s' is not a plain "
+                            "file\n", itrace_path);
+            goto fail;
+        }
+        if ((remove(itrace_path) != 0 && errno != ENOENT)
+            || (remove(itrace_part) != 0 && errno != ENOENT))
+        {
+            fprintf(stderr, "vjbench: cannot replace '%s'\n", itrace_path);
+            goto fail;
+        }
+        if (!strchr(itrace_frames, ':'))
+            snprintf(itrace_frames, sizeof(itrace_frames), "%u:1",
+                     warmup + 1);
+        if (setenv("VJ_INSTR_TRACE", itrace_path, 1) != 0
+            || setenv("VJ_INSTR_TRACE_CPU", itrace_cpu, 1) != 0
+            || setenv("VJ_INSTR_TRACE_FRAMES", itrace_frames, 1) != 0
+            || setenv("VJ_INSTR_TRACE_PLAIN_ONLY", "1", 1) != 0)
+        {
+            fprintf(stderr, "vjbench: cannot pass the instruction trace "
+                            "settings to the core\n");
+            goto fail;
+        }
     }
 
     /* The Performance Adviser: one report covering exactly the measured
@@ -1653,6 +2198,21 @@ int main(int argc, char **argv)
     {
         dram_timing = "measured";
         harness_set_option(&cfg, DRAM_TIMING_KEY, dram_timing);
+    }
+
+    /* One hot-spot window, exactly the measured frames.  The core reads
+     * these when the game loads. */
+    if (want_hs)
+    {
+        snprintf(num, sizeof(num), "%u", warmup);
+        setenv("VJ_HOTSPOT_SKIP", num, 1);
+        snprintf(num, sizeof(num), "%u", cfg.frames);
+        setenv("VJ_HOTSPOT_FRAMES", num, 1);
+        if (hs_top)
+        {
+            snprintf(num, sizeof(num), "%u", hs_top);
+            setenv("VJ_HOTSPOT_TOP", num, 1);
+        }
     }
 
     memset(&vs, 0, sizeof(vs));
@@ -1810,6 +2370,27 @@ int main(int argc, char **argv)
     if (own_profile)
         remove(profile_path);
     own_profile = 0;
+    /* The core closed the trace at unload too: count its rows.  A trace
+     * that was asked for and not written whole fails the run, rather than
+     * reporting a row count beside a benchmark that looks fine. */
+    if (itrace_path)
+    {
+        itrace_rows = count_trace_rows(itrace_path);
+        if (itrace_rows < 0)
+        {
+            struct stat pst;   /* stat, not open: never blocks */
+            if (stat(itrace_part, &pst) == 0)
+            {
+                fprintf(stderr, "vjbench: the core's instruction trace is "
+                                "incomplete (writing it failed); the partial "
+                                "trace is '%s'\n", itrace_part);
+            }
+            else
+                fprintf(stderr, "vjbench: the core wrote no instruction "
+                                "trace to '%s'\n", itrace_path);
+            goto fail;
+        }
+    }
     if (trace_spec)
     {
         trace_lines = count_trace_lines(trace_out, &trace_complete);
@@ -1818,6 +2399,19 @@ int main(int argc, char **argv)
             fprintf(stderr, "vjbench: cannot read the bus trace '%s'\n",
                     trace_out);
             goto fail;
+        }
+    }
+    if (want_hs)
+    {
+        hotspots = read_hotspots(hs_path, warmup, cfg.frames);
+        if (!hotspots)
+            goto fail;
+        /* A report for the caller stays in the temp file until the
+         * benchmark output below has been written. */
+        if (!hs_dest[0])
+        {
+            remove(hs_path);
+            own_hs = 0;
         }
     }
     if (want_advisor)
@@ -1845,17 +2439,47 @@ int main(int argc, char **argv)
 
     /* A second name for the dump file, which did not exist before the
      * run: refuse instead of truncating the dump. */
-    if (want_dump && same_file(dump_path, out_path))
+    if (want_dump && dump_same_file(dump_path, out_path))
     {
         fprintf(stderr, "vjbench: --out '%s' is the --dump-hw-out file "
                         "'%s'; the dump is kept, no report written\n",
                 out_path, dump_path);
         goto fail;
     }
-    out = out_path ? fopen(out_path, "w") : stdout;
+
+    /* The JSON is staged in a temp file and reaches stdout, or replaces
+     * --out, only once every step that can fail has succeeded, so a run
+     * that exits 1 prints no result and leaves an earlier --out file as
+     * it was. */
+    if (out_path)
+    {
+        struct stat st;
+        mode_t mask;
+
+        out = NULL;
+        if (!(stat(out_path, &st) == 0 && S_ISDIR(st.st_mode))
+                && (size_t)snprintf(out_tmp, sizeof(out_tmp),
+                                    "%s.vjbench-XXXXXX", out_path)
+                       < sizeof(out_tmp)
+                && (fd = mkstemp(out_tmp)) >= 0)
+        {
+            own_out = 1;
+            /* mkstemp() makes the file 0600: give it the mode fopen()
+             * would have. */
+            mask = umask(0);
+            umask(mask);
+            fchmod(fd, 0666 & ~mask);
+            out = fdopen(fd, "w");
+            if (!out)
+                close(fd);
+        }
+    }
+    else
+        out = tmpfile();
     if (!out)
     {
-        fprintf(stderr, "vjbench: cannot write '%s'\n", out_path);
+        fprintf(stderr, "vjbench: cannot write '%s'\n",
+                out_path ? out_path : "a temp file for the output");
         goto fail;
     }
     game_seconds = (double)cfg.frames / refresh_hz;
@@ -1913,6 +2537,16 @@ int main(int argc, char **argv)
     else
         fprintf(out, "null,\n");
     write_bus(out, &bt);
+    if (itrace_path)
+    {
+        fprintf(out, ",\n\"instr_trace\":{\"file\":");
+        json_string(out, itrace_path);
+        fprintf(out, ",\"cpu\":");
+        json_string(out, itrace_cpu);
+        fprintf(out, ",\"frames\":");
+        json_string(out, itrace_frames);
+        fprintf(out, ",\"rows\":%ld}", itrace_rows);
+    }
     fprintf(out, ",\n\"bus_trace\":");
     if (trace_spec)
     {
@@ -1928,6 +2562,8 @@ int main(int argc, char **argv)
     if (want_advisor)
         fprintf(out, ",\n\"advisor\":%s",
                 advisor_line ? advisor_line : "null");
+    if (hotspots)
+        fprintf(out, ",\n\"hotspots\":%s", hotspots);
     fprintf(out, ",\n\"host\":{\"deterministic\":false,"
                  "\"retro_run_ms_avg\":%.3f,\"retro_run_ms_p50\":%.3f,"
                  "\"retro_run_ms_p95\":%.3f,\"retro_run_ms_worst\":%.3f,"
@@ -1936,27 +2572,78 @@ int main(int argc, char **argv)
             percentile(sorted, cfg.frames, 0.50),
             percentile(sorted, cfg.frames, 0.95), ms_worst,
             ms_sum > 0.0 ? (double)cfg.frames * 1000.0 / ms_sum : 0.0);
-    if (out_path ? fclose(out) != 0 : fflush(out) != 0 || ferror(out))
+    if (!out_path && (fflush(out) != 0 || ferror(out)))
     {
-        fprintf(stderr, "vjbench: error writing '%s'\n",
-                out_path ? out_path : "stdout");
+        fprintf(stderr, "vjbench: error writing the output\n");
         goto fail;
     }
+    if (out_path && fclose(out) != 0)
+    {
+        fprintf(stderr, "vjbench: error writing '%s'\n", out_path);
+        goto fail;
+    }
+    /* Only now, with the output written, does the caller's earlier
+     * report give way to this run's. */
+    if (own_hs)
+    {
+        /* VJBENCH_TEST_FAIL_PUBLISH is for vjbench_test.sh only: it makes
+         * this step fail so the test can check what a failure leaves. */
+        const char *fault = getenv("VJBENCH_TEST_FAIL_PUBLISH");
+
+        if ((fault && fault[0]) || !install_file(hs_path, hs_dest))
+        {
+            fprintf(stderr, "vjbench: cannot replace the hot-spot "
+                            "report at '%s'\n", hs_dest);
+            goto fail;
+        }
+        own_hs = 0;
+    }
+    /* The adviser's report too.  The JSON is not out yet, so a failure
+     * here leaves no JSON and keeps an earlier --out file. */
     if (own_advisor && !replace_file(advisor_path, advisor_dest))
     {
         fprintf(stderr, "vjbench: cannot replace the adviser report "
                         "at '%s'\n", advisor_dest);
-        /* No JSON on failure: take back the file just written. */
-        if (out_path)
-            remove(out_path);
         goto fail;
     }
     own_advisor = 0;
+    /* The output last: a failure here keeps the earlier --out file. */
+    if (own_out)
+    {
+        if (!install_file(out_tmp, out_path))
+        {
+            fprintf(stderr, "vjbench: cannot write '%s'\n", out_path);
+            goto fail;
+        }
+        own_out = 0;
+    }
+    if (!out_path)
+    {
+        char buf[4096];
+        size_t got;
+        int bad;
+
+        rewind(out);
+        while ((got = fread(buf, 1, sizeof(buf), out)) > 0)
+            if (fwrite(buf, 1, got, stdout) != got)
+                break;
+        bad = ferror(out) || ferror(stdout);
+        fclose(out);
+        if (fflush(stdout) != 0 || bad)
+        {
+            fprintf(stderr, "vjbench: error writing the output\n");
+            rc = 1;
+        }
+    }
     goto done;
 
 fail:
     if (own_profile)
         remove(profile_path);
+    if (own_hs)
+        remove(hs_path);
+    if (own_out)
+        remove(out_tmp);
     if (own_advisor)
         remove(advisor_path);
     rc = 1;
@@ -1968,6 +2655,7 @@ done:
     free(ms);
     free(sorted);
     free(hargv);
+    free(hotspots);
     free(advisor_line);
     return rc;
 }

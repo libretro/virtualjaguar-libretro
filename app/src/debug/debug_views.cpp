@@ -102,11 +102,11 @@ static std::string hexWords(const unsigned char* b, unsigned n) {
 
 // The core's newest recorded frame is still `had` (same frame, range and totals): its spans need not be read again.
 // Runs with no lock held, on the emulation thread.
-bool DebugViews::sameBusFrame(const vj_debug_iface* iface, const vj_debug_bus_frame& had) {
+bool DebugViews::sameBusFrame(const vj_debug_iface* iface, const vj_debug_bus_tl_frame& had) {
     if (iface->size < offsetof(vj_debug_iface, bus_timeline_get) + sizeof iface->bus_timeline_get ||
         !iface->bus_timeline_get)
         return false;
-    vj_debug_bus_frame now{};
+    vj_debug_bus_tl_frame now{};
     if (iface->bus_timeline_get(&now, nullptr, 0) < 0) return false;
     return std::memcmp(&now, &had, sizeof now) == 0;
 }
@@ -214,7 +214,7 @@ size_t DebugViews::fill(const vj_debug_iface* iface, uint64_t serial) {
         ViewRequest req;
         uint64_t rev;
         bool haveBus;               // BusTimeline: the front holds a frame of this request, in this epoch
-        vj_debug_bus_frame bus;     // ... and its header
+        vj_debug_bus_tl_frame bus;     // ... and its header
     };
     std::vector<Job> jobs;
     DisasmFn dfn;
@@ -226,7 +226,7 @@ size_t DebugViews::fill(const vj_debug_iface* iface, uint64_t serial) {
                 const ViewBuffer& fb = kv.second.front;
                 const bool haveBus = kv.second.req.kind == ViewRequest::Kind::BusTimeline && fb.serial != 0 &&
                                      fb.epoch == ep && fb.ok;
-                jobs.push_back({kv.first, kv.second.req, kv.second.rev, haveBus, haveBus ? fb.busFrame : vj_debug_bus_frame{}});
+                jobs.push_back({kv.first, kv.second.req, kv.second.rev, haveBus, haveBus ? fb.busFrame : vj_debug_bus_tl_frame{}});
             }
         if (!jobs.empty()) dfn = disasm_;
     }

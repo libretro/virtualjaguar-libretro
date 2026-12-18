@@ -62,7 +62,7 @@ struct ViewBuffer {
     std::vector<vj_debug_blit> blits;   // BlitLog: entries since..head-1 that were still in the ring
     unsigned blitHead = 0;              // BlitLog: iface->blit_log_head() at the fill
     unsigned blitLost = 0;              // BlitLog: entries between `since` and the oldest kept
-    vj_debug_bus_frame busFrame{};      // BusTimeline: the newest recorded frame (ok = false: none yet / no support)
+    vj_debug_bus_tl_frame busFrame{};      // BusTimeline: the newest recorded frame (ok = false: none yet / no support)
     std::vector<vj_debug_bus_span> busSpans;   // BusTimeline: its spans, by start clock
 };
 
@@ -107,7 +107,7 @@ private:
     static bool equal(const ViewRequest& a, const ViewRequest& b);
     bool stale(const Slot& s, uint64_t serial, uint64_t ep) const { return s.front.serial != serial || s.front.epoch != ep; }
     static void fillOne(const vj_debug_iface* iface, const DisasmFn& dfn, ViewBuffer& b);
-    static bool sameBusFrame(const vj_debug_iface* iface, const vj_debug_bus_frame& had);
+    static bool sameBusFrame(const vj_debug_iface* iface, const vj_debug_bus_tl_frame& had);
 
     mutable std::mutex mu_;
     std::map<Id, Slot> slots_;
