@@ -22,6 +22,10 @@ uint32_t JaguarRand(void);
 
 uint8_t JaguarReadByte(uint32_t offset, uint32_t who);
 uint16_t JaguarReadWord(uint32_t offset, uint32_t who);
+/* JaguarReadByte/Word without the bus observer's record, for reads the
+ * emulator makes for its own use rather than the machine's (op.c). */
+uint8_t JaguarReadByteUnobserved(uint32_t offset, uint32_t who);
+uint16_t JaguarReadWordUnobserved(uint32_t offset, uint32_t who);
 uint32_t JaguarReadLong(uint32_t offset, uint32_t who);
 void JaguarWriteByte(uint32_t offset, uint8_t data, uint32_t who);
 void JaguarWriteWord(uint32_t offset, uint16_t data, uint32_t who);
@@ -43,6 +47,8 @@ extern uint32_t bpmAddress1;
  * Default off -- see the comment on its definition in jaguar.c (#540).
  * Exported in the test ABI only; set it before the first retro_run(). */
 extern bool startM68KTracing;
+/* 68000 instructions executed (performance adviser); wraps. */
+extern uint32_t m68kInsnCount;
 
 #ifdef __cplusplus
 extern "C" {
@@ -113,7 +119,13 @@ void HalflineCallback(void);
  * slice -- what a free-running counter such as HC needs. */
 double JaguarSliceElapsedUs(uint32_t who);
 double JaguarClockUs(void);
+/* Bus trace clock (bus_trace.h): system clocks since power-on at the
+ * place of bus master `master` (a BT_* value) in the running slice. */
+uint64_t JaguarBusTraceTick(int master);
 int JaguarM68KSliceActive(void);
+/* Nonzero while a 68000 memory read is a disassembler or debugger read
+ * (m68k_read_disassembler_*), not one the emulated program makes. */
+int JaguarM68KReadIsDiagnostic(void);
 
 /* measured bus timing (m68kinterface.c): charge the second prefetch word a
  * taken jump refills */
