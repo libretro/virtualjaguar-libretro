@@ -791,7 +791,8 @@ static void mixed_width_case(void)
  * an interrupt bumps sits at $4058, 88 bytes past the anchor.  The read
  * is the loop's own, so the moving value is a healthy wait, not a
  * deadlock.  A read far from every sample (an interrupt handler) is
- * still not the loop's. */
+ * still not the loop's, and neither is one 64 bytes past the last sample
+ * ($4080, Qodo on #1335). */
 static void long_loop_case(void)
 {
    static const uint32_t fb[64];
@@ -804,6 +805,8 @@ static void long_loop_case(void)
       spin_fn(&s, 1, 1, 0, 0x4000 + f * 0x10);
    poll_note(&s, 0x4058, 0x1000, 2, 7);
    poll_note(&s, 0x9000, 0x2000, 2, 1);   /* an interrupt handler's read */
+   poll_note(&s, 0x4080, 0x3000, 2, 1);   /* a handler 64 bytes past it */
+   poll_note(&s, 0x4080, 0x3000, 2, 2);
    poll_note(&s, 0x4058, 0x1000, 2, 8);
    if (s.state != CD_DL_SPIN || s.poll_n != 1 || s.poll_addr[0] != 0x1000
        || !s.poll_changed)

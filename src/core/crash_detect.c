@@ -711,11 +711,17 @@ void CrashDetectPollNote(struct CrashDetectSpin *s, uint32_t pc,
 
    if (s->state != CD_DL_SPIN)
       return;
-   /* Against the loop's sampled code, not the anchor alone: the anchor is
-    * the streak's first sample, which may be one end of the loop. */
-   d = (pc < s->lo) ? s->lo - pc : (pc > s->hi) ? pc - s->hi : 0;
+   /* Near the anchor, as before, or near the loop's sampled code: the
+    * anchor is the streak's first sample, which may be one end of the
+    * loop.  Past the sampled code only half a window counts, so a
+    * handler just beyond a long loop is not taken for its read. */
+   d = (pc > s->anchor) ? pc - s->anchor : s->anchor - pc;
    if (d > DL_SPIN_SPAN)
-      return;               /* not the loop: an interrupt handler, say */
+   {
+      d = (pc < s->lo) ? s->lo - pc : (pc > s->hi) ? pc - s->hi : 0;
+      if (d > DL_SPIN_SPAN / 2)
+         return;            /* not the loop: an interrupt handler, say */
+   }
    for (i = 0; i < s->poll_n; i++)
    {
       /* A byte and a word read of one address are two entries: $12 and
