@@ -35,7 +35,7 @@ core and with a `TEST_EXPORTS=1` core alike.
 | `--load-state FILE` | Restore a save state right after the ROM loads |
 | `--bios` | Boot through the BIOS instead of HLE |
 | `--system-dir DIR` | Where the BIOS is looked up (default `/tmp`) |
-| `--instr-trace FILE` | Also write a GPU/DSP instruction trace to `FILE` ([`instruction-trace.md`](instruction-trace.md)); the JSON gains an `instr_trace` object with the row count. An inherited `VJ_INSTR_TRACE*` is cleared, and `--option virtualjaguar_instr_trace=` anything but `off` is refused without it, so this flag is the only way to turn the trace on here |
+| `--instr-trace FILE` | Also write a GPU/DSP instruction trace to `FILE` ([`instruction-trace.md`](instruction-trace.md)); the JSON gains an `instr_trace` object with the row count. An inherited `VJ_INSTR_TRACE*` is cleared, and `--option virtualjaguar_instr_trace=` anything but `disabled` (its off value) is refused without it, so this flag is the only way to turn the trace on here |
 | `--instr-trace-cpu C` | `gpu`, `dsp` or `both` (default `both`) |
 | `--instr-trace-frames S:N` | Trace `N` frames from frame `S` (default: the first measured frame only) |
 

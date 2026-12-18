@@ -354,6 +354,15 @@ for CPU in gpu dsp both; do
     fi
 done
 
+# The option's own off value ("disabled") leaves the trace off and is fine.
+if ! "$BENCH" "$CORE" "$ROM" --frames 3 \
+        --option "virtualjaguar_instr_trace=disabled" \
+        > "$WORK/optoff.json" 2> "$WORK/optoff.err"; then
+    echo "FAIL: vjbench refused virtualjaguar_instr_trace=disabled" >&2
+    cat "$WORK/optoff.err" >&2
+    exit 1
+fi
+
 # The same for a trace path that names the caller's VJ_BUS_PROFILE (itself
 # or through its .part file): refused, and the profile already there is
 # kept, not removed as a stale one first.

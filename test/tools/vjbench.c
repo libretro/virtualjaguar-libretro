@@ -814,11 +814,13 @@ int main(int argc, char **argv)
         { rc = 2; goto done; }
     }
 
-    /* The core option turns the trace on too, at a fixed path in the save
+    /* The core option turns the trace on too (its off value is
+     * "disabled"; "off" is taken as the same), at a fixed path in the save
      * directory that none of the checks below see.  Only --instr-trace
      * may: its path then takes over from the option's. */
     for (i = 0; i < cfg.num_options && !itrace_path; i++)
         if (!strcmp(cfg.options[i].key, "virtualjaguar_instr_trace")
+            && strcmp(cfg.options[i].value, "disabled")
             && strcmp(cfg.options[i].value, "off"))
         {
             fprintf(stderr, "vjbench: --option virtualjaguar_instr_trace=%s "
