@@ -154,6 +154,15 @@ static DSP_NOINLINE void DSP_UNTIMED_NAME(int32_t cycles)
 		{
 			DSPHandleIRQsNP();
 			IMASKCleared = false;
+#if DSP_UNTIMED_HAZ
+			/* A vector drops the history (#1309; see DSPExecTimed). */
+			if (hzDivArmed)
+			{
+				hzDivArmed = dsp_hz_div_owed();
+				if (!hzDivArmed && cycles <= 0 && !ldxArmed && !divArmed)
+					break;
+			}
+#endif
 		}
 
 		/* PC escape bail-out.  When the DSP PC has wandered into a

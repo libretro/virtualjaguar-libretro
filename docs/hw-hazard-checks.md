@@ -51,11 +51,20 @@ results do that. These are not reported ([`gpu-timing-spec.md`](gpu-timing-spec.
   execute, ahead of the next instruction's; the write-write is resolved by write-back priority (R1, R2).
 - `imacn`/`resmac`: the sequence is atomic with the next instruction (R1).
 - `mmult`: one atomic sequence whose sum is written like `resmac`'s when it ends (R17).
+
+Bug 13's wording covers any two writes to one register, so a move after an ALU or multiply write could be read into
+it. Those are intentionally not covered: on the timing the repo documents they cannot finish after the next
+instruction's write, so a check for them would only log moves that are fine on the hardware.
 The pipeline model tracks a pending result by register number only. If a flags store switches the register bank
-while a result is pending, the move in the other bank writes a different register and is not reported. The bank a
-pending result was issued in is recorded at every switch whatever the option is set to, so this holds when the option
-is turned on between the switch and the move.
+while a result is pending, the move in the other bank writes a different register and is not reported: each switch
+made with the checks on records the bank of what is still pending. With the checks off a switch only sets a flag (no
+scan); if the option is then turned on, what is still pending is treated as of an unknown bank and not reported, so a
+result from before the switch is never read against the wrong bank.
+The pipeline model does not scoreboard a `div` in a taken jump's delay slot. The checks keep that one divide (its
+register, in its bank, and when it is due) so a move into it a few instructions later is still reported; an
+instruction that reads the register first waits for the quotient and ends it.
 - External load right before: this core already makes the load data land last, in every mode (#811). The log says so.
+  An external load further back is reported as pending (warn only), like a local one.
 - Divide right before: strict puts the quotient back after the move, as the hardware would (16 ticks of divide,
   R15, against a one-tick move). Off and warn keep the move's value, as before.
 - Local load, or anything further back (pipeline model only): warn only. Whether a local load's three-tick write-back
@@ -88,6 +97,9 @@ and when the option is changed (an instruction run with the checks off is not re
 The per-instruction state is not saved, so the savestate format is unchanged. In strict mode a run slice that would
 end right after a `div` followed by a `move`/`moveq` into its register runs that one more instruction, the way the core already finishes a load before a slice ends
 (#811), so the quotient restore never has to cross a slice boundary or a savestate. Off and warn never extend a slice.
+Code outside local RAM is read for this without side effects (main RAM, cartridge, $E00000); where it cannot be (I/O
+space) the slice is not extended. An interrupt taken between the `div` and the move ends that: the handler's first
+instruction waits for the next slice.
 The logged-place table is not saved either: after a load a place may be logged again.
 The pipeline model is not in the state either, so a load or divide it still has pending at a load came from the run
 before it: check 3 and the `mmult` external-load check do not report it against the loaded program (nor read the bank

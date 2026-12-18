@@ -496,6 +496,12 @@ static uint32_t  dspHzRestoreVal;
 static uint8_t   dspHzSlotRan;
 /* hwHazards as of the last DSPExec slice; 0xFF = none since reset. */
 static uint8_t   dspHzMode = 0xFF;
+/* A taken jump's delay-slot divide under the pipeline model, which does
+ * not scoreboard it (see gpuHzSlotDiv). */
+static uint32_t *dspHzSlotDiv;
+static uint64_t  dspHzSlotDivDone;
+/* The bank switched while the checks were off (see gpuHzOffSwitch). */
+static uint8_t   dspHzOffSwitch;
 /* D_FLAGS has been written (any width, by anyone) since DSPReset. */
 static uint8_t   dspFlagsWritten;
 static void dsp_hazard(uint32_t pc, unsigned kind, const char *fmt, ...);
@@ -505,6 +511,7 @@ static void dsp_hz_clear(void);
 static void dsp_hz_break(void);
 static int  dsp_hz_div_owed(void);
 static void dsp_hz_bank_switch(int oldBank);
+static void dsp_hz_forget(void);
 static void dsp_hz_slot_pre(uint32_t pc, uint32_t index);
 static void dsp_hz_slot_post(uint32_t index);
 
@@ -587,7 +594,8 @@ static uint64_t dsp_local_busy_until;  /* local load engine */
 static uint64_t dsp_reg_ready[32];     /* pending load/div result per reg */
 static uint8_t  dsp_reg_ready_ext[32]; /* nonzero = that wait is wall time */
 /* Hazard checks only (#1309): the bank a pending result was issued in,
- * tagged at each bank switch -- see gpu_reg_ready_tag in gpu.c. */
+ * tagged at each bank switch the checks see -- see gpu_reg_ready_tag in
+ * gpu.c. */
 static uint64_t dsp_reg_ready_tag[32];
 static uint8_t  dsp_reg_ready_tag_bank[32];
 static uint8_t  dsp_pipe_prev_dest = 0xFF; /* prev instr's ALU dest, 0xFF none */
@@ -1552,12 +1560,17 @@ void DSPUpdateRegisterBanks(void)
 		dsp_reg = dsp_reg_bank_0, dsp_alternate_reg = dsp_reg_bank_1;
 
 	/* Hazard checks (#1309): tag what the pipeline model still has
-	 * pending with the bank it was issued in.  Diagnostics only, but kept
-	 * whatever the option is set to, so a result issued before the checks
-	 * were turned on is still attributed to its own bank (see
+	 * pending with the bank it was issued in.  Diagnostics only.  With the
+	 * checks off only the switch is noted, and what is still pending when
+	 * they are turned on is of an unknown bank (see
 	 * GPUUpdateRegisterBanks). */
 	if (dsp_reg != was && vjs.gpuPipelineTiming)
-		dsp_hz_bank_switch(was == dsp_reg_bank_1);
+	{
+		if (hwHazards != HAZARDS_OFF)
+			dsp_hz_bank_switch(was == dsp_reg_bank_1);
+		else
+			dspHzOffSwitch = 1;
+	}
 }
 
 /* Check for and handle any asserted DSP IRQs. */
@@ -2938,6 +2951,12 @@ void DSPExec(int32_t cycles)
 	if (dspHzMode != (uint8_t)hwHazards)
 	{
 		dsp_hz_clear();
+		/* turned on after a bank switch it did not tag */
+		if (hwHazards != HAZARDS_OFF && dspHzOffSwitch)
+		{
+			dsp_hz_forget();
+			dspHzOffSwitch = 0;
+		}
 		dspHzMode = (uint8_t)hwHazards;
 	}
 	if (vjs.gpuPipelineTiming || busArbiter.enabled)
@@ -3280,7 +3299,10 @@ static void dsp_hz_pre(uint32_t pc, uint32_t index)
 			kind = dspHzPrevKind;
 		else if (vjs.gpuPipelineTiming && dsp_reg_ready[p2] > dsp_pipe_clock
 		         && dsp_hz_ready_live(p2))
-			kind = dsp_reg_ready_ext[p2] ? 2 : 4;
+			kind = 4;   /* not right after it: #811 does not cover it */
+		else if (vjs.gpuPipelineTiming && dspHzSlotDiv == &dsp_reg[p2]
+		         && dspHzSlotDivDone > dsp_pipe_clock)
+			kind = 4;   /* a delay slot's divide, see dspHzSlotDiv */
 		switch (kind)
 		{
 			case 1:
@@ -3319,6 +3341,12 @@ static void dsp_hz_pre(uint32_t pc, uint32_t index)
 				break;
 		}
 	}
+
+	/* a read of the slot divide's register waits for the quotient */
+	if (dspHzSlotDiv
+	    && (((dsp_pipe_flags[index] & 1) && dspHzSlotDiv == &dsp_reg[p1])
+	        || ((dsp_pipe_flags[index] & 2) && dspHzSlotDiv == &dsp_reg[p2])))
+		dspHzSlotDiv = NULL;
 
 	if (index == 54)
 	{
@@ -3393,7 +3421,8 @@ static void dsp_hz_post(uint32_t index)
 /* Strict: is the instruction about to run (at dsp_pc) a move/moveq into
  * the register of the divide just run (gpu.c gpu_hz_div_owed)?  Only then
  * does a DSP exec loop run it past the slice budget (hzDivArmed).  Code
- * outside local RAM is not read here: assume it is owed. */
+ * outside local RAM is read without side effects (JaguarPeekCodeWord);
+ * where it cannot be, the slice is not extended. */
 static int dsp_hz_div_owed(void)
 {
 	uint32_t off, n, p1, p2;
@@ -3401,10 +3430,13 @@ static int dsp_hz_div_owed(void)
 
 	if (dspHzPrevKind != 3 || hwHazards != HAZARDS_STRICT)
 		return 0;
-	if (dsp_pc < DSP_WORK_RAM_BASE || dsp_pc >= DSP_WORK_RAM_BASE + 0x2000 - 1)
-		return 1;
-	off = dsp_pc - DSP_WORK_RAM_BASE;
-	op  = ((uint16_t)dsp_ram_8[off] << 8) | (uint16_t)dsp_ram_8[off + 1];
+	if (dsp_pc >= DSP_WORK_RAM_BASE && dsp_pc < DSP_WORK_RAM_BASE + 0x2000 - 1)
+	{
+		off = dsp_pc - DSP_WORK_RAM_BASE;
+		op  = ((uint16_t)dsp_ram_8[off] << 8) | (uint16_t)dsp_ram_8[off + 1];
+	}
+	else if (!JaguarPeekCodeWord(dsp_pc, &op))
+		return 0;
 	n   = op >> 10;
 	p1  = (op >> 5) & 0x1F;
 	p2  = op & 0x1F;
@@ -3422,6 +3454,7 @@ static void dsp_hz_break(void)
 	dspHzMmultWrote   = 0;
 	dspHzMmultWritePc = 0;
 	dspHzSlotRan      = 0;
+	dspHzSlotDiv      = NULL;
 }
 
 static void dsp_hz_clear(void)
@@ -3447,6 +3480,11 @@ static void dsp_hz_slot_post(uint32_t index)
 		return;
 	dsp_hz_post(index);
 	dspHzSlotRan = 1;
+	if (index == 21 && vjs.gpuPipelineTiming)
+	{
+		dspHzSlotDiv     = &dsp_reg[dsp_opcode_second_parameter];
+		dspHzSlotDivDone = dsp_pipe_clock + 1u + DSP_PIPE_DIV_TICKS;
+	}
 }
 
 /* A taken branch's delay slot is about to run (index: its opcode).
@@ -5571,6 +5609,15 @@ static DSP_NOINLINE void DSPExecTimed(int32_t cycles)
 		{
 			DSPHandleIRQsNP();
 			IMASKCleared = false;
+			/* A vector drops the history (#1309): the move a strict
+			 * divide waited for is not next any more, and an exhausted
+			 * slice does not run the handler's first instruction. */
+			if (hzDivArmed)
+			{
+				hzDivArmed = dsp_hz_div_owed();
+				if (!hzDivArmed && cycles <= 0 && !ldxArmed && !divArmed)
+					break;
+			}
 		}
 
 		/* PC escape bail-out -- see DSPExec. */

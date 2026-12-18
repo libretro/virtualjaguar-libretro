@@ -26,6 +26,10 @@ uint16_t JaguarReadWord(uint32_t offset, uint32_t who);
  * emulator makes for its own use rather than the machine's (op.c). */
 uint8_t JaguarReadByteUnobserved(uint32_t offset, uint32_t who);
 uint16_t JaguarReadWordUnobserved(uint32_t offset, uint32_t who);
+/* Side-effect-free read of a code word for a lookahead (no trace watch,
+ * no blitter memo, no I/O register access).  Returns 0, *data untouched,
+ * for an address it cannot read that way (I/O, CD, unmapped). */
+int JaguarPeekCodeWord(uint32_t offset, uint16_t *data);
 uint32_t JaguarReadLong(uint32_t offset, uint32_t who);
 void JaguarWriteByte(uint32_t offset, uint8_t data, uint32_t who);
 void JaguarWriteWord(uint32_t offset, uint16_t data, uint32_t who);

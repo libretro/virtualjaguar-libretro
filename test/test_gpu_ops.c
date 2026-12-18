@@ -1715,6 +1715,103 @@ static void test_risc_hazards_review(void)
    else
       FAIL("delay-slot count: '%s' / '%s' -> instr %u / %u (expected +3)",
            hazard_lines[0], hazard_lines[1], i1, i2);
+
+   /* 11. Strict, code in main RAM (Qodo): a slice ending on a divide runs
+    * on past its budget only when the next instruction is a move into
+    * the quotient's register, outside local RAM too.  div r1,r0 at
+    * $4000, then moveq #3,r5 (unrelated) or moveq #3,r0 (owed). */
+   for (r = 0; r <= 1; r++)
+   {
+      *p_hwHazards = 2;
+      prep();
+      p_GPUWriteLong(GPU_FLAGS_ADDR, 0, 1);
+      REG(0) = 100;
+      REG(1) = 7;
+      REG(5) = 0;
+      p_GPUWriteLong(0x4000, ((uint32_t)OP_DIV_(1, 0) << 16)
+                     | (r ? OP_MOVEQ(3, 0) : OP_MOVEQ(3, 5)), 1);
+      p_GPUWriteLong(0x4004, ((uint32_t)OP_JR(0, -1) << 16) | OP_NOP, 1);
+      p_GPUWriteLong(GPU_PC_ADDR, 0x4000, 1);
+      p_GPUWriteLong(GPU_CTRL_ADDR, GPUGO, 1);
+      p_GPUExec(1);                      /* the divide's slice */
+      pcAfter = *p_gpu_pc;
+      p_GPUExec(40);
+      p_GPUWriteLong(GPU_CTRL_ADDR, 0, 1);
+      *p_hwHazards = 0;
+      if (r ? (pcAfter == 0x4004 && REG(0) == 14)
+            : (pcAfter == 0x4002 && REG(5) == 3 && REG(0) == 14))
+         PASS("strict, main RAM: divide then %s -> slice ends at $%06X",
+              r ? "moveq r0 (owed)" : "moveq r5 (unrelated)", pcAfter);
+      else
+         FAIL("strict, main RAM, %s: pc=$%06X r0=%u r5=%u (expected $%06X)",
+              r ? "moveq r0" : "moveq r5", pcAfter, REG(0), REG(5),
+              r ? 0x4004u : 0x4002u);
+   }
+
+   /* 12. Strict, an interrupt vectored between a slice-ending divide and
+    * the move behind it (Qodo): the divide is the IMASK-clearing store's
+    * hold-off slot, so the vector is taken right after it.  The handler's
+    * first instruction is left to the next slice. */
+   *p_hwHazards = 2;
+   prep();
+   gw16(0x000, OP_MOVEQ(3, 4));          /* handler: moveq #3,r4 */
+   gw_idle(0x002);
+   p_GPUSetFlags(G_IMASK | G_INT_ENA0);
+   p_GPUUpdateRegisterBanks();
+   REG(31) = GPU_RAM_BASE + 0xF00;
+   REG(2)  = G_INT_ENA0;                 /* clears IMASK */
+   REG(3)  = GPU_FLAGS_ADDR;
+   REG(4)  = 100;
+   REG(5)  = 7;
+   gw16(0x100, OP_STORE(3, 2));
+   gw16(0x102, OP_DIV_(5, 4));
+   gw16(0x104, OP_MOVEQ(3, 4));          /* would be owed without the vector */
+   gw_idle(0x106);
+   go_from_100();
+   p_GPUSetIRQLine(0, 1);
+   p_GPUExec(1);                         /* the store */
+   p_GPUExec(1);                         /* the divide, then the vector */
+   pcAfter = *p_gpu_pc;
+   p_GPUWriteLong(GPU_CTRL_ADDR, 0, 1);
+   *p_hwHazards = 0;
+   if (pcAfter == GPU_RAM_BASE && REG(4) == 14)
+      PASS("strict: interrupt after a slice-ending divide -- the handler waits (r4 = 14)");
+   else
+      FAIL("strict, interrupt after the divide: pc=$%06X r4=%u (expected $F03000, 14)",
+           pcAfter, REG(4));
+
+   /* 13. A divide in a taken jr's delay slot, one instruction, then a
+    * moveq into its register (Qodo): with the pipeline model on, the
+    * divide is still pending and is reported like any other. */
+   if (p_vjs)
+   {
+      for (r = 0; r <= 1; r++)
+      {
+         *p_hwHazards = 1;
+         p_vjs->pipetiming = true;
+         prep();
+         if (p_GPUPipeTimingReset) p_GPUPipeTimingReset();
+         p_GPUWriteLong(GPU_FLAGS_ADDR, 0, 1);
+         REG(0) = 100;
+         REG(1) = 7;
+         gw16(0x100, OP_JR(0, 1));       /* jr T,$104 */
+         gw16(0x102, OP_DIV_(1, 0));     /* slot */
+         gw16(0x104, r ? OP_ADD(0, 2) : OP_NOP);   /* r = 1: reads r0 */
+         gw16(0x106, OP_MOVEQ(3, 0));
+         gw_idle(0x108);
+         run(40);
+         p_vjs->pipetiming = false;
+         *p_hwHazards = 0;
+         if (p_gpu_hazard_places[2] == (r ? 0u : 1u))
+            PASS("warn, timed: slot divide, %s, moveq r0 -> %s",
+                 r ? "add r0 (waits for it)" : "nop", r ? "not logged" : "logged");
+         else
+            FAIL("timed slot divide, %s: logged=%u (expected %u)",
+                 r ? "add r0" : "nop", p_gpu_hazard_places[2], r ? 0u : 1u);
+      }
+   }
+   else
+      printf("  SKIP: vjs not exported (slot divide under the model)\n");
 }
 
 static void test_flags_window_savestate(void)
