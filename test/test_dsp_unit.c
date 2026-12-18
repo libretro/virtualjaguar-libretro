@@ -1803,8 +1803,10 @@ static void test_risc_hazards_review(void)
    }
 
    /* ...and with the divide and the switch run while the checks are off,
-    * then the option turned on for the moveq: the bank is still known */
-   for (r = 0; r <= 1; r++)
+    * then the option turned on for the moveq: the bank is still known.
+    * r = 2: the switch first, then a divide in the new bank, still
+    * pending when the checks are turned on: the live bank's (Qodo). */
+   for (r = 0; r <= 2; r++)
    {
       *p_hwHazards = 0;
       p_vjs->pipetiming = true;
@@ -1814,28 +1816,42 @@ static void test_risc_hazards_review(void)
       p_dsp_reg_bank_0[1] = 7;
       p_dsp_reg_bank_0[2] = r ? REGPAGE : 0;
       p_dsp_reg_bank_0[3] = DSP_FLAGS_ADDR;
-      write_dsp_ram16(0x100, OP_DIV(1, 0));
-      write_dsp_ram16(0x102, OP_STORE(3, 2));
-      write_dsp_ram16(0x104, OP_NOP);
-      write_dsp_ram16(0x106, OP_NOP);
-      write_dsp_ram16(0x108, OP_MOVEQ(5, 0));
+      if (r == 2)
+      {
+         write_dsp_ram16(0x100, OP_STORE(3, 2));   /* to bank 1 */
+         write_dsp_ram16(0x102, OP_NOP);
+         write_dsp_ram16(0x104, OP_NOP);
+         write_dsp_ram16(0x106, OP_DIV(1, 0));     /* bank 1's r0 */
+         write_dsp_ram16(0x108, OP_MOVEQ(5, 0));
+      }
+      else
+      {
+         write_dsp_ram16(0x100, OP_DIV(1, 0));
+         write_dsp_ram16(0x102, OP_STORE(3, 2));
+         write_dsp_ram16(0x104, OP_NOP);
+         write_dsp_ram16(0x106, OP_NOP);
+         write_dsp_ram16(0x108, OP_MOVEQ(5, 0));
+      }
       write_idle(0x10A);
       p_DSPWriteLong(DSP_PC_ADDR, DSP_RAM_BASE + 0x100, 6);
       p_DSPWriteLong(DSP_CTRL_ADDR, DSPGO, 6);
       for (t = 0; t < 8 && *p_dsp_pc != DSP_RAM_BASE + 0x108; t++)
-         p_DSPExec(1);                       /* off: div, store, nops */
+         p_DSPExec(1);                       /* off: up to the moveq */
       *p_hwHazards = 1;
       p_DSPExec(1);                          /* warn: the moveq */
       p_DSPWriteLong(DSP_CTRL_ADDR, 0, 6);
       p_vjs->pipetiming = false;
       *p_hwHazards = 0;
-      if (p_dsp_hazard_places[2] == (r ? 0u : 1u))
+      if (p_dsp_hazard_places[2] == (r == 1 ? 0u : 1u))
          PASS("off, then warn: divide pending, %s, moveq r0 -> %s",
-              r ? "bank switch" : "same bank", r ? "not logged" : "logged");
+              r == 2 ? "issued after a bank switch"
+              : r ? "bank switch" : "same bank",
+              r == 1 ? "not logged" : "logged");
       else
          FAIL("off then warn, %s: logged=%u (expected %u)",
-              r ? "bank switch" : "same bank", p_dsp_hazard_places[2],
-              r ? 0u : 1u);
+              r == 2 ? "divide after the switch"
+              : r ? "bank switch" : "same bank", p_dsp_hazard_places[2],
+              r == 1 ? 0u : 1u);
    }
 
    /* savestate load (Qodo): a divide issued in bank 0, still pending at a
@@ -1988,8 +2004,10 @@ static void test_risc_hazards_review(void)
    /* a divide in a taken jr's delay slot, one instruction, then moveq
     * into its register: still pending under the pipeline model (Qodo).
     * r = 2: an indexed store of r0 reads it without the scoreboard, so
-    * the divide is still pending at the moveq. */
-   for (r = 0; r <= 2; r++)
+    * the divide is still pending at the moveq.  r = 3: an indexed store
+    * whose immediate field is 0 is compared with r0 on the scoreboard
+    * (DSPPipeCheckUse), so it waits for the quotient (Codex). */
+   for (r = 0; r <= 3; r++)
    {
       *p_hwHazards = 1;
       p_vjs->pipetiming = true;
@@ -2000,23 +2018,53 @@ static void test_risc_hazards_review(void)
       p_dsp_reg_bank_0[14] = DSP_RAM_BASE + 0x800;
       write_dsp_ram16(0x100, OP_JR(0, 1));        /* jr T,$104 */
       write_dsp_ram16(0x102, OP_DIV(1, 0));       /* slot */
-      write_dsp_ram16(0x104, r == 2 ? OP_STORE14N(1, 0)
+      p_dsp_reg_bank_0[2] = 5;
+      write_dsp_ram16(0x104, r == 3 ? OP_STORE14N(0, 2)
+                             : r == 2 ? OP_STORE14N(1, 0)
                              : r ? OP_ADD(0, 2) : OP_NOP);
       write_dsp_ram16(0x106, OP_MOVEQ(3, 0));
       write_idle(0x108);
       hz_run(40);
       p_vjs->pipetiming = false;
       *p_hwHazards = 0;
-      if (p_dsp_hazard_places[2] == (r == 1 ? 0u : 1u))
+      if (p_dsp_hazard_places[2] == (r == 1 || r == 3 ? 0u : 1u))
          PASS("warn, timed: slot divide, %s, moveq r0 -> %s",
-              r == 2 ? "store r0,(r14+4) (no wait)"
+              r == 3 ? "store r2,(r14+0) (waits: field 1 is r0)"
+              : r == 2 ? "store r0,(r14+4) (no wait)"
               : r ? "add r0 (waits for it)" : "nop",
-              r == 1 ? "not logged" : "logged");
+              r == 1 || r == 3 ? "not logged" : "logged");
       else
          FAIL("timed slot divide, %s: logged=%u (expected %u)",
-              r == 2 ? "indexed store" : r ? "add r0" : "nop",
-              p_dsp_hazard_places[2], r == 1 ? 0u : 1u);
+              r == 3 ? "store r2,(r14+0)" : r == 2 ? "indexed store"
+              : r ? "add r0" : "nop",
+              p_dsp_hazard_places[2], r == 1 || r == 3 ? 0u : 1u);
    }
+
+   /* the slot divide first waits for a pending divide into its divisor:
+    * that wait comes before it issues, so it is still running at the
+    * moveq two instructions past the branch (Codex). */
+   *p_hwHazards = 1;
+   p_vjs->pipetiming = true;
+   hz_setup(0);
+   if (p_DSPPipeTimingReset) p_DSPPipeTimingReset();
+   p_dsp_reg_bank_0[0] = 100;
+   p_dsp_reg_bank_0[1] = 70;
+   p_dsp_reg_bank_0[2] = 7;
+   write_dsp_ram16(0x100, OP_DIV(2, 1));           /* r1 = 70 / 7 */
+   write_dsp_ram16(0x102, OP_JR(0, 2));            /* jr T,$108 */
+   write_dsp_ram16(0x104, OP_DIV(1, 0));           /* slot: waits for r1 */
+   write_dsp_ram16(0x106, OP_NOP);                 /* skipped */
+   write_dsp_ram16(0x108, OP_NOP);
+   write_dsp_ram16(0x10A, OP_MOVEQ(3, 0));
+   write_idle(0x10C);
+   hz_run(40);
+   p_vjs->pipetiming = false;
+   *p_hwHazards = 0;
+   if (p_dsp_hazard_places[2] == 1u)
+      PASS("warn, timed: slot divide that waits for its divisor, nop, moveq r0 -> logged");
+   else
+      FAIL("timed slot divide after a wait: logged=%u (expected 1)",
+           p_dsp_hazard_places[2]);
 }
 
 /* #1319 review: the bus trace's start/done offsets count from where the

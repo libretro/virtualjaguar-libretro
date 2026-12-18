@@ -1697,10 +1697,12 @@ static void test_risc_hazards_review(void)
    /* 8. Bank attribution kept while the checks are off (Qodo): a divide
     * and a bank switch run with the option off, then it is turned on for
     * a moveq to the same register number in the other bank -- not a write
-    * over that result.  Without a switch the same moveq is one. */
+    * over that result.  Without a switch the same moveq is one.  r = 2:
+    * the switch first, then a divide in the new bank, still pending when
+    * the checks are turned on: the live bank's, so the moveq is one. */
    if (p_vjs && p_gpu_pc)
    {
-      for (r = 0; r <= 1; r++)
+      for (r = 0; r <= 2; r++)
       {
          int n;
          *p_hwHazards = 0;
@@ -1712,26 +1714,44 @@ static void test_risc_hazards_review(void)
          REG(1) = 7;
          REG(2) = r ? G_REGPAGE : 0;
          REG(3) = GPU_FLAGS_ADDR;
-         gw16(0x100, OP_DIV_(1, 0));
-         gw16(0x102, OP_STORE(3, 2));
-         gw16(0x104, OP_NOP);
-         gw16(0x106, OP_MOVEQ(5, 0));
-         gw_idle(0x108);
+         if (r == 2)
+         {
+            gw16(0x100, OP_STORE(3, 2)); /* to bank 1 */
+            gw16(0x102, OP_NOP);
+            gw16(0x104, OP_NOP);
+            gw16(0x106, OP_DIV_(1, 0));  /* bank 1's r0 */
+            gw16(0x108, OP_NOP);
+            gw16(0x10A, OP_MOVEQ(5, 0));
+            gw_idle(0x10C);
+         }
+         else
+         {
+            gw16(0x100, OP_DIV_(1, 0));
+            gw16(0x102, OP_STORE(3, 2));
+            gw16(0x104, OP_NOP);
+            gw16(0x106, OP_MOVEQ(5, 0));
+            gw_idle(0x108);
+         }
          go_from_100();
-         for (n = 0; n < 8 && *p_gpu_pc != GPU_RAM_BASE + 0x106; n++)
-            p_GPUExec(1);                /* checks off: div, store, nop */
+         for (n = 0; n < 8 && *p_gpu_pc
+                                 != GPU_RAM_BASE + (r == 2 ? 0x10A : 0x106);
+              n++)
+            p_GPUExec(1);                /* checks off: up to the moveq */
          *p_hwHazards = 1;
          p_GPUExec(1);                   /* checks on: the moveq */
          p_GPUWriteLong(GPU_CTRL_ADDR, 0, 1);
          p_vjs->gpuPipelineTiming = false;
          *p_hwHazards = 0;
-         if (p_gpu_hazard_places[2] == (r ? 0u : 1u))
+         if (p_gpu_hazard_places[2] == (r == 1 ? 0u : 1u))
             PASS("off, then warn: divide pending, %s, moveq r0 -> %s",
-                 r ? "bank switch" : "same bank", r ? "not logged" : "logged");
+                 r == 2 ? "issued after a bank switch"
+                 : r ? "bank switch" : "same bank",
+                 r == 1 ? "not logged" : "logged");
          else
             FAIL("off then warn, %s: logged=%u (expected %u)",
-                 r ? "bank switch" : "same bank", p_gpu_hazard_places[2],
-                 r ? 0u : 1u);
+                 r == 2 ? "divide after the switch"
+                 : r ? "bank switch" : "same bank", p_gpu_hazard_places[2],
+                 r == 1 ? 0u : 1u);
       }
    }
    else
@@ -1918,6 +1938,33 @@ static void test_risc_hazards_review(void)
             FAIL("timed slot divide, %s: logged=%u (expected %u)",
                  r ? "add r0" : "nop", p_gpu_hazard_places[2], r ? 0u : 1u);
       }
+
+      /* The slot divide first waits for a pending divide into its
+       * divisor: that wait comes before it issues, so it is still
+       * running at the moveq two instructions past the branch (Codex). */
+      *p_hwHazards = 1;
+      p_vjs->gpuPipelineTiming = true;
+      prep();
+      if (p_GPUPipeTimingReset) p_GPUPipeTimingReset();
+      p_GPUWriteLong(GPU_FLAGS_ADDR, 0, 1);
+      REG(0) = 100;
+      REG(1) = 70;
+      REG(2) = 7;
+      gw16(0x100, OP_DIV_(2, 1));        /* r1 = 70 / 7 */
+      gw16(0x102, OP_JR(0, 2));          /* jr T,$108 */
+      gw16(0x104, OP_DIV_(1, 0));        /* slot: waits for r1 */
+      gw16(0x106, OP_NOP);               /* skipped */
+      gw16(0x108, OP_NOP);
+      gw16(0x10A, OP_MOVEQ(3, 0));
+      gw_idle(0x10C);
+      run(40);
+      p_vjs->gpuPipelineTiming = false;
+      *p_hwHazards = 0;
+      if (p_gpu_hazard_places[2] == 1u)
+         PASS("warn, timed: slot divide that waits for its divisor, nop, moveq r0 -> logged");
+      else
+         FAIL("timed slot divide after a wait: logged=%u (expected 1)",
+              p_gpu_hazard_places[2]);
    }
    else
       printf("  SKIP: vjs not exported (slot divide under the model)\n");

@@ -502,8 +502,6 @@ static uint8_t   dspHzMode = 0xFF;
  * not scoreboard it (see gpuHzSlotDiv). */
 static uint32_t *dspHzSlotDiv;
 static uint64_t  dspHzSlotDivDone;
-/* The bank switched while the checks were off (see gpuHzOffSwitch). */
-static uint8_t   dspHzOffSwitch;
 /* D_FLAGS has been written (any width, by anyone) since DSPReset. */
 static uint8_t   dspFlagsWritten;
 static void dsp_hazard(uint32_t pc, unsigned kind, const char *fmt, ...);
@@ -1567,17 +1565,11 @@ void DSPUpdateRegisterBanks(void)
 		dsp_reg = dsp_reg_bank_0, dsp_alternate_reg = dsp_reg_bank_1;
 
 	/* Hazard checks (#1309): tag what the pipeline model still has
-	 * pending with the bank it was issued in.  Diagnostics only.  With the
-	 * checks off only the switch is noted, and what is still pending when
-	 * they are turned on is of an unknown bank (see
+	 * pending with the bank it was issued in.  Diagnostics only.  Done
+	 * with the checks off too, under the pipeline model only (see
 	 * GPUUpdateRegisterBanks). */
 	if (dsp_reg != was && vjs.gpuPipelineTiming)
-	{
-		if (hwHazards != HAZARDS_OFF)
-			dsp_hz_bank_switch(was == dsp_reg_bank_1);
-		else
-			dspHzOffSwitch = 1;
-	}
+		dsp_hz_bank_switch(was == dsp_reg_bank_1);
 }
 
 /* Check for and handle any asserted DSP IRQs. */
@@ -2984,12 +2976,6 @@ void DSPExec(int32_t cycles)
 	if (dspHzMode != (uint8_t)hwHazards)
 	{
 		dsp_hz_clear();
-		/* turned on after a bank switch it did not tag */
-		if (hwHazards != HAZARDS_OFF && dspHzOffSwitch)
-		{
-			dsp_hz_forget();
-			dspHzOffSwitch = 0;
-		}
 		dspHzMode = (uint8_t)hwHazards;
 	}
 	/* Instruction trace (instr_trace.h): an untimed slice runs the traced
@@ -3389,9 +3375,11 @@ static void dsp_hz_pre(uint32_t pc, uint32_t index)
 	}
 
 	/* a read of the slot divide's register waits for the quotient; an
-	 * indexed store's data read (bit 3) is not scoreboarded and does not */
+	 * indexed store's data read (bit 3) is not scoreboarded and does not.
+	 * Field 1 is compared as DSPPipeCheckUse() does: a read (bit 0) or
+	 * an indexed op's immediate taken as a register (bit 4). */
 	if (dspHzSlotDiv
-	    && (((dsp_pipe_flags[index] & 1) && dspHzSlotDiv == &dsp_reg[p1])
+	    && (((dsp_pipe_flags[index] & 17) && dspHzSlotDiv == &dsp_reg[p1])
 	        || ((dsp_pipe_flags[index] & 10) == 2
 	            && dspHzSlotDiv == &dsp_reg[p2])))
 		dspHzSlotDiv = NULL;
@@ -3530,8 +3518,12 @@ static void dsp_hz_slot_post(uint32_t index)
 	dspHzSlotRan = 1;
 	if (index == 21 && vjs.gpuPipelineTiming)
 	{
+		/* The clock moves only once the branch is done: the waits
+		 * charged so far (the slot divide's own wait for its operands
+		 * included) come before the divide issues. */
 		dspHzSlotDiv     = &dsp_reg[dsp_opcode_second_parameter];
-		dspHzSlotDivDone = dsp_pipe_clock + 1u + DSP_PIPE_DIV_TICKS;
+		dspHzSlotDivDone = dsp_pipe_clock + 1u + (uint64_t)dsp_bus_stall
+		                 + dsp_pipe_core_stall + DSP_PIPE_DIV_TICKS;
 	}
 }
 

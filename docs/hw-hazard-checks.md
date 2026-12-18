@@ -57,9 +57,8 @@ it. Those are intentionally not covered: on the timing the repo documents they c
 instruction's write, so a check for them would only log moves that are fine on the hardware.
 The pipeline model tracks a pending result by register number only. If a flags store switches the register bank
 while a result is pending, the move in the other bank writes a different register and is not reported: each switch
-made with the checks on records the bank of what is still pending. With the checks off a switch only sets a flag (no
-scan); if the option is then turned on, what is still pending is treated as of an unknown bank and not reported, so a
-result from before the switch is never read against the wrong bank.
+records the bank of what is still pending (also with the checks off, under the pipeline model, so turning them on
+later still knows the bank of every pending result, including one issued after the switch).
 The pipeline model does not scoreboard a `div` in a taken jump's delay slot. The checks keep that one divide (its
 register, in its bank, and when it is due) so a move into it a few instructions later is still reported; an
 instruction that reads the register first waits for the quotient and ends it.

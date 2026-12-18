@@ -192,8 +192,8 @@ static uint8_t  gpu_reg_ready_ext[32];
  * pending result belongs to.  The model tracks register numbers, and a
  * G_FLAGS bank switch does not reset it, so at each switch the checks see
  * the results still pending are tagged with the bank they were issued in
- * (gpu_hz_bank_switch); an untagged pending result is the live bank's.
- * A switch made with the checks off is only noted (gpuHzOffSwitch). */
+ * (gpu_hz_bank_switch, with the checks off too); an untagged pending
+ * result is the live bank's. */
 static uint64_t gpu_reg_ready_tag[32];      /* the gpu_reg_ready it tags */
 static uint8_t  gpu_reg_ready_tag_bank[32]; /* ...issued in bank 0 / 1 */
 static uint8_t  gpu_pipe_prev_dest = 0xFF; /* prev instr's ALU dest, 0xFF none */
@@ -924,9 +924,6 @@ static uint8_t   gpuHzMode = 0xFF;
  * only, like the bank tags. */
 static uint32_t *gpuHzSlotDiv;
 static uint64_t  gpuHzSlotDivDone;
-/* The register bank switched while the checks were off (pipeline model
- * on): the bank tags were not kept then, see gpu_hz_bank_switch. */
-static uint8_t   gpuHzOffSwitch;
 /* G_FLAGS has been written (any width, by anyone) since GPUReset. */
 static uint8_t   gpuFlagsWritten;
 static void gpu_hazard(uint32_t pc, unsigned kind, const char *fmt, ...);
@@ -1737,17 +1734,12 @@ void GPUUpdateRegisterBanks(void)
 
    /* Hazard checks (#1309): tag what the pipeline model still has pending
     * with the bank it was issued in.  Diagnostics only (nothing in
-    * emulation reads the tags).  With the checks off only the fact that a
-    * switch happened is kept (one store): when they are turned on, what is
-    * still pending is then of an unknown bank and never read as the live
-    * bank's (GPUExec, gpu_hz_forget). */
+    * emulation reads the tags).  Done with the checks off too, under the
+    * pipeline model only, so that turning them on later knows the bank of
+    * every result still pending, also of one issued after the switch (32
+    * compares a switch). */
    if (gpu_reg != was && vjs.gpuPipelineTiming)
-   {
-      if (hwHazards != HAZARDS_OFF)
-         gpu_hz_bank_switch(was == gpu_reg_bank_1);
-      else
-         gpuHzOffSwitch = 1;
-   }
+      gpu_hz_bank_switch(was == gpu_reg_bank_1);
 }
 
 void GPUHandleIRQs(void)
@@ -1937,9 +1929,7 @@ static void gpu_hazard(uint32_t pc, unsigned kind, const char *fmt, ...)
 
 /* Tag "bank" of a result still pending when a savestate was loaded: it
  * was issued by the program that ran before the load, which is no bank
- * of the loaded state, so it is never the live bank's (gpu_hz_forget).
- * Also of one still pending when the checks are turned on after a bank
- * switch they did not see: its bank is not known. */
+ * of the loaded state, so it is never the live bank's (gpu_hz_forget). */
 #define GPU_HZ_TAG_PRELOAD 2
 
 /* The pipeline model's pending result for register number `r` is the
@@ -2238,8 +2228,12 @@ static void gpu_hz_slot_post(uint32_t index)
    gpuHzSlotRan = 1;
    if (index == 21 && vjs.gpuPipelineTiming)
    {
+      /* The clock moves only once the branch is done: the waits
+       * charged so far (the slot divide's own wait for its operands
+       * included) come before the divide issues. */
       gpuHzSlotDiv     = &gpu_reg[gpu_opcode_second_parameter];
       gpuHzSlotDivDone = gpu_pipe_clock + gpu_opcode_cycles[index]
+                       + (uint64_t)gpu_bus_stall + gpu_pipe_core_stall
                        + GPU_PIPE_DIV_TICKS;
    }
 }
@@ -3545,13 +3539,6 @@ void GPUExec(int32_t cycles)
    if (gpuHzMode != (uint8_t)hwHazards)
    {
       gpu_hz_clear();
-      /* Turned on after a bank switch it did not tag: what the model
-       * still has pending is of an unknown bank. */
-      if (hazOn && gpuHzOffSwitch)
-      {
-         gpu_hz_forget();
-         gpuHzOffSwitch = 0;
-      }
       gpuHzMode = (uint8_t)hwHazards;
    }
 
