@@ -490,19 +490,17 @@ if ! grep -q '"frames":"7:2"' "$WORK/w.json" \
 fi
 
 # A trace path the core cannot take is refused before an existing file of
-# that name is touched.
-LONG="$WORK"
-for _ in 1 2 3 4 5; do
-    LONG="$LONG/$(printf 'd%.0s' $(seq 1 200))"
-done
-mkdir -p "$LONG"
-echo keep > "$LONG/t.csv"
-if "$BENCH" "$CORE" "$ROM" --frames 3 --instr-trace "$LONG/t.csv" \
+# that name is touched.  The path is padded with "/." so it names a file
+# that exists without needing a directory tree deeper than the host allows
+# (macOS caps a path at 1024 bytes, the same as ITRACE_PATH_MAX).
+LONG="$WORK$(printf '/.%.0s' $(seq 1 520))"
+echo keep > "$WORK/keep.csv"
+if "$BENCH" "$CORE" "$ROM" --frames 3 --instr-trace "$LONG/keep.csv" \
         > "$WORK/long.json" 2> "$WORK/long.err"; then
     echo "FAIL: vjbench accepted a trace path longer than the core takes" >&2
     exit 1
 fi
-if [ "$(cat "$LONG/t.csv")" != keep ] || [ -s "$WORK/long.json" ]; then
+if [ "$(cat "$WORK/keep.csv")" != keep ] || [ -s "$WORK/long.json" ]; then
     echo "FAIL: a refused trace path still replaced the file or printed JSON" >&2
     exit 1
 fi
