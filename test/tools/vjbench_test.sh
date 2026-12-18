@@ -18,7 +18,8 @@
 #       a window that ends after the run's last frame are refused without
 #       touching anything, and a trace the core could not write,
 #       or could not finish writing (a file that fills up), fails the run.
-#       A VJ_INSTR_TRACE inherited from the caller never reaches the core.
+#       A VJ_INSTR_TRACE (or _MAX) inherited from the caller never reaches
+#       the core, and the trace's core option is refused without the flag.
 #
 # Works with a plain `make` core and with a TEST_EXPORTS=1 core.
 #
@@ -319,6 +320,39 @@ if [ "$(cksum < "$WORK/rom.j64")" != "$ROMSUM" ] \
     echo "FAIL: an inherited VJ_INSTR_TRACE reached the core" >&2
     exit 1
 fi
+
+# An inherited VJ_INSTR_TRACE_MAX is cleared too: a low cap from the caller
+# must not silently cut a --instr-trace short.
+if ! VJ_INSTR_TRACE_MAX=1 "$BENCH" "$CORE" "$ROM" --warmup 5 --frames 3 \
+        --instr-trace "$WORK/max.csv" --instr-trace-cpu gpu \
+        > "$WORK/max.json" 2> "$WORK/max.err"; then
+    echo "FAIL: vjbench failed with an inherited VJ_INSTR_TRACE_MAX" >&2
+    cat "$WORK/max.err" >&2
+    exit 1
+fi
+if ! cmp -s "$WORK/max.csv" "$WORK/t.csv"; then
+    echo "FAIL: an inherited VJ_INSTR_TRACE_MAX reached the core" >&2
+    exit 1
+fi
+
+# The core option turns the trace on too, at a fixed path in the save
+# directory that vjbench never checks: refused unless --instr-trace gives
+# the path (which then takes over).
+for CPU in gpu dsp both; do
+    if "$BENCH" "$CORE" "$ROM" --frames 3 \
+            --option "virtualjaguar_instr_trace=$CPU" \
+            > "$WORK/opt.json" 2> "$WORK/opt.err"; then
+        echo "FAIL: vjbench accepted virtualjaguar_instr_trace=$CPU" \
+             "without --instr-trace" >&2
+        exit 1
+    fi
+    if ! grep -q "virtualjaguar_instr_trace" "$WORK/opt.err" \
+            || [ -s "$WORK/opt.json" ]; then
+        echo "FAIL: virtualjaguar_instr_trace=$CPU not refused cleanly" >&2
+        cat "$WORK/opt.err" >&2
+        exit 1
+    fi
+done
 
 # The same for a trace path that names the caller's VJ_BUS_PROFILE (itself
 # or through its .part file): refused, and the profile already there is

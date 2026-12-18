@@ -24,8 +24,10 @@
  * (docs/instruction-trace.md) through VJ_INSTR_TRACE*, by default for the
  * first measured frame and both RISCs, and reports the file and its row
  * count under "instr_trace".  Those variables are vjbench's to set: any
- * the caller exported are cleared before the core loads, so the trace is
- * on only with --instr-trace, and only at a path vjbench has checked.
+ * the caller exported are cleared before the core loads, and the core
+ * option virtualjaguar_instr_trace is refused without --instr-trace, so
+ * the trace is on only with --instr-trace, and only at a path vjbench has
+ * checked.
  *
  * Needs only the retro_* ABI: works with a plain `make` core and with a
  * TEST_EXPORTS=1 core alike.
@@ -62,6 +64,9 @@
 #include <unistd.h>
 #include <sys/types.h>
 #include <sys/stat.h>
+#ifndef _WIN32
+#include <fcntl.h>
+#endif
 #include "../harness/harness.h"
 #include "../../libretro-common/include/libretro.h"
 #include "../../src/core/crc32.h"
@@ -135,16 +140,37 @@ static void usage(void)
 #define MAX_COUNT 100000000L
 
 /* Data rows of an instruction trace CSV (lines after the header), or -1
- * when there is no file.  The core writes the trace to PATH.part and
- * renames it to PATH only once every row is written and the file closed
- * without an error, so a file at PATH is a whole trace. */
+ * when there is no file, or none that is a plain file.  The core writes
+ * the trace to PATH.part and renames it to PATH only once every row is
+ * written and the file closed without an error, so a file at PATH is a
+ * whole trace.  Opened without blocking and checked once open: a FIFO
+ * put there since must not hang the run. */
 static long count_trace_rows(const char *path)
 {
-    FILE *f = fopen(path, "r");
+    FILE *f;
     long lines = 0;
     int c;
+#ifndef _WIN32
+    struct stat st;
+    int fd = open(path, O_RDONLY | O_NONBLOCK);
+    if (fd < 0)
+        return -1;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode))
+    {
+        close(fd);
+        return -1;
+    }
+    f = fdopen(fd, "r");
+    if (!f)
+    {
+        close(fd);
+        return -1;
+    }
+#else
+    f = fopen(path, "r");
     if (!f)
         return -1;
+#endif
     while ((c = fgetc(f)) != EOF)
         if (c == '\n')
             lines++;
@@ -703,6 +729,7 @@ int main(int argc, char **argv)
     if (unsetenv("VJ_INSTR_TRACE") != 0
         || unsetenv("VJ_INSTR_TRACE_CPU") != 0
         || unsetenv("VJ_INSTR_TRACE_FRAMES") != 0
+        || unsetenv("VJ_INSTR_TRACE_MAX") != 0
         || unsetenv("VJ_INSTR_TRACE_PLAIN_ONLY") != 0)
     {
         fprintf(stderr, "vjbench: cannot clear VJ_INSTR_TRACE from the "
@@ -786,6 +813,21 @@ int main(int argc, char **argv)
             remove(profile_path);
         { rc = 2; goto done; }
     }
+
+    /* The core option turns the trace on too, at a fixed path in the save
+     * directory that none of the checks below see.  Only --instr-trace
+     * may: its path then takes over from the option's. */
+    for (i = 0; i < cfg.num_options && !itrace_path; i++)
+        if (!strcmp(cfg.options[i].key, "virtualjaguar_instr_trace")
+            && strcmp(cfg.options[i].value, "off"))
+        {
+            fprintf(stderr, "vjbench: --option virtualjaguar_instr_trace=%s "
+                            "needs --instr-trace FILE (use that to choose "
+                            "the trace file)\n", cfg.options[i].value);
+            if (own_profile)
+                remove(profile_path);
+            { rc = 1; goto done; }
+        }
 
     /* The instruction trace, like the bus profile, is switched on from the
      * environment before the core reads its options (at load, below).
@@ -988,10 +1030,9 @@ int main(int argc, char **argv)
         itrace_rows = count_trace_rows(itrace_path);
         if (itrace_rows < 0)
         {
-            FILE *partial = fopen(itrace_part, "r");
-            if (partial)
+            struct stat pst;   /* stat, not open: never blocks */
+            if (stat(itrace_part, &pst) == 0)
             {
-                fclose(partial);
                 fprintf(stderr, "vjbench: the core's instruction trace is "
                                 "incomplete (writing it failed); the partial "
                                 "trace is '%s'\n", itrace_part);
