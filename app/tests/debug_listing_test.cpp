@@ -555,6 +555,25 @@ static void testHeaderLookalikes() {
     CHECK(p.lines().size() == 8 && p.files().size() == 1 && p.files()[0] == "game.s" && whereLoc(p, 0x08) == "game.s:5");
 }
 
+// Qodo: an unnumbered comment row with " Page N" past column 60 and the assembler's name after it is still no header:
+// only the whole header (page number, time, date, then "RMAC x.y.z (platform)") is one, so the comment stays a line
+// and the code row after it is not skipped as a subtitle.
+static void testHeaderLookalikesWide() {
+    const std::string text = row(1, 0x00, "4E71", ' ', "\tnop") +
+                             row(0, -1, "", '@', "\t; see the listing header, it reads Page 3 of the Macro Assembler") +
+                             row(2, 0x02, "4E71", ' ', "\tnop") +
+                             row(0, -1, "", '@', "\t; every listing page header is Page 4    RMAC 2.2.25 (Unix)") +
+                             row(3, 0x04, "4E75", ' ', "\trts");
+    SourceListing l;
+    CHECK(parse(l, text, "x.prn") == ListingParse::Ok && l.lines().size() == 5 && l.codes().size() == 3);
+    CHECK(whereLoc(l, 0x02) == "x.s:2" && whereLoc(l, 0x04) == "x.s:3");
+    // a real header (titled or not) still is one
+    SourceListing p;
+    CHECK(parse(p, page("game.s", 1) + text + page("game.s", 2) + row(4, 0x06, "4E71", ' ', "\tnop"), "out.lst") ==
+          ListingParse::Ok);
+    CHECK(p.lines().size() == 6 && p.files().size() == 1 && whereLoc(p, 0x06) == "game.s:4");
+}
+
 // Qodo: every row whose location does not follow the last costs a line, a code and a run of its own, so a listing of
 // tiny rows is capped: past the cap it is refused whole, not kept in part.
 static void testLineCap() {
@@ -880,12 +899,29 @@ static void testStore() {
     CHECK(st.ensure() && st.sourcePath() == "/w/other.lst");
     st.setContent("/w/game.j64");
     CHECK(st.ensure() && st.sourcePath() == "/w/game.prn");
-    // pinned (--listing): stays across contents
+    // pinned (--listing): goes with the game it was given for, kept across its reloads and a failed load...
     st.setPicked("/w/other.lst", true);
-    st.setContent("/w/nothing.j64");
+    st.setContent("/w/game.j64");   // the same game again: unchanged
     CHECK(st.ensure() && st.sourcePath() == "/w/other.lst");
     st.dropPicked();
     CHECK(st.pickedPath() == "/w/other.lst");
+    st.setContent("");               // a load that failed and left no game
+    st.setContent("/w/game.j64");
+    CHECK(st.ensure() && st.sourcePath() == "/w/other.lst");
+    // ...but Qodo: a different game that loads uses its own listing, not the old game's
+    st.setContent("/w/nothing.j64");
+    CHECK(!st.ensure() && st.pickedPath().empty() && st.status().find("No listing") == 0);
+    st.setContent("/w/game.j64");
+    CHECK(st.ensure() && st.sourcePath() == "/w/game.prn");
+    // pinned before any game (the command line): it belongs to the first game that loads
+    ListingStore cli;
+    cli.reader = st.reader;
+    cli.setPicked("/w/other.lst", true);
+    CHECK(cli.ensure() && cli.sourcePath() == "/w/other.lst");
+    cli.setContent("/w/game.j64");
+    CHECK(cli.ensure() && cli.sourcePath() == "/w/other.lst");
+    cli.setContent("/w/nothing.j64");
+    CHECK(!cli.ensure() && cli.pickedPath().empty());
     // a picked file that is not a listing, or not there: an error, and nothing to match
     st.setPicked("/w/bad.lst");
     CHECK(!st.ensure() && st.statusIsError() && st.status().find("not an rmac listing") != std::string::npos && st.empty());
@@ -906,6 +942,7 @@ int main() {
     testIncludes();
     testHeaderTitles();
     testHeaderLookalikes();
+    testHeaderLookalikesWide();
     testLineCap();
     testManyIncludes();
     testDeepIncludes();

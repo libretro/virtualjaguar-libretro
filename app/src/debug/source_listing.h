@@ -173,8 +173,9 @@ public:
     using Reader = std::function<bool(const std::string& path, std::vector<unsigned char>& out)>;
     Reader reader;
 
-    void setContent(const std::string& path);   // a changed path forgets a file picked by hand (not a pinned one)
-    void setPicked(const std::string& path, bool pinned = false);
+    // A changed path forgets a file picked by hand; a pinned one (--listing) only when another game loads.
+    void setContent(const std::string& path);
+    void setPicked(const std::string& path, bool pinned = false);   // pinned: for the game loaded now, or the next one
     void dropPicked();
     void invalidate() { stale_ = true; }        // the file may have changed (a rebuild): the next ensure() reads again
     bool ensure();                              // reads if stale; true when there is code to match
@@ -199,6 +200,7 @@ private:
 
     std::string contentPath_, pickedPath_, sourcePath_;
     bool pinned_ = false;
+    std::string pinnedFor_;   // the game a pinned pick belongs to, "" until one loads
     bool stale_ = true;
     SourceListing listing_;
     std::string status_;

@@ -220,6 +220,36 @@ bool rmacVersionTail(const std::string& line, size_t from) {
     return parts == 3 && v >= from + 5 && line.compare(v - 5, 5, "RMAC ") == 0;
 }
 
+// After a header's page number at `from`: spaces, rmac's time "%d:%02d:%02d am|pm", a space and its date "%d-Mon-%d"
+// (the month may be blank), then at least one space.  Where the rest starts, or npos when the line has no such stamp.
+size_t headerStampEnd(const std::string& line, size_t from) {
+    size_t i = from;
+    auto spaces = [&](size_t min) {
+        const size_t s = i;
+        while (i < line.size() && line[i] == ' ') i++;
+        return i - s >= min;
+    };
+    auto digits = [&](size_t min, size_t max) {
+        const size_t s = i;
+        while (i < line.size() && i - s < max && line[i] >= '0' && line[i] <= '9') i++;
+        return i - s >= min && !(i < line.size() && line[i] >= '0' && line[i] <= '9');
+    };
+    auto lit = [&](const char* t) {
+        const size_t n = std::strlen(t);
+        if (line.compare(i, n, t) != 0) return false;
+        i += n;
+        return true;
+    };
+    if (!spaces(1) || !digits(1, 2) || !lit(":") || !digits(2, 2) || !lit(":") || !digits(2, 2) || !lit(" "))
+        return std::string::npos;
+    if (!lit("am") && !lit("pm")) return std::string::npos;
+    if (!lit(" ") || !digits(1, 2) || !lit("-")) return std::string::npos;
+    size_t letters = 0;
+    while (i < line.size() && letters < 3 && std::isalpha((unsigned char)line[i])) i++, letters++;
+    if (!lit("-") || !digits(4, 4) || !spaces(1)) return std::string::npos;
+    return i;
+}
+
 // The page header: "<title><file>  Page N  <time> <date>  RMAC x.y.z (platform)", which rmac writes as "%-40s%-20s Page"
 // (listing.c).  `field` is everything before " Page " (title and file).  A title that fits its 40 columns leaves the file
 // at column 40, padded to 20 columns, so " Page " is at column 60 (even when a title of all 40 columns leaves no space
@@ -228,10 +258,11 @@ bool rmacVersionTail(const std::string& line, size_t from) {
 // with no space between, so nothing says where the file starts: `file` is only the last word, a guess, and `exact` is
 // clear.  False for any other line.
 //
-// Only a line with the header's own shape is one: " Page " no earlier than column 60 (the title and file columns are
-// at least that wide), the page number right after it, and the line ending with the assembler's name and version,
-// "RMAC 2.2.25 (Unix)", or naming the "Macro Assembler" after the number.  A source line that only mentions a page of
-// RMAC is not.
+// Only a line with the header's whole shape is one: " Page " no earlier than column 60 (the title and file columns are
+// at least that wide), the page number right after it, then rmac's time and date ("7:42:10 pm 17-Dec-2026",
+// listing.c's time_string / date_string), and the line ending with the assembler's name and version,
+// "RMAC 2.2.25 (Unix)", or naming the "Macro Assembler" after the date.  A source line that only mentions a page of
+// RMAC, even past column 60, is not.
 bool parseHeader(const std::string& line, std::string& field, std::string& file, bool& exact) {
     constexpr size_t kTitleCols = 40, kNameCols = 20;
     const size_t page = line.find(" Page ", kTitleCols + kNameCols);
@@ -240,7 +271,9 @@ bool parseHeader(const std::string& line, std::string& field, std::string& file,
     const size_t digits = num;
     while (num < line.size() && line[num] >= '0' && line[num] <= '9') num++;
     if (num == digits || (num < line.size() && line[num] != ' ')) return false;
-    if (!rmacVersionTail(line, num) && line.find("Macro Assembler", num) == std::string::npos) return false;
+    const size_t stamp = headerStampEnd(line, num);
+    if (stamp == std::string::npos) return false;
+    if (!rmacVersionTail(line, stamp) && line.find("Macro Assembler", stamp) == std::string::npos) return false;
     size_t end = page;
     while (end > 0 && line[end - 1] == ' ') end--;
     size_t first = 0;
@@ -904,13 +937,23 @@ bool defaultReader(const std::string& path, std::vector<unsigned char>& out) {
 void ListingStore::setContent(const std::string& path) {
     if (path == contentPath_) return;
     contentPath_ = path;
-    if (!pinned_) pickedPath_.clear();
+    // A pinned listing (--listing) goes with one game: the one loaded when it was given, or else the first to load.
+    // It stays across that game's reloads and a load that left no game; another game uses its own listing.
+    if (pinned_ && !path.empty()) {
+        if (pinnedFor_.empty()) pinnedFor_ = path;
+        else if (path != pinnedFor_) pinned_ = false;
+    }
+    if (!pinned_) {
+        pickedPath_.clear();
+        pinnedFor_.clear();
+    }
     stale_ = true;
 }
 
 void ListingStore::setPicked(const std::string& path, bool pinned) {
     pickedPath_ = path;
     pinned_ = pinned && !path.empty();
+    pinnedFor_ = pinned_ ? contentPath_ : std::string();
     stale_ = true;
 }
 
