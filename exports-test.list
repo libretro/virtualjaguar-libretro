@@ -138,6 +138,14 @@ _vjPerfActive
 # directly as well as through the private frontend channel.
 _VJDebug*
 _vjDebugFrame
+# test_debug_iface part K: the RSP client's Z0/z0 backend and the 68K armed
+# count, to check breakpoint ownership between clients.
+_GDBJaguarOps
+_gdbArmed68K
+_GDBTargetClientGone
+# test_debug_iface part Q: the GPU/DSP register-file ops ('G').
+_GDBGpuOps
+_GDBDspOps
 
 _InitializeEventList
 _SubtractEventTimes

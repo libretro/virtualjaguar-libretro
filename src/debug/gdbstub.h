@@ -278,6 +278,11 @@ void GDBMemWatchHit(unsigned int address, unsigned int size, int isWrite);
  * fresh content load never inherits a previous session's armed state. */
 void GDBTargetResetState(void);
 
+/* The same, for the RSP client going away (socket error, D, vKill, k),
+ * except that execution breakpoints the debug interface also set stay
+ * armed: only the client's own interest in them is dropped. */
+void GDBTargetClientGone(void);
+
 /* Called once, right after GDBSockOpen() succeeds: builds the session
  * and registers all three targets' ops, then resets armed state. */
 void GDBTargetOpen(void);
@@ -294,7 +299,10 @@ const struct vj_debug_host *GDBTargetGetDebugHost(void);
 /* Initialises the breakpoint tables without opening a socket (idempotent
  * until GDBTargetClose()). */
 void GDBTargetEnsureTables(void);
-/* Execution breakpoints, one target at a time. 0 = ok, -2 = table full. */
+/* Execution breakpoints, one target at a time. 0 = ok, -2 = table full.
+ * Owned separately from the RSP client's Z0/Z1: clearing here never
+ * disarms an address the client also set, and the client's z0 never
+ * disarms one set here. */
 int  GDBTargetBreakSet(int target, unsigned int addr);
 int  GDBTargetBreakClear(int target, unsigned int addr);
 /* Halt on that target's very next instruction. */

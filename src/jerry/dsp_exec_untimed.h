@@ -19,8 +19,13 @@
  * sampling the single loop already had: it cached gdbArmedDSP in a local
  * at slice entry and re-read it only after its own GDBHalt().
  *
- * The includer defines DSP_UNTIMED_NAME and DSP_UNTIMED_GDB; this file
- * #undefs both.  dsp.c is the only includer; no include guard, by design.
+ * A third instance, DSPExecUntimedHazards (DSP_UNTIMED_HAZ 1), adds the
+ * virtualjaguar_hw_hazards per-instruction checks (#1309); DSPExec takes
+ * it only while that option is on.  The armed instance has them too,
+ * gated on the option at slice entry.
+ *
+ * The includer defines DSP_UNTIMED_NAME, DSP_UNTIMED_GDB and
+ * DSP_UNTIMED_HAZ; this file #undefs all three.  dsp.c is the only includer; no include guard, by design.
  */
 static DSP_NOINLINE void DSP_UNTIMED_NAME(int32_t cycles)
 {
@@ -28,6 +33,12 @@ static DSP_NOINLINE void DSP_UNTIMED_NAME(int32_t cycles)
 #if DSP_UNTIMED_GDB && DSP_GDB_HOOK
 	int gdbArmedSlice;
 #endif
+#if DSP_UNTIMED_HAZ
+	int hazOn = (hwHazards != HAZARDS_OFF);
+#endif
+	/* strict: a divide's quotient is still owed (#1309).  Constant 0 in
+	 * the instance without the checks, so its loop test folds away. */
+	int hzDivArmed = 0;
 	/* Issue #811 late load write-back, armed for exactly the next
 	 * instruction (see dsp_ldx_slot). */
 	uint32_t *ldxArmed = NULL;
@@ -135,7 +146,7 @@ static DSP_NOINLINE void DSP_UNTIMED_NAME(int32_t cycles)
 	/* An armed late write-back runs one instruction past the budget so a
 	 * load/overwrite pair never straddles a slice (see dsp_ldx_slot);
 	 * likewise a divide/indexed-store pair (see dsp_div_store_fixups). */
-	while ((cycles > 0 || ldxArmed || divArmed) && DSP_RUNNING)
+	while ((cycles > 0 || ldxArmed || divArmed || hzDivArmed) && DSP_RUNNING)
 	{
       uint16_t opcode;
       uint32_t index;
@@ -220,6 +231,10 @@ static DSP_NOINLINE void DSP_UNTIMED_NAME(int32_t cycles)
 		dsp_opcode_second_parameter = opcode & 0x1F;
 		dsp_pc += 2;
 		dsp_exec_opcode_count++;
+#if DSP_UNTIMED_HAZ
+		if (hazOn)
+			dsp_hz_pre(pcThis, index);
+#endif
 		if (divArmed && pcThis == divPc
 		      && &dsp_reg[dsp_opcode_second_parameter] == divArmed)
 		{
@@ -248,6 +263,13 @@ static DSP_NOINLINE void DSP_UNTIMED_NAME(int32_t cycles)
 			dsp_executeOpcode(index);
 			divArmed = NULL;
 		}
+#if DSP_UNTIMED_HAZ
+		if (hazOn)
+		{
+			dsp_hz_post(index);
+			hzDivArmed = dsp_hz_div_owed();
+		}
+#endif
 		cycles -= dsp_opcode_cycles[index];
 #if DSP_UNTIMED_GDB
 		/* Hot-spot profiler (hotspot.h).  DSPExec() also picks this
@@ -296,6 +318,13 @@ static DSP_NOINLINE void DSP_UNTIMED_NAME(int32_t cycles)
 		}
 	}
 
+#if DSP_UNTIMED_HAZ
+	/* A strict divide still owed (the loop left early) is dropped, so
+	 * none outlives the slice. */
+	if (hzDivArmed)
+		dsp_hz_break();
+#endif
+
 	dsp_in_exec--;
 
 	VJP_LEAVE(VJP_DSP);
@@ -303,3 +332,4 @@ static DSP_NOINLINE void DSP_UNTIMED_NAME(int32_t cycles)
 
 #undef DSP_UNTIMED_NAME
 #undef DSP_UNTIMED_GDB
+#undef DSP_UNTIMED_HAZ

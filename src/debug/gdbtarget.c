@@ -1287,7 +1287,7 @@ static int GDBPumpOnce(int *resumeRequested, int *resumeIsStep)
       {
          gdbRxLen = 0;
          gdbClientWasPresent = 0;
-         GDBTargetResetState();
+         GDBTargetClientGone();
          return 1;
       }
       if (n == 0)
@@ -1519,7 +1519,7 @@ static int GDBPumpOnce(int *resumeRequested, int *resumeIsStep)
             GDBSockDropClient();
             gdbRxLen = 0;
             gdbClientWasPresent = 0;
-            GDBTargetResetState();
+            GDBTargetClientGone();
             LOG_INF("[GDB] client detached\n");
             return 1;
          }
@@ -1759,7 +1759,7 @@ void GDBHalt(int target, int reason, unsigned int pc)
       int resumeRequested = 0, resumeIsStep = 0;
 
       if (gdbSocketOpen && GDBPumpOnce(&resumeRequested, &resumeIsStep))
-         break;   /* client disconnected -- GDBTargetResetState() already ran */
+         break;   /* client disconnected -- GDBTargetClientGone() already ran */
 
       if (resumeRequested)
       {
@@ -1811,7 +1811,8 @@ void GDBHalt(int target, int reason, unsigned int pc)
    gdbHaltReason   = -1;
 }
 
-void GDBTargetResetState(void)
+/* keepOwners: breakpoint owners whose slots survive (0 = drop them all). */
+static void GDBResetStateKeeping(unsigned int keepOwners)
 {
    int t;
 
@@ -1825,8 +1826,12 @@ void GDBTargetResetState(void)
       gdbBp[t].oneShotApp    = 0;
       for (i = 0; i < GDB_MAX_BP; i++)
       {
-         gdbBp[t].used[i] = 0;
-         gdbBp[t].own[i]  = 0;
+         gdbBp[t].own[i]  &= (int)keepOwners;
+         gdbBp[t].used[i]  = gdbBp[t].used[i] && gdbBp[t].own[i] != 0;
+         if (gdbBp[t].used[i])
+            gdbBp[t].count++;
+         else
+            gdbBp[t].own[i] = 0;
       }
       for (i = 0; i < GDB_BP_CACHE_SIZE; i++)
          gdbBp[t].cache[i] = GDB_BP_EMPTY;
@@ -1860,6 +1865,19 @@ void GDBTargetResetState(void)
     * comes. This mirrors GDBSessionInit() (src/debug/gdbstub.c), which
     * only ever runs once per content load. */
    gdbSession.noAckMode = 0;
+}
+
+void GDBTargetResetState(void)
+{
+   GDBResetStateKeeping(0);
+}
+
+/* The RSP client went away (socket error, D, vKill, k): everything of its
+ * session goes, but breakpoints the debug interface also armed stay -- an
+ * attached app or vjagent session still lists them. */
+void GDBTargetClientGone(void)
+{
+   GDBResetStateKeeping(GDB_BP_OWN_APP);
 }
 
 void GDBTargetOpen(void)
