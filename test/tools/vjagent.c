@@ -715,9 +715,12 @@ static int cmd_state(void)
     jb_where();
     jb_breakpoints();
     jb_watch();
+    /* What the next frame's input poll holds (on_input's deadline rule):
+     * a timed hold whose last frame has run reads as released. */
     jb_printf(",\"pad\":[");
     for (p = 0; p < 2; p++)
-        jb_printf("%s\"%04X\"", p ? "," : "", pad_mask[p]);
+        jb_printf("%s\"%04X\"", p ? "," : "",
+                  (pad_until[p] == 0 || cfg.current_frame < pad_until[p]) ? pad_mask[p] : 0u);
     jb_printf("]");
     emit();
     return ACT_STAY;
@@ -1453,7 +1456,14 @@ static void jb_risc_hw(int cpu)
               "\"version\":%u,\"imask\":%u,\"int_enable\":\"%02X\",\"regpage\":%u,"
               "\"dmaen\":%u,\"bank\":%u}",
               r.risc_pc & BUS_ADDR_MASK, r.ctrl, r.flags,
-              r.ctrl & 1u, (r.ctrl >> 3) & 1u, (r.ctrl >> 6) & 0x1Fu, (r.ctrl >> 11) & 1u,
+              r.ctrl & 1u, (r.ctrl >> 3) & 1u,
+              /* The DSP's interrupt 5 latches in D_CTRL bit 16 (INT_LAT5),
+               * apart from 0-4 in bits 6-10; folded in as bit 5, the same
+               * way int_enable folds D_FLAGS bit 16. */
+              cpu == VJ_DBG_TARGET_DSP
+                  ? (((r.ctrl >> 6) & 0x1Fu) | (((r.ctrl >> 16) & 1u) << 5))
+                  : ((r.ctrl >> 6) & 0x1Fu),
+              (r.ctrl >> 11) & 1u,
               (r.ctrl >> 12) & 0xFu, (r.flags >> 3) & 1u,
               cpu == VJ_DBG_TARGET_DSP
                   ? (((r.flags >> 4) & 0x1Fu) | (((r.flags >> 16) & 1u) << 5))

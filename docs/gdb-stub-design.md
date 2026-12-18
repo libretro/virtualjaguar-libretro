@@ -229,7 +229,8 @@ Consequences and mitigations:
   `off`, because silently resuming a debugged machine is worse than a freeze
   for the audience this is built for.
 - **Client disconnect while halted** resumes immediately and disarms every
-  breakpoint. A dead debugger must never leave the machine wedged.
+  breakpoint the client set (one the app's debug interface also set stays
+  armed for it). A dead debugger must never leave the machine wedged.
 - **`retro_reset()` / `retro_unload_game()` arriving while halted** cannot
   happen — the frontend is blocked in `retro_run()`. Nothing to handle.
 

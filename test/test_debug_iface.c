@@ -28,7 +28,8 @@
  *      reload (the base path and the option survive it), removing it again is
  *      seen too, and with the option off the reload never activates anything.
  *   K) breakpoints the RSP client and this interface both set at one address
- *      stay armed until both have cleared them (either order, and detach).
+ *      stay armed until both have cleared them (either order, and detach);
+ *      the gdb client going away leaves the interface's breakpoints armed.
  *   Q) peek / disasm_risc of read-sensitive registers (UART ASIDATA/ASISTAT,
  *      BUTCH DSCNTRL) leave the UART receiver, the DSA response latch and
  *      the whole savestate exactly as they were.
@@ -925,6 +926,31 @@ static void partK(int argc, char **argv)
     CHECK(*armed == 1);
     CHECK(ops->removeBreak(NULL, GDB_BP_SOFTWARE, X, 2) == 0);
     CHECK(*armed == 0);
+
+    /* the gdb client going away (socket error, D, k) drops only gdb's
+     * interest: the interface's breakpoints, shared or not, stay armed. */
+    {
+        void (*client_gone)(void);
+
+        *(void **)&client_gone = harness_dlsym(&cfg, "GDBTargetClientGone");
+        CHECK(client_gone != NULL);
+        CHECK(g_if->attach(&g_host) == 1);
+        CHECK(ops->insertBreak(NULL, GDB_BP_SOFTWARE, X, 2) == 0);
+        CHECK(ops->insertBreak(NULL, GDB_BP_SOFTWARE, X + 2u, 2) == 0);
+        CHECK(g_if->break_set(VJ_DBG_TARGET_M68K, X) == 1);
+        CHECK(g_if->break_set(VJ_DBG_TARGET_M68K, X + 4u) == 1);
+        CHECK(*armed == 3);
+        if (client_gone)
+        {
+            client_gone();
+            CHECK(*armed == 2);                           /* X and X+4 kept */
+            CHECK(g_if->break_clear(VJ_DBG_TARGET_M68K, X) == 1);
+            CHECK(*armed == 1);                           /* gdb's share of X went too */
+            CHECK(g_if->break_clear(VJ_DBG_TARGET_M68K, X + 4u) == 1);
+            CHECK(*armed == 0);
+        }
+        g_if->detach();
+    }
 
     harness_shutdown(&cfg);
 }

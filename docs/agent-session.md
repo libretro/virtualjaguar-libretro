@@ -106,7 +106,7 @@ command:
 
 | Command | Does | Reply (besides `ok`, `cmd`) |
 |---|---|---|
-| `state` | Where the machine is | position, `breakpoints`, `watch`, `pad` (held mask per port, hex) |
+| `state` | Where the machine is | position, `breakpoints`, `watch`, `pad` (the `pad` hold per port, hex; 0000 once a timed hold has run out) |
 | `break CPU ADDR` | Set a breakpoint (68000: even address; 64 at most) | `breakpoints` |
 | `break` | List breakpoints | `breakpoints`: `[{"cpu":"gpu","addr":"F03192"}]` |
 | `break clear [CPU ADDR]` | Clear all, or one | `breakpoints` |
@@ -189,7 +189,8 @@ rule refused it.
   ...) read back as MEMCON1 on the bus, so they are not shown.
 - `gpu`, `dsp`: `pc`, `ctrl`, `flags` and their decoded bits: `go`,
   `single_step`, `int_latches`, `bus_hog`, `version`, `imask`, `int_enable`,
-  `regpage`, `dmaen`, `bank`.
+  `regpage`, `dmaen`, `bank`.  For the DSP, bit 5 of `int_latches` and
+  `int_enable` is interrupt 5, which lives in bit 16 of D_CTRL / D_FLAGS.
 - `blitter`: `launches` and `last`, the newest launch from the core's blit
   log (`seq`, `frame`, `cmd` with `srcen`, `dsten`, `dsta2`, `patdsel`,
   `gourd`, `lfu`, `inner`, `outer`, A1/A2 `base`, `flags`, `bpp`, `pixel`,

@@ -232,6 +232,11 @@ void GDBMemWatchHit(unsigned int address, unsigned int size, int isWrite);
  * fresh content load never inherits a previous session's armed state. */
 void GDBTargetResetState(void);
 
+/* The same, for the RSP client going away (socket error, D, vKill, k),
+ * except that execution breakpoints the debug interface also set stay
+ * armed: only the client's own interest in them is dropped. */
+void GDBTargetClientGone(void);
+
 /* Called once, right after GDBSockOpen() succeeds: builds the session
  * and registers all three targets' ops, then resets armed state. */
 void GDBTargetOpen(void);

@@ -138,6 +138,7 @@
      * 68K armed count, to check breakpoint ownership between clients. */
     GDBJaguarOps;
     gdbArmed68K;
+    GDBTargetClientGone;
     /* test_debug_iface part Q: the GPU/DSP register-file ops ('G'). */
     GDBGpuOps;
     GDBDspOps;

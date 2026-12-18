@@ -395,6 +395,25 @@ expect(halted_prof == profile(os.path.join(work, "bench_press41.jsonl")),
 expect(halted_prof != profile(os.path.join(work, "bench_press41x6.jsonl")),
        "pad 0 b 5 halted in frame 40 held one frame too many")
 
+# `state` reports what the next frame's input poll holds: a timed hold shows
+# while frames remain and reads released once its last frame has run.
+s = Session(os.path.join(work, "pad_state.jsonl"))
+s.cmd("run 10")
+s.cmd("pad 0 b 3")
+d = s.cmd("state")
+expect(d["pad"][0] == "%04X" % (1 << 0), "timed hold not shown in state: %r" % d)
+s.cmd("run 2")
+d = s.cmd("state")
+expect(d["pad"][0] == "%04X" % (1 << 0), "hold with a frame left not shown: %r" % d)
+s.cmd("run 1")
+d = s.cmd("state")
+expect(d["pad"][0] == "0000", "expired timed hold still shown in state: %r" % d)
+s.cmd("pad 1 a")
+s.cmd("run 5")
+d = s.cmd("state")
+expect(d["pad"][1] != "0000", "an untimed hold does not expire: %r" % d)
+s.close()
+
 # --press takes the raw retropad ids the harness takes, with the same frames.
 prof = os.path.join(work, "press_raw.jsonl")
 s = Session(prof, "--press", "40:10:5")
@@ -552,6 +571,68 @@ if not prof or not json.loads(prof[-1]).get("summary"):
     sys.exit("FAIL: a failed state restore skipped the core's unload "
              "(bus profile has no summary): %r" % prof[-1:])
 PY
+
+# DSP interrupt 5 latches in D_CTRL bit 16, not next to 0-4 in bits 6-10
+# (DSPSetIRQLine); `hw` reports it as bit 5 of the DSP's int_latches.  The
+# latch is set through DSPSetIRQLine, which only a TEST_EXPORTS=1 core
+# exports, and carried into vjagent by a save state; a plain core skips.
+cat > "$WORK/latch5.c" <<'EOF'
+#include "harness/harness.h"
+int main(int argc, char **argv)
+{
+    harness_config cfg = HARNESS_CONFIG_DEFAULT;
+    void (*set_irq)(int, int);
+    unsigned i;
+
+    cfg.quiet = 1;
+    if (argc != 4 || !harness_init_from_args(&cfg, 3, argv) || !harness_load_rom(&cfg))
+        return 2;
+    *(void **)&set_irq = harness_dlsym(&cfg, "DSPSetIRQLine");
+    if (!set_irq)
+    {
+        harness_shutdown(&cfg);
+        return 3;
+    }
+    for (i = 0; i < 30; i++)
+        harness_step(&cfg);
+    set_irq(5, 1);
+    i = harness_save_state(&cfg, argv[3]) ? 0 : 2;
+    harness_shutdown(&cfg);
+    return (int)i;
+}
+EOF
+# ${CC:-cc} deliberately unquoted: CC can be multi-word ("gcc -m32").
+${CC:-cc} -O2 -Wall -std=c99 -I. -Itest -I./libretro-common/include \
+    -o "$WORK/latch5" "$WORK/latch5.c" test/harness/harness.c \
+    $([ "$(uname -s)" = Linux ] && echo -ldl) -lm
+set +e
+"$WORK/latch5" "$CORE" "$ROM" "$WORK/latch5.state" > /dev/null 2> "$WORK/latch5.err"
+rc=$?
+set -e
+if [ "$rc" -eq 3 ]; then
+    echo "vjagent_test: DSP INT5 latch check skipped (core lacks TEST_EXPORTS)"
+elif [ "$rc" -ne 0 ]; then
+    echo "FAIL: could not make the DSP INT5 save state (rc $rc)" >&2
+    cat "$WORK/latch5.err" >&2
+    exit 1
+else
+    printf 'hw\nquit\n' | VJ_BUS_PROFILE="$WORK/latch5.jsonl" test/tools/vjagent "$CORE" "$ROM" \
+        --load-state "$WORK/latch5.state" > "$WORK/latch5.out" 2> "$WORK/latch5.err" || {
+        echo "FAIL: vjagent with the DSP INT5 state exited non-zero" >&2
+        cat "$WORK/latch5.err" >&2; exit 1; }
+    python3 - "$WORK/latch5.out" <<'PY'
+import json, sys
+lines = open(sys.argv[1]).read().splitlines()
+d = json.loads(lines[1])
+dsp = d["dsp"]
+if not (int(dsp["ctrl"], 16) >> 16) & 1:
+    sys.exit("FAIL: DSP INT5 state did not latch D_CTRL bit 16: %r" % dsp)
+if not (int(dsp["int_latches"], 16) >> 5) & 1:
+    sys.exit("FAIL: hw int_latches omits DSP interrupt 5: %r" % dsp)
+if (int(d["gpu"]["int_latches"], 16) >> 5) & 1:
+    sys.exit("FAIL: hw reports a GPU interrupt 5 latch: %r" % d["gpu"])
+PY
+fi
 
 # Usage errors exit 2 without protocol output.
 for BAD in "--budget" "--budget 0" "--budget x" "--press nope:a:1" "--press 1:16:1" \
