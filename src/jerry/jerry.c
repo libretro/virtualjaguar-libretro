@@ -858,6 +858,24 @@ int JERRYGetPIT2Frequency(void)
    return (int)(systemClockFrequency / divisor);
 }
 
+/* See jerry.h.  GetCallbackTime() only searches the event list. */
+void JERRYDbgGetState(JERRYDbgState *o) {
+	if (!o)
+		return;
+	o->pit1_pre = JERRYPIT1Prescaler;
+	o->pit1_div = JERRYPIT1Divider;
+	o->pit2_pre = JERRYPIT2Prescaler;
+	o->pit2_div = JERRYPIT2Divider;
+	o->pit1_due_us = GetCallbackTime(JERRYPIT1Callback, EVENT_JERRY);
+	o->pit2_due_us = GetCallbackTime(JERRYPIT2Callback, EVENT_JERRY);
+	o->i2s_due_us = GetCallbackTime(JERRYI2SCallback, EVENT_JERRY);
+	o->pit1_running = o->pit1_due_us >= 0.0;
+	o->pit2_running = o->pit2_due_us >= 0.0;
+	o->i2s_running = o->i2s_due_us >= 0.0;
+	o->int_enable = jerryInterruptMask;
+	o->int_pending = jerryPendingInterrupt;
+}
+
 #include "state.h"
 
 size_t JERRYStateSave(uint8_t *buf)

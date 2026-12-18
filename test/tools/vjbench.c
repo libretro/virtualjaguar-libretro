@@ -30,6 +30,12 @@
  * Needs only the retro_* ABI: works with a plain `make` core and with a
  * TEST_EXPORTS=1 core alike.
  *
+ * --dump-hw N also prints a hardware-state dump (docs/hw-state-dump.md)
+ * once frame N has run.  For that the tool answers the core's private
+ * HELLO like the standalone app does, asks for the debug interface
+ * (VJ_CAP_DEBUG) and calls its hw_dump().  The dump only reads, so the
+ * benchmark JSON -- video_hash included -- is the same with or without it.
+ *
  * Build:
  *   make test/tools/vjbench
  *   (or: cc -O2 -Wall -std=c99 -I. -Itest -I./libretro-common/include \
@@ -51,15 +57,18 @@
 #endif
 
 #include <errno.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #include "../harness/harness.h"
 #include "../../libretro-common/include/libretro.h"
 #include "../../src/core/crc32.h"
+#include "../../src/core/vj_frontend_ext.h"
+#include "../../src/debug/vj_debug_iface.h"
 
 #define VJBENCH_SCHEMA_VERSION 1
 #define DRAM_TIMING_KEY "virtualjaguar_dram_timing"
@@ -112,7 +121,11 @@ typedef struct
     uint64_t hash;        /* hash of the frame presented this retro_run     */
     int      presented;   /* a non-duped frame arrived this retro_run       */
     uint64_t hash_ticks;  /* host time spent hashing, to subtract           */
+    uint64_t run_hash;    /* video_hash: FNV-1a over every presented picture */
 } video_state;
+
+#define FNV64_BASIS 14695981039346656037ULL  /* 0xcbf29ce484222325 */
+#define FNV64_PRIME 1099511628211ULL
 
 static void usage(void)
 {
@@ -132,6 +145,10 @@ static void usage(void)
         "                    N@gpudsp[:WINDOW] (docs/bus-profiler.md)\n"
         "  --bus-trace-out FILE  where it goes (default %s, or\n"
         "                    $VJ_BUS_TRACE when set)\n"
+        "  --dump-hw N       hardware-state dump once frame N has run (same\n"
+        "                    numbering as --press; 0 = before the first)\n"
+        "  --dump-hw-format text|json   dump format (default text)\n"
+        "  --dump-hw-out FILE           write the dump there (default stderr)\n"
         "Schema: docs/headless-benchmark.md\n",
         DEFAULT_WARMUP, DEFAULT_TRACE_FILE);
 }
@@ -179,20 +196,33 @@ static int press_ok(const char *spec)
     return !hold || parse_count(hold + 1, strlen(hold + 1), 1, NULL);
 }
 
-/* FNV-1a over the visible pixels (X byte masked off), seeded with the
- * frame size so a resolution change always counts as a new image. */
+/* Two hashes per presented picture, in one pass over the pixels:
+ *   vs->hash      this picture only, to tell a new image from a repeat:
+ *                 the frame size, then one 24-bit step per pixel (X masked
+ *                 off), so a resolution change always counts as new;
+ *   vs->run_hash  video_hash, byte-wise FNV-1a continued across the run:
+ *                 width and height as 4 little-endian bytes each, then
+ *                 every visible pixel's blue, green and red bytes, in that
+ *                 order (XRGB8888 low byte first, X skipped), rows top to
+ *                 bottom, pixels left to right.  The format is
+ *                 docs/headless-benchmark.md's. */
 static void on_video(void *userdata, const void *data, unsigned width,
                      unsigned height, size_t pitch)
 {
     video_state *vs = (video_state *)userdata;
-    uint64_t t0, h = 1469598103934665603ULL;
-    unsigned x, y;
+    uint64_t t0, h = FNV64_BASIS, r;
+    unsigned x, y, k;
 
     if (!data)
         return;   /* duped frame: the previous image is shown again */
     t0 = harness_time_now();
-    h = (h ^ width) * 1099511628211ULL;
-    h = (h ^ height) * 1099511628211ULL;
+    h = (h ^ width) * FNV64_PRIME;
+    h = (h ^ height) * FNV64_PRIME;
+    r = vs->run_hash;
+    for (k = 0; k < 32; k += 8)
+        r = (r ^ ((width >> k) & 0xFFu)) * FNV64_PRIME;
+    for (k = 0; k < 32; k += 8)
+        r = (r ^ ((height >> k) & 0xFFu)) * FNV64_PRIME;
     for (y = 0; y < height; y++)
     {
         const uint8_t *row = (const uint8_t *)data + (size_t)y * pitch;
@@ -200,10 +230,14 @@ static void on_video(void *userdata, const void *data, unsigned width,
         {
             uint32_t px;
             memcpy(&px, row + (size_t)x * 4, 4);
-            h = (h ^ (px & 0x00FFFFFFu)) * 1099511628211ULL;
+            h = (h ^ (px & 0x00FFFFFFu)) * FNV64_PRIME;
+            r = (r ^ (px & 0xFFu)) * FNV64_PRIME;
+            r = (r ^ ((px >> 8) & 0xFFu)) * FNV64_PRIME;
+            r = (r ^ ((px >> 16) & 0xFFu)) * FNV64_PRIME;
         }
     }
     vs->hash = h;
+    vs->run_hash = r;
     vs->presented = 1;
     vs->hash_ticks += harness_time_now() - t0;
 }
@@ -531,11 +565,6 @@ static void write_bus(FILE *out, const bus_totals *bt)
     fprintf(out, "}");
 }
 
-/* The trace file's access lines (everything that is not a # comment),
- * and whether its closing "# end:" line says the count was reached.
- * Returns -1 when the file cannot be read. */
-/* Whether two paths name the same file: the same text, or (both
- * existing) the same device and inode. */
 /* The directory part of `path` ("." when it has none) into buf. */
 static void dir_part(const char *path, char *buf, size_t cap)
 {
@@ -574,7 +603,11 @@ static int same_dir_entry(const char *a, const char *b)
     return sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino;
 }
 
-static int same_file(const char *a, const char *b)
+/* Whether two paths name the same file: the same text, or (both
+ * existing) the same device and inode, or (one not written yet) the same
+ * name in the same directory.  Used for the bus trace path, which is
+ * checked before the run; --dump-hw uses same_file() below. */
+static int same_path(const char *a, const char *b)
 {
     struct stat sa, sb;
 
@@ -590,6 +623,9 @@ static int same_file(const char *a, const char *b)
     return same_dir_entry(a, b);
 }
 
+/* The trace file's access lines (everything that is not a # comment),
+ * and whether its closing "# end:" line says the count was reached.
+ * Returns -1 when the file cannot be read. */
 static long count_trace_lines(const char *path, int *complete)
 {
     FILE *f = fopen(path, "r");
@@ -612,6 +648,96 @@ static long count_trace_lines(const char *path, int *complete)
     return n;
 }
 
+/* ---- --dump-hw: play the app's side of the private frontend channel ---- */
+static const struct vj_debug_iface *g_dbg;
+
+static bool dump_env_hook(unsigned cmd, void *data)
+{
+    if (cmd == VJ_ENV_HELLO)
+    {
+        struct vj_env_hello *h = (struct vj_env_hello *)data;
+        if (!h)
+            return false;
+        h->caps_out = VJ_CAP_EVENTS | VJ_CAP_DEBUG;
+        return true;
+    }
+    if (cmd == VJ_ENV_SET_DEBUG_IFACE)
+    {
+        g_dbg = (const struct vj_debug_iface *)data;
+        return true;
+    }
+    return cmd == VJ_ENV_EVENT;   /* accepted and ignored */
+}
+
+/* 1 written, 0 failed (message on stderr). */
+static int dump_hw(const char *path, int json)
+{
+    unsigned flags = json ? VJ_DBG_HWDUMP_JSON : 0u;
+    char *buf;
+    FILE *f;
+    int n, ok;
+
+    if (!g_dbg || g_dbg->size < offsetof(struct vj_debug_iface, hw_dump)
+                                 + sizeof(g_dbg->hw_dump)
+        || !g_dbg->hw_dump)
+    {
+        fprintf(stderr, "vjbench: this core has no hardware-state dump "
+                        "(debug interface hw_dump)\n");
+        return 0;
+    }
+    n = g_dbg->hw_dump(NULL, 0, flags);
+    if (n < 0)
+    {
+        fprintf(stderr, "vjbench: hw_dump failed (%d)\n", n);
+        return 0;
+    }
+    buf = (char *)malloc((size_t)n + 1);
+    if (!buf)
+        return 0;
+    if (g_dbg->hw_dump(buf, (unsigned)n + 1, flags) != n)
+    {
+        free(buf);
+        fprintf(stderr, "vjbench: hw_dump changed size between calls\n");
+        return 0;
+    }
+    f = path ? fopen(path, "w") : stderr;
+    if (!f)
+    {
+        free(buf);
+        fprintf(stderr, "vjbench: cannot write '%s'\n", path);
+        return 0;
+    }
+    ok = fwrite(buf, 1, (size_t)n, f) == (size_t)n;
+    if (path && fclose(f) != 0)
+        ok = 0;
+    free(buf);
+    if (!ok)
+        fprintf(stderr, "vjbench: error writing the dump\n");
+    return ok;
+}
+
+/* Whether two output paths are the same file: the same string, or two
+ * names for one existing file (same device and inode; POSIX only, since
+ * Windows' stat() reports no inode).  A name for a file that does not
+ * exist yet can only match by string, so main() asks again once the dump
+ * has been written and the file exists. */
+static int same_file(const char *a, const char *b)
+{
+    if (!a || !b)
+        return 0;
+    if (!strcmp(a, b))
+        return 1;
+#ifndef _WIN32
+    {
+        struct stat sa, sb;
+
+        if (stat(a, &sa) == 0 && stat(b, &sb) == 0)
+            return sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino;
+    }
+#endif
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     harness_config cfg = HARNESS_CONFIG_DEFAULT;
@@ -626,16 +752,19 @@ int main(int argc, char **argv)
     const char *trace_spec = NULL, *trace_out = NULL, *env_trace;
     long trace_lines = 0;
     int trace_complete = 0;
+    const char *dump_path = NULL;
     const char *tmpdir;
     char profile_path[1024];
     char core_name[128], core_version[128];
     char **hargv;
-    double *ms, *sorted;
+    double *ms = NULL, *sorted = NULL;
     double refresh_hz, ms_sum = 0.0, ms_worst = 0.0, game_seconds;
     uint64_t prev_hash = 0;
     uint32_t rom_crc = 0;
     unsigned long rom_size = 0;
     unsigned num_press = 0, warmup = DEFAULT_WARMUP, i, total;
+    unsigned dump_frame = 0;
+    int want_dump = 0, dump_json = 0;
     unsigned unique = 0, runs = 0, run_len = 0, run_worst = 0;
     int have_prev = 0, own_profile = 0, hargc = 0, positionals = 0, a, fd;
     int stale_profile = 0;
@@ -645,12 +774,16 @@ int main(int argc, char **argv)
     const char *other_files[16];
     int num_other = 0, k;
     FILE *out;
+    int rc = 0;
 
     /* Take our own flags out before the harness sees argv: it skips flags
      * it does not know but would read their values as positionals. */
     hargv = (char **)calloc((size_t)argc + 1, sizeof(char *));
     if (!hargv)
-        return 1;
+    {
+        rc = 1;
+        goto done;
+    }
     hargv[hargc++] = argv[0];
     for (a = 1; a < argc; a++)
     {
@@ -659,7 +792,8 @@ int main(int argc, char **argv)
         if (!strcmp(arg, "--help") || !strcmp(arg, "-h"))
         {
             usage();
-            return 0;
+            rc = 0;
+            goto done;
         }
         if (!strcmp(arg, "--bios"))
         {
@@ -673,7 +807,8 @@ int main(int argc, char **argv)
             {
                 fprintf(stderr, "vjbench: unexpected argument '%s'\n", arg);
                 usage();
-                return 2;
+                rc = 2;
+                goto done;
             }
             hargv[hargc++] = argv[a];
             if (num_other < (int)(sizeof(other_files) / sizeof(other_files[0])))
@@ -687,17 +822,20 @@ int main(int argc, char **argv)
             && strcmp(arg, "--frames") && strcmp(arg, "--press")
             && strcmp(arg, "--option") && strcmp(arg, "--load-state")
             && strcmp(arg, "--system-dir") && strcmp(arg, "--bus-trace")
-            && strcmp(arg, "--bus-trace-out"))
+            && strcmp(arg, "--bus-trace-out") && strcmp(arg, "--dump-hw")
+            && strcmp(arg, "--dump-hw-format") && strcmp(arg, "--dump-hw-out"))
         {
             fprintf(stderr, "vjbench: unknown option '%s'\n", arg);
             usage();
-            return 2;
+            rc = 2;
+            goto done;
         }
         if (a + 1 >= argc)
         {
             fprintf(stderr, "vjbench: %s needs a value\n", arg);
             usage();
-            return 2;
+            rc = 2;
+            goto done;
         }
         val = argv[++a];
         if (!strcmp(arg, "--out"))
@@ -718,7 +856,8 @@ int main(int argc, char **argv)
             {
                 fprintf(stderr, "vjbench: bad --bus-trace '%s' (want "
                                 "N[@FRAME][+CLK][,gpudsp[:WINDOW]])\n", val);
-                return 2;
+                rc = 2;
+                goto done;
             }
             trace_spec = val;
             continue;
@@ -728,9 +867,41 @@ int main(int argc, char **argv)
             if (!val[0])
             {
                 fprintf(stderr, "vjbench: empty --bus-trace-out\n");
-                return 2;
+                rc = 2;
+                goto done;
             }
             trace_out = val;
+            continue;
+        }
+        if (!strcmp(arg, "--dump-hw"))
+        {
+            if (want_dump || !parse_count(val, strlen(val), 0, &dump_frame))
+            {
+                fprintf(stderr, "vjbench: bad or repeated --dump-hw '%s'\n",
+                        val);
+                rc = 2;
+                goto done;
+            }
+            want_dump = 1;
+            continue;
+        }
+        if (!strcmp(arg, "--dump-hw-format"))
+        {
+            if (strcmp(val, "text") && strcmp(val, "json"))
+            {
+                fprintf(stderr, "vjbench: bad --dump-hw-format '%s' (want "
+                                "text or json)\n", val);
+                rc = 2;
+                goto done;
+            }
+            dump_json = !strcmp(val, "json");
+            continue;
+        }
+        if (!strcmp(arg, "--dump-hw-out"))
+        {
+            dump_path = val;
+            if (num_other < (int)(sizeof(other_files) / sizeof(other_files[0])))
+                other_files[num_other++] = val;
             continue;
         }
         if (!strcmp(arg, "--warmup"))
@@ -738,7 +909,8 @@ int main(int argc, char **argv)
             if (!parse_count(val, strlen(val), 0, &warmup))
             {
                 fprintf(stderr, "vjbench: bad --warmup '%s'\n", val);
-                return 2;
+                rc = 2;
+                goto done;
             }
             continue;
         }
@@ -746,7 +918,8 @@ int main(int argc, char **argv)
             && !parse_count(val, strlen(val), 1, NULL))
         {
             fprintf(stderr, "vjbench: bad --frames '%s'\n", val);
-            return 2;
+            rc = 2;
+            goto done;
         }
         if (!strcmp(arg, "--press"))
         {
@@ -754,7 +927,8 @@ int main(int argc, char **argv)
             {
                 fprintf(stderr, "vjbench: bad --press '%s' (want "
                                 "FRAME:BUTTON[:HOLD])\n", val);
-                return 2;
+                rc = 2;
+                goto done;
             }
             if (num_press < MAX_PRESS)
                 press[num_press++] = val;
@@ -786,7 +960,8 @@ int main(int argc, char **argv)
         {
             fprintf(stderr, "vjbench: cannot create a temp file in %s\n",
                     tmpdir);
-            return 1;
+            rc = 1;
+            goto done;
         }
         close(fd);
         own_profile = 1;
@@ -811,10 +986,10 @@ int main(int argc, char **argv)
          * also the bus profile (the core would write both to one file),
          * the JSON output, the core, the ROM or another input. */
         for (k = 0; k < num_other; k++)
-            if (same_file(trace_out, other_files[k]))
+            if (same_path(trace_out, other_files[k]))
                 break;
-        if (k < num_other || same_file(trace_out, profile_path)
-            || same_file(trace_out, out_path))
+        if (k < num_other || same_path(trace_out, profile_path)
+            || same_path(trace_out, out_path))
         {
             fprintf(stderr, "vjbench: the bus trace path '%s' is also "
                             "another file of this run\n", trace_out);
@@ -866,6 +1041,23 @@ int main(int argc, char **argv)
      * --out: the harness would announce a restored state there. */
     cfg.quiet = 1;
 
+    /* Both are written: the dump first, then the report would truncate
+     * it.  Catch it before the run where possible. */
+    if (want_dump && same_file(dump_path, out_path))
+    {
+        fprintf(stderr, "vjbench: --dump-hw-out and --out name the same "
+                        "file '%s'\n", dump_path);
+        usage();
+        if (own_profile)
+            remove(profile_path);
+        rc = 2;
+        goto done;
+    }
+    /* Only a --dump-hw run answers the private HELLO: a plain run stays
+     * exactly what RetroArch would see. */
+    if (want_dump)
+        harness_set_env_hook(dump_env_hook);
+
     if (!harness_init_from_args(&cfg, hargc, hargv))
     {
         fprintf(stderr, "vjbench: could not start (bad arguments, or the "
@@ -878,14 +1070,16 @@ int main(int argc, char **argv)
         usage();
         if (own_profile)
             remove(profile_path);
-        return 2;
+        rc = 2;
+        goto done;
     }
     if (cfg.frames == 0)
     {
         fprintf(stderr, "vjbench: --frames must be at least 1\n");
         if (own_profile)
             remove(profile_path);
-        return 2;
+        rc = 2;
+        goto done;
     }
 
     /* Bus numbers are zero without DRAM Timing: default it on. */
@@ -900,6 +1094,8 @@ int main(int argc, char **argv)
     }
 
     memset(&vs, 0, sizeof(vs));
+    /* Every presented picture of the run, in order, warmup included. */
+    vs.run_hash = FNV64_BASIS;
     cfg.video_callback = on_video;
     cfg.video_callback_data = &vs;
 
@@ -963,6 +1159,14 @@ int main(int argc, char **argv)
     }
 
     total = warmup + cfg.frames;
+    if (want_dump && dump_frame > total)
+    {
+        fprintf(stderr, "vjbench: --dump-hw %u is past the last frame (%u)\n",
+                dump_frame, total);
+        goto fail;
+    }
+    if (want_dump && dump_frame == 0 && !dump_hw(dump_path, dump_json))
+        goto fail;
     for (i = 0; i < total; i++)
     {
         uint64_t t0, t1;
@@ -983,6 +1187,9 @@ int main(int argc, char **argv)
             prev_hash = vs.hash;
             have_prev = 1;
         }
+        /* After the timing, so the dump never shows up in host numbers. */
+        if (want_dump && i + 1 == dump_frame && !dump_hw(dump_path, dump_json))
+            goto fail;
         if (i < warmup)
             continue;
 
@@ -1033,11 +1240,22 @@ int main(int argc, char **argv)
     }
     qsort(sorted, cfg.frames, sizeof(double), cmp_double);
 
+    /* A second name for the dump file, which did not exist before the
+     * run: refuse instead of truncating the dump. */
+    if (want_dump && same_file(dump_path, out_path))
+    {
+        fprintf(stderr, "vjbench: --out '%s' is the --dump-hw-out file "
+                        "'%s'; the dump is kept, no report written\n",
+                out_path, dump_path);
+        rc = 1;
+        goto done;
+    }
     out = out_path ? fopen(out_path, "w") : stdout;
     if (!out)
     {
         fprintf(stderr, "vjbench: cannot write '%s'\n", out_path);
-        return 1;
+        rc = 1;
+        goto done;
     }
     game_seconds = (double)cfg.frames / refresh_hz;
     fprintf(out, "{\"schema_version\":%d,\n", VJBENCH_SCHEMA_VERSION);
@@ -1087,6 +1305,8 @@ int main(int argc, char **argv)
             unique, (double)unique / game_seconds, runs,
             (double)cfg.frames / (double)runs * 1000.0 / refresh_hz,
             (double)run_worst * 1000.0 / refresh_hz);
+    fprintf(out, "\"video_hash\":\"%016llx\",\n",
+            (unsigned long long)vs.run_hash);
     write_bus(out, &bt);
     fprintf(out, ",\n\"bus_trace\":");
     if (trace_spec)
@@ -1111,15 +1331,20 @@ int main(int argc, char **argv)
     if (out_path && fclose(out) != 0)
     {
         fprintf(stderr, "vjbench: error writing '%s'\n", out_path);
-        return 1;
+        rc = 1;
+        goto done;
     }
-    free(ms);
-    free(sorted);
-    free(hargv);
-    return 0;
+    goto done;
 
 fail:
     if (own_profile)
         remove(profile_path);
-    return 1;
+    rc = 1;
+done:
+    /* Every exit frees what main allocated, so a sanitizer build with
+     * leak checking reports the exit code the caller expects. */
+    free(ms);
+    free(sorted);
+    free(hargv);
+    return rc;
 }
