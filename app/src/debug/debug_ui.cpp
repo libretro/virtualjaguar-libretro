@@ -15,9 +15,42 @@
 #include "ui_util.h"
 #include "imgui.h"
 
+#include <cstdio>
+#include <filesystem>
+#include <string>
+#include <system_error>
+
 namespace vj {
 
 namespace {
+
+// Tools > Dump hardware state: the core's hw_dump as JSON, taken on the debug lane (at the next frame boundary, or
+// inside a halt), written to <data>/debug/<game>_hw_frame<N>.json.  Read-only in the core: the game runs on unchanged.
+void dumpHardwareState(App& app) {
+    DebugSession& d = app.debug;
+    std::string json;
+    unsigned frame = 0;
+    bool ok = false;
+    d.callCore([&] {
+        ok = d.core().hwDump(VJ_DBG_HWDUMP_JSON, json);
+        frame = d.core().frameNumber();
+    });
+    if (!ok) {
+        app.toast("Hardware dump: no game loaded", 3.0, 2);
+        return;
+    }
+    const std::string dir = app.paths.root + "debug/";
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    const std::string game = app.host.contentName().empty() ? "vj" : app.host.contentName();
+    char tail[48];
+    std::snprintf(tail, sizeof tail, "_hw_frame%u.json", frame);
+    const std::string path = dir + game + tail;
+    if (writeFileAtomic(path, json.data(), json.size()))
+        app.toast("Hardware state saved to " + path, 4.0);
+    else
+        app.toast("Hardware dump: could not write " + path, 4.0, 2);
+}
 
 void SDLCALL symbolFilePicked(void*, const char* const* files, int) {
     if (files && files[0]) symbolsToolFilePicked(files[0]);
@@ -45,6 +78,11 @@ void drawToolsMenu(App& app) {
         else if (on && t.toggle && t.needsHalt && !halted && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
             ImGui::SetTooltip("Break into the game first (F9)");
     }
+    ImGui::Separator();
+    if (ImGui::MenuItem("Dump hardware state", nullptr, false, on && d.core().hwDumpSupported())) dumpHardwareState(app);
+    if (on && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip("Writes TOM, the display list, blitter, JERRY, interrupts, GPU, DSP and 68000 state\n"
+                          "as JSON to the debug folder (docs/hw-state-dump.md)");
     ImGui::Separator();
     if (halted) {
         if (ImGui::MenuItem("Continue", "F9")) d.resume();

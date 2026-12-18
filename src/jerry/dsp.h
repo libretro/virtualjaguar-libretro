@@ -54,6 +54,23 @@ uint32_t DSPGetControl(void);
 uint32_t DSPGetReg(int n);
 void DSPSetReg(int n, uint32_t v);
 
+/* Read-only register snapshot for the hardware-state dump
+ * (src/debug/hwdump.c, issue #1324).  Same contract as GPUDbgGetRegs():
+ * the live Z/C/N bits are merged into `flags` without writing them back. */
+typedef struct
+{
+	uint32_t flags;   /* D_FLAGS as read: live Z/C/N, CLR bits read 0 */
+	uint32_t mtxc;    /* D_MTXC   */
+	uint32_t mtxa;    /* D_MTXA   */
+	uint32_t end;     /* D_END    */
+	uint32_t mod;     /* D_MOD    */
+	uint32_t remain;  /* D_REMAIN */
+	uint32_t divctrl; /* D_DIVCTRL (write-only on hardware) */
+	uint32_t acc_hi;  /* MAC accumulator bits 39-32 (D_MACHI, sign-extended) */
+	uint32_t acc_lo;  /* MAC accumulator bits 31-0 */
+} DSPDbgRegs;
+void DSPDbgGetRegs(DSPDbgRegs *o);
+
 void DSPExecP(int32_t cycles);
 void DSPExecP2(int32_t cycles);
 void DSPExecComp(int32_t cycles);

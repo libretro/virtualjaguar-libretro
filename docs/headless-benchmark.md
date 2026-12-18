@@ -39,10 +39,20 @@ core and with a `TEST_EXPORTS=1` core alike.
 | `--timeline-csv FILE` | Write that frame's timeline as CSV.  `FILE` is replaced only when the run succeeds |
 | `--timeline-json FILE` | Write that frame's timeline as JSON.  `FILE` is replaced only when the run succeeds |
 | `--timeline-lines A:B` | Record only scanlines `A` to `B` of that frame (default all) |
+| `--dump-hw N` | Print a hardware-state dump ([`hw-state-dump.md`](hw-state-dump.md)) once frame `N` has run; `0` dumps right after the ROM loads, before the first frame.  Once per run |
+| `--dump-hw-format text\|json` | Format of that dump (default `text`) |
+| `--dump-hw-out FILE` | Write the dump to `FILE` (default: stderr, so stdout keeps only the JSON report) |
 
 `--press` frame numbers count from the first frame of the run, **warmup
 included**: frame 1 is the first frame the core runs.  Every frame number in
-the output uses the same numbering.
+the output uses the same numbering, and so does `--dump-hw`: `--dump-hw 60`
+dumps the machine as frame 60 left it.
+
+`--dump-hw` only reads: the report, `video_hash` included, is byte-identical
+with and without it (the test checks this).  To get the dump the tool answers
+the core's private frontend handshake the way the standalone app does and
+asks for the debug interface; a run without `--dump-hw` does not answer it,
+exactly like RetroArch.
 
 The numbers describe the measured window only.  Pick a warmup that gets the
 title past its boot and loading screens (or start from `--load-state`), or
@@ -52,7 +62,9 @@ Without `--out`, stdout carries the JSON object and nothing else; the core's
 log lines go to stderr.
 
 **Exit status:** 0 with the JSON on success.  1 with a message on stderr and
-no JSON when the core or the ROM does not load or the run cannot be measured.
+no JSON when the core or the ROM does not load, the run cannot be measured,
+or `--dump-hw` cannot be served (a core without the dump, a frame past the
+end of the run, an unwritable `--dump-hw-out`).
 2 on a usage error: an unknown flag, a flag without its value, a number that
 is not a whole number in range, or a third positional argument.
 
@@ -79,8 +91,8 @@ Example (the command above; line breaks as printed):
 "options":{"virtualjaguar_dram_timing":"measured"},
 "input":["150:b:5","200:right:30"],
 "warmup_frames":120,"frames":300,"refresh_hz":60.0544,
-"video_hash":"38a988f90fb0a65a","timeline_frame":null,
 "unique_frames":289,"game_fps":57.852,"game_frame_runs":289,"game_frame_ms_avg":17.285,"game_frame_ms_worst":33.303,
+"video_hash":"2ac692b7b3b77847","timeline_frame":null,
 "bus":{"frames":300,"frame_clks_avg":442780.0,
   "share_pct":{"op":14.190,"blitter":8.238,"gpu":2.502,"dsp":0.000,"refresh":0.781,"m68k_wait":1.454},
   "m68k_stalled_pct":23.501,"m68k_stalled_pct_worst":23.841,"m68k_stalled_worst_frame":175,
@@ -123,7 +135,6 @@ Identity and configuration:
 | `input` | array of strings | The `--press` arguments, as given and in order |
 | `warmup_frames` | integer | Frames run before measuring |
 | `frames` | integer | Frames measured |
-| `video_hash` | string | 16 hex digits: FNV-1a chain of every picture the core presented, warmup included, in order.  Two runs with the same value showed the same pictures |
 | `timeline_frame` | integer or null | The `--timeline-frame` frame, or `null`.  Recording the timeline changes no other key |
 
 Game speed, from the video output of the measured frames:
@@ -136,6 +147,7 @@ Game speed, from the video output of the measured frames:
 | `game_frame_runs` | integer | Runs of identical consecutive frames in the measured window.  A run that crosses either end of the window is counted with the part inside it |
 | `game_frame_ms_avg` | number | Average run length, in ms at `refresh_hz`: `frames / game_frame_runs * 1000 / refresh_hz` |
 | `game_frame_ms_worst` | number | Longest run, in ms at `refresh_hz`: the longest the screen went without changing |
+| `video_hash` | string | 64-bit FNV-1a (offset basis `0xcbf29ce484222325`, one byte per step), 16 lower-case hex digits, over the pixels of every picture the core presented in the run, **warmup included**, in order.  Per picture: width and height as 4 little-endian bytes each, then each visible pixel's blue, green and red bytes in that order (XRGB8888 low byte first, the X byte skipped), rows top to bottom, pixels left to right.  A frame the core repeats (a duped frame) adds nothing.  Two runs with the same `video_hash` showed the same pictures; use it to prove that a tool or a change left the emulation alone |
 
 A game that renders at 30 fps on a 60 Hz console reads `game_fps` near 30 and
 `game_frame_ms_avg` near 33.3.  A static screen reads `game_fps` 0 and a
@@ -212,9 +224,10 @@ The time the tool itself spends hashing each frame is subtracted.
 `test/tools/vjbench_test.sh [core]` runs the tool on `test/roms/yarc.j64` and
 checks the schema, that `bus.m68k_stalled_pct` is above 0, that two runs are
 byte-identical once `host` is removed, that a rejected ROM gives a
-non-zero exit and no JSON, and that `--timeline-frame` writes a well-formed
+non-zero exit and no JSON, that `--timeline-frame` writes a well-formed
 CSV and JSON timeline without changing any other key (`video_hash`
-included).  `make test` runs it.
+included), and that a run with `--dump-hw` (text and JSON) gives the same
+report as one without, with a dump that parses.  `make test` runs it.
 
 ## Credit
 

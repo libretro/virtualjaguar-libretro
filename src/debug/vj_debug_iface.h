@@ -85,6 +85,9 @@ extern "C" {
 #define VJ_DBG_ERR_READONLY   (-3)  /* ROM (cartridge/BIOS)                                */
 #define VJ_DBG_ERR_STATE      (-4)  /* no content / core not initialised                   */
 
+/* ---- hw_dump() flags ---------------------------------------------------------- */
+#define VJ_DBG_HWDUMP_JSON    0x1u  /* JSON instead of plain text                          */
+
 struct vj_debug_region
 {
    const char *name;     /* static, e.g. "DRAM", "Cartridge", "TOM", "JERRY" */
@@ -279,6 +282,15 @@ struct vj_debug_iface
     * clears it. */
    int      (*watch_set)(unsigned addr, unsigned len, unsigned kind);
    void     (*watch_clear)(void);   /* idempotent; a no-op when this interface did not arm it */
+   /* One-shot hardware-state dump (docs/hw-state-dump.md): TOM video, the OP
+    * display list, blitter, JERRY timers / I2S, interrupts, GPU, DSP, 68000.
+    * Read-only: reads the register storage directly, never a bus read handler,
+    * so the emulation is bit-identical with or without it.  `flags` is
+    * VJ_DBG_HWDUMP_JSON for JSON, else plain text.  snprintf semantics:
+    * writes at most max bytes, always NUL-terminated when max > 0, returns
+    * the length of the WHOLE dump (excluding the NUL); out may be NULL when
+    * max is 0 (a size query).  VJ_DBG_ERR_STATE without content. */
+   int      (*hw_dump)(char *out, unsigned max, unsigned flags);
    /* The bus ownership timeline: while on, the core records every frame over
     * scanlines [first_line, last_line] (clamped to 0..1023) and keeps the
     * newest.  Takes precedence over the core option while on; off hands back
