@@ -3458,7 +3458,8 @@ static void dsp_hz_post(uint32_t index)
  * the register of the divide just run (gpu.c gpu_hz_div_owed)?  Only then
  * does a DSP exec loop run it past the slice budget (hzDivArmed).  Code
  * outside local RAM is read without side effects (JaguarPeekCodeWord);
- * where it cannot be, the slice is not extended. */
+ * where it cannot be, the next instruction is run anyway, so a state saved
+ * between slices cannot lose the divide's history. */
 static int dsp_hz_div_owed(void)
 {
 	uint32_t off, n, p1, p2;
@@ -3472,7 +3473,7 @@ static int dsp_hz_div_owed(void)
 		op  = ((uint16_t)dsp_ram_8[off] << 8) | (uint16_t)dsp_ram_8[off + 1];
 	}
 	else if (!JaguarPeekCodeWord(dsp_pc, &op))
-		return 0;
+		return 1;
 	n   = op >> 10;
 	p1  = (op >> 5) & 0x1F;
 	p2  = op & 0x1F;

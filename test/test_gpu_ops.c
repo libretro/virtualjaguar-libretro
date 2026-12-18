@@ -1965,6 +1965,40 @@ static void test_risc_hazards_review(void)
       else
          FAIL("timed slot divide after a wait: logged=%u (expected 1)",
               p_gpu_hazard_places[2]);
+
+      /* The quotient is due 16 ticks after the divide issues, which is
+       * after the branch's own tick and the slot's: a moveq at the last
+       * tick before that still warns, one tick later it does not
+       * (Qodo).  k nops after the branch, then the moveq. */
+      {
+         unsigned k;
+         for (k = 12; k <= 13; k++)
+         {
+            unsigned w;
+            *p_hwHazards = 1;
+            p_vjs->gpuPipelineTiming = true;
+            prep();
+            if (p_GPUPipeTimingReset) p_GPUPipeTimingReset();
+            p_GPUWriteLong(GPU_FLAGS_ADDR, 0, 1);
+            REG(0) = 100;
+            REG(1) = 7;
+            gw16(0x100, OP_JR(0, 1));       /* jr T,$104 */
+            gw16(0x102, OP_DIV_(1, 0));     /* slot */
+            for (w = 0; w < k; w++)
+               gw16(0x104 + 2 * w, OP_NOP);
+            gw16(0x104 + 2 * k, OP_MOVEQ(3, 0));
+            gw_idle(0x106 + 2 * k);
+            run(60);
+            p_vjs->gpuPipelineTiming = false;
+            *p_hwHazards = 0;
+            if (p_gpu_hazard_places[2] == (k == 12 ? 1u : 0u))
+               PASS("warn, timed: slot divide, %u nops, moveq r0 -> %s",
+                    k, k == 12 ? "logged (quotient still due)" : "not logged");
+            else
+               FAIL("timed slot divide, %u nops: logged=%u (expected %u)",
+                    k, p_gpu_hazard_places[2], k == 12 ? 1u : 0u);
+         }
+      }
    }
    else
       printf("  SKIP: vjs not exported (slot divide under the model)\n");

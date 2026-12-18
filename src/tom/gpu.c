@@ -2160,8 +2160,10 @@ static void gpu_hz_post(uint32_t index)
  * Only then does GPUExec run it past the slice budget (hzDivArmed); an
  * unrelated instruction is left to the next slice.  The same test as
  * gpu_hz_pre's case 3.  Code outside local RAM is read without side
- * effects (JaguarPeekCodeWord); where that cannot be done (I/O space) the
- * slice is not extended, and the move, if it is one, runs unfixed. */
+ * effects (JaguarPeekCodeWord); where that cannot be done (I/O space,
+ * the CD registers) the next instruction is run anyway, whatever it is:
+ * left to the next slice, a state saved in between would lose the
+ * divide's history (it is not in the state) and the fix-up with it. */
 static int gpu_hz_div_owed(void)
 {
    uint32_t off, n, p1, p2;
@@ -2175,7 +2177,7 @@ static int gpu_hz_div_owed(void)
       op  = ((uint16_t)gpu_ram_8[off] << 8) | (uint16_t)gpu_ram_8[off + 1];
    }
    else if (!JaguarPeekCodeWord(gpu_pc, &op))
-      return 0;
+      return 1;
    n   = op >> 10;
    p1  = (op >> 5) & 0x1F;
    p2  = op & 0x1F;
@@ -2220,7 +2222,7 @@ static void gpu_hz_slot_pre(uint32_t pc, uint32_t index)
 
 /* ...and has run it: what the slot leaves pending is what the branch
  * target sees, so the jump's own gpu_hz_post keeps it. */
-static void gpu_hz_slot_post(uint32_t index)
+static void gpu_hz_slot_post(uint32_t index, uint32_t branch)
 {
    if (hwHazards == HAZARDS_OFF)
       return;
@@ -2228,11 +2230,13 @@ static void gpu_hz_slot_post(uint32_t index)
    gpuHzSlotRan = 1;
    if (index == 21 && vjs.gpuPipelineTiming)
    {
-      /* The clock moves only once the branch is done: the waits
-       * charged so far (the slot divide's own wait for its operands
-       * included) come before the divide issues. */
+      /* The clock moves only once the branch is done: the branch's own
+       * tick and the waits charged so far (the slot divide's own wait
+       * for its operands included) come before the divide issues; the
+       * refill after the slot does not. */
       gpuHzSlotDiv     = &gpu_reg[gpu_opcode_second_parameter];
-      gpuHzSlotDivDone = gpu_pipe_clock + gpu_opcode_cycles[index]
+      gpuHzSlotDivDone = gpu_pipe_clock + gpu_opcode_cycles[branch]
+                       + gpu_opcode_cycles[index]
                        + (uint64_t)gpu_bus_stall + gpu_pipe_core_stall
                        + GPU_PIPE_DIV_TICKS;
    }
@@ -4040,7 +4044,7 @@ INLINE static void gpu_opcode_jump(void)
             GPUPipeCheckUse(ds_index);
          executeOpcode(ds_index);
       }
-      gpu_hz_slot_post(ds_index);
+      gpu_hz_slot_post(ds_index, 52);   /* JUMP */
       gpu_exec_delay_slots++;
       if (vjs.gpuPipelineTiming)
       {
@@ -4117,7 +4121,7 @@ INLINE static void gpu_opcode_jr(void)
             GPUPipeCheckUse(ds_index);
          executeOpcode(ds_index);
       }
-      gpu_hz_slot_post(ds_index);
+      gpu_hz_slot_post(ds_index, 53);   /* JR */
       gpu_exec_delay_slots++;
       if (vjs.gpuPipelineTiming)
       {

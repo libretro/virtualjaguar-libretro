@@ -97,7 +97,7 @@ The per-instruction state is not saved, so the savestate format is unchanged. In
 end right after a `div` followed by a `move`/`moveq` into its register runs that one more instruction, the way the core already finishes a load before a slice ends
 (#811), so the quotient restore never has to cross a slice boundary or a savestate. Off and warn never extend a slice.
 Code outside local RAM is read for this without side effects (main RAM, cartridge, $E00000); where it cannot be (I/O
-space) the slice is not extended. An interrupt taken between the `div` and the move ends that: the handler's first
+space, the CD registers) the next instruction is run anyway, whatever it is. An interrupt taken between the `div` and the move ends that: the handler's first
 instruction waits for the next slice.
 The logged-place table is not saved either: after a load a place may be logged again.
 The pipeline model is not in the state either, so a load or divide it still has pending at a load came from the run
