@@ -1123,6 +1123,19 @@ void GPUSetFlags(uint32_t v)
 	gpu_flags = v;
 }
 
+/* See gpu.h.  Pure reads: nothing here is written. */
+void GPUDbgGetRegs(GPUDbgRegs *o) {
+	if (!o)
+		return;
+	o->flags = ((gpu_flags & 0xFFFFFFF8) | ((gpu_flag_n ? 1u : 0u) << 2) | ((gpu_flag_c ? 1u : 0u) << 1) | (gpu_flag_z ? 1u : 0u)) & 0xFFFFC1FF;
+	o->mtxc = gpu_matrix_control;
+	o->mtxa = gpu_pointer_to_matrix;
+	o->end = gpu_data_organization;
+	o->hidata = gpu_hidata;
+	o->remain = gpu_remain;
+	o->divctrl = gpu_div_control;
+}
+
 #ifdef VJ_TRACE
 /* Diagnostic-only accessor (vjtrace #408 snapshot export): expose GPU
  * local work RAM (the REGSGPU/GPURAM sections of vjtrace_snapshot()).
