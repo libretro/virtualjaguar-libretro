@@ -43,7 +43,7 @@ const char* whyNot(SymbolParse r) {
     switch (r) {
         case SymbolParse::NoSymbols: return "has no symbol table. Link it with rln -s (add -l for local labels).";
         case SymbolParse::Malformed: return "has a damaged symbol table.";
-        default: return "is not a .cof or .abs with symbols.";
+        default: return "is not a .cof or .abs with symbols, nor a .sym list.";
     }
 }
 
@@ -121,7 +121,9 @@ SymbolParse SymbolStore::readSymbols(const std::string& path, std::vector<Symbol
     out.clear();
     std::vector<unsigned char> bytes;
     if (!(reader ? reader(path, bytes) : defaultReader(path, bytes))) return SymbolParse::NotExecutable;
-    return parseSymbols(bytes.data(), bytes.size(), out);
+    const SymbolParse r = parseSymbols(bytes.data(), bytes.size(), out);
+    if (r != SymbolParse::NotExecutable) return r;
+    return parseSymbolList(bytes.data(), bytes.size(), out);   // a .sym: "00802000 main" per line
 }
 
 void SymbolStore::adopt(const std::string& path, std::vector<Symbol>& symbols) {
@@ -166,7 +168,7 @@ void SymbolStore::load() {
         adopt(contentPath_, found);
         return;
     }
-    for (const char* ext : {".cof", ".COF"}) {
+    for (const char* ext : {".cof", ".COF", ".sym", ".SYM"}) {
         const std::string beside = symbolPathWithExtension(contentPath_, ext);
         if (beside != contentPath_ && readSymbols(beside, found) == SymbolParse::Ok) {
             adopt(beside, found);
@@ -174,7 +176,7 @@ void SymbolStore::load() {
         }
     }
     const std::string name = fileName(contentPath_);
-    if (own == SymbolParse::NotExecutable) setStatus(name + " carries no symbols. Load a .cof, or put one with the same name beside it.", false);
+    if (own == SymbolParse::NotExecutable) setStatus(name + " carries no symbols. Load a .cof or a .sym list, or put one with the same name beside it.", false);
     else setStatus(name + " " + whyNot(own), own == SymbolParse::Malformed);
 }
 
