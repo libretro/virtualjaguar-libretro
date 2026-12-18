@@ -360,7 +360,13 @@ fi
 
 # A trace path that is not UTF-8: the JSON still parses, and "file" gives
 # the bytes back.
+# Some file systems (APFS on macOS) refuse names that are not UTF-8; skip
+# the check there rather than fail on the file system.
 NONUTF="$WORK/tr"$'\xff\xc3-\xc3\xa9.txt'
+if ! : > "$NONUTF" 2>/dev/null; then
+    echo "vjbench_test: SKIP non-UTF-8 trace path (this file system refuses the name)"
+else
+rm -f "$NONUTF"
 "$BENCH" "$CORE" "$ROM" --frames 3 --warmup 0 --bus-trace 10 \
     --bus-trace-out "$NONUTF" > "$WORK/nonutf.json" 2> "$WORK/nonutf.err" || {
     echo "FAIL: vjbench failed with a non-UTF-8 trace path" >&2
@@ -381,6 +387,7 @@ if os.fsencode(f) != want:
 if not os.path.exists(want):
     sys.exit("FAIL: the non-UTF-8 trace file was not written")
 PY
+fi
 
 # The core uses the first of a repeated option, so the JSON must name it.
 "$BENCH" "$CORE" "$ROM" --warmup 5 --frames 10 \
