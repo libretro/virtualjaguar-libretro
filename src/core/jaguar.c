@@ -2074,6 +2074,33 @@ double JaguarClockUs(void)
    return jaguarRunUs + JaguarSliceElapsedUs(M68K);
 }
 
+/* The same clock in system-clock cycles (the RISC clock), at `who`'s own
+ * place in the running slice when `who` is the GPU or the DSP and it is
+ * executing, else at the 68K's.  Whatever DRAM timing mode is on, unlike
+ * JaguarSliceElapsedUs().  For log stamps ([hazard] lines); nothing in
+ * emulation reads it.
+ *
+ * Outside a slice (the OP's inline GPU runs from a halfline event, after
+ * jaguarRunUs took in the slice) the stamp is the event's time plus the
+ * GPU's progress since the slice ended, earlier inline runs included, so
+ * stamps go on rising across the OP's steps: the finished slice's GPU/DSP
+ * share (its 68K syncs, still in gpuSliceSpent) is already in jaguarRunUs. */
+uint64_t JaguarClockCycles(uint32_t who)
+{
+   double tick = vjs.hardwareTypeNTSC ? RISC_CYCLE_IN_USEC
+                                      : RISC_CYCLE_PAL_IN_USEC;
+   double us = -1.0;
+   int inSlice = m68kSliceActive || sliceDoneUs > 0.0;
+
+   if (who == GPU)
+      us = inSlice ? GPUSliceElapsedUs() : GPURunElapsedUs();
+   else if (who == DSP)
+      us = inSlice ? DSPSliceElapsedUs() : DSPRunElapsedUs();
+   if (us < 0.0)
+      us = JaguarSliceElapsedUs(M68K);
+   return (uint64_t)((jaguarRunUs + us) / tick + 0.5);
+}
+
 /* The bus trace's clock: where a master is in emulated time, in system
  * clocks since power-on.  The GPU and the DSP at their own place in their
  * slice when they are running one, everyone else (and they otherwise) at
@@ -2417,6 +2444,7 @@ void JaguarExecuteNew(void)
          VJP_LEAVE(VJP_M68K);
          sliceDoneUs = timeDelta;
          GPUExec(GPUSliceRemaining());
+         GPUEndSlice();
          DSPExec(DSPSliceRemaining());
          sliceDoneUs = 0.0;
          jaguarRunUs += timeDelta;
@@ -2440,6 +2468,7 @@ void JaguarExecuteNew(void)
          VJP_LEAVE(VJP_M68K);
          sliceDoneUs = timeDelta;
          GPUExec(GPUSliceRemaining());
+         GPUEndSlice();
          DSPExec(DSPSliceRemaining());
          sliceDoneUs = 0.0;
          jaguarRunUs += timeDelta;
