@@ -198,16 +198,17 @@ bool allHex(const std::string& t) {
     return !t.empty();
 }
 
-// An nm type letter.  Defined: the kind it is (true).  Not a defined address: U (undefined), w / v (weak, undefined), C / c
-// (common: the value is a size), N / n (debugging): `skip` is set and the line is no symbol.  Any other letter: false.
+// An nm type letter.  Defined: the kind it is (true): T / t and W (a weak symbol, in practice a function) are text; D / d,
+// R / r (read-only), G / g (small data), V (weak object) and u (unique global) are data; B / b and S / s (small bss) are
+// bss; only A / a is an absolute value.  Not a defined address: U (undefined), w / v (weak, undefined), C / c (common:
+// the value is a size), N / n (debugging): `skip` is set and the line is no symbol.  Any other letter: false.
 bool nmKind(char c, SymbolKind& kind, bool& skip) {
     skip = false;
     switch (c) {
-        case 'T': case 't': kind = SymbolKind::Text; return true;
-        case 'D': case 'd': kind = SymbolKind::Data; return true;
-        case 'B': case 'b': kind = SymbolKind::Bss; return true;
-        case 'A': case 'a': case 'R': case 'r': case 'G': case 'g': case 'S': case 's':
-        case 'W': case 'V': case 'u': kind = SymbolKind::Abs; return true;
+        case 'T': case 't': case 'W': kind = SymbolKind::Text; return true;
+        case 'D': case 'd': case 'R': case 'r': case 'G': case 'g': case 'V': case 'u': kind = SymbolKind::Data; return true;
+        case 'B': case 'b': case 'S': case 's': kind = SymbolKind::Bss; return true;
+        case 'A': case 'a': kind = SymbolKind::Abs; return true;
         case 'U': case 'w': case 'v': case 'C': case 'c': case 'N': case 'n': skip = true; return true;
         default: return false;
     }

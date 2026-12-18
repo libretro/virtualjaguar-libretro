@@ -49,8 +49,8 @@ App::DebugBoot App::planDebugBoot(const std::string& path) {
     b.sameProgram = !path.empty() && host.isLoaded() && path == host.loadedPath();
     sym.setContent(path);
     sym.invalidate();   // read again on first use: the same path can be a new build
-    debug.listing().setContent(path);
-    debug.listing().invalidate();   // likewise the listing: a rebuild writes a new one
+    // The listing moves to `path` in finishDebugBoot, once the game has loaded: a load cancelled or failed before the
+    // old game is replaced keeps the old game's listing.  (--listing below reads the file picked by hand.)
     if (devListingPending_ && !path.empty() && toolsAllowedNextGame()) {   // --listing: say once what it holds, or why not
         devListingPending_ = false;
         ListingStore& lst = debug.listing();
@@ -134,8 +134,11 @@ void App::finishDebugBoot(const DebugBoot& b, bool ok, const std::string& path) 
     }
     if (!ok) {
         debug.setKeepToolsOnNextCore(false);
+        if (!host.isLoaded()) debug.listing().setContent("");   // the old game went too: no listing beside it
         return;
     }
+    debug.listing().setContent(path);
+    debug.listing().invalidate();   // read again on first use, as the symbols: a rebuild writes a new listing
     // The new core, now rather than at the next UI frame: the list below must not be dropped by a later syncCore().
     if (b.active) debug.adopt(b.carry, b.armed);
     else debug.syncCore();

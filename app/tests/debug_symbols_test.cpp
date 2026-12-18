@@ -374,10 +374,22 @@ static void testSymbolList() {
                "00000004 C common\n00802010 t local\n00802020 W weakdef\n",
                v) == SymbolParse::Ok && v.size() == 3);
     CHECK(has(v, "main", 0x802000, SymbolKind::Text) && has(v, "local", 0x802010, SymbolKind::Text));
-    CHECK(has(v, "weakdef", 0x802020, SymbolKind::Abs));
+    CHECK(has(v, "weakdef", 0x802020, SymbolKind::Text));
     for (const Symbol& sym : v) CHECK(sym.name != "missing" && sym.name != "alsomissing" && sym.name != "weakref" && sym.name != "common");
     CHECK(list("00000000 U missing\n         U other\n", v) == SymbolParse::NotExecutable && v.empty());
     CHECK(list("00802000 T main\n00802002 T loop\n00802004 Q odd\n", v) == SymbolParse::Ok && v.size() == 2);
+    // Qodo: nm's read-only data (R / r), small data (G / g), small bss (S / s), weak object (V), weak symbol (W) and
+    // unique global (u) are defined addresses, not equates: each is a place, so an address inside one is shown by it
+    CHECK(list("00803000 R rodata\n00803100 r lrodata\n00803200 G sdata\n00803300 g lsdata\n00803400 S sbss\n"
+               "00803500 s lsbss\n00803600 V weakobj\n00803700 W weakfn\n00803800 u uniq\n",
+               v) == SymbolParse::Ok && v.size() == 9);
+    CHECK(has(v, "rodata", 0x803000, SymbolKind::Data) && has(v, "lrodata", 0x803100, SymbolKind::Data));
+    CHECK(has(v, "sdata", 0x803200, SymbolKind::Data) && has(v, "lsdata", 0x803300, SymbolKind::Data));
+    CHECK(has(v, "sbss", 0x803400, SymbolKind::Bss) && has(v, "lsbss", 0x803500, SymbolKind::Bss));
+    CHECK(has(v, "weakobj", 0x803600, SymbolKind::Data) && has(v, "weakfn", 0x803700, SymbolKind::Text));
+    CHECK(has(v, "uniq", 0x803800, SymbolKind::Data));
+    CHECK(list("00803000 A absval\n00803000 a lab\n", v) == SymbolParse::Ok && has(v, "absval", 0x803000, SymbolKind::Abs) &&
+          has(v, "lab", 0x803000, SymbolKind::Abs));
     // "U" with a hex word is still an ordinary two-word entry (a symbol named U), as before
     CHECK(list("U $802000\n", v) == SymbolParse::Ok && has(v, "U", 0x802000, SymbolKind::Text));
     // Qodo: an undefined name that is all hex digits, padded as nm pads it, is no symbol either (not U at $DEAD)

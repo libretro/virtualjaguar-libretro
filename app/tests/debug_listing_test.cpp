@@ -352,6 +352,13 @@ static void testHeaderTitles() {
         SourceListing f;
         CHECK(parse(f, titledPage("Short title", "a long source name with spaces.s", 1) + body, "x.prn") == ListingParse::Ok);
         CHECK(f.files().size() == 1 && f.files()[0] == "a long source name with spaces.s");
+        // Qodo: a title of exactly 40 columns leaves no space before the file, but " Page " at column 60 says the
+        // title and the file both fit their columns: the file is all of column 40 on, spaces and all
+        const char* const forty = "Exactly forty columns of title text here";
+        CHECK(std::strlen(forty) == 40);
+        SourceListing e;
+        CHECK(parse(e, titledPage(forty, "my game.s", 1) + body, "x.prn") == ListingParse::Ok);
+        CHECK(e.files().size() == 1 && e.files()[0] == "my game.s" && whereLoc(e, 0x00) == "my game.s:2");
         SourceListing g;
         CHECK(parse(g, titledPage("Short title", "my game.s", 1) + body, "x.prn") == ListingParse::Ok);
         CHECK(g.files().size() == 1 && g.files()[0] == "my game.s" && whereLoc(g, 0x00) == "my game.s:2");
@@ -653,6 +660,19 @@ static void testLimits() {
     text.insert(text.size() - 1, std::string(1000000, '\t'));   // line 2's source: a million tabs
     CHECK(parse(l, text, "t.lst") == ListingParse::Ok && l.lines().size() == 2);
     CHECK(l.lines()[1].text.size() <= 1024);
+
+    // Qodo: an include operand of two million "./" pairs is normalized in one pass, not one pair at a time (which moved
+    // the rest of the name each time: quadratic, over a minute on this line)
+    {
+        std::string inc = "\t.include\t";
+        for (int i = 0; i < 2000000; i++) inc += "./";
+        inc += "deep.inc";
+        const std::string t = row(1, -1, "", ' ', "; x") + row(2, -1, "", ' ', inc.c_str()) +
+                              row(1, 0x00, "4E71", ' ', "\tnop") + row(3, 0x02, "4E75", ' ', "\trts");
+        SourceListing d;
+        CHECK(parse(d, t, "d.lst") == ListingParse::Ok && d.files().size() == 2 && d.files()[1] == "deep.inc");
+        CHECK(whereLoc(d, 0x00) == "deep.inc:1" && whereLoc(d, 0x02) == "d.s:3");
+    }
 
     // 20000 dc.b lines (one byte each, so no first word to index), then the code and a jump table of relocated longs
     std::string big;

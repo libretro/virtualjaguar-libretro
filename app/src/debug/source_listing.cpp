@@ -222,8 +222,9 @@ bool rmacVersionTail(const std::string& line, size_t from) {
 
 // The page header: "<title><file>  Page N  <time> <date>  RMAC x.y.z (platform)", which rmac writes as "%-40s%-20s Page"
 // (listing.c).  `field` is everything before " Page " (title and file).  A title that fits its 40 columns leaves the file
-// at column 40, padded to 20 columns, so " Page " is at column 60, or right after a longer name: `file` is then read from
-// column 40 (a name with spaces stays whole) and `exact` is set.  A longer title pushes the file right and runs into it
+// at column 40, padded to 20 columns, so " Page " is at column 60 (even when a title of all 40 columns leaves no space
+// before the file), or right after a longer name: `file` is then read from column 40 (a name with spaces stays whole)
+// and `exact` is set.  A longer title pushes the file right and runs into it
 // with no space between, so nothing says where the file starts: `file` is only the last word, a guess, and `exact` is
 // clear.  False for any other line.
 //
@@ -245,8 +246,10 @@ bool parseHeader(const std::string& line, std::string& field, std::string& file,
     size_t first = 0;
     while (first < end && line[first] == ' ') first++;
     field = line.substr(first, end - first);
-    exact = end > kTitleCols && line[kTitleCols - 1] == ' ' && line[kTitleCols] != ' ' &&
-            (page == kTitleCols + kNameCols || (page > kTitleCols + kNameCols && end == page));
+    // " Page " at column 60: both fit their columns.  Further right, only a space at column 39 and a file that runs up
+    // to " Page " say the title fit (a longer title runs into the file with no space).
+    exact = end > kTitleCols && line[kTitleCols] != ' ' &&
+            (page == kTitleCols + kNameCols || (line[kTitleCols - 1] == ' ' && end == page));
     if (exact) {
         file = line.substr(kTitleCols, end - kTitleCols);
         return true;
@@ -261,8 +264,9 @@ bool parseHeader(const std::string& line, std::string& field, std::string& file,
 // "./" says nothing.  Folders are kept: one/common.inc and two/common.inc are different files.
 std::string normalPath(std::string p) {
     std::replace(p.begin(), p.end(), '\\', '/');
-    while (p.size() > 2 && p.compare(0, 2, "./") == 0) p.erase(0, 2);
-    return p;
+    size_t from = 0;   // skipped, then cut once: erasing pair by pair would move the rest of a long name every time
+    while (p.size() - from > 2 && p.compare(from, 2, "./") == 0) from += 2;
+    return from ? p.substr(from) : p;
 }
 
 // `s` ends with `f`, which is all of `s` or follows one of the characters in `after` ("": any character).
