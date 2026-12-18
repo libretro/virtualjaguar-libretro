@@ -26,14 +26,15 @@ void Frame::build() {
     // The core lists spans by start, so a master's row is in start order too; keep it so whatever the input.
     for (auto& r : rows)
         std::stable_sort(r.begin(), r.end(), [this](uint32_t a, uint32_t b) { return spans[a].start < spans[b].start; });
-    // Each line's first clock: the earliest span on it (idle spans cover the gaps, so every line in the range has one).
-    std::vector<std::pair<unsigned, unsigned>> firsts;
-    for (const vj_debug_bus_span& s : spans) firsts.emplace_back(s.line, s.start);
-    std::sort(firsts.begin(), firsts.end());
-    for (const auto& f : firsts)
-        if (lineStarts.empty() || lineStarts.back().first != f.first) lineStarts.push_back(f);
-    std::sort(lineStarts.begin(), lineStarts.end(),
-              [](const std::pair<unsigned, unsigned>& a, const std::pair<unsigned, unsigned>& b) { return a.second < b.second; });
+    // Each line's first clock: in start order, a span on another line than the one before starts a line (idle spans
+    // cover the gaps, so every line in the range has one).  The line carried in at the frame's start comes round
+    // again at its end, so a line can start twice.
+    std::vector<std::pair<unsigned, unsigned>> byStart;
+    for (const vj_debug_bus_span& s : spans) byStart.emplace_back(s.start, s.line);
+    std::stable_sort(byStart.begin(), byStart.end(),
+                     [](const std::pair<unsigned, unsigned>& a, const std::pair<unsigned, unsigned>& b) { return a.first < b.first; });
+    for (const auto& b : byStart)
+        if (lineStarts.empty() || lineStarts.back().first != b.second) lineStarts.emplace_back(b.second, b.first);
 }
 
 double Frame::sharePct(unsigned master) const {

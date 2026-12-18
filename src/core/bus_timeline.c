@@ -83,8 +83,22 @@ struct bustl_pend
    uint32_t busy;    /* clocks billed inside it (< len only once joined)   */
    uint32_t raw_lo;  /* its master's own clock at its first charge (<= at) */
    uint32_t raw_hi;  /* and at its last                                    */
+   /* Once joined, its charges are kept as up to two groups by own clock,
+    * so a frame end between them splits it exactly: busy_a clocks charged
+    * at [raw_lo, a_hi], the rest at [b_lo, raw_hi], a_hi < b_lo.  busy_a
+    * is 0 for one group. */
+   uint32_t busy_a;
+   uint32_t a_hi;
+   uint32_t b_lo;
    uint16_t approx;  /* joins that lost a charge's place or frame          */
    uint8_t  master;
+};
+
+/* A group of a waiting entry's charges: own clocks [lo, hi], `busy`
+ * clocks billed. */
+struct bustl_grp
+{
+   uint32_t lo, hi, busy;
 };
 static struct bustl_pend *pend = NULL;  /* BUSTL_PEND_MAX                 */
 static uint32_t npend;
@@ -391,6 +405,82 @@ static void bustl_flush(uint32_t m68k)
    pend_due = due;
 }
 
+/* An entry's groups into g[0..1]; returns how many. */
+static uint32_t bustl_grp_get(const struct bustl_pend *p, struct bustl_grp *g)
+{
+   if (p->busy_a == 0)
+   {
+      g[0].lo = p->raw_lo;
+      g[0].hi = p->raw_hi;
+      g[0].busy = p->busy;
+      return 1;
+   }
+   g[0].lo = p->raw_lo;
+   g[0].hi = p->a_hi;
+   g[0].busy = p->busy_a;
+   g[1].lo = p->b_lo;
+   g[1].hi = p->raw_hi;
+   g[1].busy = p->busy - p->busy_a;
+   return 2;
+}
+
+/* Set an entry's charges from n (1..4) groups: groups that share an own
+ * clock are one, and past two the two closest are joined, so the one gap
+ * kept is the widest (a frame end in it splits the entry exactly). */
+static void bustl_grp_put(struct bustl_pend *p, struct bustl_grp *g,
+                          uint32_t n)
+{
+   uint32_t i, j, k, best;
+   struct bustl_grp t;
+
+   for (i = 1; i < n; i++)
+      for (j = i; j > 0 && g[j].lo < g[j - 1].lo; j--)
+      {
+         t = g[j];
+         g[j] = g[j - 1];
+         g[j - 1] = t;
+      }
+   for (i = 1, k = 0; i < n; i++)
+   {
+      if (g[i].lo <= g[k].hi)
+      {
+         if (g[i].hi > g[k].hi)
+            g[k].hi = g[i].hi;
+         g[k].busy += g[i].busy;
+      }
+      else
+         g[++k] = g[i];
+   }
+   n = k + 1;
+   while (n > 2)
+   {
+      best = 0;
+      for (i = 1; i + 1 < n; i++)
+         if (g[i + 1].lo - g[i].hi < g[best + 1].lo - g[best].hi)
+            best = i;
+      g[best].hi = g[best + 1].hi;
+      g[best].busy += g[best + 1].busy;
+      for (i = best + 1; i + 1 < n; i++)
+         g[i] = g[i + 1];
+      n--;
+   }
+   p->raw_lo = g[0].lo;
+   p->raw_hi = g[n - 1].hi;
+   p->busy = g[0].busy + (n > 1 ? g[1].busy : 0u);
+   p->busy_a = n > 1 ? g[0].busy : 0u;
+   p->a_hi = g[0].hi;
+   p->b_lo = g[n - 1].lo;
+}
+
+/* Join y's charges into x's groups. */
+static void bustl_grp_join(struct bustl_pend *x, const struct bustl_pend *y)
+{
+   struct bustl_grp g[4];
+   uint32_t n = bustl_grp_get(x, g);
+   n += bustl_grp_get(y, g + n);
+   bustl_grp_put(x, g, n);
+}
+
 /* Two waiting charges of one master, x then y, go to the same frame
  * whatever the frame's end turns out to be: both behind the 68000's clock,
  * or charged at the same own clock. */
@@ -416,7 +506,8 @@ static int bustl_pend_exact(const struct bustl_pend *x,
  * end turns out to be, then two back to back (nothing lost), then the
  * closest.  Any other join keeps the clocks but not where each was billed
  * (a joined entry is settled as billed from its start), so it is counted
- * in the frame's `merged`.  Six rows in BUSTL_PEND_MAX entries always leave
+ * in the frame's `merged`.  Which frame each clock goes to is kept by own
+ * clock (see bustl_grp_put): exact for a frame end between its groups.  Six rows in BUSTL_PEND_MAX entries always leave
  * a pair. */
 static void bustl_pend_join(uint32_t m68k)
 {
@@ -453,11 +544,7 @@ static void bustl_pend_join(uint32_t m68k)
    b = &pend[best_j];
    a->approx = (uint16_t)(a->approx + b->approx + (best_rank ? 1 : 0));
    a->len = b->at + b->len - a->at;
-   a->busy += b->busy;
-   if (b->raw_lo < a->raw_lo)
-      a->raw_lo = b->raw_lo;
-   if (b->raw_hi > a->raw_hi)
-      a->raw_hi = b->raw_hi;
+   bustl_grp_join(a, b);
    for (i = best_j + 1; i < npend; i++)
       pend[i - 1] = pend[i];
    npend--;
@@ -498,17 +585,14 @@ static void bustl_add(int master, uint64_t abs, uint64_t raw, uint32_t len)
             one.len = len;
             one.busy = len;
             one.raw_lo = one.raw_hi = bustl_rel(raw);
+            one.busy_a = 0;
             one.approx = 0;
             one.master = (uint8_t)master;
             if (bustl_pend_exact(&pend[i], &one)
                 && bustl_pend_same(&pend[i], &one, m68k))
             {
                pend[i].len += len;
-               pend[i].busy += len;
-               if (one.raw_lo < pend[i].raw_lo)
-                  pend[i].raw_lo = one.raw_lo;
-               if (one.raw_hi > pend[i].raw_hi)
-                  pend[i].raw_hi = one.raw_hi;
+               bustl_grp_join(&pend[i], &one);
                return;   /* its end only grew: pend_due still holds */
             }
             break;
@@ -523,6 +607,9 @@ static void bustl_add(int master, uint64_t abs, uint64_t raw, uint32_t len)
    p->len = len;
    p->busy = len;
    p->raw_lo = p->raw_hi = bustl_rel(raw);
+   p->busy_a = 0;
+   p->a_hi = p->raw_hi;
+   p->b_lo = p->raw_lo;
    p->approx = 0;
    p->master = (uint8_t)master;
    if (rel + len < pend_due)
@@ -778,6 +865,69 @@ void bus_timeline_begin_frame(void)
    busTimelineActive = (eff_capture == 0 || eff_capture == 1);
 }
 
+/* Charges joined under queue pressure that fall on both sides of the
+ * frame's end `f`: settle those charged before it here and leave the rest
+ * in `p`, by own clock, as for a single charge.  Exact unless a group
+ * spans the end (then shared by own clock).  The head is placed from the
+ * entry's start, the rest from the end or after the head.  Its joins are
+ * counted in the frame that settles its first clocks.  Returns whether
+ * anything is left. */
+static int bustl_pend_split(struct bustl_pend *p, uint32_t f)
+{
+   struct bustl_grp g[2], t[2];
+   uint32_t n = bustl_grp_get(p, g), nt = 0, k;
+   uint32_t head = 0, tail, s, end = p->at + p->len, room;
+
+   for (k = 0; k < n; k++)
+   {
+      if (g[k].hi < f)
+         head += g[k].busy;
+      else if (g[k].lo >= f)
+         t[nt++] = g[k];
+      else
+      {
+         uint32_t h = (uint32_t)((uint64_t)g[k].busy * (f - g[k].lo)
+                                 / ((uint64_t)g[k].hi - g[k].lo + 1u));
+         head += h;
+         t[nt] = g[k];
+         t[nt].lo = f;
+         t[nt].busy -= h;
+         nt++;
+      }
+   }
+   tail = p->busy - head;
+   s = p->at + head > f ? p->at + head : f;   /* end > raw_hi >= f */
+   room = end - s;
+   if (tail > room)
+   {
+      /* A shared group's estimate is more than fits after the end. */
+      uint32_t over = tail - room;
+      head += over;
+      tail = room;
+      for (k = 0; k < nt && over; k++)
+      {
+         uint32_t d = t[k].busy < over ? t[k].busy : over;
+         t[k].busy -= d;
+         over -= d;
+      }
+   }
+   if (head)
+   {
+      bustl_settle(p->master, p->at, s - p->at, head);
+      nmerged += p->approx;
+      p->approx = 0;
+   }
+   if (tail == 0)
+      return 0;
+   for (k = 0, n = 0; k < nt; k++)
+      if (t[k].busy)
+         t[n++] = t[k];
+   p->at = s;
+   p->len = end - s;
+   bustl_grp_put(p, t, n);
+   return 1;
+}
+
 void bus_timeline_end_frame(void)
 {
    uint64_t now;
@@ -812,29 +962,8 @@ void bus_timeline_end_frame(void)
          }
          else if (p.raw_lo >= f)
             pend[kept++] = p;
-         else
-         {
-            /* Charges joined under queue pressure that fall on both
-             * sides of the end: cut at the end. */
-            uint32_t cut = f > p.at ? f - p.at : 0u;
-            uint32_t head;
-            if (cut > p.len)
-               cut = p.len;
-            head = p.busy < cut ? p.busy : cut;
-            if (cut)
-            {
-               bustl_settle(p.master, p.at, cut, head);
-               nmerged += p.approx;
-            }
-            if (cut < p.len && p.busy > head)
-            {
-               p.at += cut;
-               p.len -= cut;
-               p.busy -= head;
-               p.raw_lo = f;
-               pend[kept++] = p;
-            }
-         }
+         else if (bustl_pend_split(&p, f))
+            pend[kept++] = p;
       }
       bustl_close_segment(f);
       if (eff_capture == 0 || frame_no == eff_capture)
@@ -879,6 +1008,8 @@ void bus_timeline_end_frame(void)
          p->at -= f;    /* at >= raw_lo >= f */
          p->raw_lo -= f;
          p->raw_hi -= f;
+         p->a_hi -= f;
+         p->b_lo -= f;
          if (p->at + p->len < pend_due)
             pend_due = p->at + p->len;
          end = now + p->at + p->len;

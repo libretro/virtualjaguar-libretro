@@ -187,13 +187,49 @@ static int file_has(const char *path, const char *needle)
     return file_lines(path, needle, &m) > 0 && m > 0;
 }
 
+/* Queue pressure across a frame's end: with the 68000 at 80 into the
+ * frame, a GPU charges 5 clocks at its own clock 90 and `len2` at 105, then
+ * a DSP fills the queue with 1-clock charges 20 apart, so the one join it
+ * forces is the GPU's two.  The frame ends at 100, then the next one after
+ * every DSP charge.  out: GPU clocks and `merged` of each frame. */
+static void pressure_across_end(uint32_t len2, uint32_t out[4])
+{
+    const struct BusTlFrame *f;
+    double base = clk_now;                   /* a frame just ended here  */
+    uint32_t i;
+
+    clk_now = base + 80.0;
+    clk_ahead_master = BUSTL_GPU;
+    clk_ahead = 10.0;
+    BUSTL_ACCESS(BUSTL_GPU, 500);            /* 90..95                   */
+    clk_ahead = 25.0;
+    BUSTL_ACCESS(BUSTL_GPU, 100 * len2);     /* 105..105 + len2          */
+    clk_ahead_master = BUSTL_DSP;
+    for (i = 0; i + 1 < BUSTL_PEND_MAX; i++)
+    {
+        clk_ahead = 200.0 + 20.0 * i;
+        BUSTL_ACCESS(BUSTL_DSP, 100);
+    }
+    clk_ahead_master = -1;
+    clk_now = base + 100.0;
+    BUSTL_END_FRAME();                       /* the frame ends at 100    */
+    f = bus_timeline_last();
+    out[0] = f ? f->busy[BUSTL_GPU] : 0xFFFFFFFFu;
+    out[1] = f ? f->merged : 0xFFFFFFFFu;
+    clk_now += 200.0 + 20.0 * BUSTL_PEND_MAX + 100.0;
+    BUSTL_END_FRAME();
+    f = bus_timeline_last();
+    out[2] = f ? f->busy[BUSTL_GPU] : 0xFFFFFFFFu;
+    out[3] = f ? f->merged : 0xFFFFFFFFu;
+}
+
 int main(void)
 {
     const struct BusTlFrame *f;
     struct BusTlRequest req;
     const char *csv = "test_bus_timeline.tmp.csv";
     const char *json = "test_bus_timeline.tmp.json";
-    uint32_t a0, a1, a2, i, sum, nq;
+    uint32_t a0, a1, a2, i, sum, nq, pq[4];
     int lines, matches;
 
     bus_arbiter_init();
@@ -772,6 +808,18 @@ int main(void)
     f = bus_timeline_last();
     check(f && sum + f->busy[BUSTL_GPU] == 5u * nq && well_formed(f),
           "queue full, across the end: the rest in the next, nothing lost");
+
+    /* Two charges joined under queue pressure, one each side of the end:
+     * each frame keeps its own billed clocks, and the join is counted in
+     * `merged` once. */
+    pressure_across_end(5, pq);
+    check(pq[0] == 5 && pq[2] == 5,
+          "queue full, joined across the end: each frame keeps its 5 clocks");
+    pressure_across_end(10, pq);
+    check(pq[0] == 5 && pq[2] == 10,
+          "queue full, joined across the end: 5 in this frame, 10 in the next");
+    check(pq[1] == 1 && pq[3] == 0,
+          "queue full, joined across the end: the join is counted once");
 
     /* A range counts only its own clocks: a charge that runs into it from
      * the line before, or out of it into the line after, is cut at the

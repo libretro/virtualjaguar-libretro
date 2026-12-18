@@ -193,8 +193,22 @@ static void testOldCore() {
     CHECK(!feed.haveFrame());
 }
 
+// The line carried in at the frame's start comes round again at its end: the ruler ticks it both times.
+static void testRepeatedLine() {
+    bustl::Frame fr;
+    fr.spans = {{0, 100, 100, 5, VJ_DBG_BUS_IDLE},
+                {100, 800, 800, 6, VJ_DBG_BUS_IDLE},
+                {900, 50, 20, 5, VJ_DBG_BUS_M68K},
+                {900, 100, 100, 5, VJ_DBG_BUS_IDLE}};
+    fr.build();
+    CHECK(fr.lineStarts.size() == 3);
+    CHECK(fr.lineStarts.size() == 3 && fr.lineStarts[0] == std::make_pair(5u, 0u)
+          && fr.lineStarts[1] == std::make_pair(6u, 100u) && fr.lineStarts[2] == std::make_pair(5u, 900u));
+}
+
 int main() {
     testNames();
+    testRepeatedLine();
     testLifecycle();
     testRefusedAndNewCore();
     testUnchangedFrame();
