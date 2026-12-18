@@ -95,6 +95,7 @@ enum class ListingParse {
     NotListing,  // no line has the listing's columns
     NoCode,      // a listing, but nothing in it emitted a byte (only equates, or a listing of a data-less file)
     TooLarge,    // more source lines than SourceListing::kMaxLines: refused, nothing kept
+    TooDeep,     // includes nested deeper than SourceListing::kMaxIncludeDepth: refused, nothing kept
 };
 
 class SourceListing {
@@ -103,6 +104,9 @@ public:
     // a run of its own when its location does not follow the last), so a listing of a million tiny rows within the file
     // cap is refused rather than loaded; a Jaguar program, macro expansions and all, lists far fewer.
     static constexpr size_t kMaxLines = 1u << 20;
+    // Includes nested deeper than this are refused: a page header naming no known file looks through the include stack,
+    // so unbounded nesting and many such headers would cost depth x headers.  Real sources nest a few levels.
+    static constexpr size_t kMaxIncludeDepth = 256;
 
     // `name` is the listing's own path: its stem names the source when no page header does.  Replaces everything.
     // `maxLines`: the cap on source lines (kMaxLines; a test passes a small one).
@@ -133,6 +137,9 @@ public:
     std::vector<SourceHit> matchRows(const std::vector<CodeRow>& rows) const;
 
     const SourceLine* lineOf(const SourceHit& h) const;
+    // Indexes into lines(), in order: up to `span` lines of the same file before line `at`, `at`, and up to `span` after
+    // (lines of other files in between, an include, are skipped).  Empty when `at` is past the end.
+    std::vector<size_t> around(size_t at, size_t span) const;
     // "game.s:42" (the file's name without its folders, or with them where two files share that name), "" for no line.
     std::string where(const SourceHit& h) const;
     std::string where(const SourceLine& l) const;
@@ -153,6 +160,7 @@ private:
     std::vector<uint32_t> looseOffsets_;
     std::vector<uint32_t> wild_;
     std::vector<std::pair<uint32_t, uint32_t>> byLocation_;   // (location, code), sorted
+    std::vector<std::vector<uint32_t>> byFile_;                // per file, its lines' indexes in lines_, in order
 };
 
 // The listing the session uses, shared by the CPU debugger and the command line.  Where it comes from, in order: a file

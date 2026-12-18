@@ -406,6 +406,52 @@ static void testManyIncludes() {
     CHECK(whereLoc(l, n * 2) == "main.s:20002" && whereLoc(l, n * 2 + 2) == "main.s:20003");
 }
 
+// Qodo: a page header that names no known file looks through the include stack, so includes nested ever deeper and
+// then page after page of new names cost depth x headers on a synchronous load.  Nesting deeper than
+// SourceListing::kMaxIncludeDepth is refused (nothing kept); shallower nesting still loads.
+static std::string deepListing(unsigned depth, unsigned headers) {
+    std::string text = row(1, -1, "", ' ', "\tinclude\t\"d0.inc\"");
+    char b[64];
+    for (unsigned i = 1; i <= depth; i++) {
+        std::snprintf(b, sizeof b, "\tinclude\t\"d%u.inc\"", i);
+        text += row(1, -1, "", ' ', b);
+    }
+    for (unsigned i = 0; i < headers; i++) {
+        std::snprintf(b, sizeof b, "h%u.s", i);
+        text += page(b, (int)i + 2) + row(1, (long)i * 2, "4E71", ' ', "\tnop");
+    }
+    return text;
+}
+
+static void testDeepIncludes() {
+    SourceListing l;
+    CHECK(parse(l, deepListing(4000, 4000), "out.lst") == ListingParse::TooDeep && l.empty() && l.lines().empty() &&
+          l.files().empty());
+    CHECK(parse(l, deepListing(SourceListing::kMaxIncludeDepth - 1, 50), "out.lst") == ListingParse::Ok &&
+          l.codes().size() == 50);
+}
+
+// Qodo: the context panel (cpu_ui.cpp) shows the lines of the same file around a line.  around() finds them through a
+// per-file index, so a long include in between costs nothing per frame, and the lines past it are still found.
+static void testAround() {
+    std::string text = page("a.s", 1) + row(1, 0, "4E71", ' ', "\tnop") + row(2, -1, "", ' ', "\tinclude\t\"big.inc\"");
+    for (unsigned i = 0; i < 50000; i++) text += row(i + 1, -1, "", ' ', "; big");
+    text += row(3, 2, "4E71", ' ', "\tnop") + row(4, 4, "4E75", ' ', "\trts");
+    SourceListing l;
+    CHECK(parse(l, text, "a.lst") == ListingParse::Ok);
+    const ListingCode* c0 = codeAt(l, 0);
+    const ListingCode* c2 = codeAt(l, 2);
+    const ListingCode* c4 = codeAt(l, 4);
+    CHECK(c0 && c2 && c4 && whereAt(l, 2) == "a.s:3" && whereAt(l, 4) == "a.s:4");
+    if (!c0 || !c2 || !c4) return;
+    const size_t inc = c0->source + 1;
+    CHECK(l.where(l.lines()[inc]) == "a.s:2");
+    CHECK((l.around(c0->source, 3) == std::vector<size_t>{c0->source, inc, c2->source, c4->source}));
+    CHECK((l.around(c2->source, 1) == std::vector<size_t>{inc, c2->source, c4->source}));
+    CHECK((l.around(inc + 1, 1) == std::vector<size_t>{inc + 1, inc + 2}));   // the first line of big.inc
+    CHECK(l.around(l.lines().size(), 3).empty());
+}
+
 // Every line in the file of the code at `loc` has `mark` in its text: the context panel (cpu_ui.cpp) shows the lines
 // around a code that are in the same file, so no line of another file may share its index.
 static bool sameFileLinesHave(const SourceListing& l, uint32_t loc, const char* mark) {
@@ -862,6 +908,8 @@ int main() {
     testHeaderLookalikes();
     testLineCap();
     testManyIncludes();
+    testDeepIncludes();
+    testAround();
     testSameNamedIncludes();
     testMatch();
     testRows();

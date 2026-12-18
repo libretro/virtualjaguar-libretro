@@ -395,6 +395,7 @@ void SourceListing::clear() {
     looseOffsets_.clear();
     wild_.clear();
     byLocation_.clear();
+    byFile_.clear();
 }
 
 size_t SourceListing::codeBytes() const {
@@ -627,6 +628,10 @@ ListingParse SourceListing::parse(const char* text, size_t size, const std::stri
             clear();
             return ListingParse::TooLarge;
         }
+        if (stack.size() > kMaxIncludeDepth) {
+            clear();
+            return ListingParse::TooDeep;
+        }
         sl.file = file;
         sl.tag = r.tag;
         sl.text = expandTabs(r.source, std::min(kMaxSourceCols, textLeft));
@@ -666,6 +671,15 @@ ListingParse SourceListing::parse(const char* text, size_t size, const std::stri
     return codes_.empty() ? ListingParse::NoCode : ListingParse::Ok;
 }
 
+std::vector<size_t> SourceListing::around(size_t at, size_t span) const {
+    std::vector<size_t> show;
+    if (at >= lines_.size()) return show;
+    const std::vector<uint32_t>& same = byFile_[lines_[at].file];
+    const size_t k = (size_t)(std::lower_bound(same.begin(), same.end(), (uint32_t)at) - same.begin());
+    for (size_t i = k - std::min(k, span); i < same.size() && i <= k + span; i++) show.push_back(same[i]);
+    return show;
+}
+
 void SourceListing::buildIndex() {
     index_.clear();
     looseIndex_.clear();
@@ -695,6 +709,8 @@ void SourceListing::buildIndex() {
     std::sort(looseOffsets_.begin(), looseOffsets_.end());
     looseOffsets_.erase(std::unique(looseOffsets_.begin(), looseOffsets_.end()), looseOffsets_.end());
     std::sort(byLocation_.begin(), byLocation_.end());
+    byFile_.assign(files_.size(), {});
+    for (size_t i = 0; i < lines_.size(); i++) byFile_[lines_[i].file].push_back((uint32_t)i);
 }
 
 SourceHit SourceListing::match(const uint8_t* mem, size_t before, size_t after, uint32_t addr, size_t rowLen) const {
@@ -932,6 +948,7 @@ void ListingStore::load() {
         else if (!readable) setStatus("Could not read " + baseName(pickedPath_), true);
         else if (r == ListingParse::NoCode) setStatus(baseName(pickedPath_) + " lists no code", true);
         else if (r == ListingParse::TooLarge) setStatus(baseName(pickedPath_) + " has too many lines to load", true);
+        else if (r == ListingParse::TooDeep) setStatus(baseName(pickedPath_) + " nests includes too deeply to load", true);
         else setStatus(baseName(pickedPath_) + " is not an rmac listing (rmac -l)", true);
         if (r != ListingParse::Ok) listing_.clear();
         return;

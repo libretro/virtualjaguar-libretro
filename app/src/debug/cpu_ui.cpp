@@ -417,13 +417,7 @@ void drawSourceContext(const DebugSession& s, int target, const TabState& t, flo
     // Up to three lines of the same file before and after, fewer in a short panel (an include in between is skipped).
     const int fit = (int)(ImGui::GetContentRegionAvail().y / ImGui::GetTextLineHeightWithSpacing()) - 1;
     const size_t span = (size_t)std::clamp(fit / 2, 0, 3);
-    std::vector<size_t> show;
-    for (size_t i = at, n = 0; i-- > 0 && n < span;)
-        if (l.lines()[i].file == line->file) show.insert(show.begin(), i), n++;
-    show.push_back(at);
-    for (size_t i = at + 1, n = 0; i < l.lines().size() && n < span; i++)
-        if (l.lines()[i].file == line->file) show.push_back(i), n++;
-    for (size_t i : show) {
+    for (size_t i : l.around(at, span)) {
         const SourceLine& sl = l.lines()[i];
         char num[16];
         std::snprintf(num, sizeof num, "%5u%c ", (unsigned)sl.line, sl.expanded ? '+' : ' ');
