@@ -57,6 +57,10 @@
 #       directly, as before staging: a symlink (to a file, or to
 #       /dev/stdout) stays a symlink and its target gets the JSON, and a
 #       FIFO stays a FIFO and its reader gets the JSON.
+#   (s) the hot-spot report, the adviser's report and the instruction
+#       trace (or its .part file) naming a timeline file, and --out (also
+#       through a link), the hot-spot report or a timeline file naming a
+#       VJ_BUS_TRACE the caller set, are refused with nothing touched.
 #
 # Works with a plain `make` core and with a TEST_EXPORTS=1 core.
 #
@@ -1459,6 +1463,57 @@ if [ ! -L "$WORK/l-link.json" ] || [ "$(cat "$WORK/l-target.json")" != old ]; th
 fi
 if ls -A "$WORK" | grep -q '\.vjbench-'; then
     echo "FAIL: temp files left beside a non-regular --out" >&2
+    exit 1
+fi
+
+# (s) outputs that would replace a timeline file, or a bus trace the
+# caller set through VJ_BUS_TRACE (which the core writes without
+# --bus-trace), are refused before anything is written.
+S="$WORK/s"
+mkdir -p "$S"
+s_refused() {   # name, file that must keep "keep", then the command
+    local name="$1" keep="$2" rc=0
+    shift 2
+    "$@" > "$S/out.json" 2> "$S/err" || rc=$?
+    if [ "$rc" -ne 2 ] || [ "$(cat "$keep")" != keep ]; then
+        echo "FAIL: $name was not refused, or changed a file (rc=$rc)" >&2
+        cat "$S/err" >&2
+        exit 1
+    fi
+}
+for TL in csv json; do
+    printf 'keep' > "$S/t.$TL"
+    s_refused "VJ_HOTSPOT_PROFILE naming the timeline $TL" "$S/t.$TL" \
+        env VJ_HOTSPOT_PROFILE="$S/t.$TL" "$BENCH" "$CORE" "$ROM" \
+        --frames 10 --timeline-frame 5 "--timeline-$TL" "$S/t.$TL"
+    s_refused "VJ_ADVISOR naming the timeline $TL" "$S/t.$TL" \
+        env VJ_ADVISOR="$S/./t.$TL" "$BENCH" "$CORE" "$ROM" \
+        --frames 10 --timeline-frame 5 "--timeline-$TL" "$S/t.$TL"
+    s_refused "--instr-trace naming the timeline $TL" "$S/t.$TL" \
+        "$BENCH" "$CORE" "$ROM" --frames 10 --timeline-frame 5 \
+        "--timeline-$TL" "$S/t.$TL" --instr-trace "$S/t.$TL"
+    printf 'keep' > "$S/u.$TL.part"
+    s_refused "--instr-trace whose .part is the timeline $TL" "$S/u.$TL.part" \
+        "$BENCH" "$CORE" "$ROM" --frames 10 --timeline-frame 5 \
+        "--timeline-$TL" "$S/u.$TL.part" --instr-trace "$S/u.$TL"
+done
+printf 'keep' > "$S/trace.txt"
+ln -sf trace.txt "$S/out-link.json"
+s_refused "--out linked to VJ_BUS_TRACE" "$S/trace.txt" \
+    env VJ_BUS_TRACE="$S/trace.txt" VJ_BUS_TRACE_SPEC=10 \
+    "$BENCH" "$CORE" "$ROM" --frames 3 --out "$S/out-link.json"
+s_refused "--out naming VJ_BUS_TRACE" "$S/trace.txt" \
+    env VJ_BUS_TRACE="$S/trace.txt" VJ_BUS_TRACE_SPEC=10 \
+    "$BENCH" "$CORE" "$ROM" --frames 3 --out "$S/./trace.txt"
+s_refused "VJ_HOTSPOT_PROFILE naming VJ_BUS_TRACE" "$S/trace.txt" \
+    env VJ_BUS_TRACE="$S/trace.txt" VJ_BUS_TRACE_SPEC=10 \
+    VJ_HOTSPOT_PROFILE="$S/trace.txt" "$BENCH" "$CORE" "$ROM" --frames 3
+s_refused "a timeline naming VJ_BUS_TRACE" "$S/trace.txt" \
+    env VJ_BUS_TRACE="$S/trace.txt" VJ_BUS_TRACE_SPEC=10 \
+    "$BENCH" "$CORE" "$ROM" --frames 10 --timeline-frame 5 \
+    --timeline-csv "$S/trace.txt"
+if [ ! -L "$S/out-link.json" ]; then
+    echo "FAIL: a refused run replaced the --out link" >&2
     exit 1
 fi
 

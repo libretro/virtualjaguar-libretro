@@ -1424,6 +1424,7 @@ int main(int argc, char **argv)
     char itrace_part[ITRACE_PATH_MAX + sizeof(ITRACE_PART_SUFFIX)];
     long itrace_rows = -1;
     const char *trace_spec = NULL, *trace_out = NULL, *env_trace;
+    const char *inh_trace = NULL;   /* a VJ_BUS_TRACE the core keeps */
     long trace_lines = 0;
     int trace_complete = 0;
     const char *dump_path = NULL;
@@ -1870,6 +1871,16 @@ int main(int argc, char **argv)
      * only once the run has succeeded (the temp sits beside it so the
      * rename stays on one filesystem): a run that fails leaves it as it
      * was. */
+    /* Without --bus-trace, a VJ_BUS_TRACE the caller set stays theirs
+     * and the core writes it: the run's other outputs must keep off it
+     * just as off one --bus-trace names. */
+    if (!trace_spec)
+    {
+        env_trace = getenv("VJ_BUS_TRACE");
+        if (env_trace && env_trace[0])
+            inh_trace = env_trace;
+    }
+
     env_hs = getenv("VJ_HOTSPOT_PROFILE");
     hs_path[0] = '\0';
     hs_dest[0] = '\0';
@@ -1902,7 +1913,8 @@ int main(int argc, char **argv)
         }
         /* The report replaces what is at its path once the run succeeds:
          * it must not be the core, the ROM or another input, the bus
-         * profile, a VJ_ADVISOR report, a file already in the system
+         * profile, a VJ_ADVISOR report, a VJ_BUS_TRACE the caller set, a
+         * timeline file, a file already in the system
          * directory, or a BIOS image the core loads from there (or from
          * /tmp by default), also through a link. */
         for (k = 0; k < num_other; k++)
@@ -1910,6 +1922,9 @@ int main(int argc, char **argv)
                 break;
         if (k < num_other || trace_clash(hs_dest, profile_path)
             || trace_clash(hs_dest, getenv("VJ_ADVISOR"))
+            || trace_clash(hs_dest, inh_trace)
+            || (tl_csv && trace_clash(hs_dest, tl_csv))
+            || (tl_json && trace_clash(hs_dest, tl_json))
             || existing_under_dir(hs_dest, system_dir)
             || bios_clash(hs_dest, system_dir ? system_dir : "/tmp"))
         {
@@ -1993,6 +2008,8 @@ int main(int argc, char **argv)
             || trace_clash(trace_out, getenv("VJ_ADVISOR"))
             || (hs_dest[0] && trace_clash(trace_out, hs_dest))
             || trace_clash(trace_out, out_path)
+            || (tl_csv && trace_clash(trace_out, tl_csv))
+            || (tl_json && trace_clash(trace_out, tl_json))
             || (itrace_path && (trace_clash(trace_out, itrace_path)
                                 || trace_clash(trace_out, itrace_part)))
             || existing_under_dir(trace_out, system_dir)
@@ -2013,10 +2030,28 @@ int main(int argc, char **argv)
             goto fail;
         }
     }
+    /* The JSON written over the trace the caller asked for, or a timeline
+     * replacing it, would leave no trace and still exit 0. */
+    else if (inh_trace
+             && (trace_clash(inh_trace, out_path)
+                 || (want_dump && trace_clash(inh_trace, dump_path))
+                 || (tl_csv && trace_clash(inh_trace, tl_csv))
+                 || (tl_json && trace_clash(inh_trace, tl_json))))
+    {
+        fprintf(stderr, "vjbench: VJ_BUS_TRACE '%s' is also another file "
+                        "of this run\n", inh_trace);
+        if (own_profile)
+            remove(profile_path);
+        if (own_hs)
+            remove(hs_path);
+        rc = 2;
+        goto done;
+    }
 
     /* The adviser's report replaces this file once the run succeeds:
      * it must not be --out, the --dump-hw-out file, the bus profile,
-     * the hot-spot report, an input, a file in the system directory
+     * the hot-spot report, a VJ_BUS_TRACE the caller set, a timeline
+     * file, an input, a file in the system directory
      * or a BIOS image the core loads, also through a link. */
     adv_env = getenv("VJ_ADVISOR");
     for (k = 0; adv_env && adv_env[0] && k < num_other; k++)
@@ -2027,6 +2062,9 @@ int main(int argc, char **argv)
             || (want_dump && trace_clash(adv_env, dump_path))
             || trace_clash(adv_env, profile_path)
             || (hs_dest[0] && trace_clash(adv_env, hs_dest))
+            || trace_clash(adv_env, inh_trace)
+            || (tl_csv && trace_clash(adv_env, tl_csv))
+            || (tl_json && trace_clash(adv_env, tl_json))
             || existing_under_dir(adv_env, system_dir)
             || bios_clash(adv_env, system_dir ? system_dir : "/tmp")))
     {
@@ -2063,6 +2101,7 @@ int main(int argc, char **argv)
             || (hs_dest[0] && trace_clash(out_link, hs_dest))
             || (adv_env && adv_env[0] && trace_clash(out_link, adv_env))
             || (trace_spec && trace_clash(out_link, trace_out))
+            || trace_clash(out_link, inh_trace)
             || (itrace_path && (trace_clash(out_link, itrace_path)
                                 || trace_clash(out_link, itrace_part)))
             || (tl_csv && trace_clash(out_link, tl_csv))
@@ -2250,7 +2289,8 @@ int main(int argc, char **argv)
 
         /* Nor a BIOS image the core loads from the system directory (or
          * from /tmp by default), any file already there, the hot-spot
-         * report, or another input given on the command line. */
+         * report, a VJ_BUS_TRACE the caller set, a timeline file, or
+         * another input given on the command line. */
         for (k = 0; k < num_other; k++)
             if (trace_clash(itrace_path, other_files[k])
                 || trace_clash(itrace_part, other_files[k]))
@@ -2258,6 +2298,12 @@ int main(int argc, char **argv)
         if (k < num_other
             || (hs_dest[0] && (trace_clash(itrace_path, hs_dest)
                                || trace_clash(itrace_part, hs_dest)))
+            || trace_clash(itrace_path, inh_trace)
+            || trace_clash(itrace_part, inh_trace)
+            || (tl_csv && (trace_clash(itrace_path, tl_csv)
+                           || trace_clash(itrace_part, tl_csv)))
+            || (tl_json && (trace_clash(itrace_path, tl_json)
+                            || trace_clash(itrace_part, tl_json)))
             || existing_under_dir(itrace_path, system_dir)
             || existing_under_dir(itrace_part, system_dir)
             || bios_clash(itrace_path, system_dir ? system_dir : "/tmp")

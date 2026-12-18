@@ -268,7 +268,12 @@ The time the tool itself spends hashing each frame is subtracted.
   leaves the file in place, with all frames in it, warmup included.
   Otherwise it uses a temporary file and removes it.
 - Without `--bus-trace`, a `VJ_BUS_TRACE` already in the environment still
-  makes the core trace, but `bus_trace` reads `null`.
+  makes the core trace, but `bus_trace` reads `null`.  The run's other
+  outputs keep off that file: `--out` (also through a link),
+  `--dump-hw-out`, a timeline file, the hot-spot or adviser report or the
+  instruction trace naming it is a usage error (exit 2) before the run
+  starts.  The hot-spot report, the adviser's report and the instruction
+  trace (or its `.part` file) must not name a timeline file either.
 - In the same way, if `VJ_ADVISOR` is already set, `--advisor` is implied
   and the report is left in that file.  The adviser writes to a temporary
   file beside it, which replaces it only when the run succeeds: a failed
