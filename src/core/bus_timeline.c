@@ -1055,12 +1055,13 @@ static void bustl_stop(void)
    bustl_free();
 }
 
+static void bustl_restart(void);
+
 /* Recompute what is in effect from the two requests. */
 static int bustl_apply(void)
 {
-   int on, use_dbg = 0, m;
+   int on, use_dbg = 0;
    uint32_t cap = 0, first = 0, last = BUSTL_MAX_LINE;
-   uint64_t now;
 
    if (dbg_on)
    {
@@ -1105,6 +1106,17 @@ static int bustl_apply(void)
    eff_capture = cap;
    eff_first = first;
    eff_last = last;
+   bustl_restart();
+   return 1;
+}
+
+/* Record again from scratch: nothing captured, nothing waiting, and
+ * frame 1 is the next whole frame. */
+static void bustl_restart(void)
+{
+   int m;
+   uint64_t now;
+
    have_snap = 0;
    now = bustl_now(BUSTL_M68K);
    frame_start = now;
@@ -1124,7 +1136,6 @@ static int bustl_apply(void)
    pend_due = 0xFFFFFFFFu;
    busTimelineOn = 1;
    busTimelineActive = 0;
-   return 1;
 }
 
 static void bustl_range(uint32_t *first, uint32_t *last)
@@ -1209,6 +1220,13 @@ void bus_timeline_shutdown(void)
    opt_csv[0] = '\0';
    opt_json[0] = '\0';
    bustl_stop();
+}
+
+void bus_timeline_state_loaded(void)
+{
+   /* Off, or its frame N already written: nothing to restart. */
+   if (eff_valid)
+      bustl_restart();
 }
 
 /* A percentage with two decimals, from integers: "%.2f" prints a comma

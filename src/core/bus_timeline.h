@@ -151,6 +151,11 @@ int bus_timeline_debug(int on, uint32_t first_line, uint32_t last_line);
 /* Stop everything, free the buffers, forget both requests. */
 void bus_timeline_shutdown(void);
 
+/* A savestate was just loaded: the clock jumped, so drop the frame in
+ * progress, the waiting charges and the last captured frame, and record
+ * again from the next whole frame (frame 1).  Both requests stay. */
+void bus_timeline_state_loaded(void);
+
 /* The last captured frame, or NULL.  Valid until the next capture or
  * shutdown. */
 const struct BusTlFrame *bus_timeline_last(void);

@@ -5800,6 +5800,11 @@ bool retro_unserialize(const void *data, size_t size)
     * could commit against a partner write issued after the load. */
    M68KResetRiscWordLatch();
 
+   /* The bus timeline's frame in progress, waiting charges and cursors
+    * are on the clock before the load: record again from the next whole
+    * frame (observation only, never serialized). */
+   bus_timeline_state_loaded();
+
    return true;
 }
 

@@ -981,6 +981,44 @@ int main(void)
     }
 #endif
 
+    /* ---- savestate load ----------------------------------------------- */
+    /* A load moves the clock (here back): the frame in progress, a charge
+     * still waiting and the rows' cursors are the old timeline's, so the
+     * next frame is recorded from scratch as frame 1. */
+    bus_timeline_shutdown();
+    memset(&req, 0, sizeof(req));
+    req.on = 1;
+    req.capture_frame = 0;
+    req.last_line = BUSTL_MAX_LINE;
+    clk_now = 10000.0;
+    bus_timeline_configure(&req, count_log);
+    BUSTL_BEGIN_FRAME();
+    BUSTL_HALFLINE(0);
+    clk_now = 10300.0;
+    BUSTL_END_FRAME();
+    clk_ahead_master = BUSTL_GPU;
+    clk_ahead = 50.0;
+    BUSTL_ACCESS(BUSTL_GPU, 500);            /* waits: own clock 10350  */
+    clk_ahead_master = -1;
+    for (i = 0; i < 10; i++)
+        BUSTL_ACCESS(BUSTL_M68K, 1000);      /* M68K row runs to 10400  */
+    clk_now = 5000.0;                        /* the loaded state's clock */
+    bus_timeline_state_loaded();
+    check(busTimelineOn == 1 && bus_timeline_last() == NULL,
+          "state load: still on, the old frame is dropped");
+    BUSTL_BEGIN_FRAME();
+    BUSTL_HALFLINE(0);
+    BUSTL_ACCESS(BUSTL_M68K, 800);           /* 0..8                     */
+    clk_now = 5300.0;
+    BUSTL_END_FRAME();
+    f = bus_timeline_last();
+    check(f && f->frame == 1 && f->frame_clks == 300
+          && count_master(f, BUSTL_GPU) == 0 && f->busy[BUSTL_GPU] == 0
+          && count_master(f, BUSTL_M68K) == 1
+          && span_is(find_span(f, BUSTL_M68K, 0), 0, 8, 8, 0)
+          && f->busy[BUSTL_M68K] == 8 && well_formed(f),
+          "state load: the next frame holds only its own charges");
+
     /* ---- off again ---------------------------------------------------- */
     bus_timeline_shutdown();
     check(busTimelineOn == 0 && busTimelineActive == 0 && bus_timeline_last() == NULL,
