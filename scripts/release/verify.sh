@@ -70,7 +70,7 @@ macho_signature() { # <file> -> "Developer ID (TEAM)" | "ad-hoc" | "none" | "oth
   have codesign || { echo "unknown (no codesign on this host)"; return; }
   local info auth team
   if ! info=$(codesign -dvv "$1" 2>&1); then echo "none"; return; fi
-  if printf '%s\n' "$info" | grep -q '^Signature=adhoc'; then echo "ad-hoc"; return; fi
+  if grep -q '^Signature=adhoc' <<<"$info"; then echo "ad-hoc"; return; fi
   auth=$(printf '%s\n' "$info" | grep -c '^Authority=Developer ID Application:' || true)
   team=$(printf '%s\n' "$info" | sed -n 's/^TeamIdentifier=//p' | head -1)
   if [ "$auth" -gt 0 ] && codesign --verify --strict "$1" >/dev/null 2>&1; then
@@ -81,7 +81,10 @@ macho_signature() { # <file> -> "Developer ID (TEAM)" | "ad-hoc" | "none" | "oth
 }
 spctl_notarized() { # <file-or-app> -> 0 when Gatekeeper reports a notarization ticket
   have spctl || return 1
-  spctl -a -t exec -vv "$1" 2>&1 | grep -q 'source=Notarized Developer ID'
+  # Both must hold: spctl accepts it, and says why.  (Not a pipe: grep -q may close it early, which pipefail reports as a failure.)
+  local out
+  out="$(spctl -a -t exec -vv "$1" 2>&1)" || return 1
+  grep -q 'source=Notarized Developer ID' <<<"$out"
 }
 stapled() { have xcrun && xcrun stapler validate "$1" >/dev/null 2>&1; }
 

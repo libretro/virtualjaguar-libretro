@@ -66,6 +66,7 @@ int TomLinePackRGB(int idx, uint16_t color, uint32_t *out);
 
 int TOMIRQEnabled(int irq);
 uint16_t TOMIRQControlReg(void);
+int TOMIRQRequestActive(void);
 void TOMSetIRQLatch(int irq, int enabled);
 void TOMExecPIT(uint32_t cycles);
 void TOMSetPendingJERRYInt(void);

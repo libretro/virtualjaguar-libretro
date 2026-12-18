@@ -71,6 +71,10 @@ private:
 // priority).
 inline bool captureRoutesFirst(bool recordingKeyWaiting, bool otherBindingCapturing) { return recordingKeyWaiting && !otherBindingCapturing; }
 
+// Whether a wait for a new recording key is over because nobody draws it any more: the Keys section stamps the frame number each time it
+// draws with a wait active, so a gap of more than two frames means its tab or window was closed.
+inline bool captureWaitExpired(int frameNow, int frameLastDrawn) { return frameNow - frameLastDrawn > 2; }
+
 // The config keys and what they hold: the string form of the key, "" meaning the default.
 extern const char* const kRecordToggleKeySetting;   // "record.key.toggle"
 extern const char* const kRecordPauseKeySetting;    // "record.key.pause"

@@ -51,9 +51,9 @@ or endorsed by Atari. Atari and Jaguar names belong to their respective owners.
 
 ## Links
 
-- Website: https://jaguar.provenance-emu.com/
+- Website: https://virtualjaguar.org/
 - Support: https://github.com/libretro/virtualjaguar-libretro/issues
-- Privacy: https://jaguar.provenance-emu.com/privacy.html
+- Privacy: https://virtualjaguar.org/privacy.html
 - Source/license: https://github.com/libretro/virtualjaguar-libretro
 
 ## Keywords (draft)
