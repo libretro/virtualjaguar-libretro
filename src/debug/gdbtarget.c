@@ -1022,6 +1022,11 @@ const struct GDBTargetOps *GDBDspOps(void)
 static struct GDBSession gdbSession;
 static char gdbRxBuf[GDB_PACKET_MAX];
 static int  gdbRxLen = 0;
+/* When bytes last arrived from the client (time(NULL)), and how long an
+ * unfinished binary packet holding a raw 0x03 may sit with no new bytes
+ * before that 0x03 counts as a ^C (seconds by time(): a 1-2 s wait). */
+static time_t gdbRxLastTime = 0;
+#define GDB_BINARY_STALL_SECONDS 2
 static int  gdbHaltedTarget = -1;
 static int  gdbHaltTimeoutSeconds = 0;
 static int  gdbClientWasPresent = 0;
@@ -1266,6 +1271,7 @@ static int GDBPumpOnce(int *resumeRequested, int *resumeIsStep)
          break;
 
       gdbRxLen += n;
+      gdbRxLastTime = time(NULL);
    }
 
    for (;;)
@@ -1318,7 +1324,12 @@ static int GDBPumpOnce(int *resumeRequested, int *resumeIsStep)
        * packet, 0x03 and all, and an unfinished binary packet is waited
        * for. If that binary packet was in fact abandoned, the next
        * packet's '#' completes the frame with a bad checksum, and the
-       * ^C is honoured then. */
+       * ^C is honoured then; and a client that sends nothing after its
+       * ^C is not left waiting: once no byte has arrived for
+       * GDB_BINARY_STALL_SECONDS, the frame's LAST 0x03 (the ^C a client
+       * sends after giving up, not the data before it) is honoured and
+       * the frame dropped. A valid binary packet split after a 0x03 has
+       * its next bytes long before that. */
       {
          int complete = (hashAt >= 0 && hashAt + 3 <= gdbRxLen);
          int frameEnd = complete ? hashAt + 3 : gdbRxLen;
@@ -1342,7 +1353,22 @@ static int GDBPumpOnce(int *resumeRequested, int *resumeIsStep)
             }
             else if (GDBIsBinaryPacket(gdbRxBuf + dollarAt + 1,
                                        intrAt - (dollarAt + 1)))
-               intrAt = -1;
+            {
+               if (difftime(time(NULL), gdbRxLastTime) >=
+                   GDB_BINARY_STALL_SECONDS)
+               {
+                  for (i = frameEnd - 1; i > intrAt; i--)
+                  {
+                     if (gdbRxBuf[i] == 0x03)
+                     {
+                        intrAt = i;
+                        break;
+                     }
+                  }
+               }
+               else
+                  intrAt = -1;
+            }
          }
          if (intrAt >= 0)
          {

@@ -10,7 +10,8 @@
  * the GPU, and that a raw ^C (0x03) halts a running machine with T02 --
  * also when it shares a pump pass with a step, or follows a packet the
  * client abandoned part-way, but not when the 0x03 is data of a binary
- * X packet -- and that a step of a 68K in STOP (which
+ * X packet (unless that X packet was abandoned too: then once the line
+ * stays quiet) -- and that a step of a 68K in STOP (which
  * never reaches its instruction hook) is still answered. A 'P' of the
  * GPU's and the DSP's FLAGS re-selects the register bank (REGPAGE) and
  * sets the N/C/Z the RISC branches on, and a 'G' that changes REGPAGE
@@ -714,6 +715,24 @@ static void session(step_ctx *c)
         send(c->fd, "\x03", 1, 0);
         n = wait_stop(c, NULL, r, sizeof(r));
         check(c, n > 0 && strncmp(r, "T02", 3) == 0, "a real ^C after them halts with T02", r);
+
+        /* An X write the client abandons part-way, then ^Cs: the 0x03
+         * sits inside an unfinished binary frame, where it could be data,
+         * so it is held -- but only until the line has been quiet for the
+         * stub's bound (a second or two). Then the ^C is honoured and the
+         * broken frame dropped. */
+        if (send_packet(c, "c") < 0)
+            c->failed++;
+        usleep(100000);
+        send(c->fd, "$X2000,4:\x01\x02", 11, 0);   /* never finished */
+        usleep(50000);
+        send(c->fd, "\x03", 1, 0);
+        n = wait_stop(c, NULL, r, sizeof(r));
+        check(c, n > 0 && strncmp(r, "T02", 3) == 0,
+              "^C behind an abandoned X write halts with T02 once the line goes quiet", r);
+        n = cmd(c, "p11", r, sizeof(r));
+        check(c, n > 0 && strcmp(r, "0000101a") == 0,
+              "the abandoned X frame was dropped (next packet answers)", r);
     }
 
     n = cmd(c, "D", r, sizeof(r));
