@@ -1,4 +1,4 @@
-# Build and deploy the GitHub Pages site (https://jaguar.provenance-emu.com/).
+# Build and deploy the GitHub Pages site (https://virtualjaguar.org/).
 #
 # The site is generated from committed repo data by scripts/build_site.py
 # (python3 stdlib only). It rebuilds on every push to develop that touches

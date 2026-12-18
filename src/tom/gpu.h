@@ -68,6 +68,23 @@ int GPUCanCaptureIRQ(void);
 int GPUOPInterruptEnabled(void);
 void GPUDumpState(const char *tag);
 
+/* Read-only register snapshot for the hardware-state dump
+ * (src/debug/hwdump.c, issue #1324).  Copies the internal registers the
+ * MMIO read path would show, without that path's side effect: the live
+ * Z/C/N bits are merged into `flags` here and NOT written back to
+ * gpu_flags, so a dump leaves the machine exactly as it was. */
+typedef struct
+{
+	uint32_t flags;   /* G_FLAGS as read: live Z/C/N, CLR bits read 0 */
+	uint32_t mtxc;    /* G_MTXC   */
+	uint32_t mtxa;    /* G_MTXA   */
+	uint32_t end;     /* G_END    */
+	uint32_t hidata;  /* G_HIDATA */
+	uint32_t remain;  /* G_REMAIN */
+	uint32_t divctrl; /* G_DIVCTRL (write-only on hardware) */
+} GPUDbgRegs;
+void GPUDbgGetRegs(GPUDbgRegs *o);
+
 // GPU interrupt numbers (from $F00100, bits 4-8)
 
 enum { GPUIRQ_CPU = 0, GPUIRQ_DSP, GPUIRQ_TIMER, GPUIRQ_OBJECT, GPUIRQ_BLITTER };

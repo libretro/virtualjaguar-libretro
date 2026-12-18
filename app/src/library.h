@@ -202,7 +202,7 @@ std::string urlEncode(const std::string& s);   // RFC 3986 unreserved kept, the 
 extern const char* const kThumbBase;           // "https://thumbnails.libretro.com/"
 extern const char* const kThumbSystem;         // "Atari - Jaguar"
 extern const char* const kThumbSystemCd;       // "Atari - Jaguar CD" (the site mirror's system folder)
-extern const char* const kMirrorBase;          // "https://jaguar.provenance-emu.com/thumbnails/"
+extern const char* const kMirrorBase;          // "https://virtualjaguar.org/thumbnails/"
 extern const char* const kThumbTypes[3];       // Named_Boxarts, Named_Titles, Named_Snaps
 std::string thumbnailUrl(const std::string& type, const std::string& title, const std::string& base = kThumbBase,
                          const char* system = kThumbSystem);

@@ -287,12 +287,24 @@ private:
             r.detail = tail;
             return r;
         }
+        if (images && !wroteFrame(pathFromUtf8(claim_.workPath()))) return fail("ffmpeg finished but wrote no pictures");
         if (!images && (fs::file_size(pathFromUtf8(claim_.workPath()), ec) == 0 || ec)) return fail("ffmpeg finished but wrote no data");
         if (!claim_.publish(err)) return fail(err);   // the work becomes the output (only over the placeholder this job made)
         CloseResult ok;
         ok.detail = tail;   // warnings, if any
         ctl.setProgress(1.0);
         return ok;
+    }
+
+    // Whether an image sequence's folder holds at least one picture (frame_NNNNNN.*, buildExportArgs): the sound alone is not an export.
+    static bool wroteFrame(const fs::path& folder)
+    {
+        std::error_code ec;
+        for (fs::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec)) {
+            std::error_code sizeEc;
+            if (pathToUtf8(it->path().filename()).rfind("frame_", 0) == 0 && fs::file_size(it->path(), sizeEc) > 0 && !sizeEc) return true;
+        }
+        return false;
     }
 
     // The failure; what this job made is removed first (and only that: made_ is set once this job created the output itself).

@@ -111,13 +111,19 @@ check_rc "no secret: exits 0" "$RC" 0 "$OUT"
 check_has "no secret: loud warning" "$OUT" "::warning title=SHA256SUMS.txt is NOT signed::"
 check_has "no secret: signed=false" "$(cat "$T/out1")" "signed=false"
 [ ! -e "$T/rel/SHA256SUMS.txt.minisig" ] && pass "no secret: no .minisig" || fail "no secret: no .minisig"
+# The release key is Ed25519. minisign 2.0 makes SLH-DSA keys (signature in
+# .minisig2) unless told -E, an option 0.12 and older reject.
+mk_minikey() { # base path
+  printf 'pw\npw\n' | minisign -G -E -f -p "$1.pub" -s "$1.key" >/dev/null 2>&1 \
+    || printf 'pw\npw\n' | minisign -G -f -p "$1.pub" -s "$1.key" >/dev/null 2>&1
+}
 if have minisign; then
-  printf 'pw\npw\n' | minisign -G -f -p "$T/k.pub" -s "$T/k.key" >/dev/null 2>&1
-  printf 'pw\npw\n' | minisign -G -f -p "$T/other.pub" -s "$T/other.key" >/dev/null 2>&1
+  mk_minikey "$T/k"
+  mk_minikey "$T/other"
   OUT=$(MINISIGN_SECRET_KEY="$(cat "$T/k.key")" MINISIGN_PASSWORD=pw MINISIGN_PUBKEY_FILE="$T/k.pub" LANE=nightly GITHUB_OUTPUT="$T/out2" bash "$S/sign-sums.sh" "$T/rel" 2>&1); RC=$?
   check_rc "signs with a key" "$RC" 0 "$OUT"
   check_has "signed=true" "$(cat "$T/out2")" "signed=true"
-  minisign -Vm "$T/rel/SHA256SUMS.txt" -p "$T/k.pub" -q >/dev/null 2>&1 && pass ".minisig verifies with the public key" || fail ".minisig verifies with the public key"
+  [ -s "$T/rel/SHA256SUMS.txt.minisig" ] && minisign -Vm "$T/rel/SHA256SUMS.txt" -p "$T/k.pub" -q >/dev/null 2>&1 && pass ".minisig verifies with the public key" || fail ".minisig verifies with the public key"
   check_has "trusted comment names the lane" "$(cat "$T/rel/SHA256SUMS.txt.minisig")" "virtualjaguar-libretro nightly"
   OUT=$(MINISIGN_SECRET_KEY="$(cat "$T/k.key")" MINISIGN_PASSWORD=pw MINISIGN_PUBKEY_FILE="$T/other.pub" GITHUB_REF=refs/heads/develop GITHUB_OUTPUT="$T/out3" bash "$S/sign-sums.sh" "$T/rel" 2>&1); RC=$?
   check_rc "key/pubkey mismatch on develop: warns" "$RC" 0 "$OUT"

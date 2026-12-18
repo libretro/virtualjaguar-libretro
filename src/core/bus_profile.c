@@ -418,8 +418,8 @@ void bus_profile_configure(int mask, const char *json_path,
    req_valid = 1;
    req_mask = mask;
    req_path[0] = '\0';
-   if (mask & BUSPROF_OUT_JSON)
-      strcpy(req_path, json_path);
+   if (mask & BUSPROF_OUT_JSON)   /* under BUSPROF_PATH_MAX: checked on entry */
+      memcpy(req_path, json_path, strlen(json_path) + 1);
    out_log = log_fn;
    if (mask & BUSPROF_OUT_JSON)
    {

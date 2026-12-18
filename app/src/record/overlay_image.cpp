@@ -324,14 +324,14 @@ bool rasterizeSvg(const ImageAsset& a, int dw, int dh, Bitmap& out, double maxWo
     out = Bitmap();
     if (!a.svg || dw <= 0 || dh <= 0 || dw > kImageMaxSide || dh > kImageMaxSide) return false;
     NSVGimage* img = static_cast<NSVGimage*>(a.svg.get());
-    NSVGrasterizer* r = nsvgCreateRasterizer();
-    if (!r) return false;
-    out.reset(dw, dh);
-    std::vector<unsigned char> buf(size_t(dw) * size_t(dh) * 4, 0);
     const float sx = float(dw) / img->width, sy = float(dh) / img->height;
     // The rasterizer keeps positions in 22.10 fixed point: at this scale nothing may reach past 400000 pixels (the strokes included).
     if (!(a.svgExtent * std::min(sx, sy) <= 400000.0f)) return false;
     if (svgWork(img, std::min(sx, sy), dh) > maxWork) return false;   // too detailed to draw on every picture at this size
+    NSVGrasterizer* r = nsvgCreateRasterizer();   // after the checks: nothing between here and its delete returns
+    if (!r) return false;
+    out.reset(dw, dh);
+    std::vector<unsigned char> buf(size_t(dw) * size_t(dh) * 4, 0);
     nsvgRasterize(r, img, 0, 0, std::min(sx, sy), buf.data(), dw, dh, dw * 4);
     nsvgDeleteRasterizer(r);
     for (size_t i = 0; i < out.px.size(); ++i) out.px[i] = pack(buf.data() + i * 4);
