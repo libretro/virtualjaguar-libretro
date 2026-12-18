@@ -10,7 +10,14 @@
 #       the default DRAM Timing ("measured");
 #   (c) DETERMINISM: two runs of the same command are byte-identical once
 #       the "host" object (wall-clock numbers) is removed;
-#   (d) a ROM the core rejects gives a non-zero exit and no JSON.
+#   (d) a ROM the core rejects gives a non-zero exit and no JSON;
+#   (e) --dump-hw (docs/hw-state-dump.md) leaves the emulation alone: the
+#       report, video_hash included, is byte-identical (host cut) with and
+#       without a dump, and the JSON dump parses with every section in it;
+#   (f) --out naming the --dump-hw-out file (same string, or a second name
+#       for it) is refused and never truncates the dump.
+#   (g) --advisor adds an "advisor" object for exactly the measured
+#       window and changes no other emulated number.
 #
 # Works with a plain `make` core and with a TEST_EXPORTS=1 core.
 #
@@ -97,7 +104,7 @@ for key, kind in (("schema_version", int), ("rom", str), ("rom_size", int),
                   ("refresh_hz", num), ("unique_frames", int),
                   ("game_fps", num), ("game_frame_runs", int),
                   ("game_frame_ms_avg", num), ("game_frame_ms_worst", num),
-                  ("bus", dict), ("host", dict)):
+                  ("video_hash", str), ("bus", dict), ("host", dict)):
     need(d, key, kind)
 if "load_state" not in d:
     sys.exit("FAIL: missing key load_state")
@@ -134,6 +141,7 @@ def expect(cond, what):
 expect(d["schema_version"] == 1, "schema_version != 1")
 expect(d["rom"] == "yarc.j64", "rom is %r" % d["rom"])
 expect(re.fullmatch(r"[0-9a-f]{8}", d["rom_crc32"]), "rom_crc32 format")
+expect(re.fullmatch(r"[0-9a-f]{16}", d["video_hash"]), "video_hash format")
 expect(d["dram_timing"] == "measured", "dram_timing default not measured")
 expect(d["options"].get("virtualjaguar_dram_timing") == "measured",
        "options lacks the dram_timing default")
@@ -174,7 +182,7 @@ if [ -s "$WORK/b.stdout" ]; then
     exit 1
 fi
 
-# (e) --advisor: an "advisor" object for exactly the measured window, and
+# (g) --advisor: an "advisor" object for exactly the measured window, and
 # every other emulated number unchanged (the adviser only observes).
 "$BENCH" "$CORE" "$ROM" "${ARGS[@]}" --advisor --out "$WORK/c.json" \
     2> "$WORK/c.err" || {
@@ -236,11 +244,87 @@ if ! grep -q "vjbench: the core failed to load ROM" "$WORK/bad.err"; then
     exit 1
 fi
 
+# (e) --dump-hw: same report with and without a dump, text and JSON.
+"$BENCH" "$CORE" "$ROM" "${ARGS[@]}" --dump-hw 60 --dump-hw-format json \
+    --dump-hw-out "$WORK/hw.json" > "$WORK/c.json" 2> "$WORK/c.err" || {
+    echo "FAIL: vjbench --dump-hw (json) exited non-zero" >&2
+    cat "$WORK/c.err" >&2
+    exit 1
+}
+"$BENCH" "$CORE" "$ROM" "${ARGS[@]}" --dump-hw 0 \
+    > "$WORK/d.json" 2> "$WORK/hw.txt" || {
+    echo "FAIL: vjbench --dump-hw (text, stderr) exited non-zero" >&2
+    cat "$WORK/hw.txt" >&2
+    exit 1
+}
+python3 - "$WORK/a.json" "$WORK/c.json" "$WORK/d.json" "$WORK/hw.json" \
+    "$WORK/hw.txt" <<'PY'
+import json
+import re
+import sys
+
+host_re = re.compile(r',\s*"host":\{[^{}]*\}\}\s*\Z')
+cut = [host_re.sub("}\n", open(p).read()) for p in sys.argv[1:4]]
+if not (cut[0] == cut[1] == cut[2]):
+    sys.exit("FAIL: --dump-hw changed the emulation (report differs):\n%s\n---\n%s"
+             % (cut[0], cut[1] if cut[0] != cut[1] else cut[2]))
+hw = json.load(open(sys.argv[4]))
+for sec in ("meta", "tom", "op_list", "blitter", "jerry", "interrupts",
+            "gpu", "dsp", "m68k"):
+    if sec not in hw:
+        sys.exit("FAIL: hw dump lacks section %s" % sec)
+if hw["meta"]["frame"] != 60:
+    sys.exit("FAIL: hw dump frame is %r, expected 60" % hw["meta"]["frame"])
+if hw["tom"]["timing"]["line_rate_hz"] <= 0 or hw["op_list"]["objects"] < 1:
+    sys.exit("FAIL: hw dump timing / op list empty")
+if len(hw["gpu"]["bank0"]) != 32 or len(hw["m68k"]["d"]) != 8:
+    sys.exit("FAIL: hw dump register arrays")
+txt = open(sys.argv[5]).read()
+if "[m68k]" not in txt or "[op_list]" not in txt:
+    sys.exit("FAIL: text hw dump on stderr lacks sections")
+print("vjbench_test: --dump-hw leaves the report (video_hash %s) identical"
+      % json.loads(cut[0])["video_hash"])
+PY
+
+# (f) --out must never truncate the --dump-hw-out file.  The same string is
+# a usage error before the run (exit 2, nothing written); a second name for
+# it (here with a "./" in it, the file does not exist yet) is caught once
+# the dump exists: exit 1, the dump kept intact, no report.
+if "$BENCH" "$CORE" "$ROM" --warmup 0 --frames 2 --dump-hw 1 \
+        --dump-hw-out "$WORK/same.out" --out "$WORK/same.out" \
+        > "$WORK/same.stdout" 2> "$WORK/same.err"; then
+    echo "FAIL: vjbench accepted the same file for --out and --dump-hw-out" >&2
+    exit 1
+elif [ $? -ne 2 ] || [ -e "$WORK/same.out" ] || [ -s "$WORK/same.stdout" ]; then
+    echo "FAIL: same --out/--dump-hw-out: want exit 2 and nothing written" >&2
+    exit 1
+fi
+if "$BENCH" "$CORE" "$ROM" --warmup 0 --frames 2 --dump-hw 1 \
+        --dump-hw-format json --dump-hw-out "$WORK/alias.out" \
+        --out "$WORK/./alias.out" \
+        > "$WORK/alias.stdout" 2> "$WORK/alias.err"; then
+    echo "FAIL: vjbench accepted a second name of --dump-hw-out as --out" >&2
+    exit 1
+fi
+python3 - "$WORK/alias.out" <<'PY2'
+import json
+import sys
+d = json.load(open(sys.argv[1]))
+if "schema_version" in d or "meta" not in d:
+    sys.exit("FAIL: --out overwrote the --dump-hw-out file")
+PY2
+if [ -s "$WORK/alias.stdout" ]; then
+    echo "FAIL: vjbench printed a report after refusing --out" >&2
+    exit 1
+fi
+
 # A typo in the script must fail, not print a benchmark of something else.
 for BAD in "--frames 12abc" "--frames" "--press" "--load-state" \
            "--warmup 4294967295" "--warmup 5x" "--press nope:a:1" \
            "--press 10:a:x" "--press 10:a:0" "--press 10" \
-           "--frmaes 10" "extra-positional"; do
+           "--frmaes 10" "extra-positional" "--dump-hw" "--dump-hw x" \
+           "--dump-hw 5 --dump-hw 6" "--dump-hw-format xml" \
+           "--dump-hw 100000"; do
     # $BAD deliberately unquoted: it is a flag plus an optional value.
     if "$BENCH" "$CORE" "$ROM" $BAD > "$WORK/arg.json" 2> "$WORK/arg.err"; then
         echo "FAIL: vjbench accepted '$BAD'" >&2
