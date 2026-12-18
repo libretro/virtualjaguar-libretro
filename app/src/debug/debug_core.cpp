@@ -330,6 +330,24 @@ int DebugCore::texReplaceReload() {
     return f->texreplace_reload();
 }
 
+bool DebugCore::hwDumpSupported() const {
+    const vj_debug_iface* f = iface();
+    return f && f->size >= offsetof(vj_debug_iface, hw_dump) + sizeof f->hw_dump && f->hw_dump;
+}
+
+bool DebugCore::hwDump(unsigned flags, std::string& out) const {
+    out.clear();
+    if (!hwDumpSupported()) return false;
+    const vj_debug_iface* f = iface();
+    const int n = f->hw_dump(nullptr, 0, flags);   // the size, then the dump: both on this thread, nothing runs between
+    if (n <= 0) return false;
+    std::string buf(static_cast<size_t>(n) + 1, '\0');
+    if (f->hw_dump(&buf[0], static_cast<unsigned>(buf.size()), flags) != n) return false;
+    buf.resize(static_cast<size_t>(n));
+    out.swap(buf);
+    return true;
+}
+
 unsigned DebugCore::frameNumber() const {
     const vj_debug_iface* f = iface();
     return f && f->frame_number ? f->frame_number() : 0u;
