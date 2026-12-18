@@ -950,15 +950,30 @@ int main(int argc, char **argv)
          * between the two.  Left empty, it means the core wrote no
          * report. */
         own_advisor = 1;
-        setenv("VJ_ADVISOR", advisor_path, 1);
+        /* Unchecked, a failed update would leave a caller's VJ_ADVISOR in
+         * place: the core would write there, and the empty temp file
+         * would then replace that report. */
+        if (setenv("VJ_ADVISOR", advisor_path, 1) != 0)
+        {
+            fprintf(stderr, "vjbench: cannot set VJ_ADVISOR\n");
+            goto fail;
+        }
     }
     if (want_advisor)
     {
         char num[16];
         snprintf(num, sizeof(num), "%u", cfg.frames);
-        setenv("VJ_ADVISOR_EVERY", num, 1);
+        if (setenv("VJ_ADVISOR_EVERY", num, 1) != 0)
+        {
+            fprintf(stderr, "vjbench: cannot set VJ_ADVISOR_EVERY\n");
+            goto fail;
+        }
         snprintf(num, sizeof(num), "%u", warmup);
-        setenv("VJ_ADVISOR_SKIP", num, 1);
+        if (setenv("VJ_ADVISOR_SKIP", num, 1) != 0)
+        {
+            fprintf(stderr, "vjbench: cannot set VJ_ADVISOR_SKIP\n");
+            goto fail;
+        }
     }
 
     /* Bus numbers are zero without DRAM Timing: default it on. */

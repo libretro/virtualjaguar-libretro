@@ -574,6 +574,11 @@ uint64_t dsp_pipe_score_by_op[64];
 uint64_t dsp_pipe_issue_total = 0;
 uint64_t dsp_pipe_ticks_total = 0;
 uint64_t dsp_pipe_ext_total   = 0;
+/* Of the stalls above, the wall-time ones (system clocks): waits on the
+ * gateway and on pending external loads (risc_pipe_counters.h).  Same
+ * epoch as dsp_pipe_stall_total.  Read through DSPGetPipeCounters(). */
+static uint64_t dsp_pipe_stall_wall = 0;
+static uint64_t dsp_pipe_stall_score_wall = 0;
 
 /* Operand classification per DSP opcode.  Bit 0: field 1 names a
  * register this op reads.  Bit 1: field 2 names a register this op
@@ -712,7 +717,12 @@ static void DSPPipeCheckUse(uint32_t index)
 	if (wait)
 	{
 		if (wait_is_ext)
+		{
 			dsp_bus_stall += wait;
+			dsp_pipe_stall_wall += wait;
+			dsp_pipe_stall_score_wall += wait;	/* only a scoreboard
+								 * wait can be external */
+		}
 		else
 			dsp_pipe_core_stall += wait;
 		dsp_pipe_stall_total += wait;
@@ -790,6 +800,7 @@ static void DSPPipeMemAccess(uint32_t addr, int isLoad, int isLong)
 	{
 		dsp_bus_stall += (uint32_t)(t - t0);
 		dsp_pipe_stall_total += t - t0;
+		dsp_pipe_stall_wall += t - t0;
 	}
 	cost = bus_arbiter_dsp_access(addr, isLong);
 	done = t + DSP_PIPE_EXT_ISSUE + DSP_PIPE_GRANT_CLKS + cost
@@ -1604,6 +1615,8 @@ void DSPGetPipeCounters(struct RiscPipeCounters *out)
 	out->stall_flags = dsp_pipe_stall_flags;
 	out->stall_extra = dsp_pipe_stall_extra;
 	out->ext         = dsp_pipe_ext_total;
+	out->stall_wall  = dsp_pipe_stall_wall;
+	out->stall_score_wall = dsp_pipe_stall_score_wall;
 	out->raw_by_op   = dsp_pipe_raw_by_op;
 	out->score_by_op = dsp_pipe_score_by_op;
 }
@@ -1717,6 +1730,8 @@ void DSPReset(void)
 	dsp_pipe_stall_extra  = 0;
 	dsp_pipe_issue_total  = 0;
 	dsp_pipe_ticks_total  = 0;
+	dsp_pipe_stall_wall   = 0;
+	dsp_pipe_stall_score_wall = 0;
 	{
 		unsigned k;
 		for (k = 0; k < 64; k++)

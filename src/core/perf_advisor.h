@@ -146,6 +146,9 @@ struct PerfAdvRisc
    double ticks_per_field;
    double stall_pct;            /* stall ticks / ticks                     */
    double stall_per_field[PERFADV_STALL_COUNT];
+   double stall_wall_per_field; /* of the stalls: external waits, already
+                                 * system clocks (not RISC ticks)          */
+   double score_wall_per_field; /* of the scoreboard stalls: the same     */
    int    top_raw_op;           /* opcode index paying most RAW, -1 none   */
    int    top_score_op;         /* ...most scoreboard, -1 none             */
    double run_ms, bus_ms, stall_ms;

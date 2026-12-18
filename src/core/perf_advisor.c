@@ -113,6 +113,8 @@ struct RiscSum
    uint32_t pipe_frames;          /* fields with Pipeline Timing on      */
    double issue, ticks;
    double stall[PERFADV_STALL_COUNT];
+   double stall_wall;             /* of the stalls: wall time (clocks)   */
+   double score_wall;             /* of the scoreboard ones: wall time   */
    double ext;
    double raw_by_op[64];
    double score_by_op[64];
@@ -288,6 +290,8 @@ static void add_risc(struct RiscSum *s, const struct RiscPipeCounters *cur,
    s->stall[PERFADV_STALL_PORT]  += d64(cur->stall_port, prev->stall_port);
    s->stall[PERFADV_STALL_FLAGS] += d64(cur->stall_flags, prev->stall_flags);
    s->stall[PERFADV_STALL_EXTRA] += d64(cur->stall_extra, prev->stall_extra);
+   s->stall_wall += d64(cur->stall_wall, prev->stall_wall);
+   s->score_wall += d64(cur->stall_score_wall, prev->stall_score_wall);
    classified = d64(cur->stall_score, prev->stall_score)
               + d64(cur->stall_raw, prev->stall_raw)
               + d64(cur->stall_port, prev->stall_port)
@@ -426,7 +430,7 @@ static int top_op(const double *by_op)
 static void fill_risc(struct PerfAdvRisc *r, const struct RiscSum *s,
                       double n, double run, double hl, int ext_measured,
                       double ext_count, double ext_clks, double tick_hz,
-                      double field_ms)
+                      double sys_hz, double field_ms)
 {
    int i;
 
@@ -448,15 +452,25 @@ static void fill_risc(struct PerfAdvRisc *r, const struct RiscSum *s,
    r->stall_measured = s->pipe_frames == (uint32_t)n && s->ticks > 0.0;
    if (r->stall_measured)
    {
-      double st = 0.0;
+      double st = 0.0, wall, core;
       r->ticks_per_field = s->ticks / n;
       for (i = 0; i < PERFADV_STALL_COUNT; i++)
       {
          r->stall_per_field[i] = s->stall[i] / n;
          st += s->stall[i];
       }
+      /* Two time domains: internal stalls are RISC ticks (they speed up
+       * with the RISC Clock Scale), external waits are already system
+       * clocks (memory does not).  Convert only the ticks by the scale. */
+      wall = s->stall_wall < st ? s->stall_wall : st;
+      core = st - wall;
+      r->stall_wall_per_field = wall / n;
+      r->score_wall_per_field =
+         s->score_wall < s->stall[PERFADV_STALL_SCORE]
+            ? s->score_wall / n : r->stall_per_field[PERFADV_STALL_SCORE];
       r->stall_pct = pct(st, s->ticks);
-      r->stall_ms = tick_hz > 0.0 ? st / n / tick_hz * 1000.0 : 0.0;
+      r->stall_ms = (tick_hz > 0.0 ? core / n / tick_hz * 1000.0 : 0.0)
+                  + (sys_hz > 0.0 ? wall / n / sys_hz * 1000.0 : 0.0);
       r->top_raw_op = top_op(s->raw_by_op);
       r->top_score_op = top_op(s->score_by_op);
    }
@@ -614,10 +628,14 @@ static void build_hints(struct PerfAdvReport *r, double n)
             double hpct = pct(hz, c->ticks_per_field);
             double fl = c->stall_per_field[PERFADV_STALL_FLAGS];
             double flpct = pct(fl, c->ticks_per_field);
+            /* Scoreboard waits on external loads are already system
+             * clocks; only the internal ticks scale. */
+            double hz_clks = (hz - c->score_wall_per_field) / scale
+                           + c->score_wall_per_field;
             if (hpct > RULE_HAZARD_PCT)
             {
                add_hint(r, k ? "dsp_data_hazards" : "gpu_data_hazards", proc,
-                        hz / scale, hz / scale, "upper_bound", ADV_HAZARD,
+                        hz_clks, hz_clks, "upper_bound", ADV_HAZARD,
                         REF_HAZARD);
                h = &r->hints[r->nhints - 1];
                sprintf(h->rule, "%s RAW + scoreboard stalls %.1f%% of its "
@@ -735,12 +753,12 @@ static void build_report(struct PerfAdvReport *r, int partial)
              w_bus_frames == w_frames
                 && (w_dram_frames == w_frames || w_gpu.pipe_frames == w_frames),
              w_bus_count[BUSPROF_GPU_BUS], w_bus_x100[BUSPROF_GPU_BUS] / 100.0,
-             hz * (scale > 0.0 ? scale : 1.0), r->field_ms);
+             hz * (scale > 0.0 ? scale : 1.0), hz, r->field_ms);
    fill_risc(&r->dsp, &w_dsp, n, w_dsp_run, w_hl,
              w_bus_frames == w_frames
                 && (w_dram_frames == w_frames || w_dsp.pipe_frames == w_frames),
              w_bus_count[BUSPROF_DSP_BUS], w_bus_x100[BUSPROF_DSP_BUS] / 100.0,
-             hz * (scale > 0.0 ? scale : 1.0), r->field_ms);
+             hz * (scale > 0.0 ? scale : 1.0), hz, r->field_ms);
    r->gpu_blit_wait_clks_per_field = BUSC(BUSPROF_BLIT_GPU_WAIT);
    r->gpu.bus_ms = (r->gpu.ext_clks_per_field
                     + r->gpu_blit_wait_clks_per_field) * clk_ms;

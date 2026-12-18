@@ -43,6 +43,13 @@ struct RiscPipeCounters
    uint64_t stall_flags;    /* flags interlock                             */
    uint64_t stall_extra;    /* movei / indexed load-store issue extras     */
    uint64_t ext;            /* external transfers through the gateway      */
+   /* The part of the stalls above that is WALL time, in system clocks:
+    * waits on the gateway and on pending external loads.  Memory does not
+    * speed up with the RISC Clock Scale, so these are not RISC ticks and
+    * must not be divided by the scale.  The rest of stall_total is
+    * internal RISC time (ticks). */
+   uint64_t stall_wall;       /* every wall-time stall                     */
+   uint64_t stall_score_wall; /* of stall_score: waits on external loads   */
    /* Per opcode (0..63): which instruction paid a RAW / scoreboard stall.
     * Point into the core's own arrays; read only. */
    const uint64_t *raw_by_op;

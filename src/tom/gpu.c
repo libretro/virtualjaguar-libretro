@@ -224,6 +224,11 @@ uint64_t gpu_pipe_stall_flags = 0;
 uint64_t gpu_pipe_stall_extra = 0;   /* MOVEI/indexed issue extras (R16/R6/R7) */
 uint64_t gpu_pipe_issue_total = 0;
 uint64_t gpu_pipe_ticks_total = 0;
+/* Of the stalls above, the wall-time ones (system clocks): waits on the
+ * gateway and on pending external loads (risc_pipe_counters.h).  Same
+ * epoch as gpu_pipe_stall_total.  Read through GPUGetPipeCounters(). */
+static uint64_t gpu_pipe_stall_wall = 0;
+static uint64_t gpu_pipe_stall_score_wall = 0;
 
 /* Per-opcode stall histogram (test ABI): which instruction actually
  * stalled.  A schedule author needs "which of my instructions is
@@ -402,7 +407,12 @@ static void GPUPipeCheckUse(uint32_t index)
    if (wait)
    {
       if (wait_is_ext)
+      {
          gpu_bus_stall += wait;
+         gpu_pipe_stall_wall += wait;
+         gpu_pipe_stall_score_wall += wait;  /* only a scoreboard wait
+                                              * can be external */
+      }
       else
          gpu_pipe_core_stall += wait;
       gpu_pipe_stall_total += wait;
@@ -480,6 +490,7 @@ static void GPUPipeMemAccess(uint32_t addr, int isLoad)
    {
       gpu_bus_stall += (uint32_t)(t - t0);
       gpu_pipe_stall_total += t - t0;
+      gpu_pipe_stall_wall += t - t0;
    }
    cost = bus_arbiter_charge_access(BM_GPU, addr);
    if (cost == 0)
@@ -1854,6 +1865,8 @@ void GPUReset(void)
    gpu_pipe_stall_extra = 0;
    gpu_pipe_issue_total = 0;
    gpu_pipe_ticks_total = 0;
+   gpu_pipe_stall_wall  = 0;
+   gpu_pipe_stall_score_wall = 0;
    {
       unsigned k;
       for (k = 0; k < 64; k++)
@@ -1944,6 +1957,8 @@ void GPUGetPipeCounters(struct RiscPipeCounters *out)
    out->stall_flags = gpu_pipe_stall_flags;
    out->stall_extra = gpu_pipe_stall_extra;
    out->ext         = gpu_pipe_ext_total;
+   out->stall_wall  = gpu_pipe_stall_wall;
+   out->stall_score_wall = gpu_pipe_stall_score_wall;
    out->raw_by_op   = gpu_pipe_raw_by_op;
    out->score_by_op = gpu_pipe_score_by_op;
 }

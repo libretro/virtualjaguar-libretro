@@ -541,6 +541,37 @@ int main(void)
           "frameskip: repeated fields count, fps = half the field rate");
     perf_advisor_configure(0, NULL, 10, 0, NULL);
 
+    /* ---- RISC Clock Scale 200%: external waits are wall time (system
+     * clocks) and are not divided by the scale again; internal stalls
+     * (RISC ticks) are.  Per field: 100 RAW ticks (core) and 200
+     * scoreboard clocks waiting on external loads (wall). ---- */
+    perf_advisor_configure(PERFADV_OUT_LOG, NULL, 4, 0, NULL);
+    st.risc_scale_pct = 200;
+    st.gpu_pipe_timing = 1;
+    st.bus_valid = 0;
+    for (i = 0; i < 5; i++)
+    {
+        st.gpu.issue += 700;
+        st.gpu.ticks += 1000;
+        st.gpu.stall_raw += 100;
+        st.gpu.stall_score += 200;
+        st.gpu.stall_score_wall += 200;
+        st.gpu.stall_wall += 200;
+        st.gpu.stall_total += 300;
+        perf_advisor_frame(&st);
+    }
+    st.risc_scale_pct = 100;
+    r = perf_advisor_last();
+    check(r && r->gpu.stall_measured
+          && near(r->gpu.stall_ms, (100.0 / 2.0 + 200.0) / HZ * 1000.0,
+                  1e-9),
+          "clock scale 200%: stall ms scales only the internal stalls");
+    h = r ? find_hint(r, "gpu_data_hazards", NULL) : NULL;
+    check(h && near(h->cost_clks, 250.0, 0.01)
+          && near(h->saving_clks, 250.0, 0.01),
+          "clock scale 200%: hazard cost keeps external waits in clocks");
+    perf_advisor_configure(0, NULL, 10, 0, NULL);
+
     /* ---- VJ_ADVISOR_EVERY=0 (every field): the core passes 0 on every
      * option read; the same request again must not restart the run or
      * truncate its file. ---- */
