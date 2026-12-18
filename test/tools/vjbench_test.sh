@@ -1333,6 +1333,52 @@ if ! python3 -c 'import json,sys; json.load(open(sys.argv[1]))' \
     echo "FAIL: the FIFO's reader did not get the JSON" >&2
     exit 1
 fi
+# A run that fails after the JSON is made leaves what a non-regular --out
+# points to as it was, and sends nothing to a /dev/stdout link.
+printf 'old' > "$WORK/l-target.json"
+if VJBENCH_TEST_FAIL_PUBLISH=1 VJ_HOTSPOT_PROFILE="$WORK/l-hs.json" \
+        "$BENCH" "$CORE" "$ROM" "${ARGS[@]}" --out "$WORK/l-link.json" \
+        > /dev/null 2> "$WORK/l-fail.err"; then
+    echo "FAIL: vjbench exited 0 when its report could not be installed" >&2
+    exit 1
+fi
+if [ "$(cat "$WORK/l-target.json")" != old ]; then
+    echo "FAIL: a failed run wrote through an --out symlink" >&2
+    exit 1
+fi
+if VJBENCH_TEST_FAIL_PUBLISH=1 VJ_HOTSPOT_PROFILE="$WORK/l-hs.json" \
+        "$BENCH" "$CORE" "$ROM" "${ARGS[@]}" --out "$WORK/l-stdout" \
+        > "$WORK/l-fail.json" 2> "$WORK/l-fail.err"; then
+    echo "FAIL: vjbench exited 0 when its report could not be installed" >&2
+    exit 1
+fi
+if [ -s "$WORK/l-fail.json" ]; then
+    echo "FAIL: a failed run printed a result through a /dev/stdout link" >&2
+    exit 1
+fi
+# An --out link to an input, or to the hot-spot report that does not exist
+# yet, is a usage error and writes nothing there.
+cp "$ROM" "$WORK/l-rom.j64"
+cp "$ROM" "$WORK/l-rom-orig.j64"
+ln -s l-rom.j64 "$WORK/l-rom-link.json"
+rc=0
+"$BENCH" "$CORE" "$WORK/l-rom.j64" "${ARGS[@]}" --out "$WORK/l-rom-link.json" \
+    > /dev/null 2> "$WORK/l-rom.err" || rc=$?
+if [ "$rc" -ne 2 ] || ! cmp -s "$WORK/l-rom.j64" "$WORK/l-rom-orig.j64"; then
+    echo "FAIL: --out linking to the ROM was not refused (rc=$rc)" >&2
+    cat "$WORK/l-rom.err" >&2
+    exit 1
+fi
+ln -s l-hs-new.json "$WORK/l-hs-link.json"
+rc=0
+VJ_HOTSPOT_PROFILE="$WORK/l-hs-new.json" \
+    "$BENCH" "$CORE" "$ROM" "${ARGS[@]}" --out "$WORK/l-hs-link.json" \
+    > /dev/null 2> "$WORK/l-hs.err" || rc=$?
+if [ "$rc" -ne 2 ] || [ -e "$WORK/l-hs-new.json" ]; then
+    echo "FAIL: --out linking to the hot-spot report was not refused (rc=$rc)" >&2
+    cat "$WORK/l-hs.err" >&2
+    exit 1
+fi
 if ls -A "$WORK" | grep -q '\.vjbench-'; then
     echo "FAIL: temp files left beside a non-regular --out" >&2
     exit 1

@@ -794,6 +794,34 @@ static int parent_dir(const char *path, char *dir, size_t size)
     return 1;
 }
 
+/* Copy what was written to the temp file `src` into `dst`, which is
+ * closed unless it is stdout.  Returns 1 when every byte was written. */
+static int copy_stream(FILE *src, FILE *dst)
+{
+    char buf[4096];
+    size_t got;
+    int ok;
+
+    rewind(src);
+    ok = 1;
+    while ((got = fread(buf, 1, sizeof(buf), src)) > 0)
+        if (fwrite(buf, 1, got, dst) != got)
+        {
+            ok = 0;
+            break;
+        }
+    if (ferror(src) || ferror(dst))
+        ok = 0;
+    if (dst == stdout)
+    {
+        if (fflush(dst) != 0)
+            ok = 0;
+    }
+    else if (fclose(dst) != 0)
+        ok = 0;
+    return ok;
+}
+
 /* 1 when paths `a` and `b` name the same file: the same text, the same
  * existing file (device and inode, so "./x" and "x" and links match), or,
  * when neither exists yet, the same name in the same directory. */
@@ -1379,6 +1407,8 @@ int main(int argc, char **argv)
     /* Files the run reads or writes besides the trace: the trace path
      * must not name one (it is removed, then written by the core). */
     const char *other_files[16];
+    char out_link[1024];
+    int out_direct = 0;
     int num_other = 0, k;
     int want_advisor = 0, own_advisor = 0;
     const char *env_advisor;
@@ -1964,6 +1994,35 @@ int main(int argc, char **argv)
         goto done;
     }
 
+    /* An --out that is a link is written through, not replaced: what it
+     * points to, also when that does not exist yet, must not be an
+     * input, a BIOS image, a file in the system directory or another
+     * output of the run. */
+    if (out_path && link_target(out_path, out_link, sizeof(out_link)))
+    {
+        for (k = 0; k < num_other; k++)
+            if (trace_clash(out_link, other_files[k]))
+                break;
+        if (k < num_other || trace_clash(out_link, profile_path)
+            || (want_dump && trace_clash(out_link, dump_path))
+            || (hs_dest[0] && trace_clash(out_link, hs_dest))
+            || (adv_env && adv_env[0] && trace_clash(out_link, adv_env))
+            || (trace_spec && trace_clash(out_link, trace_out))
+            || existing_under_dir(out_link, system_dir)
+            || bios_clash(out_link, system_dir ? system_dir : "/tmp"))
+        {
+            fprintf(stderr, "vjbench: --out '%s' links to an input or "
+                            "another output of the run: give it its own "
+                            "path\n", out_path);
+            if (own_profile)
+                remove(profile_path);
+            if (own_hs)
+                remove(hs_path);
+            rc = 2;
+            goto done;
+        }
+    }
+
     /* A profile left by an earlier run must not be read back as this
      * run's if the core turns out to write none.  Like the trace, only a
      * file or a link is removed. */
@@ -2525,8 +2584,9 @@ int main(int argc, char **argv)
      * --out, only once every step that can fail has succeeded, so a run
      * that exits 1 prints no result and leaves an earlier --out file as
      * it was.  An --out that exists and is not a regular file (a symlink,
-     * /dev/stdout, /dev/null, a FIFO) is written directly instead: a
-     * rename would replace it, or fail where no temp file can be made. */
+     * /dev/stdout, /dev/null, a FIFO) is staged in an unnamed temp file
+     * and copied into it at the end instead: a rename would replace it,
+     * or fail where no temp file can be made next to it. */
     if (out_path)
     {
         struct stat st;
@@ -2535,7 +2595,10 @@ int main(int argc, char **argv)
         out = NULL;
         if (lstat(out_path, &st) == 0 && !S_ISREG(st.st_mode)
                 && !S_ISDIR(st.st_mode))
-            out = fopen(out_path, "w");
+        {
+            out = tmpfile();
+            out_direct = 1;
+        }
         else if (!(stat(out_path, &st) == 0 && S_ISDIR(st.st_mode))
                 && (size_t)snprintf(out_tmp, sizeof(out_tmp),
                                     "%s.vjbench-XXXXXX", out_path)
@@ -2651,12 +2714,12 @@ int main(int argc, char **argv)
             percentile(sorted, cfg.frames, 0.50),
             percentile(sorted, cfg.frames, 0.95), ms_worst,
             ms_sum > 0.0 ? (double)cfg.frames * 1000.0 / ms_sum : 0.0);
-    if (!out_path && (fflush(out) != 0 || ferror(out)))
+    if ((!out_path || out_direct) && (fflush(out) != 0 || ferror(out)))
     {
         fprintf(stderr, "vjbench: error writing the output\n");
         goto fail;
     }
-    if (out_path && fclose(out) != 0)
+    if (out_path && !out_direct && fclose(out) != 0)
     {
         fprintf(stderr, "vjbench: error writing '%s'\n", out_path);
         goto fail;
@@ -2696,27 +2759,27 @@ int main(int argc, char **argv)
         }
         own_out = 0;
     }
-    if (!out_path)
+    /* Every report is in place: only now does the staged JSON reach
+     * stdout or the --out that is not a regular file. */
+    if (!out_path || out_direct)
     {
-        char buf[4096];
-        size_t got;
-        int bad;
+        FILE *dst = out_path ? fopen(out_path, "w") : stdout;
 
-        rewind(out);
-        while ((got = fread(buf, 1, sizeof(buf), out)) > 0)
-            if (fwrite(buf, 1, got, stdout) != got)
-                break;
-        bad = ferror(out) || ferror(stdout);
-        fclose(out);
-        if (fflush(stdout) != 0 || bad)
+        if (!dst || !copy_stream(out, dst))
         {
-            fprintf(stderr, "vjbench: error writing the output\n");
+            fprintf(stderr, "vjbench: error writing %s%s%s\n",
+                    out_path ? "'" : "the output",
+                    out_path ? out_path : "", out_path ? "'" : "");
             rc = 1;
         }
+        fclose(out);
+        out = NULL;
     }
     goto done;
 
 fail:
+    if (out_direct && out)
+        fclose(out);
     if (own_profile)
         remove(profile_path);
     if (own_hs)
