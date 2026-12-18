@@ -4,9 +4,16 @@
  * and once with 1, to make two separate out-of-line functions:
  *
  *   DSPExecUntimed       no GDB code at all -- the path every user runs;
- *   DSPExecUntimedArmed  per-instruction breakpoint test, idle skip off.
+ *   DSPExecUntimedArmed  per-instruction breakpoint test and hot-spot
+ *                        profiler hook (#1314), idle skip off.
  *
- * DSPExec() picks one per slice from gdbArmedDSP, so a DSP breakpoint
+ * The armed copy is built even when a benchmark build compiles the GDB
+ * stub's DSP hook out (DSP_GDB_HOOK 0, see dsp.c): it then carries only
+ * the profiler hook, and DSPExec() picks it only while the profiler
+ * counts.
+ *
+ * DSPExec() picks one per slice from gdbArmedDSP (or hotspotActive, for
+ * the hot-spot profiler), so a DSP breakpoint
  * set while a plain slice is on the stack (from a watchpoint halt, say)
  * takes effect at the next slice.  That is the same once-per-slice
  * sampling the single loop already had: it cached gdbArmedDSP in a local
@@ -17,11 +24,10 @@
  * it only while that option is on.  The armed instance has them too,
  * gated on the option at slice entry.
  *
- * DSP_UNTIMED_TRACE adds the instruction-trace hook (instr_trace.h) on its
- * own, so the trace works in a build without the GDB hook: the armed
- * instance carries it, and a build with no GDB hook makes a fourth,
- * DSPExecUntimedTraced, with the trace and the gated hazard checks and
- * no GDB code.
+ * DSP_UNTIMED_TRACE adds the instruction-trace hook (instr_trace.h).  Only
+ * the armed instance has it; since that instance is built with or without
+ * the GDB hook, the trace works in a build without the debugger too
+ * (DSPExecUntimedTraced is the armed loop's other name in dsp.c).
  *
  * The includer defines DSP_UNTIMED_NAME, DSP_UNTIMED_GDB, DSP_UNTIMED_HAZ
  * and DSP_UNTIMED_TRACE; this file #undefs all four.  dsp.c is the only includer; no include guard, by design.
@@ -29,7 +35,7 @@
 static DSP_NOINLINE void DSP_UNTIMED_NAME(int32_t cycles)
 {
 	int idleSkipActive;
-#if DSP_UNTIMED_GDB
+#if DSP_UNTIMED_GDB && DSP_GDB_HOOK
 	int gdbArmedSlice;
 #endif
 #if DSP_UNTIMED_HAZ
@@ -59,7 +65,7 @@ static DSP_NOINLINE void DSP_UNTIMED_NAME(int32_t cycles)
 
 	dsp_releaseTimeSlice_flag = 0;
 
-#if DSP_UNTIMED_GDB
+#if DSP_UNTIMED_GDB && DSP_GDB_HOOK
 	/* Same shape as GPUExec's cached locals (issue #532): a hot global
 	 * read per emulated instruction with an opaque opcode call in
 	 * between.  Only GDBHalt() can re-arm inside a slice. */
@@ -135,9 +141,12 @@ static DSP_NOINLINE void DSP_UNTIMED_NAME(int32_t cycles)
 	 * exactly the class of per-instruction side effect the #569 idle-skip
 	 * gate list above already disables for (blit memo, busArbiter,
 	 * vjtrace watch). A DSP breakpoint or pending step would be stepped
-	 * clean over.  DSPExec() only enters this instance with gdbArmedDSP
-	 * set, so the gate is unconditional here and absent from the plain
-	 * instance. */
+	 * clean over.  DSPExec() enters this instance only with gdbArmedDSP
+	 * set or while the hot-spot profiler counts (hotspotActive, #1314;
+	 * also in builds without the GDB hook).  Both need the gate: idle
+	 * skip would also hide the skipped loop iterations from the
+	 * profiler's counts.  So it is unconditional here and absent from
+	 * the plain instance. */
 	idleSkipActive = 0;
 #endif
 	/* Probe + reject memo are re-derived from scratch every call, so
@@ -206,7 +215,7 @@ static DSP_NOINLINE void DSP_UNTIMED_NAME(int32_t cycles)
 
 		pcThis = dsp_pc;
 
-#if DSP_UNTIMED_GDB
+#if DSP_UNTIMED_GDB && DSP_GDB_HOOK
 		/* GDB stub (issue #652): checked after the IRQ dispatch and the
 		 * PC-escape bail, so a breakpoint on an ISR's first instruction
 		 * still fires.  GDBHalt() blocks in place (does not unwind this
@@ -275,6 +284,13 @@ static DSP_NOINLINE void DSP_UNTIMED_NAME(int32_t cycles)
 		}
 #endif
 		cycles -= dsp_opcode_cycles[index];
+#if DSP_UNTIMED_GDB
+		/* Hot-spot profiler (hotspot.h).  DSPExec() also picks this
+		 * instance while the profiler counts, so the plain loop pays
+		 * nothing for it.  A taken branch's delay slot is counted by
+		 * the branch handler (dsp_delay_slot_counted). */
+		HOTSPOT_RISC_PC(HOTSPOT_DSP, pcThis, 0);
+#endif
 
 		/* Issue #811: the previous instruction was an external load and
 		 * this one overwrote its target -- the load data lands last. */

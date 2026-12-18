@@ -23,6 +23,7 @@ _jagMemSpace
 _FindRomIdentifier
 _FindVerifiedRomVariant
 _busArbiter
+_hotspot*
 _busTrace*
 _bus_trace_*
 _riscClockScalePct
@@ -32,6 +33,7 @@ _m68kPCSampleIdx
 _pcQueue
 _pcQPtr
 _startM68KTracing
+_M68KInstructionHook
 _a6Queue
 _d0Queue
 _GPU*

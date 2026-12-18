@@ -318,6 +318,9 @@ summary first:
 `test/roms/yarc.j64`, 600 frames), prints FPS / ms-per-frame. Use as a same-host
 commit-to-commit delta — don't compare across machines. Full guide: `docs/profiling.md`
 (Instruments / `perf` / flame graphs, SIMD A/B knob).
+Emulated-code hot spots (which 68K/GPU/DSP PCs run or stall most, #1314):
+`virtualjaguar_hotspot_profile` / `VJ_HOTSPOT_PROFILE=<path>` / `vjbench --hotspots N`; unit test
+`test/test_hotspot`. Forces RISC idle skip off while on (bit-exact). See `docs/profiling.md`.
 
 **Measurement hazards:** concurrent `make` swaps the dylib mid-sweep; sequential A/B measures
 host drift (an -O3 "+12.5%" flipped to -11.7% when interleaved) — always A/B/B/A, check `uptime`

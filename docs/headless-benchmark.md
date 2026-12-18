@@ -35,11 +35,12 @@ core and with a `TEST_EXPORTS=1` core alike.
 | `--load-state FILE` | Restore a save state right after the ROM loads |
 | `--bios` | Boot through the BIOS instead of HLE |
 | `--system-dir DIR` | Where the BIOS is looked up (default `/tmp`) |
+| `--hotspots N` | Also run the core's hot-spot profiler and add its report, with the top `N` (1-64) addresses per processor, as `hotspots` (see below) |
 | `--instr-trace FILE` | Also write a GPU/DSP instruction trace to `FILE` ([`instruction-trace.md`](instruction-trace.md)); the JSON gains an `instr_trace` object with the row count. An inherited `VJ_INSTR_TRACE*` is cleared, and `--option virtualjaguar_instr_trace=` anything but `disabled` (its off value) is refused without it, so this flag is the only way to turn the trace on here |
 | `--instr-trace-cpu C` | `gpu`, `dsp` or `both` (default `both`) |
 | `--instr-trace-frames S:N` | Trace `N` frames from frame `S` (default: the first measured frame only) |
 | `--bus-trace SPEC` | Also write a per-access bus trace.  `SPEC` is `N[@FRAME][+CLK][,gpudsp[:WINDOW]]` or `N@gpudsp[:WINDOW]`, as in [`bus-profiler.md`](bus-profiler.md#bus-trace); `FRAME` counts like `--press` |
-| `--bus-trace-out FILE` | Where the trace goes (default `vjbench-bus-trace.txt` in the current directory, or `$VJ_BUS_TRACE` when that is set).  The file is replaced, and kept after the run.  A path that is also the bus profile (`$VJ_BUS_PROFILE`), the adviser report (`$VJ_ADVISOR`), `--out`, `--dump-hw-out`, the core, the ROM, `--load-state` or `--system-dir` is refused (exit 1) before anything is removed, and so is a path that names a directory, a device or anything else that is not a regular file (or a link) |
+| `--bus-trace-out FILE` | Where the trace goes (default `vjbench-bus-trace.txt` in the current directory, or `$VJ_BUS_TRACE` when that is set).  The file is replaced, and kept after the run.  A path that is also the bus profile (`$VJ_BUS_PROFILE`), the adviser report (`$VJ_ADVISOR`), the hot-spot report (`$VJ_HOTSPOT_PROFILE`), `--out`, `--dump-hw-out`, the core, the ROM, `--load-state` or `--system-dir` is refused (exit 1) before anything is removed, and so is a path that names a directory, a device or anything else that is not a regular file (or a link) |
 | `--advisor` | Add the Performance Adviser's report on the measured frames as `advisor` (see below) |
 | `--dump-hw N` | Print a hardware-state dump ([`hw-state-dump.md`](hw-state-dump.md)) once frame `N` has run; `0` dumps right after the ROM loads, before the first frame.  Once per run |
 | `--dump-hw-format text\|json` | Format of that dump (default `text`) |
@@ -217,6 +218,21 @@ when the core wrote no complete report, for example a core built before the
 adviser existed.  Without `--advisor` the key is absent and the output is
 unchanged.
 
+`hotspots` (only with `--hotspots N`, or with `VJ_HOTSPOT_PROFILE` set):
+the hot-spot profiler's report ([`profiling.md`](profiling.md#hot-spot-profiler--which-pcs-each-processor-runs-1314)),
+copied in as the core wrote it.  The tool sets `VJ_HOTSPOT_SKIP` to the
+warmup and `VJ_HOTSPOT_FRAMES` to `--frames`, so its one window is exactly
+the measured frames: `hotspots.window.first_frame` is `warmup_frames + 1`
+and `hotspots.window.frames` is `frames`.  It is deterministic like the rest
+of the object, and it changes no other number (the profiler switches the
+RISC idle-loop fast-forward off, which is bit-exact).
+
+| Key | Type | Meaning |
+|---|---|---|
+| `hotspots.window` | object | `index`, `first_frame`, `last_frame`, `frames`, `final` |
+| `hotspots.top_n` | integer | Addresses listed per processor |
+| `hotspots.processors.m68k` / `.gpu` / `.dsp` | object | `instructions`, `stall_ticks`, `distinct_pcs`, `untracked`, `untracked_stall_ticks`, `regions`, `top`, `top_stalls`; each `top` entry has `pc`, `addr`, `region`, `count`, `pct`, `stall_ticks`, `stall_pct` |
+
 `host` (not deterministic):
 
 | Key | Type | Meaning |
@@ -254,19 +270,27 @@ The time the tool itself spends hashing each frame is subtracted.
   run leaves an earlier report there untouched.  A `VJ_ADVISOR` path
   longer than 1008 bytes leaves no room for that temporary name: the tool
   exits with status 2 and an error instead of writing anywhere else.
+- If `VJ_HOTSPOT_PROFILE` is already set, the hot-spot report is turned on
+  and left in that file.  The core writes to a temporary file beside it,
+  which replaces it only once the benchmark output has been written: a
+  failed run leaves an earlier report there untouched, and without
+  `--out` prints no JSON.  The path must name a file, not a directory,
+  must not be the `--out` path, and must be under 1008 bytes; any of
+  these is a usage error (exit 2) before the run starts.
 
 ## Test
 
 `test/tools/vjbench_test.sh [core]` runs the tool on `test/roms/yarc.j64` and
 checks the schema, that `bus.m68k_stalled_pct` is above 0, that two runs are
 byte-identical once `host` is removed, that a rejected ROM gives a
-non-zero exit and no JSON, that `--instr-trace` writes rows for the
-first measured frame whose wait parts add up, and that a run with
-`--dump-hw` (text and JSON) gives the same report as one without, with a
-dump that parses.  It also runs `--bus-trace` twice and checks that the
-trace has the asked-for lines in the documented format, that the two
-traces are identical, and that the JSON is the same as without the
-trace.  `make test` runs it.
+non-zero exit and no JSON, that `--hotspots` adds a deterministic
+`hotspots` report for the measured frames without changing anything else,
+that `--instr-trace` writes rows for the first measured frame whose wait
+parts add up, and that a run with `--dump-hw` (text and JSON) gives the
+same report as one without, with a dump that parses.  It also runs
+`--bus-trace` twice and checks that the trace has the asked-for lines in
+the documented format, that the two traces are identical, and that the
+JSON is the same as without the trace.  `make test` runs it.
 
 For an interactive session on the same harness (breakpoints, registers,
 memory, stepping, one JSON line per command) see `vjagent`,

@@ -26,6 +26,7 @@
       FindRomIdentifier;
       FindVerifiedRomVariant;
       busArbiter;
+      hotspot*;
       busTrace*;
       bus_trace_*;
       riscClockScalePct;
@@ -35,6 +36,7 @@
       pcQueue;
       pcQPtr;
       startM68KTracing;
+      M68KInstructionHook;
       a6Queue;
       d0Queue;
       GPU*;

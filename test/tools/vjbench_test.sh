@@ -11,24 +11,35 @@
 #   (c) DETERMINISM: two runs of the same command are byte-identical once
 #       the "host" object (wall-clock numbers) is removed;
 #   (d) a ROM the core rejects gives a non-zero exit and no JSON;
-#   (e) --bus-trace (#1311): the trace has the asked-for access lines in
+#   (e) --hotspots adds a "hotspots" report whose window is exactly the
+#       measured frames, deterministic, and changes nothing else;
+#   (f) a failed run leaves an earlier VJ_HOTSPOT_PROFILE report as it
+#       was, and a run that succeeds replaces it, with no temp files left;
+#   (g) the earlier report also survives a run whose --out cannot be
+#       written, a directory given as VJ_HOTSPOT_PROFILE is refused and
+#       left in place, and --out naming the same file is refused;
+#   (h) without --out, a run whose report cannot be installed prints
+#       nothing, exits non-zero and keeps the earlier report; with --out
+#       it also keeps the earlier --out file;
+#   (i) an overlong VJ_HOTSPOT_PROFILE is a usage error (exit 2).
+#   (j) --dump-hw (docs/hw-state-dump.md) leaves the emulation alone: the
+#       report, video_hash included, is byte-identical (host cut) with and
+#       without a dump, and the JSON dump parses with every section in it;
+#   (k) --out naming the --dump-hw-out file (same string, or a second name
+#       for it) is refused and never truncates the dump.
+#   (l) --bus-trace (#1311): the trace has the asked-for access lines in
 #       the documented format, is byte-identical across two runs, and
 #       turning it on changes no emulated number in the JSON;
-#   (f) a --bus-trace-out that is another file of the run (the bus
+#   (m) a --bus-trace-out that is another file of the run (the bus
 #       profile, --out or a dangling --out link to it, the ROM, a BIOS
 #       image in --system-dir or linked from it, or a BIOS name in the
 #       default system directory), also spelled another way, or that is a
 #       directory, is refused, and nothing is removed;
-#   (g) a trace path that is not UTF-8 still gives JSON that parses, and
+#   (n) a trace path that is not UTF-8 still gives JSON that parses, and
 #       its "file" gives the path's bytes back (surrogateescape);
-#   (h) --dump-hw (docs/hw-state-dump.md) leaves the emulation alone: the
-#       report, video_hash included, is byte-identical (host cut) with and
-#       without a dump, and the JSON dump parses with every section in it;
-#   (i) --out naming the --dump-hw-out file (same string, or a second name
-#       for it) is refused and never truncates the dump.
-#   (j) --advisor adds an "advisor" object for exactly the measured
+#   (o) --advisor adds an "advisor" object for exactly the measured
 #       window and changes no other emulated number.
-#   (k) --instr-trace writes a CSV for the first measured frame and reports
+#   (p) --instr-trace writes a CSV for the first measured frame and reports
 #       its row count under "instr_trace" (docs/instruction-trace.md); a
 #       path the core cannot take, one that is not a plain file, one that
 #       (or whose .part file) is an input or another output of the run, and
@@ -215,7 +226,7 @@ if [ -s "$WORK/b.stdout" ]; then
     exit 1
 fi
 
-# (j) --advisor: an "advisor" object for exactly the measured window, and
+# (o) --advisor: an "advisor" object for exactly the measured window, and
 # every other emulated number unchanged (the adviser only observes).
 "$BENCH" "$CORE" "$ROM" "${ARGS[@]}" --advisor --out "$WORK/c.json" \
     2> "$WORK/c.err" || {
@@ -277,7 +288,7 @@ if ! grep -q "vjbench: the core failed to load ROM" "$WORK/bad.err"; then
     exit 1
 fi
 
-# (h) --dump-hw: same report with and without a dump, text and JSON.
+# (j) --dump-hw: same report with and without a dump, text and JSON.
 "$BENCH" "$CORE" "$ROM" "${ARGS[@]}" --dump-hw 60 --dump-hw-format json \
     --dump-hw-out "$WORK/hw.json" > "$WORK/c.json" 2> "$WORK/c.err" || {
     echo "FAIL: vjbench --dump-hw (json) exited non-zero" >&2
@@ -319,7 +330,7 @@ print("vjbench_test: --dump-hw leaves the report (video_hash %s) identical"
       % json.loads(cut[0])["video_hash"])
 PY
 
-# (i) --out must never truncate the --dump-hw-out file.  The same string is
+# (k) --out must never truncate the --dump-hw-out file.  The same string is
 # a usage error before the run (exit 2, nothing written); a second name for
 # it (here with a "./" in it, the file does not exist yet) is caught once
 # the dump exists: exit 1, the dump kept intact, no report.
@@ -353,6 +364,7 @@ fi
 
 # A typo in the script must fail, not print a benchmark of something else.
 for BAD in "--frames 12abc" "--frames" "--press" "--load-state" \
+           "--hotspots 0" "--hotspots 65" "--hotspots" \
            "--warmup 4294967295" "--warmup 5x" "--press nope:a:1" \
            "--press 10:a:x" "--press 10:a:0" "--press 10" \
            "--frmaes 10" "extra-positional" "--instr-trace" \
@@ -372,7 +384,7 @@ for BAD in "--frames 12abc" "--frames" "--press" "--load-state" \
     fi
 done
 
-# (e) the bus trace.  Same run as (a), tracing 3000 accesses from frame
+# (l) the bus trace.  Same run as (a), tracing 3000 accesses from frame
 # 40 (warmup included, as --press counts), twice.
 for T in t1 t2; do
     "$BENCH" "$CORE" "$ROM" "${ARGS[@]}" --bus-trace 3000@40+1000 \
@@ -586,7 +598,209 @@ if [ -e "$WORK/stale.jsonl" ]; then
     exit 1
 fi
 
-# (k) the instruction trace: default window = first measured frame.
+# (e) hot-spot report: two runs with --hotspots, compared with run 1 above.
+for R in h1 h2; do
+    "$BENCH" "$CORE" "$ROM" "${ARGS[@]}" --hotspots 4 > "$WORK/$R.json" \
+        2> "$WORK/$R.err" || {
+        echo "FAIL: vjbench --hotspots exited non-zero" >&2
+        cat "$WORK/$R.err" >&2
+        exit 1
+    }
+done
+python3 - "$WORK/a.json" "$WORK/h1.json" "$WORK/h2.json" <<'PY'
+import json
+import sys
+
+a, h1, h2 = [json.load(open(p)) for p in sys.argv[1:4]]
+def expect(cond, what):
+    if not cond:
+        sys.exit("FAIL: " + what)
+keys = list(h1.keys())
+expect("hotspots" not in a, "hotspots present without --hotspots")
+expect(keys[-2:] == ["hotspots", "host"], "hotspots not just before host")
+for d in (a, h1, h2):
+    d.pop("host")
+hs = h1.pop("hotspots")
+expect(h2.pop("hotspots") == hs, "hotspots differ between two runs")
+expect(h1 == a, "--hotspots changed the other numbers")
+w = hs["window"]
+expect(w["first_frame"] == 31 and w["last_frame"] == 120
+       and w["frames"] == 90, "hotspots.window is not the measured frames")
+expect(hs["top_n"] == 4, "hotspots.top_n")
+procs = hs["processors"]
+expect(sorted(procs) == ["dsp", "gpu", "m68k"], "hotspots.processors keys")
+for name, p in procs.items():
+    for key in ("instructions", "stall_ticks", "distinct_pcs", "untracked",
+                "untracked_stall_ticks", "regions", "top", "top_stalls"):
+        expect(key in p, "hotspots.%s.%s missing" % (name, key))
+    expect(len(p["top"]) <= 4, "hotspots.%s.top longer than 4" % name)
+    expect(sum(p["regions"].values()) + p["untracked"] == p["instructions"],
+           "hotspots.%s regions do not add up" % name)
+    counts = [e["count"] for e in p["top"]]
+    expect(counts == sorted(counts, reverse=True),
+           "hotspots.%s.top not in order" % name)
+    for e in p["top"]:
+        expect(int(e["pc"], 16) == e["addr"], "pc and addr disagree")
+gpu = procs["gpu"]
+expect(gpu["instructions"] > 0 and gpu["top"]
+       and gpu["top"][0]["region"] == "GPU RAM",
+       "yarc's GPU hot spot is not in GPU RAM")
+expect(procs["m68k"]["instructions"] > 0, "no 68K instructions counted")
+print("vjbench_test: hotspots ok, GPU top %s %.1f%%"
+      % (gpu["top"][0]["pc"], gpu["top"][0]["pct"]))
+PY
+
+# (f) A report left at VJ_HOTSPOT_PROFILE by an earlier run survives a run
+# that fails (here: no core) byte for byte, and no temp file is left
+# beside it.
+mkdir "$WORK/hs"
+printf '{"earlier":true}\n' > "$WORK/hs/report.json"
+cp "$WORK/hs/report.json" "$WORK/hs-earlier.json"
+if VJ_HOTSPOT_PROFILE="$WORK/hs/report.json" "$BENCH" "$WORK/no-such-core.so" \
+        "$ROM" --frames 5 > "$WORK/hsf.json" 2> "$WORK/hsf.err"; then
+    echo "FAIL: vjbench exited 0 without a core (VJ_HOTSPOT_PROFILE)" >&2
+    exit 1
+fi
+if ! cmp -s "$WORK/hs/report.json" "$WORK/hs-earlier.json"; then
+    echo "FAIL: a failed run removed or changed the earlier hot-spot report" >&2
+    exit 1
+fi
+if [ "$(ls -A "$WORK/hs")" != "report.json" ]; then
+    echo "FAIL: temp files left beside VJ_HOTSPOT_PROFILE: $(ls -A "$WORK/hs")" >&2
+    exit 1
+fi
+# A run that succeeds replaces it with this run's report, which is the
+# same report as "hotspots", and leaves no temp file beside it.
+VJ_HOTSPOT_PROFILE="$WORK/hs/report.json" "$BENCH" "$CORE" "$ROM" \
+    "${ARGS[@]}" > "$WORK/hss.json" 2> "$WORK/hss.err" || {
+    echo "FAIL: vjbench with VJ_HOTSPOT_PROFILE set exited non-zero" >&2
+    cat "$WORK/hss.err" >&2
+    exit 1
+}
+if [ "$(ls -A "$WORK/hs")" != "report.json" ]; then
+    echo "FAIL: temp files left beside VJ_HOTSPOT_PROFILE: $(ls -A "$WORK/hs")" >&2
+    exit 1
+fi
+python3 - "$WORK/hss.json" "$WORK/hs/report.json" <<'PY'
+import json
+import sys
+
+bench = json.load(open(sys.argv[1]))
+report = json.load(open(sys.argv[2]))
+if "earlier" in report:
+    sys.exit("FAIL: VJ_HOTSPOT_PROFILE still holds the earlier report")
+if bench.get("hotspots") != report:
+    sys.exit("FAIL: VJ_HOTSPOT_PROFILE file and \"hotspots\" disagree")
+PY
+
+# (g) The earlier report survives a run that measured fine but whose --out
+# cannot be written: the report is installed only after the output.
+printf '{"earlier":true}\n' > "$WORK/hs/report.json"
+if VJ_HOTSPOT_PROFILE="$WORK/hs/report.json" "$BENCH" "$CORE" "$ROM" \
+        "${ARGS[@]}" --out "$WORK/no-such-dir/out.json" \
+        > "$WORK/hsg.json" 2> "$WORK/hsg.err"; then
+    echo "FAIL: vjbench exited 0 with an unwritable --out" >&2
+    exit 1
+fi
+if ! cmp -s "$WORK/hs/report.json" "$WORK/hs-earlier.json"; then
+    echo "FAIL: a run whose --out failed replaced the earlier hot-spot report" >&2
+    exit 1
+fi
+if [ "$(ls -A "$WORK/hs")" != "report.json" ]; then
+    echo "FAIL: temp files left beside VJ_HOTSPOT_PROFILE: $(ls -A "$WORK/hs")" >&2
+    exit 1
+fi
+# (h) Without --out, a run whose report cannot be installed prints no
+# result on stdout, exits non-zero, and leaves the earlier report as it was
+# with no temp files beside it.  VJBENCH_TEST_FAIL_PUBLISH makes that last
+# step fail on purpose.
+if VJBENCH_TEST_FAIL_PUBLISH=1 VJ_HOTSPOT_PROFILE="$WORK/hs/report.json" \
+        "$BENCH" "$CORE" "$ROM" "${ARGS[@]}" \
+        > "$WORK/hsh.json" 2> "$WORK/hsh.err"; then
+    echo "FAIL: vjbench exited 0 when the hot-spot report could not be installed" >&2
+    exit 1
+fi
+if [ -s "$WORK/hsh.json" ]; then
+    echo "FAIL: a run that failed to install its report still printed a result" >&2
+    exit 1
+fi
+if ! cmp -s "$WORK/hs/report.json" "$WORK/hs-earlier.json"; then
+    echo "FAIL: a failed install removed or changed the earlier hot-spot report" >&2
+    exit 1
+fi
+if [ "$(ls -A "$WORK/hs")" != "report.json" ]; then
+    echo "FAIL: temp files left beside VJ_HOTSPOT_PROFILE: $(ls -A "$WORK/hs")" >&2
+    exit 1
+fi
+# With --out, the same failed install also leaves an earlier --out file as
+# it was, with no temp files beside it.
+mkdir "$WORK/outh"
+printf '{"earlier_out":true}\n' > "$WORK/outh/out.json"
+cp "$WORK/outh/out.json" "$WORK/outh-earlier.json"
+if VJBENCH_TEST_FAIL_PUBLISH=1 VJ_HOTSPOT_PROFILE="$WORK/hs/report.json" \
+        "$BENCH" "$CORE" "$ROM" "${ARGS[@]}" --out "$WORK/outh/out.json" \
+        > "$WORK/hsh2.json" 2> "$WORK/hsh2.err"; then
+    echo "FAIL: vjbench --out exited 0 when the hot-spot report could not be installed" >&2
+    exit 1
+fi
+if ! cmp -s "$WORK/outh/out.json" "$WORK/outh-earlier.json"; then
+    echo "FAIL: a failed install removed or changed the earlier --out file" >&2
+    exit 1
+fi
+if [ "$(ls -A "$WORK/outh")" != "out.json" ]; then
+    echo "FAIL: temp files left beside --out: $(ls -A "$WORK/outh")" >&2
+    exit 1
+fi
+if ! cmp -s "$WORK/hs/report.json" "$WORK/hs-earlier.json" \
+        || [ "$(ls -A "$WORK/hs")" != "report.json" ]; then
+    echo "FAIL: a failed install with --out changed the hot-spot report" >&2
+    exit 1
+fi
+# (i) A VJ_HOTSPOT_PROFILE path too long to use is a usage error, not a
+# run without the report.
+LONG="$WORK/$(printf 'x%.0s' $(seq 1 1100))"
+rc=0
+VJ_HOTSPOT_PROFILE="$LONG" "$BENCH" "$CORE" "$ROM" "${ARGS[@]}" \
+    > "$WORK/hsi.json" 2> "$WORK/hsi.err" || rc=$?
+if [ "$rc" -ne 2 ] || [ -s "$WORK/hsi.json" ]; then
+    echo "FAIL: an overlong VJ_HOTSPOT_PROFILE: exit $rc, want 2 and no output" >&2
+    exit 1
+fi
+# A directory as VJ_HOTSPOT_PROFILE is a usage error, and the directory
+# (empty, which remove() would delete) is still there afterwards.
+mkdir "$WORK/hsdir"
+rc=0
+VJ_HOTSPOT_PROFILE="$WORK/hsdir" "$BENCH" "$CORE" "$ROM" "${ARGS[@]}" \
+    > "$WORK/hsd.json" 2> "$WORK/hsd.err" || rc=$?
+if [ "$rc" -ne 2 ] || [ ! -d "$WORK/hsdir" ] || [ -n "$(ls -A "$WORK/hsdir")" ]; then
+    echo "FAIL: VJ_HOTSPOT_PROFILE as a directory: exit $rc, or the directory changed" >&2
+    exit 1
+fi
+if [ "$(ls -A "$WORK" | grep -c '^hsdir')" -ne 1 ]; then
+    echo "FAIL: temp files left beside a directory VJ_HOTSPOT_PROFILE" >&2
+    exit 1
+fi
+# --out and VJ_HOTSPOT_PROFILE naming one file, spelled the same or not,
+# is a usage error that leaves the earlier report alone.
+for OUT in "$WORK/hs/report.json" "$WORK/hs/./report.json" \
+           "$WORK/hs/new.json"; do
+    HSP="$WORK/hs/report.json"
+    [ "$OUT" = "$WORK/hs/new.json" ] && HSP="$WORK/hs/../hs/new.json"
+    rc=0
+    VJ_HOTSPOT_PROFILE="$HSP" "$BENCH" "$CORE" "$ROM" "${ARGS[@]}" \
+        --out "$OUT" > "$WORK/hso.json" 2> "$WORK/hso.err" || rc=$?
+    if [ "$rc" -ne 2 ]; then
+        echo "FAIL: --out '$OUT' with VJ_HOTSPOT_PROFILE '$HSP': exit $rc, want 2" >&2
+        exit 1
+    fi
+done
+if ! cmp -s "$WORK/hs/report.json" "$WORK/hs-earlier.json" \
+        || [ "$(ls -A "$WORK/hs")" != "report.json" ]; then
+    echo "FAIL: a refused shared --out path changed the hot-spot report" >&2
+    exit 1
+fi
+
+# (p) the instruction trace: default window = first measured frame.
 "$BENCH" "$CORE" "$ROM" --warmup 5 --frames 3 --instr-trace "$WORK/t.csv" \
     --instr-trace-cpu gpu > "$WORK/t.json" 2> "$WORK/t.err" || {
     echo "FAIL: vjbench --instr-trace exited non-zero" >&2
