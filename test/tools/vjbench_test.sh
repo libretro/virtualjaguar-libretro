@@ -43,8 +43,9 @@
 #   (p) --instr-trace writes a CSV for the first measured frame and reports
 #       its row count under "instr_trace" (docs/instruction-trace.md); a
 #       path the core cannot take, one that is not a plain file, one that
-#       (or whose .part file) is an input or another output of the run, and
-#       a window that ends after the run's last frame are refused without
+#       (or whose .part file) is an input, a BIOS image or another output
+#       of the run, and a window that ends after the run's last frame
+#       are refused without
 #       touching anything, and a trace the core could not write,
 #       or could not finish writing (a file that fills up), fails the run.
 #       A VJ_INSTR_TRACE (or _MAX) inherited from the caller never reaches
@@ -1165,6 +1166,21 @@ fi
 if ! grep -q "is not a plain file" "$WORK/fifo.err" || [ ! -p "$WORK/fifo.csv" ]; then
     echo "FAIL: a FIFO trace path was not refused, or was removed" >&2
     cat "$WORK/fifo.err" >&2
+    exit 1
+fi
+
+# A trace path that is a BIOS image in --system-dir is refused (exit 2)
+# and the image is left as it was.
+mkdir -p "$WORK/itsys"
+printf 'bios' > "$WORK/itsys/jagboot.rom"
+rc=0
+"$BENCH" "$CORE" "$ROM" --frames 3 --system-dir "$WORK/itsys" \
+    --instr-trace "$WORK/itsys/jagboot.rom" > "$WORK/itsys.json" \
+    2> "$WORK/itsys.err" || rc=$?
+if [ "$rc" -ne 2 ] || [ "$(cat "$WORK/itsys/jagboot.rom")" != bios ] \
+        || ! grep -q "or a BIOS image" "$WORK/itsys.err"; then
+    echo "FAIL: an --instr-trace naming a BIOS image was not refused (rc=$rc)" >&2
+    cat "$WORK/itsys.err" >&2
     exit 1
 fi
 

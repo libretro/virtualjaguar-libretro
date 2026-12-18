@@ -2124,6 +2124,31 @@ int main(int argc, char **argv)
             }
         }
 
+        /* Nor a BIOS image the core loads from the system directory (or
+         * from /tmp by default), any file already there, the hot-spot
+         * report, or another input given on the command line. */
+        for (k = 0; k < num_other; k++)
+            if (trace_clash(itrace_path, other_files[k])
+                || trace_clash(itrace_part, other_files[k]))
+                break;
+        if (k < num_other
+            || (hs_dest[0] && (trace_clash(itrace_path, hs_dest)
+                               || trace_clash(itrace_part, hs_dest)))
+            || existing_under_dir(itrace_path, system_dir)
+            || existing_under_dir(itrace_part, system_dir)
+            || bios_clash(itrace_path, system_dir ? system_dir : "/tmp")
+            || bios_clash(itrace_part, system_dir ? system_dir : "/tmp"))
+        {
+            fprintf(stderr, "vjbench: --instr-trace '%s' is an input or "
+                            "another output of the run, or a BIOS image: "
+                            "give it its own path\n", itrace_path);
+            if (own_profile)
+                remove(profile_path);
+            if (own_hs)
+                remove(hs_path);
+            { rc = 2; goto done; }
+        }
+
         /* Only a plain file can be replaced, and only a plain file tells
          * a whole trace from a partial one (by the core's rename).  This
          * check cannot stop the path changing before the core opens it,
