@@ -76,7 +76,12 @@ struct BusProfFrame
 enum
 {
    BUSPROF_OUT_LOG  = 1,   /* one summary line a second to the log        */
-   BUSPROF_OUT_JSON = 2    /* JSON Lines to the configured path           */
+   BUSPROF_OUT_JSON = 2,   /* JSON Lines to the configured path           */
+   BUSPROF_OUT_QUIET = 4   /* run with no output of its own: another tool
+                            * (the performance adviser, perf_advisor.h)
+                            * reads bus_profile_last() each frame.  A
+                            * request that only adds or drops this bit
+                            * keeps a running profile (no restart)       */
 };
 
 /* Non-zero while profiling.  Read by the BUSPROF_* macros; written only by

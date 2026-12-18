@@ -224,6 +224,11 @@ uint64_t gpu_pipe_stall_flags = 0;
 uint64_t gpu_pipe_stall_extra = 0;   /* MOVEI/indexed issue extras (R16/R6/R7) */
 uint64_t gpu_pipe_issue_total = 0;
 uint64_t gpu_pipe_ticks_total = 0;
+/* Of the stalls above, the wall-time ones (system clocks): waits on the
+ * gateway and on pending external loads (risc_pipe_counters.h).  Same
+ * epoch as gpu_pipe_stall_total.  Read through GPUGetPipeCounters(). */
+static uint64_t gpu_pipe_stall_wall = 0;
+static uint64_t gpu_pipe_stall_score_wall = 0;
 
 /* Per-opcode stall histogram (test ABI): which instruction actually
  * stalled.  A schedule author needs "which of my instructions is
@@ -402,7 +407,12 @@ static void GPUPipeCheckUse(uint32_t index)
    if (wait)
    {
       if (wait_is_ext)
+      {
          gpu_bus_stall += wait;
+         gpu_pipe_stall_wall += wait;
+         gpu_pipe_stall_score_wall += wait;  /* only a scoreboard wait
+                                              * can be external */
+      }
       else
          gpu_pipe_core_stall += wait;
       gpu_pipe_stall_total += wait;
@@ -480,6 +490,7 @@ static void GPUPipeMemAccess(uint32_t addr, int isLoad)
    {
       gpu_bus_stall += (uint32_t)(t - t0);
       gpu_pipe_stall_total += t - t0;
+      gpu_pipe_stall_wall += t - t0;
    }
    cost = bus_arbiter_charge_access(BM_GPU, addr);
    if (cost == 0)
@@ -926,6 +937,11 @@ static uint32_t gpu_releaseTimeSlice_flag = 0;
  * under deterministic slice budgets (the Super Burnout false positive,
  * issue #378 pilot).  Wraparound is fine: consumers compare deltas. */
 uint32_t gpu_exec_opcode_count = 0;
+/* Delay-slot instructions the jump/jr bodies run inline (above), which
+ * gpu_exec_opcode_count leaves out.  Diagnostic only, never read by the
+ * emulation: GPUGetPipeCounters() adds it so the performance adviser
+ * (src/core/perf_advisor.c) sees every executed instruction.  Wraps. */
+static uint32_t gpu_exec_delay_slots = 0;
 
 #ifdef VJ_TRACE
 /* GPU busy-time census (timing campaign S0, docs/timing-campaign-plan.md).
@@ -1852,6 +1868,8 @@ void GPUReset(void)
    gpu_pipe_stall_extra = 0;
    gpu_pipe_issue_total = 0;
    gpu_pipe_ticks_total = 0;
+   gpu_pipe_stall_wall  = 0;
+   gpu_pipe_stall_score_wall = 0;
    {
       unsigned k;
       for (k = 0; k < 64; k++)
@@ -1923,6 +1941,29 @@ void GPUResetStats(void)
 int GPUIsRunning(void)
 {
    return GPU_RUNNING ? 1 : 0;
+}
+
+/* See risc_pipe_counters.h.  A plain copy of the diagnostic counters
+ * above; the emulation never reads them. */
+void GPUGetPipeCounters(struct RiscPipeCounters *out)
+{
+   if (!out)
+      return;
+   out->opcodes     = gpu_exec_opcode_count + gpu_exec_delay_slots;
+   out->delay_slots = gpu_exec_delay_slots;
+   out->issue       = gpu_pipe_issue_total;
+   out->ticks       = gpu_pipe_ticks_total;
+   out->stall_total = gpu_pipe_stall_total;
+   out->stall_score = gpu_pipe_stall_score;
+   out->stall_raw   = gpu_pipe_stall_raw;
+   out->stall_port  = gpu_pipe_stall_port;
+   out->stall_flags = gpu_pipe_stall_flags;
+   out->stall_extra = gpu_pipe_stall_extra;
+   out->ext         = gpu_pipe_ext_total;
+   out->stall_wall  = gpu_pipe_stall_wall;
+   out->stall_score_wall = gpu_pipe_stall_score_wall;
+   out->raw_by_op   = gpu_pipe_raw_by_op;
+   out->score_by_op = gpu_pipe_score_by_op;
 }
 
 /* See gpu.h: matches the assert-drop condition in GPUSetIRQLine (a
@@ -2228,6 +2269,10 @@ static uint32_t  idleProbeJr;
 static uint32_t *idleProbeBank;			/* gpu_reg at S0 -- see theorem (3) */
 static int32_t   idleProbeCyc0, idleProbeCyc1;
 static uint32_t  idleProbeOpc0, idleProbeOpc1;
+/* gpu_exec_delay_slots at S1.  Diagnostic only: a fast-forward advances
+ * that counter by what the skipped iterations' delay slots would have
+ * added, and nothing in the emulation reads it. */
+static uint32_t  idleProbeDs1;
 static uint32_t  idleProbeS0[64], idleProbeS1[64];
 static uint64_t  idleProbeLdxFix;		/* gpu_load_wb_fixups at S0 */
 static uint8_t   idleProbeFz0, idleProbeFn0, idleProbeFc0;
@@ -2689,7 +2734,7 @@ static int32_t GPUIdleLoopProbe(int32_t cycles, uint32_t head, uint32_t jrAddr)
 {
 	uint32_t delta[64];
 	int32_t  cost, n;
-	uint32_t opcost;
+	uint32_t opcost, dscost;
 	int      cur, alt, i;
 
 	/* Whole body -- including the delay slot and its trailing byte --
@@ -2746,6 +2791,7 @@ static int32_t GPUIdleLoopProbe(int32_t cycles, uint32_t head, uint32_t jrAddr)
 		idleProbeFc1   = gpu_flag_c;
 		idleProbeCyc1  = cycles;
 		idleProbeOpc1  = gpu_exec_opcode_count;
+		idleProbeDs1   = gpu_exec_delay_slots;
 		idleProbeStage = 2;
 		return cycles;
 	}
@@ -2857,6 +2903,12 @@ static int32_t GPUIdleLoopProbe(int32_t cycles, uint32_t head, uint32_t jrAddr)
 	}
 	cycles -= n * cost;
 	gpu_exec_opcode_count += (uint32_t)n * opcost;
+	/* Diagnostic only (GPUGetPipeCounters): the delay slots the skipped
+	 * iterations would have run inline, measured over the S1..S2
+	 * iteration like opcost.  gpu_exec_opcode_count's meaning (delay
+	 * slots left out) is unchanged. */
+	dscost = gpu_exec_delay_slots - idleProbeDs1;
+	gpu_exec_delay_slots += (uint32_t)n * dscost;
 #ifdef VJ_TRACE
 	if (gpu_busy_armed)	/* cold path: once per fast-forward */
 		gpu_busy_account(head, (uint32_t)(n * cost), (uint32_t)n * opcost);
@@ -3347,6 +3399,7 @@ INLINE static void gpu_opcode_jump(void)
       if (vjs.gpuPipelineTiming)
          GPUPipeCheckUse(ds_index);
       executeOpcode(ds_index);
+      gpu_exec_delay_slots++;
       if (vjs.gpuPipelineTiming)
       {
          /* The inlined delay slot is never charged by the outer exec
@@ -3411,6 +3464,7 @@ INLINE static void gpu_opcode_jr(void)
       if (vjs.gpuPipelineTiming)
          GPUPipeCheckUse(ds_index);
       executeOpcode(ds_index);
+      gpu_exec_delay_slots++;
       if (vjs.gpuPipelineTiming)
       {
          /* Delay-slot charge + taken-JR refill (~3 dead ticks, R13):

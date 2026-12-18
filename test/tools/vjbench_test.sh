@@ -16,6 +16,8 @@
 #       without a dump, and the JSON dump parses with every section in it;
 #   (f) --out naming the --dump-hw-out file (same string, or a second name
 #       for it) is refused and never truncates the dump.
+#   (g) --advisor adds an "advisor" object for exactly the measured
+#       window and changes no other emulated number.
 #
 # Works with a plain `make` core and with a TEST_EXPORTS=1 core.
 #
@@ -180,6 +182,51 @@ if [ -s "$WORK/b.stdout" ]; then
     exit 1
 fi
 
+# (g) --advisor: an "advisor" object for exactly the measured window, and
+# every other emulated number unchanged (the adviser only observes).
+"$BENCH" "$CORE" "$ROM" "${ARGS[@]}" --advisor --out "$WORK/c.json" \
+    2> "$WORK/c.err" || {
+    echo "FAIL: vjbench --advisor exited non-zero" >&2
+    cat "$WORK/c.err" >&2
+    exit 1
+}
+python3 - "$WORK/a.json" "$WORK/c.json" <<'PY'
+import json
+import sys
+
+a, c = (json.load(open(p)) for p in sys.argv[1:3])
+def expect(cond, what):
+    if not cond:
+        sys.exit("FAIL: --advisor: " + what)
+
+expect("advisor" not in a, "advisor present without --advisor")
+adv = c.get("advisor")
+expect(isinstance(adv, dict), "advisor is %r" % (adv,))
+expect(adv.get("partial") is False and adv.get("frames") == 90
+       and adv.get("first_frame") == 30, "window is not the measured frames")
+for key in ("bus_share_pct", "m68k", "gpu", "dsp", "blitter", "op", "game",
+            "ms_per_field", "hints"):
+    expect(key in adv, "missing advisor." + key)
+expect(adv.get("bus_measured") is True, "bus not measured")
+op = adv["op"]
+expect(op["lines_per_field"] > 0 and op["objects_per_line"] > 0,
+       "OP objects per line not counted: %r" % (op,))
+game = adv["game"]
+# The adviser's picture signal and vjbench's own frame hash must agree.
+expect(game["fps_source"] == "picture" and game["picture_fields"] == 90,
+       "fps not from the picture: %r" % (game,))
+expect(game["new_pictures"] == c["unique_frames"],
+       "adviser new_pictures %r != vjbench unique_frames %r"
+       % (game["new_pictures"], c["unique_frames"]))
+expect(isinstance(adv["hints"], list), "hints is not a list")
+for d in (a, c):
+    d.pop("host", None)
+    d.pop("advisor", None)
+expect(a == c, "the emulated numbers changed with the adviser on")
+print("vjbench_test: --advisor ok, %d hint(s), emulation unchanged"
+      % len(adv["hints"]))
+PY
+
 # (d) a rejected ROM: non-zero exit, a message, no JSON.
 head -c 64 "$ROM" > "$WORK/bad.j64"
 if "$BENCH" "$CORE" "$WORK/bad.j64" --frames 5 --warmup 0 \
@@ -313,6 +360,76 @@ if VJ_BUS_PROFILE="$WORK/stale.jsonl" "$BENCH" "$WORK/no-such-core.so" "$ROM" \
 fi
 if [ -e "$WORK/stale.jsonl" ]; then
     echo "FAIL: an earlier run's bus profile was left in place" >&2
+    exit 1
+fi
+
+# A report left at VJ_ADVISOR by an earlier run survives a run that fails
+# (here: no core), and no temp file is left beside it.
+mkdir "$WORK/adv"
+echo '{"earlier":true}' > "$WORK/adv/report.jsonl"
+if VJ_ADVISOR="$WORK/adv/report.jsonl" "$BENCH" "$WORK/no-such-core.so" \
+        "$ROM" --frames 5 > "$WORK/adv.json" 2> "$WORK/adv.err"; then
+    echo "FAIL: vjbench exited 0 without a core (VJ_ADVISOR)" >&2
+    exit 1
+fi
+if [ "$(cat "$WORK/adv/report.jsonl")" != '{"earlier":true}' ]; then
+    echo "FAIL: a failed run removed or changed the earlier adviser report" >&2
+    exit 1
+fi
+# A run that succeeds replaces it with this run's report, and the JSON
+# carries the same report.
+VJ_ADVISOR="$WORK/adv/report.jsonl" "$BENCH" "$CORE" "$ROM" --warmup 5 \
+    --frames 10 > "$WORK/adv.json" 2> "$WORK/adv.err" || {
+    echo "FAIL: vjbench with VJ_ADVISOR set exited non-zero" >&2
+    cat "$WORK/adv.err" >&2
+    exit 1
+}
+if [ "$(ls -A "$WORK/adv")" != "report.jsonl" ]; then
+    echo "FAIL: temp files left beside VJ_ADVISOR: $(ls -A "$WORK/adv")" >&2
+    exit 1
+fi
+python3 - "$WORK/adv.json" "$WORK/adv/report.jsonl" <<'PY'
+import json
+import sys
+
+bench = json.load(open(sys.argv[1]))
+lines = [json.loads(l) for l in open(sys.argv[2]) if l.strip()]
+if "earlier" in lines[0]:
+    sys.exit("FAIL: VJ_ADVISOR still holds the earlier report")
+full = [l for l in lines if l.get("partial") is False]
+if not full or bench.get("advisor") != full[0]:
+    sys.exit("FAIL: VJ_ADVISOR file and \"advisor\" disagree")
+PY
+
+# A run whose --out cannot be written fails and keeps the report already
+# at VJ_ADVISOR: it is replaced only after the JSON is out.
+cp "$WORK/adv/report.jsonl" "$WORK/adv-before.jsonl"
+if VJ_ADVISOR="$WORK/adv/report.jsonl" "$BENCH" "$CORE" "$ROM" --warmup 5 \
+        --frames 10 --out "$WORK/no-such-dir/out.json" \
+        2> "$WORK/adv-out.err"; then
+    echo "FAIL: vjbench exited 0 with an unwritable --out (VJ_ADVISOR)" >&2
+    exit 1
+fi
+if ! cmp -s "$WORK/adv/report.jsonl" "$WORK/adv-before.jsonl"; then
+    echo "FAIL: a run whose --out failed replaced the adviser report" >&2
+    exit 1
+fi
+if [ "$(ls -A "$WORK/adv")" != "report.jsonl" ]; then
+    echo "FAIL: temp files left beside VJ_ADVISOR after a failed --out:" \
+        "$(ls -A "$WORK/adv")" >&2
+    exit 1
+fi
+
+# A VJ_ADVISOR path too long for the temp file beside it is refused
+# (exit 2, no JSON), never silently swapped for another destination.
+LONGP="$WORK/adv/$(printf 'x%.0s' $(seq 1 1010))"
+rc=0
+VJ_ADVISOR="$LONGP" "$BENCH" "$CORE" "$ROM" --frames 5 \
+    > "$WORK/long.json" 2> "$WORK/long.err" || rc=$?
+if [ "$rc" -ne 2 ] || [ -s "$WORK/long.json" ] \
+        || ! grep -q "VJ_ADVISOR path is too long" "$WORK/long.err"; then
+    echo "FAIL: a too-long VJ_ADVISOR path was not refused (rc=$rc)" >&2
+    cat "$WORK/long.err" >&2
     exit 1
 fi
 

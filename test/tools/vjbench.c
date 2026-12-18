@@ -20,6 +20,12 @@
  * virtualjaguar_dram_timing defaults to "measured" here unless the caller
  * passes their own --option virtualjaguar_dram_timing=...
  *
+ * --advisor adds the Performance Adviser's report on the measured frames
+ * (docs/perf-advisor.md) as "advisor": the tool points VJ_ADVISOR at a temp
+ * file with VJ_ADVISOR_SKIP = --warmup and VJ_ADVISOR_EVERY = --frames, and
+ * copies the first complete report.  A VJ_ADVISOR path the caller set gets
+ * the file once the run succeeds.
+ *
  * Needs only the retro_* ABI: works with a plain `make` core and with a
  * TEST_EXPORTS=1 core alike.
  *
@@ -122,12 +128,102 @@ static void usage(void)
         "  --load-state F    restore a save state after the ROM loads\n"
         "  --bios            boot through the BIOS\n"
         "  --system-dir DIR  where the BIOS is looked up (default /tmp)\n"
+        "  --advisor         add the Performance Adviser's report on the\n"
+        "                    measured frames (docs/perf-advisor.md)\n"
         "  --dump-hw N       hardware-state dump once frame N has run (same\n"
         "                    numbering as --press; 0 = before the first)\n"
         "  --dump-hw-format text|json   dump format (default text)\n"
         "  --dump-hw-out FILE           write the dump there (default stderr)\n"
         "Schema: docs/headless-benchmark.md\n",
         DEFAULT_WARMUP);
+}
+
+/* Move this run's file `from` to `to`, replacing what was there.  When
+ * `from` is missing or empty (the adviser made no report), it is removed
+ * and so is `to`, so an earlier run's report does not pass for this
+ * one's.  rename() does not replace an existing file on every platform:
+ * retry once after removing it.  1 on success. */
+static int replace_file(const char *from, const char *to)
+{
+    FILE *fp = fopen(from, "rb");
+    int empty;
+    if (!fp)
+        return remove(to) == 0 || errno == ENOENT;
+    empty = fgetc(fp) == EOF;
+    fclose(fp);
+    if (empty)
+    {
+        remove(from);
+        return remove(to) == 0 || errno == ENOENT;
+    }
+    if (rename(from, to) == 0)
+        return 1;
+    if (remove(to) != 0 && errno != ENOENT)
+        return 0;
+    return rename(from, to) == 0;
+}
+
+/* The Performance Adviser's report on the measured window: the first
+ * complete ("partial":false) JSON line in its output file, copied whole
+ * into *line (malloc'd, no newline).  0 when the file holds none. */
+static int read_advisor_report(const char *path, char **line)
+{
+    FILE *fp;
+    char *buf = NULL, *p, *end;
+    size_t len = 0, cap = 0, n;
+
+    *line = NULL;
+    fp = fopen(path, "rb");
+    if (!fp)
+        return 0;
+    for (;;)
+    {
+        if (len + 4096 + 1 > cap)
+        {
+            char *nb;
+            cap = cap ? cap * 2 : 65536;
+            nb = (char *)realloc(buf, cap);
+            if (!nb)
+            {
+                free(buf);
+                fclose(fp);
+                return 0;
+            }
+            buf = nb;
+        }
+        n = fread(buf + len, 1, 4096, fp);
+        len += n;
+        if (n < 4096)
+            break;
+    }
+    fclose(fp);
+    if (!buf)
+        return 0;
+    buf[len] = '\0';
+    for (p = buf; *p; p = end + (*end ? 1 : 0))
+    {
+        end = strchr(p, '\n');
+        if (!end)
+            end = p + strlen(p);
+        if (end > p && p[0] == '{' && end[-1] == '}')
+        {
+            char save = *end;
+            *end = '\0';
+            if (strstr(p, "\"partial\":false"))
+            {
+                *line = (char *)malloc((size_t)(end - p) + 1);
+                if (*line)
+                    memcpy(*line, p, (size_t)(end - p) + 1);
+                free(buf);
+                return *line != NULL;
+            }
+            *end = save;
+        }
+        if (!*end)
+            break;
+    }
+    free(buf);
+    return 0;
 }
 
 /* Largest frame count or frame number a flag may carry.  Two of them
@@ -570,7 +666,8 @@ int main(int argc, char **argv)
     const char *out_path = NULL, *env_profile, *dram_timing = NULL;
     const char *dump_path = NULL;
     const char *tmpdir;
-    char profile_path[1024];
+    char profile_path[1024], advisor_path[1024], advisor_dest[1024];
+    char *advisor_line = NULL;
     char core_name[128], core_version[128];
     char **hargv;
     double *ms = NULL, *sorted = NULL;
@@ -583,6 +680,8 @@ int main(int argc, char **argv)
     int want_dump = 0, dump_json = 0;
     unsigned unique = 0, runs = 0, run_len = 0, run_worst = 0;
     int have_prev = 0, own_profile = 0, hargc = 0, positionals = 0, a, fd;
+    int want_advisor = 0, own_advisor = 0;
+    const char *env_advisor;
     FILE *out;
     int rc = 0;
 
@@ -608,6 +707,11 @@ int main(int argc, char **argv)
         if (!strcmp(arg, "--bios"))
         {
             hargv[hargc++] = argv[a];
+            continue;
+        }
+        if (!strcmp(arg, "--advisor"))
+        {
+            want_advisor = 1;
             continue;
         }
         if (arg[0] != '-')
@@ -718,7 +822,7 @@ int main(int argc, char **argv)
     if (env_profile && env_profile[0]
         && strlen(env_profile) < sizeof(profile_path))
     {
-        strcpy(profile_path, env_profile);
+        snprintf(profile_path, sizeof(profile_path), "%s", env_profile);
         /* A file left there by an earlier run must not be read back as
          * this run's if the core turns out to write none. */
         if (remove(profile_path) != 0 && errno != ENOENT)
@@ -792,6 +896,84 @@ int main(int argc, char **argv)
             remove(profile_path);
         rc = 2;
         goto done;
+    }
+
+    /* The Performance Adviser: one report covering exactly the measured
+     * frames.  Like the bus profile it must be in the environment before
+     * the ROM loads; a VJ_ADVISOR path the caller set also turns it on.
+     * The core always writes to a temp file of ours, so this run's report
+     * is the only one read back.  A path the caller set is replaced only
+     * once the run has succeeded (the temp sits beside it so the rename
+     * stays on one filesystem): a run that fails leaves it as it was. */
+    advisor_dest[0] = '\0';
+    env_advisor = getenv("VJ_ADVISOR");
+    if (env_advisor && env_advisor[0])
+    {
+        /* Room for the temp file's ".vjbench-XXXXXX" beside it.  A path
+         * too long for that is refused, never swapped for another. */
+        if (strlen(env_advisor) + 16 > sizeof(advisor_dest))
+        {
+            fprintf(stderr, "vjbench: the VJ_ADVISOR path is too long "
+                            "(at most %u bytes)\n",
+                    (unsigned)(sizeof(advisor_dest) - 16));
+            if (own_profile)
+                remove(profile_path);
+            rc = 2;
+            goto done;
+        }
+        want_advisor = 1;
+        snprintf(advisor_dest, sizeof(advisor_dest), "%s", env_advisor);
+    }
+    if (want_advisor)
+    {
+        if (advisor_dest[0])
+            snprintf(advisor_path, sizeof(advisor_path),
+                     "%s.vjbench-XXXXXX", advisor_dest);
+        else
+        {
+            tmpdir = getenv("TMPDIR");
+            if (!tmpdir || !tmpdir[0] || strlen(tmpdir) > 900)
+                tmpdir = "/tmp";
+            snprintf(advisor_path, sizeof(advisor_path),
+                     "%s/vjbench-adv-XXXXXX", tmpdir);
+        }
+        fd = mkstemp(advisor_path);
+        if (fd < 0)
+        {
+            fprintf(stderr, "vjbench: cannot create a temp file for the "
+                            "adviser report ('%s')\n", advisor_path);
+            goto fail;
+        }
+        close(fd);
+        /* Kept, not removed: the core reopens this file of ours with
+         * fopen("w"), so no other process can put a symlink in its place
+         * between the two.  Left empty, it means the core wrote no
+         * report. */
+        own_advisor = 1;
+        /* Unchecked, a failed update would leave a caller's VJ_ADVISOR in
+         * place: the core would write there, and the empty temp file
+         * would then replace that report. */
+        if (setenv("VJ_ADVISOR", advisor_path, 1) != 0)
+        {
+            fprintf(stderr, "vjbench: cannot set VJ_ADVISOR\n");
+            goto fail;
+        }
+    }
+    if (want_advisor)
+    {
+        char num[16];
+        snprintf(num, sizeof(num), "%u", cfg.frames);
+        if (setenv("VJ_ADVISOR_EVERY", num, 1) != 0)
+        {
+            fprintf(stderr, "vjbench: cannot set VJ_ADVISOR_EVERY\n");
+            goto fail;
+        }
+        snprintf(num, sizeof(num), "%u", warmup);
+        if (setenv("VJ_ADVISOR_SKIP", num, 1) != 0)
+        {
+            fprintf(stderr, "vjbench: cannot set VJ_ADVISOR_SKIP\n");
+            goto fail;
+        }
     }
 
     /* Bus numbers are zero without DRAM Timing: default it on. */
@@ -914,6 +1096,20 @@ int main(int argc, char **argv)
         goto fail;
     if (own_profile)
         remove(profile_path);
+    own_profile = 0;
+    if (want_advisor)
+    {
+        if (!read_advisor_report(advisor_path, &advisor_line))
+            fprintf(stderr, "vjbench: the adviser wrote no complete report "
+                            "(\"advisor\" is null)\n");
+        /* A caller's VJ_ADVISOR file is replaced only after the JSON has
+         * been written (below): a run whose --out fails keeps it. */
+        if (!advisor_dest[0])
+        {
+            remove(advisor_path);
+            own_advisor = 0;
+        }
+    }
 
     for (i = 0; i < cfg.frames; i++)
     {
@@ -931,15 +1127,13 @@ int main(int argc, char **argv)
         fprintf(stderr, "vjbench: --out '%s' is the --dump-hw-out file "
                         "'%s'; the dump is kept, no report written\n",
                 out_path, dump_path);
-        rc = 1;
-        goto done;
+        goto fail;
     }
     out = out_path ? fopen(out_path, "w") : stdout;
     if (!out)
     {
         fprintf(stderr, "vjbench: cannot write '%s'\n", out_path);
-        rc = 1;
-        goto done;
+        goto fail;
     }
     game_seconds = (double)cfg.frames / refresh_hz;
     fprintf(out, "{\"schema_version\":%d,\n", VJBENCH_SCHEMA_VERSION);
@@ -992,6 +1186,9 @@ int main(int argc, char **argv)
     fprintf(out, "\"video_hash\":\"%016llx\",\n",
             (unsigned long long)vs.run_hash);
     write_bus(out, &bt);
+    if (want_advisor)
+        fprintf(out, ",\n\"advisor\":%s",
+                advisor_line ? advisor_line : "null");
     fprintf(out, ",\n\"host\":{\"deterministic\":false,"
                  "\"retro_run_ms_avg\":%.3f,\"retro_run_ms_p50\":%.3f,"
                  "\"retro_run_ms_p95\":%.3f,\"retro_run_ms_worst\":%.3f,"
@@ -1000,17 +1197,29 @@ int main(int argc, char **argv)
             percentile(sorted, cfg.frames, 0.50),
             percentile(sorted, cfg.frames, 0.95), ms_worst,
             ms_sum > 0.0 ? (double)cfg.frames * 1000.0 / ms_sum : 0.0);
-    if (out_path && fclose(out) != 0)
+    if (out_path ? fclose(out) != 0 : fflush(out) != 0 || ferror(out))
     {
-        fprintf(stderr, "vjbench: error writing '%s'\n", out_path);
-        rc = 1;
-        goto done;
+        fprintf(stderr, "vjbench: error writing '%s'\n",
+                out_path ? out_path : "stdout");
+        goto fail;
     }
+    if (own_advisor && !replace_file(advisor_path, advisor_dest))
+    {
+        fprintf(stderr, "vjbench: cannot replace the adviser report "
+                        "at '%s'\n", advisor_dest);
+        /* No JSON on failure: take back the file just written. */
+        if (out_path)
+            remove(out_path);
+        goto fail;
+    }
+    own_advisor = 0;
     goto done;
 
 fail:
     if (own_profile)
         remove(profile_path);
+    if (own_advisor)
+        remove(advisor_path);
     rc = 1;
 done:
     /* Every exit frees what main allocated, so a sanitizer build with
@@ -1018,5 +1227,6 @@ done:
     free(ms);
     free(sorted);
     free(hargv);
+    free(advisor_line);
     return rc;
 }

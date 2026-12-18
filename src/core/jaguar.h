@@ -43,6 +43,8 @@ extern uint32_t bpmAddress1;
  * Default off -- see the comment on its definition in jaguar.c (#540).
  * Exported in the test ABI only; set it before the first retro_run(). */
 extern bool startM68KTracing;
+/* 68000 instructions executed (performance adviser); wraps. */
+extern uint32_t m68kInsnCount;
 
 #ifdef __cplusplus
 extern "C" {

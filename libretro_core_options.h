@@ -275,6 +275,39 @@ struct retro_core_option_v2_definition option_defs_us[] = {
       },
       "disabled"
    },
+   {
+      "virtualjaguar_advisor",
+      "Performance Adviser (Developers)",
+      NULL,
+      "For homebrew developers: what slows your game down. Every report interval it sums up who held the bus (Object Processor, blitter, GPU, DSP, 68000, refresh, idle), how many instructions the 68000, GPU and DSP ran per field, how long the 68000 waited for the bus, GPU/DSP loads and stores outside local RAM, pipeline stalls by cause (with GPU/DSP Pipeline Timing on), blits per field and their setup cost, and milliseconds per field per processor, then lists ranked hints with their cost, an estimated saving and the rule behind each. 'Log' writes the report to the frontend log. 'JSON File' appends one JSON object per report to virtualjaguar-advisor.jsonl in the save directory. Set DRAM Timing to Measured for the bus numbers. Changes nothing about emulation. Leave Off for playing games.",
+      NULL,
+      "diagnostics",
+      {
+         { "disabled", "Off" },
+         { "log",      "Log" },
+         { "json",     "JSON File" },
+         { "both",     "Log + JSON File" },
+         { NULL, NULL },
+      },
+      "disabled"
+   },
+   {
+      "virtualjaguar_advisor_interval",
+      "Performance Adviser Report Interval",
+      NULL,
+      "How many fields (60 a second on NTSC, 50 on PAL) each Performance Adviser report covers.",
+      NULL,
+      "diagnostics",
+      {
+         { "60",   "60 fields" },
+         { "120",  "120 fields" },
+         { "300",  "300 fields" },
+         { "600",  "600 fields" },
+         { "1800", "1800 fields" },
+         { NULL, NULL },
+      },
+      "300"
+   },
    /* Speed category, ordered by what a user should try first: the two
     * free fast-forwards (identical output, less work), then the two
     * overclocks, which change what the game computes and can break it.
