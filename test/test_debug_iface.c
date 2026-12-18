@@ -985,6 +985,10 @@ static void risc_flags(harness_config *cfg, uint16_t (*read_word)(uint32_t, uint
     static const unsigned bit[3] = { 1u, 2u, 4u };
     static unsigned char saved[1 << 22];
     bool (*unser)(const void *, size_t);
+    const struct GDBTargetOps *(*gpu_ops_fn)(void);
+    const struct GDBTargetOps *(*dsp_ops_fn)(void);
+    const struct GDBTargetOps *gdb_ops[2];
+    char g[34 * 8 + 1];
     struct risc_core core[2];
     unsigned char word[4];
     char text[96];
@@ -992,6 +996,10 @@ static void risc_flags(harness_config *cfg, uint16_t (*read_word)(uint32_t, uint
     int i;
 
     unser = (bool (*)(const void *, size_t))harness_dlsym(cfg, "retro_unserialize");
+    gpu_ops_fn = (const struct GDBTargetOps *(*)(void))harness_dlsym(cfg, "GDBGpuOps");
+    dsp_ops_fn = (const struct GDBTargetOps *(*)(void))harness_dlsym(cfg, "GDBDspOps");
+    gdb_ops[0] = gpu_ops_fn ? gpu_ops_fn() : NULL;
+    gdb_ops[1] = dsp_ops_fn ? dsp_ops_fn() : NULL;
     core[0].target = VJ_DBG_TARGET_GPU;
     core[0].ram = 0xF03000u; core[0].ctrl = 0xF02114u; core[0].flags_reg = 0xF02100u;
     core[0].write_long = (void (*)(uint32_t, uint32_t, uint32_t))harness_dlsym(cfg, "GPUWriteLong");
@@ -1069,6 +1077,25 @@ static void risc_flags(harness_config *cfg, uint16_t (*read_word)(uint32_t, uint
         CHECK(ser(s1, sn) && memcmp(s0, s1, sn) == 0);
         CHECK((read_word(c->flags_reg + 2u, WHO_M68K) & 7u) == 1u);
         CHECK(ser(s1, sn) && memcmp(s0, s1, sn) != 0);
+
+        /* The GDB stub's whole-file write ('G') that sets REGPAGE puts its
+         * R0-R31 in the bank it selects, and leaves the bank it leaves. */
+        CHECK(gdb_ops[i] != NULL);
+        if (gdb_ops[i]) {
+            CHECK(g_if->set_reg(c->target, VJ_DBG_REG_RISC_FLAGS, 0));
+            CHECK(g_if->set_reg(c->target, VJ_DBG_REG_RISC_BANK0 + 0, 0x11111111u));
+            CHECK(g_if->set_reg(c->target, VJ_DBG_REG_RISC_BANK1 + 0, 0x22222222u));
+            CHECK(gdb_ops[i]->readRegisters(NULL, g, (int)sizeof g) == 34 * 8);
+            memcpy(g, "33333333", 8);                    /* r0    */
+            memcpy(g + 33 * 8, "00004000", 8);           /* flags */
+            CHECK(gdb_ops[i]->writeRegisters(NULL, g, 34 * 8) == 0);
+            CHECK(g_if->get_regs(c->target, &r) && r.cur_bank == 1 && (r.flags & 0x4000u));
+            CHECK(r.bank1[0] == 0x33333333u);
+            CHECK(r.bank0[0] == 0x11111111u);
+            if (r.bank1[0] != 0x33333333u || r.bank0[0] != 0x11111111u)
+                fprintf(stderr, "  target %d G across REGPAGE: bank0 r0=%08x bank1 r0=%08x\n",
+                        c->target, r.bank0[0], r.bank1[0]);
+        }
     }
 
     CHECK(unser(saved, sn));

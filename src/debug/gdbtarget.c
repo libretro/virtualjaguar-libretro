@@ -531,30 +531,31 @@ static int GDBReadRegsRISC(uint32_t (*getReg)(int), uint32_t pc, uint32_t flags,
    return GDB_RISC_NUM_REGS * 8;
 }
 
+/* A 'G' write of the whole RISC file.  The payload is parsed in full
+ * before anything is written (a malformed packet changes nothing), and
+ * FLAGS goes first: its REGPAGE selects the bank R0-R31 name, so a 'G'
+ * that changes REGPAGE puts its register values in the bank it selects,
+ * not in the one it leaves. */
 static int GDBWriteRegsRISC(void (*setReg)(int, uint32_t),
                             void (*setPC)(uint32_t), void (*setFlags)(uint32_t),
                             const char *hex, int hexLen)
 {
-   unsigned int v;
+   unsigned int v[GDB_RISC_NUM_REGS];
    int i;
 
    if (hexLen < GDB_RISC_NUM_REGS * 8)
       return -1;
 
-   for (i = 0; i < 32; i++)
+   for (i = 0; i < GDB_RISC_NUM_REGS; i++)
    {
-      if (GDBParseHexU32(hex + (i * 8), 8, &v) < 0)
+      if (GDBParseHexU32(hex + (i * 8), 8, &v[i]) < 0)
          return -1;
-      setReg(i, v);
    }
 
-   if (GDBParseHexU32(hex + (GDB_RISC_REG_PC * 8), 8, &v) < 0)
-      return -1;
-   setPC(v);
-
-   if (GDBParseHexU32(hex + (GDB_RISC_REG_FLAGS * 8), 8, &v) < 0)
-      return -1;
-   setFlags(v);
+   setFlags(v[GDB_RISC_REG_FLAGS]);
+   for (i = 0; i < 32; i++)
+      setReg(i, v[i]);
+   setPC(v[GDB_RISC_REG_PC]);
 
    return 0;
 }

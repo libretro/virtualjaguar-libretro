@@ -134,6 +134,9 @@ _vjDebugFrame
 # count, to check breakpoint ownership between clients.
 _GDBJaguarOps
 _gdbArmed68K
+# test_debug_iface part Q: the GPU/DSP register-file ops ('G').
+_GDBGpuOps
+_GDBDspOps
 
 _InitializeEventList
 _SubtractEventTimes
