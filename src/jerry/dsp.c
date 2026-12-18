@@ -1604,6 +1604,23 @@ uint32_t DSPGetFlags(void)
 	return dsp_flags;
 }
 
+/* See dsp.h.  Pure reads: nothing here is written (the D_FLAGS and D_CTRL
+ * MMIO reads are not: the first writes the live flags back, the second
+ * runs the HLE DSPGO auto-clear). */
+void DSPDbgGetRegs(DSPDbgRegs *o) {
+	if (!o)
+		return;
+	o->flags = ((dsp_flags & 0xFFFFFFF8) | ((dsp_flag_n ? 1u : 0u) << 2) | ((dsp_flag_c ? 1u : 0u) << 1) | (dsp_flag_z ? 1u : 0u)) & 0xFFFFC1FF;
+	o->mtxc = dsp_matrix_control;
+	o->mtxa = dsp_pointer_to_matrix;
+	o->end = dsp_data_organization;
+	o->mod = dsp_modulo;
+	o->remain = dsp_remain;
+	o->divctrl = dsp_div_control;
+	o->acc_hi = (uint32_t)(int32_t)(int8_t)(uint8_t)((dsp_acc >> 32) & 0xFF);
+	o->acc_lo = (uint32_t)(dsp_acc & 0xFFFFFFFFu);
+}
+
 /* Write side of DSPGetFlags, added for the GDB stub (issue #652). A raw
  * poke of dsp_flags -- see GPUSetFlags in src/tom/gpu.c for why this
  * bypasses the D_FLAGS MMIO write path (interrupt-mask side effects a

@@ -105,6 +105,9 @@ Build: `cc -O2 -Wall -std=c99 $(INCFLAGS) -o test_foo test_foo.c test/harness/ha
   shares for the measured frames, plus host `retro_run` ms under `host`. Defaults
   `virtualjaguar_dram_timing=measured` (bus numbers are zero without it), which is not the core
   default. `test/tools/vjbench_test.sh` (schema + determinism on yarc) runs in `make test`.
+  `--dump-hw N [--dump-hw-format json] [--dump-hw-out F]` adds a decoded hardware-state dump
+  (TOM/OP list/blitter/JERRY/IRQs/GPU/DSP/68K) once frame N has run, without changing the
+  emulation (`video_hash` identical); fields in `docs/hw-state-dump.md`.
 - `test/tools/corpus_ab_sweep.sh` — A/B two cores across a ROM corpus, comparing the **full**
   framebuffer hash stream: `corpus_ab_sweep.sh <base-core> <new-core> [rom-dir]`
   (`FRAMES`, `TMO`, `VJ_ROMS`). Use it before merging anything that touches rendering. Two guards,
