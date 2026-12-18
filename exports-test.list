@@ -23,6 +23,8 @@ _jagMemSpace
 _FindRomIdentifier
 _FindVerifiedRomVariant
 _busArbiter
+_busTrace*
+_bus_trace_*
 _riscClockScalePct
 _gpuPCSample
 _m68kPCSample

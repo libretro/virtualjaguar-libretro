@@ -22,6 +22,10 @@ uint32_t JaguarRand(void);
 
 uint8_t JaguarReadByte(uint32_t offset, uint32_t who);
 uint16_t JaguarReadWord(uint32_t offset, uint32_t who);
+/* JaguarReadByte/Word without the bus observer's record, for reads the
+ * emulator makes for its own use rather than the machine's (op.c). */
+uint8_t JaguarReadByteUnobserved(uint32_t offset, uint32_t who);
+uint16_t JaguarReadWordUnobserved(uint32_t offset, uint32_t who);
 uint32_t JaguarReadLong(uint32_t offset, uint32_t who);
 void JaguarWriteByte(uint32_t offset, uint8_t data, uint32_t who);
 void JaguarWriteWord(uint32_t offset, uint16_t data, uint32_t who);
@@ -116,6 +120,9 @@ void HalflineCallback(void);
 double JaguarSliceElapsedUs(uint32_t who);
 double JaguarClockUs(void);
 uint64_t JaguarClockCycles(uint32_t who);
+/* Bus trace clock (bus_trace.h): system clocks since power-on at the
+ * place of bus master `master` (a BT_* value) in the running slice. */
+uint64_t JaguarBusTraceTick(int master);
 int JaguarM68KSliceActive(void);
 /* Nonzero while a 68000 memory read is a disassembler or debugger read
  * (m68k_read_disassembler_*), not one the emulated program makes. */

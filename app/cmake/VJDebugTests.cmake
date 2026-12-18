@@ -31,11 +31,26 @@ endif()
 add_test(NAME debug_symbols_unit COMMAND vj_debug_symbols_test)
 set_tests_properties(debug_symbols_unit PROPERTIES TIMEOUT 60 FAIL_REGULAR_EXPRESSION "FAIL ")
 
+#   debug_listing_unit   source lines from rmac listings (app/src/debug/source_listing.*, #1313): the listing's columns,
+#                        includes and page headers, code found by its bytes wherever it was copied, ambiguity, the store.
+add_executable(vj_debug_listing_test tests/debug_listing_test.cpp src/debug/source_listing.cpp)
+target_include_directories(vj_debug_listing_test PRIVATE src/debug)
+target_compile_definitions(vj_debug_listing_test PRIVATE VJ_LISTING_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/listing")
+if(MSVC)
+    target_compile_options(vj_debug_listing_test PRIVATE /W3 /utf-8)
+    target_compile_definitions(vj_debug_listing_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+else()
+    target_compile_options(vj_debug_listing_test PRIVATE -Wall -Wextra -Wno-unused-parameter)
+endif()
+add_test(NAME debug_listing_unit COMMAND vj_debug_listing_test)
+set_tests_properties(debug_listing_unit PROPERTIES TIMEOUT 60 FAIL_REGULAR_EXPRESSION "FAIL ")
+
 #   debug_symbols_ui_smoke   the Symbols window drawn headlessly over the mock: where the symbols come from, the
 #                        search, a row's breakpoint on the right processor, the forced close.
 vj_add_debug_ui_smoke(vj_debug_symbols_ui_smoke debug_symbols_ui_smoke tests/debug_symbols_ui_smoke.cpp
     src/debug/symbols_ui.cpp)
-target_compile_definitions(vj_debug_symbols_ui_smoke PRIVATE VJ_SYMBOL_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/symbols")
+target_compile_definitions(vj_debug_symbols_ui_smoke PRIVATE VJ_SYMBOL_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/symbols"
+    VJ_LISTING_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/listing")
 
 #   debug_session_unit   DebugSession (app/src/debug) against the mock core interface
 #                        (app/tests/debug_mock.h): when the tools are available, attach / halt /
@@ -296,6 +311,7 @@ set_tests_properties(debug_core_job_unit PROPERTIES TIMEOUT 60 LABELS emu_thread
 #                        published buffers, idle frames free of core calls, the Break/Step-greyed threaded state.
 vj_add_debug_ui_smoke(vj_debug_cpu_ui_smoke debug_cpu_ui_smoke tests/debug_cpu_ui_smoke.cpp src/debug/cpu_ui.cpp)
 target_link_libraries(vj_debug_cpu_ui_smoke PRIVATE vj_debug_cpu)
+target_compile_definitions(vj_debug_cpu_ui_smoke PRIVATE VJ_LISTING_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/listing")
 
 #   debug_blitter_ui_smoke  the Blitter log window (blitter_ui.cpp) drawn headlessly over the mock: the core's log on
 #                        while it is open, the list and registers from published buffers, idle frames free of core calls.

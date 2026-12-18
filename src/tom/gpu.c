@@ -29,6 +29,7 @@
 #include <stdlib.h>
 #include <string.h>								// For memset
 #include "bus_arbiter.h"
+#include "bus_trace.h"
 #include "log.h"
 #include "dsp.h"
 #include "jaguar.h"
@@ -511,6 +512,10 @@ static void GPUPipeMemAccess(uint32_t addr, int isLoad)
     * next load/store only then (R9/R10); a load's data return overlaps
     * it.  Netlist, D=2: back-to-back external loads at 6.00 clocks. */
    gpu_gate_issue_free = t + GPU_PIPE_EXT_ISSUE + GPU_PIPE_GRANT_CLKS + cost;
+   /* Offsets from where the instruction began (the trace's `ready`),
+    * not from t0: t0 already carries the scoreboard waits charged
+    * before this access (GPUPipeCheckUse), and they belong in it. */
+   BUSTRACE_NOTE_PIPE(BT_GPU, t - gpu_pipe_clock, done - gpu_pipe_clock);
    slot = (gpu_ext_done[0] <= gpu_ext_done[1]) ? 0 : 1;
    gpu_ext_done[slot] = done;
    if (isLoad)

@@ -8,6 +8,7 @@
 #include <string.h>
 #include "bus_arbiter.h"
 #include "../core/bus_profile.h"
+#include "../core/bus_trace.h"
 #include "../core/perf_advisor.h"
 #include "../m68000/cpudefs.h"   /* regs.remainingCycles: measured-mode blit stall */
 extern uint32_t m68kClockScalePct;   /* jaguar.c: the 68K clock scale */
@@ -238,6 +239,7 @@ static void BlitterTimingChargeAccess(uint32_t who)
       billed = busArbiter.m68k_pending_stall > owed
              ? busArbiter.m68k_pending_stall - owed : 0u;
       BUSPROF_ADD(BUSPROF_BLIT_HOLD, billed * 100u, billed ? 1 : 0);
+      BUSPROF_EVENT(BUSPROF_EV_M68K_HANDOVER, billed ? 1 : 0);
    }
 }
 
@@ -726,6 +728,12 @@ void BlitterWriteWord(uint32_t offset, uint16_t data, uint32_t who/*=UNKNOWN*/)
        * it needs the duration whatever the Blitter Timing option says. */
       if (vjs.blitterTiming || busArbiter.measured)
          busClks = BlitDurationSysclks();
+      /* Bus trace (developers): one line per blit, with the bus time the
+       * model gives it.  Observation only. */
+      BUSTRACE_BLIT(who == GPU ? BT_GPU : who == DSP ? BT_DSP : BT_M68K,
+                    (hbCmd & CMD_DSTA2) ? GET32(blitter_ram, BDBG_A2_BASE)
+                                        : GET32(blitter_ram, A1_BASE),
+                    hbCmd, busClks);
       /* Performance adviser: the blit and its bus time in the current
        * model, whatever the timing options say (read only). */
       if (perfAdvisorActive)
@@ -853,6 +861,7 @@ void BlitterWriteWord(uint32_t offset, uint16_t data, uint32_t who/*=UNKNOWN*/)
          billed = paidClks + (busArbiter.m68k_pending_stall > owed
                 ? busArbiter.m68k_pending_stall - owed : 0u);
          BUSPROF_ADD(BUSPROF_BLIT_HOLD, billed * 100u, billed ? 1 : 0);
+         BUSPROF_EVENT(BUSPROF_EV_M68K_HANDOVER, billed ? 1 : 0);
       }
    }
 }
