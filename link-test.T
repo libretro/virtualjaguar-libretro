@@ -26,6 +26,7 @@
       FindRomIdentifier;
       FindVerifiedRomVariant;
       busArbiter;
+      hotspot*;
       busTrace*;
       bus_trace_*;
       riscClockScalePct;
@@ -35,6 +36,7 @@
       pcQueue;
       pcQPtr;
       startM68KTracing;
+      M68KInstructionHook;
       a6Queue;
       d0Queue;
       GPU*;
@@ -136,6 +138,9 @@
        * own translation unit and its own name prefix. */
       TitleHook*;
       vjtrace_*;
+      /* Instruction trace (#1323): test/test_instr_trace_core.c. */
+      instr_trace_*;
+      instrTrace*;
     VJPerf*;
     vjPerfActive;
     VJDebug*;

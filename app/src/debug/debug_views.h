@@ -35,18 +35,21 @@ struct DisasmLine {
 using DisasmFn = std::function<std::vector<DisasmLine>(const vj_debug_iface*, int target, unsigned addr, unsigned rows)>;
 
 struct ViewRequest {
-    enum class Kind : uint8_t { Memory, Dram, Regs, Disasm, OpSnapshot, BlitLog };
+    enum class Kind : uint8_t { Memory, Dram, Regs, Disasm, OpSnapshot, BlitLog, BusTimeline };
     Kind kind = Kind::Memory;
     unsigned addr = 0;                  // Memory: first bus address; Disasm: first instruction
     unsigned len = 0;                   // Memory: bytes (<= 64 KiB per request); Dram: ignored (DebugSession::kDramSize)
     int target = VJ_DBG_TARGET_M68K;    // Regs, Disasm
     unsigned rows = 0;                  // Disasm: instructions wanted (<= 512)
     unsigned since = 0;                 // BlitLog: first launch index wanted (blit::LogTracker's next_)
+                                        // BusTimeline: the feed's generation (a changed range retires old answers)
 };
 
 struct ViewBuffer {
     ViewRequest req;                    // the request this buffer answers (a window compares addr / since / target)
     uint64_t serial = 0;                // the refresh serial the fill ran under (0 = never filled)
+    uint64_t changed = 0;               // the serial its contents last changed at: a BusTimeline refill that finds the
+                                        // core's same recorded frame keeps the spans it has and this serial
     uint64_t epoch = 0;                 // DebugViews::epoch() at the fill; a content switch bumps it (read() then fails)
     unsigned frame = 0;                 // iface->frame_number() at the fill
     bool ok = false;                    // the iface answered every call
@@ -59,6 +62,8 @@ struct ViewBuffer {
     std::vector<vj_debug_blit> blits;   // BlitLog: entries since..head-1 that were still in the ring
     unsigned blitHead = 0;              // BlitLog: iface->blit_log_head() at the fill
     unsigned blitLost = 0;              // BlitLog: entries between `since` and the oldest kept
+    vj_debug_bus_tl_frame busFrame{};      // BusTimeline: the newest recorded frame (ok = false: none yet / no support)
+    std::vector<vj_debug_bus_span> busSpans;   // BusTimeline: its spans, by start clock
 };
 
 class DebugViews {
@@ -78,6 +83,9 @@ public:
     // Copies the front buffer.  False (and `out` untouched) when the id is unknown, never filled, or filled in an
     // older epoch.  Cheap: the mutex is held for the copy only.
     bool read(Id id, ViewBuffer& out) const;
+    // read(), but only when the front buffer's contents changed since `seen` (a ViewBuffer::changed adopted earlier):
+    // false, and nothing copied, while they are the same.  A window that keeps what it adopted copies each frame once.
+    bool readChanged(Id id, uint64_t seen, ViewBuffer& out) const;
     size_t count() const;                      // live requests (tests)
 
     // ---- emulation thread (inline: the same thread) -------------------------------------------
@@ -99,6 +107,7 @@ private:
     static bool equal(const ViewRequest& a, const ViewRequest& b);
     bool stale(const Slot& s, uint64_t serial, uint64_t ep) const { return s.front.serial != serial || s.front.epoch != ep; }
     static void fillOne(const vj_debug_iface* iface, const DisasmFn& dfn, ViewBuffer& b);
+    static bool sameBusFrame(const vj_debug_iface* iface, const vj_debug_bus_tl_frame& had);
 
     mutable std::mutex mu_;
     std::map<Id, Slot> slots_;

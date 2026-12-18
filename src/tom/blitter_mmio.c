@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "bus_arbiter.h"
+#include "../core/bus_timeline.h"
 #include "../core/bus_profile.h"
 #include "../core/bus_trace.h"
 #include "../core/perf_advisor.h"
@@ -772,6 +773,11 @@ void BlitterWriteWord(uint32_t offset, uint16_t data, uint32_t who/*=UNKNOWN*/)
        * the emulated machine).  One never-taken branch when detached. */
       if (blitDbgLogOn)
          BlitterDbgLogNote(hbCmd, hbCount);
+
+      /* Bus timeline: the blit's bus time, from the launcher's clock.
+       * Observation only, one never-taken branch when off. */
+      BUSTL_BLIT(who == GPU ? BUSTL_GPU : who == DSP ? BUSTL_DSP : BUSTL_M68K,
+                 busClks);
 
       blit_in_progress = 1;
       if (BlitterCompareIsEnabled())

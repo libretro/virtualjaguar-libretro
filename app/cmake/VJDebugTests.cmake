@@ -244,6 +244,22 @@ endif()
 add_test(NAME debug_blitter_feed_unit COMMAND vj_debug_blitter_feed_test)
 set_tests_properties(debug_blitter_feed_unit PROPERTIES TIMEOUT 60 LABELS emu_thread FAIL_REGULAR_EXPRESSION "FAIL ")
 
+#   debug_bus_timeline_unit  the Bus timeline window's data feed (bus_timeline_feed.*): recording switched through
+#                        marshalled calls, the newest frame from a published buffer, the rows and hover lookup, and the
+#                        stale-buffer guards (another range, frozen, another core, a core without the timeline).
+add_executable(vj_debug_bus_timeline_test
+    tests/debug_bus_timeline_test.cpp src/debug/bus_timeline_feed.cpp ${VJ_DEBUG_SESSION_SRCS})
+target_include_directories(vj_debug_bus_timeline_test PRIVATE src/debug tests "${VJ_ROOT}/src/debug")
+target_link_libraries(vj_debug_bus_timeline_test PRIVATE Threads::Threads)
+if(MSVC)
+    target_compile_options(vj_debug_bus_timeline_test PRIVATE /W3 /utf-8)
+    target_compile_definitions(vj_debug_bus_timeline_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+else()
+    target_compile_options(vj_debug_bus_timeline_test PRIVATE -Wall -Wextra -Wno-unused-parameter)
+endif()
+add_test(NAME debug_bus_timeline_unit COMMAND vj_debug_bus_timeline_test)
+set_tests_properties(debug_bus_timeline_unit PROPERTIES TIMEOUT 60 LABELS emu_thread FAIL_REGULAR_EXPRESSION "FAIL ")
+
 #   debug_op_unit        Object list tool (app/src/debug/op_decode, op_render, op_view): the field decoder
 #                        against JTRM-layout fixtures and op_list_dump.c's formulas, the bitmap renderer
 #                        and pixel editor against the mock's 8 bpp object + CLUT and synthetic 1/2/4/8/16/24
@@ -327,7 +343,8 @@ target_link_libraries(vj_debug_scope_gate_test PRIVATE vj_core Threads::Threads)
 # #967 3a: the tool windows never touch vj_debug_iface; every window task adds its files to this list.
 # cpu_view.cpp, op_view.cpp, memory_view.cpp, blitter_log.cpp and texture_pack.cpp are not listed: their core work
 # sits inside callCore/postCore lambdas, which the regex cannot tell apart from a direct call on the UI thread.
-set(VJ_NO_IFACE_FILES bitmap_ui.cpp memory_ui.cpp clut_ui.cpp cpu_ui.cpp op_ui.cpp blitter_ui.cpp blitter_feed.cpp texture_ui.cpp
+set(VJ_NO_IFACE_FILES bitmap_ui.cpp memory_ui.cpp clut_ui.cpp cpu_ui.cpp op_ui.cpp blitter_ui.cpp blitter_feed.cpp
+    bus_timeline_ui.cpp bus_timeline_feed.cpp texture_ui.cpp
     scanner_ui.cpp scanner_actions.cpp scope_ui.cpp symbols_ui.cpp)
 add_test(NAME debug_no_direct_iface COMMAND ${CMAKE_COMMAND} -DDIR=${CMAKE_CURRENT_SOURCE_DIR}/src/debug
          "-DFILES=${VJ_NO_IFACE_FILES}" -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckNoDirectIface.cmake)

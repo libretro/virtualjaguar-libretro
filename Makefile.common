@@ -74,8 +74,10 @@ SOURCES_C :=  \
 	$(CORE_DIR)/src/cd/jagcd_hle.c \
 	$(CORE_DIR)/src/core/biosdb.c \
 	$(CORE_DIR)/src/core/bus_arbiter.c \
+	$(CORE_DIR)/src/core/bus_timeline.c \
 	$(CORE_DIR)/src/core/bus_profile.c \
 	$(CORE_DIR)/src/core/bus_trace.c \
+	$(CORE_DIR)/src/core/hotspot.c \
 	$(CORE_DIR)/src/core/cheat.c \
 	$(CORE_DIR)/src/core/crc32.c \
 	$(CORE_DIR)/src/core/perf_advisor.c \
@@ -85,6 +87,7 @@ SOURCES_C :=  \
 	$(CORE_DIR)/src/core/event.c \
 	$(CORE_DIR)/src/jerry/eeprom.c \
 	$(CORE_DIR)/src/core/filedb.c \
+	$(CORE_DIR)/src/core/instr_trace.c \
 	$(CORE_DIR)/src/core/titledb.c \
 	$(CORE_DIR)/src/core/titlehook.c \
 	$(CORE_DIR)/src/core/hookfile.c \

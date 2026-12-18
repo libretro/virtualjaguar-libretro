@@ -5,7 +5,7 @@
 > debugger...**; F9 breaks or continues and F10 steps while halted (PR #924).
 
 The app's **Tools** menu is a set of windows over the core's debug interface: Memory viewer and Palette (CLUT) editor,
-Symbols, Cheat scanner, Object list (Object Processor), Blitter log, Textures and an Audio scope.  None of it exists under
+Symbols, Cheat scanner, Object list (Object Processor), Blitter log, Bus timeline, Textures and an Audio scope.  None of it exists under
 RetroArch: the interface is only handed to a frontend that asks for it (`VJ_CAP_DEBUG`, see
 [`app-frontend-extension.md`](app-frontend-extension.md)).  Every window is a tool for developers and tinkerers; none
 of them changes how the game plays unless you press an edit button.
@@ -187,7 +187,7 @@ Every window follows the same rules:
 - **Opaque, resizable windows** placed through `ui::nextWindow`, text that wraps rather than clips.
 - Core calls follow the **Threading** rules below.
 
-Developers can open a window at start-up with `--show-window memory|bitmap|palette|scanner|objects|blitter|textures|scope`
+Developers can open a window at start-up with `--show-window memory|bitmap|palette|scanner|objects|blitter|bustimeline|textures|scope`
 (with `--screenshot PNG` for a picture); it works with the emulation thread on too.
 
 ### Threading
@@ -195,7 +195,7 @@ Developers can open a window at start-up with `--show-window memory|bitmap|palet
 Only the thread that runs `retro_run()` calls the core, and no window ever does.  Inline that is the UI thread and the
 rules below cost nothing; with the emulation thread on they are what keeps the windows off the core:
 
-- **Periodic readers** (Memory, Palette, the CPU window's registers and disassembly, the Object list, the Blitter log,
+- **Periodic readers** (Memory, Palette, the CPU window's registers and disassembly, the Object list, the Blitter log, the Bus timeline,
   the scanner's live column) set a `DebugViews` request -- a memory range, a register set, a disassembly window -- and
   read the buffer the emulation thread filled after the last frame.  A changed request, or a content switch (an epoch
   that bumps when the core hands over a new interface), invalidates its buffer, so a window never draws the previous
@@ -341,6 +341,15 @@ The last 256 blitter launches the core logged (command, A1 / A2 base, flags, pix
 the frame), newest first, with a decode of the selected launch and the live blitter registers.  The core only logs while the
 window is open.  *Freeze* stops the list updating; launches that scroll out of the ring between refreshes are counted as missed.
 
+### Bus timeline
+
+Who owned the main bus when, in the newest frame: one row per master (68000, GPU, DSP, blitter, OP, DRAM refresh,
+idle) over a scanline range, a colored bar per span with its start, length, billed clocks and scanline on hover, and
+each master's share of the range below.  The core records only while the window is open and not collapsed
+(`bus_timeline_enable`, ahead of the core option); *Freeze* holds the picture and *Zoom* widens the rows.  Every span is a charge of the DRAM Timing
+model, so set DRAM Timing to `measured` or the rows read idle.  What a span means and the same data as CSV / JSON:
+[`bus-timeline.md`](bus-timeline.md).
+
 ### Textures
 
 A browser for the core's texture dump (`virtualjaguar_texdump`, `docs/texture-dump.md`).  It turns dumping on, shows the
@@ -456,7 +465,7 @@ the frame hash unchanged, breakpoints by name, address and offset, `--symbols` w
 watched address, and never again once cleared).
 
 Per tool, a unit test over the pure logic
-(`debug_memory_unit`, `debug_scan_unit`, `debug_op_unit`, `debug_texture_unit`, `debug_blitter_unit`), a headless ImGui smoke test
+(`debug_memory_unit`, `debug_scan_unit`, `debug_op_unit`, `debug_texture_unit`, `debug_blitter_unit`, `debug_bus_timeline_unit`), a headless ImGui smoke test
 of each window over the mock (`debug_memory_ui_smoke`, `debug_scan_ui_smoke`, `debug_cpu_ui_smoke` section 5c: source lines on relocated 68000 code with no core call) and end-to-end runs on the public `yarc.j64`
 (`debug_scan_e2e`, `debug_op_e2e`: at least one bitmap object comes from the core's snapshot itself); and the core's
 `test/test_debug_iface.c`.

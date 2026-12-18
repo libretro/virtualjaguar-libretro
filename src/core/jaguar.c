@@ -37,7 +37,9 @@
 #include "m68000/m68kinterface.h"
 #include "m68000/cpudefs.h"   /* regs.remainingCycles — 68K DRAM self-cost */
 #include "bus_arbiter.h"
+#include "bus_timeline.h"
 #include "bus_profile.h"
+#include "hotspot.h"
 #include "bus_trace.h"
 #include "perf_advisor.h"
 #include "memtrack.h"
@@ -432,7 +434,7 @@ void M68KInstructionHook(void)
 #endif
 
    if (m68kPC & 0x01)		// Oops! We're fetching an odd address!
-      return;
+      goto sample;
 
    /* The three hooks below each do a cheap internal check and return
     * false for the overwhelming majority of titles (plain cart games:
@@ -452,21 +454,28 @@ void M68KInstructionHook(void)
        * Returns true if the hook handled the call (PC/registers
        * updated). */
       if (JaguarCDHLEHook(m68kPC))
-         return;
+         goto sample;
 
       /* Memory Track NVM BIOS dispatcher ($2404) — active for CD content
        * in BOTH boot modes; the module is RAM-resident on hardware,
        * independent of which CD BIOS variant booted the disc. */
       if (NVMBiosHook(m68kPC))
-         return;
+         goto sample;
 
       /* CD boot strategy hook (cart strategy has no instruction_hook;
        * HLE/BIOS strategies trap specific PCs to inject boot stubs,
        * patch auth checks, etc.). */
       if (bootConfig.strategy && bootConfig.strategy->instruction_hook
             && bootConfig.strategy->instruction_hook(m68kPC))
-         return;
+         goto sample;
    }
+
+sample:
+   /* Hot-spot profiler (hotspot.h): one never-taken branch when off.
+    * Taken last, from regs.pc: a hook above may have moved the PC (a
+    * trap, the CD boot handoff), and the instruction about to be
+    * dispatched is fetched from where it now points. */
+   HOTSPOT_M68K_PC(regs.pc);
 }
 
 /* Custom UAE 68000 read/write/IRQ functions */
@@ -1563,6 +1572,8 @@ void JaguarSetScreenPitch(uint32_t pitch)
 }
 
 /* Jaguar console initialization */
+static double JaguarBusTimelineClock(int master);   /* below, with the slice clock */
+
 void JaguarInit(void)
 {
    unsigned i;
@@ -1577,6 +1588,7 @@ void JaguarInit(void)
    memset(jaguarMainRAM + 0x804, 0xFF, 4);
 
    m68k_pulse_reset();							// Need to do this so UAE disasm doesn't segfault on exit
+   bus_timeline_set_clock(JaguarBusTimelineClock);
    GPUInit();
    DSPInit();
    TOMInit();
@@ -1669,6 +1681,9 @@ void HalflineCallback(void)
       PERF_INC(timing_vblank_irqs);
       TOMSetPendingVideoInt();
    }
+
+   /* Bus timeline: halfline vc starts now (before the OP fetches for it). */
+   BUSTL_HALFLINE(vc);
 
    TOMExecHalfline(vc, true);
 
@@ -2179,6 +2194,28 @@ double JaguarSliceElapsedUs(uint32_t who)
    /* Executed cycles are scaled cycles; wall time is unscaled. */
    return ((double)m68kSliceStall
          + (double)run * 100.0 / (double)m68kClockScalePct) * cycleUs;
+}
+
+/* Bus timeline clock (bus_timeline.h): emulated time in system clocks at
+ * a master's place in the running slice.  The GPU and DSP run after the
+ * 68K inside a slice, each at its own position (GPU/DSPSliceElapsedUs);
+ * everything else -- the 68K, the blitter it launches, the OP and refresh
+ * charged between slices -- reads the 68K's.  Read-only. */
+static double JaguarBusTimelineClock(int master)
+{
+   double us = -1.0;
+
+   if (m68kSliceActive || sliceDoneUs > 0.0)
+   {
+      if (master == BUSTL_GPU)
+         us = GPUSliceElapsedUs();
+      else if (master == BUSTL_DSP)
+         us = DSPSliceElapsedUs();
+   }
+   if (us < 0.0)
+      us = JaguarSliceElapsedUs(M68K);
+   return (jaguarRunUs + us)
+          / (vjs.hardwareTypeNTSC ? RISC_CYCLE_IN_USEC : RISC_CYCLE_PAL_IN_USEC);
 }
 
 /* Run a 68K slice minus any pending OP-fetch/refresh stall.  pending

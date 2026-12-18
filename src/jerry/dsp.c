@@ -35,8 +35,10 @@
 #include "bus_arbiter.h"
 #include "bus_trace.h"
 #include "../core/vjtrace.h"
+#include "../core/instr_trace.h"
 #include "../core/crash_detect.h" /* BusHazardFlagsWrite */
 #include "perf_iface.h"
+#include "hotspot.h"
 #include "gdbstub.h"
 
 // Seems alignment in loads & stores was off...
@@ -621,6 +623,10 @@ uint64_t dsp_pipe_stall_raw   = 0;
 uint64_t dsp_pipe_stall_port  = 0;
 uint64_t dsp_pipe_stall_flags = 0;
 uint64_t dsp_pipe_stall_extra = 0;
+/* The part of `score` that waited on an EXTERNAL load's data (charged
+ * as wall time, dsp_bus_stall) -- for the instruction trace, which
+ * reports the external bus/memory stall separately. */
+uint64_t dsp_pipe_stall_score_ext = 0;
 /* The same breakdown per opcode (test ABI), so a schedule author can
  * see WHICH instruction paid the stall -- mirrors gpu_pipe_*_by_op. */
 uint64_t dsp_pipe_raw_by_op[64];
@@ -775,6 +781,7 @@ static void DSPPipeCheckUse(uint32_t index)
 		if (wait_is_ext)
 		{
 			dsp_bus_stall += wait;
+			dsp_pipe_stall_score_ext += wait;
 			dsp_pipe_stall_wall += wait;
 			dsp_pipe_stall_score_wall += wait;	/* only a scoreboard
 								 * wait can be external */
@@ -1848,6 +1855,7 @@ void DSPReset(void)
 	dsp_pipe_stall_port   = 0;
 	dsp_pipe_stall_flags  = 0;
 	dsp_pipe_stall_extra  = 0;
+	dsp_pipe_stall_score_ext = 0;
 	dsp_pipe_issue_total  = 0;
 	dsp_pipe_ticks_total  = 0;
 	dsp_pipe_stall_wall   = 0;
@@ -2928,13 +2936,37 @@ static int32_t DSPIdleLoopProbe(int32_t cycles, uint32_t head, uint32_t jrAddr)
 	return cycles;
 }
 
+/* Instruction trace (instr_trace.h): the 32-bit immediate the movei
+ * that just ran executed, for the row's disassembly.  Rn after the
+ * instruction is not always that value: an external load's late
+ * write-back (issue #811, see dsp_ldx_slot) can land on the same
+ * register.  dsp_opcode_movei keeps the words it read, wherever they came
+ * from, so the trace never has to read them again.  Called only while
+ * tracing, right after the movei ran. */
+static uint32_t dsp_movei_imm = 0;
+
+static uint32_t DSPTraceMoveiImm(void)
+{
+	return dsp_movei_imm;
+}
+
 /* DSP execution core */
 
 static DSP_NOINLINE void DSPExecTimed(int32_t cycles);
 static DSP_NOINLINE void DSPExecUntimed(int32_t cycles);
 static DSP_NOINLINE void DSPExecUntimedHazards(int32_t cycles);
-#if !defined(VJ_GDB_STUB_DISABLE_HOOKS) && !defined(VJ_GDB_STUB_DISABLE_DSP_HOOK)
 static DSP_NOINLINE void DSPExecUntimedArmed(int32_t cycles);
+/* The armed loop also carries the instruction-trace hook, and is built
+ * whether or not the GDB hook is (the hot-spot profiler needs it too). */
+#define DSPExecUntimedTraced DSPExecUntimedArmed
+
+/* The GDB stub's DSP hook, unless a benchmark build compiles it out (see
+ * the Makefile).  The armed loop is built either way: the hot-spot
+ * profiler and the instruction trace need it too. */
+#if !defined(VJ_GDB_STUB_DISABLE_HOOKS) && !defined(VJ_GDB_STUB_DISABLE_DSP_HOOK)
+#define DSP_GDB_HOOK 1
+#else
+#define DSP_GDB_HOOK 0
 #endif
 
 /* Timing models (pipeline or dram_timing) run a separate loop, picked
@@ -2942,7 +2974,8 @@ static DSP_NOINLINE void DSPExecUntimedArmed(int32_t cycles);
  * dispatches are exactly develop's (issue #313 / #892).  The untimed loop
  * is itself built twice, with and without the GDB breakpoint test (issue
  * #1054, see dsp_exec_untimed.h), so the default path carries no debugger
- * code.  All loops are out of line so none can merge into, or
+ * code; the hot-spot profiler (#1314) uses the instrumented copy too.  All
+ * loops are out of line so none can merge into, or
  * re-allocate, another. */
 void DSPExec(int32_t cycles)
 {
@@ -2959,36 +2992,49 @@ void DSPExec(int32_t cycles)
 		}
 		dspHzMode = (uint8_t)hwHazards;
 	}
+	/* Instruction trace (instr_trace.h): an untimed slice runs the traced
+	 * loop (the armed one when the GDB hook is built in), which carries
+	 * the trace hook and the hazard checks (gated on the option at slice
+	 * entry), so the default loop has neither.  Only frame boundaries
+	 * change instrTraceDSP. */
+	if (instrTraceDSP && !(vjs.gpuPipelineTiming || busArbiter.enabled))
+	{
+		DSPExecUntimedTraced(cycles);
+		return;
+	}
 	if (vjs.gpuPipelineTiming || busArbiter.enabled)
 		DSPExecTimed(cycles);
-#if !defined(VJ_GDB_STUB_DISABLE_HOOKS) && !defined(VJ_GDB_STUB_DISABLE_DSP_HOOK)
-	else if (gdbArmedDSP)
-		DSPExecUntimedArmed(cycles);
+#if DSP_GDB_HOOK
+	else if (gdbArmedDSP || hotspotActive)
+#else
+	else if (hotspotActive)
 #endif
+		DSPExecUntimedArmed(cycles);
 	else if (hwHazards != HAZARDS_OFF)
 		DSPExecUntimedHazards(cycles);
 	else
 		DSPExecUntimed(cycles);
 }
 
-#define DSP_UNTIMED_NAME DSPExecUntimed
-#define DSP_UNTIMED_GDB  0
-#define DSP_UNTIMED_HAZ  0
+#define DSP_UNTIMED_NAME  DSPExecUntimed
+#define DSP_UNTIMED_GDB   0
+#define DSP_UNTIMED_HAZ   0
+#define DSP_UNTIMED_TRACE 0
 #include "dsp_exec_untimed.h"
 
 /* virtualjaguar_hw_hazards on (#1309): the same loop with the
  * per-instruction checks compiled in, so the default path carries none. */
-#define DSP_UNTIMED_NAME DSPExecUntimedHazards
-#define DSP_UNTIMED_GDB  0
-#define DSP_UNTIMED_HAZ  1
+#define DSP_UNTIMED_NAME  DSPExecUntimedHazards
+#define DSP_UNTIMED_GDB   0
+#define DSP_UNTIMED_HAZ   1
+#define DSP_UNTIMED_TRACE 0
 #include "dsp_exec_untimed.h"
 
-#if !defined(VJ_GDB_STUB_DISABLE_HOOKS) && !defined(VJ_GDB_STUB_DISABLE_DSP_HOOK)
-#define DSP_UNTIMED_NAME DSPExecUntimedArmed
-#define DSP_UNTIMED_GDB  1
-#define DSP_UNTIMED_HAZ  1
+#define DSP_UNTIMED_NAME  DSPExecUntimedArmed
+#define DSP_UNTIMED_GDB   1
+#define DSP_UNTIMED_HAZ   1
+#define DSP_UNTIMED_TRACE 1
 #include "dsp_exec_untimed.h"
-#endif
 
 INLINE static void dsp_executeOpcode(uint32_t index)
 {
@@ -3542,6 +3588,18 @@ static void dsp_flags_redirect(void)
 
 // DSP opcode handlers
 
+/* A taken jump/jr's delay slot while the hot-spot profiler counts (the
+ * untimed handlers below): run it, then count it at its own PC.  Nothing
+ * charges stall ticks on this path.  Out of line, so the handlers keep
+ * their shape with the profiler off. */
+static DSP_NOINLINE void dsp_delay_slot_counted(uint32_t ds_index)
+{
+	uint32_t ds_pc = dsp_pc - 2;
+
+	dsp_executeOpcode(ds_index);
+	hotspot_risc_slot(HOTSPOT_DSP, ds_pc, 0u, 0u);
+}
+
 /* There is a problem here with interrupt handlers the JUMP and JR instructions that
  * can cause trouble because an interrupt can occur *before* the instruction following the
  * jump can execute... !!! FIX !!! */
@@ -3587,7 +3645,13 @@ INLINE static void dsp_opcode_jump(void)
 		dsp_pc += 2;
 		dsp_exec_opcode_count++;
 		dsp_hz_slot_pre(ds_pc, ds_index);    /* hazard checks (#1309) */
-		dsp_executeOpcode(ds_index);
+		/* Hot-spot profiler (hotspot.h): the exec loop never sees the
+		 * slot, so it is counted here.  One never-taken branch when
+		 * off. */
+		if (hotspotActive)
+			dsp_delay_slot_counted(ds_index);
+		else
+			dsp_executeOpcode(ds_index);
 		dsp_hz_slot_post(ds_index);
 		dsp_pc = delayed_pc;
 		/* Refilling the pipeline from the branch target costs enough
@@ -3636,7 +3700,13 @@ INLINE static void dsp_opcode_jr(void)
 		dsp_pc += 2;
 		dsp_exec_opcode_count++;
 		dsp_hz_slot_pre(ds_pc, ds_index);    /* hazard checks (#1309) */
-		dsp_executeOpcode(ds_index);
+		/* Hot-spot profiler (hotspot.h): the exec loop never sees the
+		 * slot, so it is counted here.  One never-taken branch when
+		 * off. */
+		if (hotspotActive)
+			dsp_delay_slot_counted(ds_index);
+		else
+			dsp_executeOpcode(ds_index);
 		dsp_hz_slot_post(ds_index);
 		dsp_pc = delayed_pc;
 		/* Same branch-target pipeline refill as dsp_opcode_jump. */
@@ -3931,7 +4001,9 @@ INLINE static void dsp_opcode_load_r15_indexed(void)
 INLINE static void dsp_opcode_movei(void)
 {
 	// This instruction is followed by 32-bit value in LSW / MSW format...
-	RN = (uint32_t)DSPReadWord(dsp_pc, DSP) | ((uint32_t)DSPReadWord(dsp_pc + 2, DSP) << 16);
+	/* Kept for the instruction trace (DSPTraceMoveiImm). */
+	dsp_movei_imm = (uint32_t)DSPReadWord(dsp_pc, DSP) | ((uint32_t)DSPReadWord(dsp_pc + 2, DSP) << 16);
+	RN = dsp_movei_imm;
 	dsp_pc += 4;
 }
 
@@ -5447,6 +5519,24 @@ static void dsp_executeOpcodeT(uint32_t index)
 	dsp_executeOpcode(index);
 }
 
+/* dsp_delay_slot_counted() for the timed handlers below: the interlock
+ * check and the slot as they run them, then the slot counted with the
+ * stall ticks charged while it ran.  Its issue tick, which the handler
+ * charges to the branch under the pipeline model, is taken off the branch
+ * too (hotspot_risc_slot()). */
+static DSP_NOINLINE void dsp_delay_slot_counted_t(uint32_t ds_index, int dsTimed)
+{
+	uint32_t ds_pc  = dsp_pc - 2;
+	uint32_t stall0 = dsp_bus_stall + dsp_pipe_core_stall;
+
+	if (dsTimed)
+		DSPPipeCheckUse(ds_index);
+	dsp_executeOpcodeT(ds_index);
+	hotspot_risc_slot(HOTSPOT_DSP, ds_pc,
+	                  dsp_bus_stall + dsp_pipe_core_stall - stall0,
+	                  dsTimed ? 1u : 0u);
+}
+
 /* dsp_opcode_jump() plus the model's delay-slot accounting: the inlined
  * delay slot is never charged by the exec loop, and a taken JUMP adds
  * ~2 dead refill ticks (R12).  Pipeline model only, as before. */
@@ -5482,10 +5572,17 @@ static void dsp_opcode_jump_t(void)
 		ds_pc = dsp_pc;
 		dsp_pc += 2;
 		dsp_exec_opcode_count++;
-		if (dsTimed)
-			DSPPipeCheckUse(ds_index);
 		dsp_hz_slot_pre(ds_pc, ds_index);    /* hazard checks (#1309) */
-		dsp_executeOpcodeT(ds_index);
+		/* Hot-spot profiler (hotspot.h): counted here, see
+		 * dsp_delay_slot_counted_t().  One never-taken branch when off. */
+		if (hotspotActive)
+			dsp_delay_slot_counted_t(ds_index, dsTimed);
+		else
+		{
+			if (dsTimed)
+				DSPPipeCheckUse(ds_index);
+			dsp_executeOpcodeT(ds_index);
+		}
 		dsp_hz_slot_post(ds_index);
 		if (dsTimed)
 		{
@@ -5532,10 +5629,17 @@ static void dsp_opcode_jr_t(void)
 		ds_pc = dsp_pc;
 		dsp_pc += 2;
 		dsp_exec_opcode_count++;
-		if (dsTimed)
-			DSPPipeCheckUse(ds_index);
 		dsp_hz_slot_pre(ds_pc, ds_index);    /* hazard checks (#1309) */
-		dsp_executeOpcodeT(ds_index);
+		/* Hot-spot profiler (hotspot.h): counted here, see
+		 * dsp_delay_slot_counted_t().  One never-taken branch when off. */
+		if (hotspotActive)
+			dsp_delay_slot_counted_t(ds_index, dsTimed);
+		else
+		{
+			if (dsTimed)
+				DSPPipeCheckUse(ds_index);
+			dsp_executeOpcodeT(ds_index);
+		}
 		dsp_hz_slot_post(ds_index);
 		if (dsTimed)
 		{
@@ -5563,6 +5667,7 @@ static DSP_NOINLINE void DSPExecTimed(int32_t cycles)
 	uint32_t ldxVal = 0, ldxPc = 0;
 	uint32_t *divArmed = NULL;
 	uint32_t divOld = 0, divPc = 0;
+	int traceSlice;   /* instruction trace, cached per slice */
 
 #ifdef DSP_SINGLE_STEPPING
 	if (dsp_control & 0x18)
@@ -5592,6 +5697,7 @@ static DSP_NOINLINE void DSPExecTimed(int32_t cycles)
 	idleMemoCount  = 0;
 	idleMemoNext   = 0;
 	dsp_ldx_slot   = NULL;
+	traceSlice     = instrTraceDSP;
 
 	/* hzDivArmed: a strict divide/move pair never straddles a slice
 	 * either (#1309, see dspHzPrevSlot). */
@@ -5687,15 +5793,18 @@ static DSP_NOINLINE void DSPExecTimed(int32_t cycles)
 			dsp_executeOpcodeT(index);
 			divArmed = NULL;
 		}
+		/* Hot-spot profiler (hotspot.h), before DSPTimedCharge() clears
+		 * the stall ticks this instruction was charged. */
+		HOTSPOT_RISC_PC(HOTSPOT_DSP, pcThis, dsp_bus_stall + dsp_pipe_core_stall);
 		if (hazOn)
 		{
 			dsp_hz_post(index);
 			hzDivArmed = dsp_hz_div_owed();
 		}
-		/* Model hook: timed slice deduction. */
-		cycles -= DSPTimedCharge(index, riscScale);
-
-		/* Issue #811 late load write-back -- see DSPExec. */
+		/* Issue #811 late load write-back -- see DSPExec.  Ahead of the
+		 * slice deduction (neither reads what the other writes), so the
+		 * trace hook between them sees the register the next instruction
+		 * sees and the stalls DSPTimedCharge() is about to clear. */
 		if (ldxArmed)
 		{
 			if (pcThis == ldxPc
@@ -5711,6 +5820,27 @@ static DSP_NOINLINE void DSPExecTimed(int32_t cycles)
 			ldxArmed = DSPLoadOverwritePeek(&ldxVal, &ldxPc);
 			dsp_ldx_slot = NULL;
 		}
+		/* Model hook: timed slice deduction. */
+		if (traceSlice)
+		{
+			/* Instruction trace: one never-taken branch when off.  The
+			 * stalls are read before DSPTimedCharge() clears them, and
+			 * the trace is given what it charged, so its cycles match
+			 * the slice deduction at any clock scale. */
+			uint32_t base = pipeTiming ? 1u : (uint32_t)dsp_opcode_cycles[index];
+			uint32_t bus  = dsp_bus_stall;
+			/* DSPTimedCharge() charges the core stall only under the
+			 * pipeline model (none accrues without it). */
+			uint32_t core = pipeTiming ? dsp_pipe_core_stall : 0u;
+			int32_t  cost = DSPTimedCharge(index, riscScale);
+			cycles -= cost;
+			instr_trace_record(ITRACE_CPU_DSP, pcThis, dsp_pc, opcode,
+			                   dsp_reg[opcode & 0x1F],
+			                   index == 38 ? DSPTraceMoveiImm() : 0u,
+			                   base, bus, (uint32_t)cost - base - core, core);
+		}
+		else
+			cycles -= DSPTimedCharge(index, riscScale);
 
 		/* D_FLAGS retire -- see DSPExec. */
 		if (dspFlagsRetireDelay)
