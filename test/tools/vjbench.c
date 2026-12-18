@@ -711,6 +711,45 @@ static int existing_under_dir(const char *path, const char *dir)
     return 0;
 }
 
+/* Whether the trace path names a BIOS image the core looks up in the
+ * system directory `dir` (the harness gives /tmp when --system-dir is
+ * not set): the names and sub-directories load_external_cart_boot_rom,
+ * load_external_cd_bios and the Model-M boot ROM search in libretro.c.
+ * trace_clash() also catches a link there to a file elsewhere. */
+static int bios_clash(const char *trace, const char *dir)
+{
+    static const char *const names[] = {
+        "jagboot.rom", "boot.rom", "boot0.rom", "jagboot_m.rom",
+        "[BIOS] Atari Jaguar (World).j64",
+        "[BIOS] Atari Jaguar Stubulator '94 (World).j64",
+        "[BIOS] Atari Jaguar Stubulator '93 (World).j64",
+        "[BIOS] Atari Jaguar CD (World).j64",
+        "[BIOS] Atari Jaguar CD (World).rom",
+        "[BIOS] Atari Jaguar CD (World).bin",
+        "[BIOS] Atari Jaguar Developer CD (World).j64",
+        "[BIOS] Atari Jaguar Developer CD (World).rom",
+        "[BIOS] Atari Jaguar Developer CD (World).bin",
+        "jaguarcd_bios.bin", "jagcd_bios.bin", "jaguarcd.bin", "jagcd.bin",
+        "Jaguar CD BIOS.rom", "Jaguar CD BIOS.bin",
+        NULL
+    };
+    static const char *const subs[] = {
+        "", "Atari - Jaguar/", "Atari - Jaguar CD/", "jaguar/", "jaguarcd/",
+        NULL
+    };
+    char path[1200];
+    int n, d;
+
+    for (d = 0; subs[d]; d++)
+        for (n = 0; names[n]; n++)
+        {
+            snprintf(path, sizeof(path), "%s/%s%s", dir, subs[d], names[n]);
+            if (trace_clash(trace, path))
+                return 1;
+        }
+    return 0;
+}
+
 /* The trace file's access lines (everything that is not a # comment),
  * and whether its closing "# end:" line says the count was reached.
  * Returns -1 when the file cannot be read. */
@@ -1077,13 +1116,15 @@ int main(int argc, char **argv)
          * also the bus profile (the core would write both to one file),
          * the JSON output (also through a link to it), the core, the
          * ROM, another input, or a file already in the system directory
-         * (a BIOS image the core loads from there). */
+         * (a BIOS image the core loads from there) or a BIOS the core
+         * would load through a link there, or from /tmp by default. */
         for (k = 0; k < num_other; k++)
             if (trace_clash(trace_out, other_files[k]))
                 break;
         if (k < num_other || trace_clash(trace_out, profile_path)
             || trace_clash(trace_out, out_path)
-            || existing_under_dir(trace_out, system_dir))
+            || existing_under_dir(trace_out, system_dir)
+            || bios_clash(trace_out, system_dir ? system_dir : "/tmp"))
         {
             fprintf(stderr, "vjbench: the bus trace path '%s' is also "
                             "another file of this run\n", trace_out);

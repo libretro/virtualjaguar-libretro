@@ -133,8 +133,9 @@ void bus_trace_blit(int by, uint32_t dst_base, uint32_t cmd, uint32_t clks);
 void bus_trace_refresh(uint32_t cycles, uint32_t clks);
 
 /* Forget the open DRAM row, so the next access counts as a miss.  The
- * profiler calls it when a new run starts: the row left by an earlier
- * run is stale, as nothing followed the accesses in between. */
+ * profiler calls it when a new run starts while no trace records: the
+ * row left by an earlier run is stale, as nothing followed the accesses
+ * in between. */
 void bus_trace_observer_reset(void);
 
 /* For tests: access lines written so far, and the open DRAM row

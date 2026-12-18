@@ -118,6 +118,10 @@ void bus_profile_shutdown(void);
 /* The JSON file's path while it is open, else NULL. */
 const char *bus_profile_json_path(void);
 
+/* The bus trace no longer holds the file it held: a profile request whose
+ * JSON file was left out for it starts again with the file. */
+void bus_profile_trace_released(void);
+
 /* Out-of-line bodies behind the macros below. */
 void bus_profile_add(int cat, uint32_t x100, uint32_t n);
 void bus_profile_event(int ev, uint32_t n);

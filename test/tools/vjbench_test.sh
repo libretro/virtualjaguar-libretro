@@ -16,7 +16,8 @@
 #       turning it on changes no emulated number in the JSON;
 #   (f) a --bus-trace-out that is another file of the run (the bus
 #       profile, --out or a dangling --out link to it, the ROM, a BIOS
-#       image in --system-dir), also spelled another way, or that is a
+#       image in --system-dir or linked from it, or a BIOS name in the
+#       default system directory), also spelled another way, or that is a
 #       directory, is refused, and nothing is removed;
 #   (g) a trace path that is not UTF-8 still gives JSON that parses, and
 #       its "file" gives the path's bytes back (surrogateescape);
@@ -397,8 +398,15 @@ mkdir -p "$WORK/sys/jaguar"
 printf 'bios' > "$WORK/sys/jagboot.rom"
 printf 'bios' > "$WORK/sys/jaguar/boot.rom"
 ln -s "$WORK/linked.json" "$WORK/out-link.json"
+# A BIOS the system directory links to from outside it, and the core's
+# own default system directory (/tmp) when --system-dir is not given.
+mkdir -p "$WORK/sys2" "$WORK/bios-store"
+printf 'bios' > "$WORK/bios-store/jagboot.rom"
+ln -s "$WORK/bios-store/jagboot.rom" "$WORK/sys2/jagboot.rom"
+TMP_BIOS_WAS=no
+[ -e /tmp/jagboot.rom ] && TMP_BIOS_WAS=yes
 for CASE in profile profile-alias profile-alias-new out rom bios bios-sub \
-        out-link; do
+        bios-link bios-default out-link; do
     case "$CASE" in
         profile) EXTRA=(--bus-trace-out "$WORK/same.txt")
                  export VJ_BUS_PROFILE="$WORK/same.txt" ;;
@@ -415,6 +423,9 @@ for CASE in profile profile-alias profile-alias-new out rom bios bios-sub \
                         --bus-trace-out "$WORK/sys/jagboot.rom") ;;
         bios-sub) EXTRA=(--system-dir "$WORK/./sys"
                          --bus-trace-out "$WORK/sys/jaguar/boot.rom") ;;
+        bios-link) EXTRA=(--system-dir "$WORK/sys2"
+                          --bus-trace-out "$WORK/bios-store/jagboot.rom") ;;
+        bios-default) EXTRA=(--bus-trace-out /tmp/jagboot.rom) ;;
         out-link) EXTRA=(--bus-trace-out "$WORK/linked.json"
                          --out "$WORK/out-link.json") ;;
     esac
@@ -436,7 +447,9 @@ if ! cmp -s "$ROM" "$WORK/rom-copy.j64" \
         || [ "$(cat "$WORK/prof.txt")" != stale ] \
         || [ -e "$WORK/new-prof.txt" ] || [ -e "$WORK/linked.json" ] \
         || [ "$(cat "$WORK/sys/jagboot.rom")" != bios ] \
-        || [ "$(cat "$WORK/sys/jaguar/boot.rom")" != bios ]; then
+        || [ "$(cat "$WORK/sys/jaguar/boot.rom")" != bios ] \
+        || [ "$(cat "$WORK/bios-store/jagboot.rom")" != bios ] \
+        || { [ "$TMP_BIOS_WAS" = no ] && [ -e /tmp/jagboot.rom ]; }; then
     echo "FAIL: a refused trace path still removed or wrote a file" >&2
     exit 1
 fi

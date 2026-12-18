@@ -196,8 +196,9 @@ trace whose file would not open is tried again at the next option change
 (for example once its directory exists), without saying so again.  The
 trace and the profile's JSON file never share a file: a trace path that is
 the open JSON file (or, where the host can tell, a link to it) is refused,
-and a JSON path that is the trace's file leaves the profile log-only; the
-file already in use is left as it is.
+and a JSON path that is the trace's file leaves the profile log-only until
+the trace is turned off or moves to another file; the file already in use is
+left as it is.
 
 ### The file
 

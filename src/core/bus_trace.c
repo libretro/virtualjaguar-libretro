@@ -602,6 +602,7 @@ void bus_trace_shutdown(void)
 {
    bt_stop();
    bt_fail_valid = 0;   /* the next load says a failure again */
+   bus_profile_trace_released();
 }
 
 int bus_trace_same_file(const char *a, const char *b)
@@ -669,7 +670,10 @@ static int bt_start(const char *spec, const char *path)
    bt_written = 0;
    bt_ring_head = bt_ring_n = 0;
    bt_coinc_n[0] = bt_coinc_n[1] = 0;
-   bt_open_row = BT_NO_ROW;
+   /* Nothing followed the row since the last observation, unless the
+    * profiler is running: then its open row is right, and kept. */
+   if (!busProfileActive)
+      bt_open_row = BT_NO_ROW;
    memset(bt_notes, 0, sizeof(bt_notes));
 
    fprintf(bt_file, "# Virtual Jaguar bus trace 1 (docs/bus-profiler.md)\n");
@@ -736,11 +740,13 @@ int bus_trace_configure(const char *spec, const char *path,
          snprintf(bt_fail_spec, sizeof(bt_fail_spec), "%s", spec);
          snprintf(bt_fail_path, sizeof(bt_fail_path), "%s", path);
       }
+      bus_profile_trace_released();
       return 0;
    }
    bt_fail_valid = 0;
    bt_req_valid = 1;
    snprintf(bt_req_spec, sizeof(bt_req_spec), "%s", spec);
    snprintf(bt_req_path, sizeof(bt_req_path), "%s", path);
+   bus_profile_trace_released();   /* the old file, if not this one */
    return 1;
 }

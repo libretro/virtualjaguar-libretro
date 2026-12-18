@@ -621,9 +621,57 @@ int main(void)
         check(slurp(path, buf, sizeof(buf)) > 0
               && strncmp(buf, "# Virtual Jaguar bus trace", 26) == 0,
               "the trace file is not truncated");
+        /* Once the trace lets the file go, the same profile request
+         * gets its JSON file back (#1319 review). */
+        bus_profile_configure(BUSPROF_OUT_LOG | BUSPROF_OUT_JSON, path,
+                              count_errors);
+        check(bus_profile_json_path() == NULL,
+              "the same request again stays log-only while the trace "
+              "holds the file");
+        bus_trace_configure("", "", count_errors);
+        check(bus_profile_json_path() != NULL
+              && strcmp(bus_profile_json_path(), path) == 0
+              && busProfileActive == 1,
+              "the trace turned off: the profile's JSON file opens");
+        bus_profile_configure(BUSPROF_OUT_LOG | BUSPROF_OUT_JSON, path,
+                              count_errors);
+        check(bus_profile_json_path() != NULL,
+              "the same request again keeps the JSON file");
         bus_profile_configure(0, "", NULL);
         bus_trace_shutdown();
     }
+
+    /* Starting or changing one of the two mid-run keeps the other's open
+     * row: the observer followed every access (#1319 review). */
+    bus_profile_configure(BUSPROF_OUT_LOG, "", NULL);
+    bus_trace_access(BT_GPU, BT_READ, 0x003000, 0, 4);
+    BUSPROF_END_FRAME();
+    check(bus_trace_configure("5", path, count_errors) == 1
+          && bus_trace_open_row() == 3,
+          "a trace set up mid-profile keeps the open row");
+    bus_trace_access(BT_GPU, BT_READ, 0x003004, 0, 4);
+    BUSPROF_END_FRAME();
+    f = bus_profile_last();
+    check(f != NULL && f->ev[BUSPROF_EV_DRAM_ROW_HIT] == 1
+          && f->ev[BUSPROF_EV_DRAM_PAGE_MISS] == 0,
+          "the profile's next access in that row is still a hit");
+    bus_profile_shutdown();
+    now = 0;
+    BUSTRACE_BEGIN_FRAME();
+    check(busTraceActive == 1, "the trace records");
+    bus_trace_access(BT_GPU, BT_READ, 0x006000, 0, 4);
+    bus_profile_configure(BUSPROF_OUT_LOG, "", NULL);
+    check(bus_trace_open_row() == 6,
+          "a profile started mid-trace keeps the open row");
+    bus_trace_access(BT_GPU, BT_READ, 0x006004, 0, 4);
+    fflush(NULL);
+    if (slurp(path, buf, sizeof(buf)))
+        check(strstr(buf, "\n1 1 0 GPU R 006004 00000000 4 0.00 0 0 hit\n")
+              != NULL, "the trace's next access in that row is a hit");
+    else
+        check(0, "the mid-run trace file was written");
+    bus_profile_configure(0, "", NULL);
+    bus_trace_shutdown();
 
     remove(path);
     printf("\n%s (%d failure%s)\n", fails ? "FAILED" : "ALL PASSED", fails,

@@ -3,7 +3,8 @@
  */
 
 #include "bus_profile.h"
-#include "bus_trace.h"   /* bus_trace_observer_reset, bus_trace_owns_file */
+#include "bus_trace.h"   /* bus_trace_observer_reset, bus_trace_owns_file,
+                            * busTraceActive */
 #include <stdio.h>
 #include <string.h>
 
@@ -83,6 +84,11 @@ static bus_profile_log_t out_log = NULL;
 static int req_valid = 0;
 static int req_mask = 0;
 static char req_path[BUSPROF_PATH_MAX];
+/* The JSON file was left out because the bus trace held it, and the log
+ * function the request named (out_log is cleared when nothing is left),
+ * so bus_profile_trace_released can start the request again. */
+static int req_yielded = 0;
+static bus_profile_log_t req_log = NULL;
 
 const char *bus_profile_cat_name(int cat)
 {
@@ -472,26 +478,36 @@ void bus_profile_configure(int mask, const char *json_path,
     * file.  That holds when the file would not open or a write failed
     * too: the run goes on with what is left (the log, or nothing) and
     * the file is not tried again until the request changes. */
+   /* That holds while the bus trace keeps the JSON file too, but not
+    * once it has let it go: then the run starts again with its file. */
    if (req_valid && mask == req_mask
-       && (!(mask & BUSPROF_OUT_JSON) || strcmp(json_path, req_path) == 0))
+       && (!(mask & BUSPROF_OUT_JSON) || strcmp(json_path, req_path) == 0)
+       && !(req_yielded && !bus_trace_owns_file(req_path)))
    {
+      req_log = log_fn;
       if (busProfileActive)
          out_log = log_fn;
       return;
    }
    bus_profile_shutdown();
    busprof_reset_totals();
-   /* A new run: its first DRAM access is a page miss (bus_trace.h). */
-   bus_trace_observer_reset();
+   /* A new run: its first DRAM access is a page miss (bus_trace.h).  A
+    * running bus trace has had the observer follow every access, so its
+    * open row is still right and is kept. */
+   if (!busTraceActive)
+      bus_trace_observer_reset();
    req_valid = 1;
    req_mask = mask;
    req_path[0] = '\0';
    if (mask & BUSPROF_OUT_JSON)   /* under BUSPROF_PATH_MAX: checked on entry */
       memcpy(req_path, json_path, strlen(json_path) + 1);
+   req_yielded = 0;
+   req_log = log_fn;
    out_log = log_fn;
    if ((mask & BUSPROF_OUT_JSON) && bus_trace_owns_file(json_path))
    {
       /* Opening it would truncate the bus trace. */
+      req_yielded = 1;
       mask &= ~BUSPROF_OUT_JSON;
       if (log_fn)
          log_fn("[bus] Bus Profiler: the JSON path is the bus trace's "
@@ -514,4 +530,14 @@ void bus_profile_configure(int mask, const char *json_path,
    }
    out_mask = mask;
    busProfileActive = 1;
+}
+
+void bus_profile_trace_released(void)
+{
+   char path[BUSPROF_PATH_MAX];
+
+   if (!req_valid || !req_yielded || bus_trace_owns_file(req_path))
+      return;
+   memcpy(path, req_path, sizeof(path));
+   bus_profile_configure(req_mask, path, req_log);
 }
