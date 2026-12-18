@@ -2,6 +2,7 @@
 
 #include "cpu_view.h"
 #include "debug_session.h"
+#include "source_listing.h"
 #include "ui_util.h"
 #include "window_chrome.h"
 
@@ -42,6 +43,10 @@ struct TabState {
     unsigned followPc = ~0u;          // follow-PC already walked back for this pc and it still was not on screen
     char gotoBuf[64] = "";            // an address or a symbol name
     std::vector<DisasmLine> rows;     // the published rows of the last answered request for this tab
+    // Source lines (#1313): rows matched against the session's listing by their bytes, one hit per row of `rows`.
+    std::vector<SourceHit> src;
+    std::vector<CodeRow> srcRows;     // what `src` answers
+    uint64_t srcGen = ~0ull;          // ListingStore::generation() it was matched against
     vj_debug_regs regs, prev;         // the current registers, and what they were at the previous halt
     bool haveRegs = false, havePrev = false;
     TabState() {
@@ -99,6 +104,8 @@ void syncCore(DebugSession& s) {
         t.wheelUp = 0;
         t.followPc = ~0u;
         t.rowsGenSeen = 0;
+        t.src.clear();
+        t.srcRows.clear();
         t.gen++;   // (a walk of the old core still queued is dropped by the tracker: its epoch no longer matches)
     }
 }
@@ -318,6 +325,106 @@ void postPrev(DebugSession& s, int target, TabState& t, unsigned from, int steps
     pollNav(s);
 }
 
+// ---- source lines (#1313) -----------------------------------------------------------------------------------------
+
+// Matches the rows against the listing when either changed.  Pure UI-thread work on bytes the rows already carry: the
+// code is found by its bytes, so GPU / DSP code copied into local RAM resolves like code that runs where it was linked.
+void syncSource(const DebugSession& s, TabState& t) {
+    const ListingStore& ls = s.listing();
+    if (ls.empty()) {
+        t.src.clear();
+        t.srcRows.clear();
+        t.srcGen = ls.generation();
+        return;
+    }
+    std::vector<CodeRow> rows = listingRows(t.rows);
+    const bool same = t.srcGen == ls.generation() && t.src.size() == rows.size() && rows.size() == t.srcRows.size() &&
+                      std::equal(rows.begin(), rows.end(), t.srcRows.begin(),
+                                 [](const CodeRow& a, const CodeRow& b) { return a.addr == b.addr && a.hex == b.hex; });
+    if (same) return;
+    t.src = ls.listing().matchRows(rows);
+    t.srcRows.swap(rows);
+    t.srcGen = ls.generation();
+}
+
+const SourceHit* hitAt(const TabState& t, unsigned addr) {
+    for (size_t i = 0; i < t.rows.size() && i < t.src.size(); i++)
+        if (t.rows[i].addr == addr) return &t.src[i];
+    return nullptr;
+}
+
+// "game.s:42  move.l  (a0)+,(a1)+": the line's place and its text without the indent.
+std::string sourceLabel(const SourceListing& l, const SourceHit& h) {
+    const SourceLine* line = l.lineOf(h);
+    if (!line) return std::string();
+    const size_t first = line->text.find_first_not_of(' ');
+    return l.where(*line) + "  " + (first == std::string::npos ? std::string() : line->text.substr(first));
+}
+
+// Where a row's source label goes: drawn when it fits whole or at least twelve characters of it do (the rest is cut at
+// the edge), and `clipped` whenever any of it is cut or left out, so the row's tooltip shows the whole line.
+struct SourceFit {
+    bool drawn = false;
+    bool clipped = false;
+};
+SourceFit fitSource(float x, float labelW, float charW, float width) {
+    SourceFit f;
+    if (labelW <= 0.0f) return f;
+    f.drawn = x + std::min(labelW, charW * 12.0f) < width;
+    f.clipped = x + labelW > width;
+    return f;
+}
+
+float sourceContextHeight() { return ImGui::GetTextLineHeightWithSpacing() * 8.0f + ImGui::GetStyle().WindowPadding.y * 2.0f; }
+
+// The source around the selected row (else the program counter): the line that emitted it and three either side, from
+// the same file.
+void drawSourceContext(const DebugSession& s, int target, const TabState& t, float height) {
+    const SourceListing& l = s.listing().listing();
+    ImGui::BeginChild("##src", ImVec2(0, height), ImGuiChildFlags_Borders);
+    const bool havePc = t.haveRegs;
+    const unsigned pc = havePc ? pcOf(target, t) : 0;
+    unsigned focus = 0;
+    const SourceHit* h = nullptr;
+    const char* what = "";
+    if (t.haveCursor && (h = hitAt(t, t.cursor)) != nullptr) {
+        focus = t.cursor;
+        what = "selected";
+    } else if (havePc && (h = hitAt(t, pc)) != nullptr) {
+        focus = pc;
+        what = "PC";
+    }
+    const SourceLine* line = h ? l.lineOf(*h) : nullptr;
+    if (!line) {
+        if (h && h->more)
+            ui::hint("$%06X: this code's first word is in more than %u places in the listing", focus,
+                     SourceListing::kMaxPlaces);
+        else if (h && h->candidates > 1)
+            ui::hint("$%06X: the same code is in %u places in the listing", focus, h->candidates);
+        else if (h)
+            ui::hint("$%06X is not code from %s", focus, s.listing().sourcePath().c_str());
+        else
+            ui::hint("Select a row for its source line (%s)", s.listing().status().c_str());
+        ImGui::EndChild();
+        return;
+    }
+    ImGui::TextColored(kGreen, "%s", l.where(*line).c_str());
+    ImGui::SameLine();
+    ImGui::TextDisabled("%s $%06X%s", what, focus, line->expanded ? "  (macro expansion)" : "");
+    const size_t at = (size_t)(line - l.lines().data());
+    // Up to three lines of the same file before and after, fewer in a short panel (an include in between is skipped).
+    const int fit = (int)(ImGui::GetContentRegionAvail().y / ImGui::GetTextLineHeightWithSpacing()) - 1;
+    const size_t span = (size_t)std::clamp(fit / 2, 0, 3);
+    for (size_t i : l.around(at, span)) {
+        const SourceLine& sl = l.lines()[i];
+        char num[16];
+        std::snprintf(num, sizeof num, "%5u%c ", (unsigned)sl.line, sl.expanded ? '+' : ' ');
+        if (i == at) ImGui::TextColored(kYellow, "%s%s", num, sl.text.c_str());
+        else ImGui::TextDisabled("%s%s", num, sl.text.c_str());
+    }
+    ImGui::EndChild();
+}
+
 void drawDisasm(DebugSession& s, int target, TabState& t, float height) {
     ImGui::BeginChild("##dis", ImVec2(0, height), ImGuiChildFlags_Borders,
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
@@ -399,6 +506,10 @@ void drawDisasm(DebugSession& s, int target, TabState& t, float height) {
     const SymbolStore& sym = s.symbols();
     const bool named = !sym.empty();
     const ImU32 colLabel = ImGui::GetColorU32(kGreen);
+    // Source lines from the listing, right of the instruction.
+    syncSource(s, t);
+    const SourceListing& listing = s.listing().listing();
+    const ImU32 colSource = ImGui::GetColorU32(ImVec4(0.45f, 0.8f, 0.85f, 1.0f));
 
     for (int i = 0; i < (int)t.rows.size(); i++) {
         const DisasmLine& L = t.rows[(size_t)i];
@@ -437,11 +548,21 @@ void drawDisasm(DebugSession& s, int target, TabState& t, float height) {
         }
         const Symbol* label = named ? sym.at(L.addr) : nullptr;
         const std::string text = named && L.len != 0 ? sym.annotate(L.text) : L.text;
-        if (ImGui::IsItemHovered() && (label || xText + ImGui::CalcTextSize(text.c_str()).x > width)) {
+        const SourceHit* hit = (size_t)i < t.src.size() ? &t.src[(size_t)i] : nullptr;
+        const std::string source = hit && hit->found() ? sourceLabel(listing, *hit) : std::string();
+        const float textW = ImGui::CalcTextSize(text.c_str()).x;
+        const float xSource = std::max(xText + cw * 32.0f, xText + textW + cw * 2.0f);
+        const SourceFit fit = fitSource(xSource, source.empty() ? 0.0f : ImGui::CalcTextSize(source.c_str()).x, cw, width);
+        if (ImGui::IsItemHovered() && (label || xText + textW > width || fit.clipped ||
+                                       (hit && (hit->candidates > 1 || hit->more)))) {
             ui::beginWrappedTooltip();
             if (label) ImGui::TextColored(kGreen, "%s:", label->name.c_str());
             ImGui::Text("$%06X  %s", L.addr, L.bytes.c_str());
             ImGui::TextUnformatted(text.c_str());
+            if (!source.empty()) ImGui::TextColored(ImVec4(0.45f, 0.8f, 0.85f, 1.0f), "%s", source.c_str());
+            else if (hit && hit->more)
+                ImGui::TextDisabled("This code's first word is in more than %u places in the listing", SourceListing::kMaxPlaces);
+            else if (hit && hit->candidates > 1) ImGui::TextDisabled("The same code is in %u places in the listing", hit->candidates);
             ui::endWrappedTooltip();
         }
         ImGui::PopID();
@@ -471,6 +592,7 @@ void drawDisasm(DebugSession& s, int target, TabState& t, float height) {
             dl->AddText(ImVec2(p.x + xBytes, p.y), colDim, bytes.c_str());
         }
         dl->AddText(ImVec2(p.x + xText, p.y), L.len != 0 ? colText : colDim, text.c_str());
+        if (fit.drawn) dl->AddText(ImVec2(p.x + xSource, p.y), colSource, source.c_str());
     }
     ImGui::EndChild();
 }
@@ -704,6 +826,7 @@ void drawWindow(DebugSession& s) {
     if (!g.ctl) g.ctl = std::make_unique<CpuControl>(s);
     if (!s.attached()) g.ctl->forget();   // a Detach (or hardcore) cleared the core: no temporary breakpoint, nothing pending
     s.symbols().ensure();   // the labels: read once per program (and again after a rebuild); nothing when there are none
+    s.listing().ensure();   // the source lines (#1313): a listing picked by hand, or a .lst / .prn beside the program
 
     drawBanner(s);
     drawToolbar(s);
@@ -762,7 +885,14 @@ void drawWindow(DebugSession& s) {
         ImGui::EndChild();
         ImGui::TableSetColumnIndex(1);
         ImGui::BeginChild("##code", ImVec2(0, bodyH));
-        drawDisasm(s, tab, t, std::max(ui::em(8), bodyH - bpH - watchRowHeight() - ImGui::GetTextLineHeightWithSpacing() * 2.0f));
+        const float line = ImGui::GetTextLineHeightWithSpacing();
+        const float codeH = bodyH - bpH - watchRowHeight() - line * 2.0f;
+        // The source panel takes what the listing can spare above a dozen rows, and stays away when that is under four
+        // lines: the disassembly (with its per-row source) comes first in a small window.
+        float srcH = s.listing().empty() ? 0.0f : std::min(sourceContextHeight(), codeH - line * 12.0f);
+        if (srcH < line * 4.0f) srcH = 0.0f;
+        drawDisasm(s, tab, t, std::max(ui::em(8), codeH - srcH));
+        if (srcH > 0.0f) drawSourceContext(s, tab, t, srcH);
         drawBreakpoints(s, bpH);
         drawWatch(s);
         ImGui::EndChild();
@@ -794,6 +924,15 @@ bool gotoText(DebugSession& s, const std::string& text) {
     return true;
 }
 unsigned listingTop() { return g.t[g.tab].top; }
+void sourceFit(float x, float labelW, float charW, float width, bool& drawn, bool& tooltip) {
+    const SourceFit f = fitSource(x, labelW, charW, width);
+    drawn = f.drawn;
+    tooltip = f.clipped;
+}
+std::string sourceAt(const DebugSession& s, unsigned addr) {
+    const SourceHit* h = hitAt(g.t[g.tab], addr);
+    return h && h->found() ? sourceLabel(s.listing().listing(), *h) : std::string();
+}
 void setWatch(DebugSession& s, const std::string& where, int lenIndex, int kindIndex) {
     std::snprintf(g.watchBuf, sizeof g.watchBuf, "%s", where.c_str());
     g.watchLen = lenIndex;

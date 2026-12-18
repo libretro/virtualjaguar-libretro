@@ -33,7 +33,9 @@
 #include "tom.h"
 #include "blit_memo.h"
 #include "bus_arbiter.h"
+#include "bus_trace.h"
 #include "../core/vjtrace.h"
+#include "../core/crash_detect.h" /* BusHazardFlagsWrite */
 #include "perf_iface.h"
 #include "gdbstub.h"
 
@@ -574,6 +576,11 @@ uint64_t dsp_pipe_score_by_op[64];
 uint64_t dsp_pipe_issue_total = 0;
 uint64_t dsp_pipe_ticks_total = 0;
 uint64_t dsp_pipe_ext_total   = 0;
+/* Of the stalls above, the wall-time ones (system clocks): waits on the
+ * gateway and on pending external loads (risc_pipe_counters.h).  Same
+ * epoch as dsp_pipe_stall_total.  Read through DSPGetPipeCounters(). */
+static uint64_t dsp_pipe_stall_wall = 0;
+static uint64_t dsp_pipe_stall_score_wall = 0;
 
 /* Operand classification per DSP opcode.  Bit 0: field 1 names a
  * register this op reads.  Bit 1: field 2 names a register this op
@@ -712,7 +719,12 @@ static void DSPPipeCheckUse(uint32_t index)
 	if (wait)
 	{
 		if (wait_is_ext)
+		{
 			dsp_bus_stall += wait;
+			dsp_pipe_stall_wall += wait;
+			dsp_pipe_stall_score_wall += wait;	/* only a scoreboard
+								 * wait can be external */
+		}
 		else
 			dsp_pipe_core_stall += wait;
 		dsp_pipe_stall_total += wait;
@@ -790,11 +802,16 @@ static void DSPPipeMemAccess(uint32_t addr, int isLoad, int isLong)
 	{
 		dsp_bus_stall += (uint32_t)(t - t0);
 		dsp_pipe_stall_total += t - t0;
+		dsp_pipe_stall_wall += t - t0;
 	}
 	cost = bus_arbiter_dsp_access(addr, isLong);
 	done = t + DSP_PIPE_EXT_ISSUE + DSP_PIPE_GRANT_CLKS + cost
 	     + (isLoad ? DSP_PIPE_EXT_RETURN : 0);
 	dsp_gate_issue_free = t + DSP_PIPE_EXT_ISSUE;
+	/* Offsets from where the instruction began (the trace's `ready`),
+	 * not from t0, which already carries the scoreboard waits charged
+	 * before this access (DSPPipeCheckUse). */
+	BUSTRACE_NOTE_PIPE(BT_DSP, t - dsp_pipe_clock, done - dsp_pipe_clock);
 	slot = (dsp_ext_done[0] <= dsp_ext_done[1]) ? 0 : 1;
 	dsp_ext_done[slot] = done;
 	if (isLoad)
@@ -1250,6 +1267,7 @@ void DSPWriteLong(uint32_t offset, uint32_t data, uint32_t who/*=UNKNOWN*/)
       {
          case 0x00:
             {
+               uint32_t oldFlags = dsp_flags;
                /* OR, not assign: a host write to D_FLAGS must not drop
                 * an interrupt DSPSetIRQLine latched for the next
                 * instruction boundary.  Re-checking is always safe --
@@ -1258,6 +1276,8 @@ void DSPWriteLong(uint32_t offset, uint32_t data, uint32_t who/*=UNKNOWN*/)
                IMASKCleared = IMASKCleared
                   || ((dsp_flags & IMASK) && !(data & IMASK));
                dsp_flags = (data & ~IMASK) | ((data & IMASK) ? (dsp_flags & IMASK) : 0);
+               /* virtualjaguar_hw_hazards: log only, changes nothing. */
+               BusHazardFlagsWrite(DSP, oldFlags, dsp_flags, who);
                dsp_flag_z = dsp_flags & 0x01;
                dsp_flag_c = (dsp_flags >> 1) & 0x01;
                dsp_flag_n = (dsp_flags >> 2) & 0x01;
@@ -1592,6 +1612,30 @@ bool DSPIsRunning(void)
 	return (DSP_RUNNING ? true : false);
 }
 
+/* See risc_pipe_counters.h.  A plain copy of the diagnostic counters;
+ * the emulation never reads them.  dsp_exec_opcode_count already
+ * includes delay slots. */
+void DSPGetPipeCounters(struct RiscPipeCounters *out)
+{
+	if (!out)
+		return;
+	out->opcodes     = dsp_exec_opcode_count;
+	out->delay_slots = 0;	/* included in the count, not split out */
+	out->issue       = dsp_pipe_issue_total;
+	out->ticks       = dsp_pipe_ticks_total;
+	out->stall_total = dsp_pipe_stall_total;
+	out->stall_score = dsp_pipe_stall_score;
+	out->stall_raw   = dsp_pipe_stall_raw;
+	out->stall_port  = dsp_pipe_stall_port;
+	out->stall_flags = dsp_pipe_stall_flags;
+	out->stall_extra = dsp_pipe_stall_extra;
+	out->ext         = dsp_pipe_ext_total;
+	out->stall_wall  = dsp_pipe_stall_wall;
+	out->stall_score_wall = dsp_pipe_stall_score_wall;
+	out->raw_by_op   = dsp_pipe_raw_by_op;
+	out->score_by_op = dsp_pipe_score_by_op;
+}
+
 uint8_t * DSPGetRAM(void)
 {
 	return dsp_ram_8;
@@ -1713,6 +1757,8 @@ void DSPReset(void)
 	dsp_pipe_stall_extra  = 0;
 	dsp_pipe_issue_total  = 0;
 	dsp_pipe_ticks_total  = 0;
+	dsp_pipe_stall_wall   = 0;
+	dsp_pipe_stall_score_wall = 0;
 	{
 		unsigned k;
 		for (k = 0; k < 64; k++)

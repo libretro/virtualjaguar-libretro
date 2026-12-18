@@ -578,7 +578,9 @@ static int VJDbgHaltReason(void)
       return VJ_DBG_STOP_NONE;
    if (r == GDB_STOP_STEP)
       return VJ_DBG_STOP_STEP;
-   if (r == GDB_STOP_USER)
+   /* A socket client's ^C is a halt someone asked for, like halt_next(),
+    * not a breakpoint hit. */
+   if (r == GDB_STOP_USER || r == GDB_STOP_INTERRUPT)
       return VJ_DBG_STOP_USER;
    if (r == GDB_STOP_WATCHPOINT)
       return VJ_DBG_STOP_WATCHPOINT;

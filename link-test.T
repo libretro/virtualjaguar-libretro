@@ -26,6 +26,8 @@
       FindRomIdentifier;
       FindVerifiedRomVariant;
       busArbiter;
+      busTrace*;
+      bus_trace_*;
       riscClockScalePct;
       gpuPCSample;
       m68kPCSample;
@@ -73,6 +75,10 @@
       CDIntf*;
       CDTrace*;
       CrashDetect*;
+      crashDetectPollWatch;
+      BusHazard*;
+      vj_log_cb;
+      joystickReadCount;
       BUTCH*;
       GetRamPtr;
       bootConfig;

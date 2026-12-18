@@ -3,6 +3,8 @@
  */
 
 #include "bus_profile.h"
+#include "bus_trace.h"   /* bus_trace_observer_reset, bus_trace_owns_file,
+                            * busTraceActive */
 #include <stdio.h>
 #include <string.h>
 
@@ -22,6 +24,15 @@ static const char *const busprof_names[BUSPROF_CAT_COUNT] =
    "blit_hold",
    "blit_gpu_wait",
    "m68k_stalled"
+};
+
+/* Keep in sync with enum BusProfEvent. */
+static const char *const busprof_ev_names[BUSPROF_EV_COUNT] =
+{
+   "dram_row_hits",
+   "dram_page_misses",
+   "refresh_cycles",
+   "m68k_handovers"
 };
 
 /* The four holds, i.e. who kept the 68000 off the bus. */
@@ -51,11 +62,13 @@ static double sum_x100[BUSPROF_CAT_COUNT];
 static double max_x100[BUSPROF_CAT_COUNT];
 static double sum_frame_clks;
 static uint32_t frames_done;
+static double sum_ev[BUSPROF_EV_COUNT];
 static uint32_t worst_frame;          /* frame with the most 68K stall   */
 static double worst_frame_stall_x100;
 
 /* Totals since the last log line. */
 static double win_x100[BUSPROF_CAT_COUNT];
+static double win_ev[BUSPROF_EV_COUNT];
 static double win_frame_clks;
 static uint32_t win_frames;
 static uint32_t win_worst_line;
@@ -71,12 +84,24 @@ static bus_profile_log_t out_log = NULL;
 static int req_valid = 0;
 static int req_mask = 0;
 static char req_path[BUSPROF_PATH_MAX];
+/* The JSON file was left out because the bus trace held it, and the log
+ * function the request named (out_log is cleared when nothing is left),
+ * so bus_profile_trace_released can start the request again. */
+static int req_yielded = 0;
+static bus_profile_log_t req_log = NULL;
 
 const char *bus_profile_cat_name(int cat)
 {
    if (cat < 0 || cat >= BUSPROF_CAT_COUNT)
       return NULL;
    return busprof_names[cat];
+}
+
+const char *bus_profile_event_name(int ev)
+{
+   if (ev < 0 || ev >= BUSPROF_EV_COUNT)
+      return NULL;
+   return busprof_ev_names[ev];
 }
 
 const struct BusProfFrame *bus_profile_last(void)
@@ -93,6 +118,8 @@ static void busprof_reset_totals(void)
    memset(sum_x100, 0, sizeof(sum_x100));
    memset(max_x100, 0, sizeof(max_x100));
    memset(win_x100, 0, sizeof(win_x100));
+   memset(sum_ev, 0, sizeof(sum_ev));
+   memset(win_ev, 0, sizeof(win_ev));
    have_last = 0;
    sum_frame_clks = 0.0;
    frames_done = 0;
@@ -114,6 +141,13 @@ void bus_profile_add(int cat, uint32_t x100, uint32_t n)
    else
       cur.x100[cat] += x100;
    cur.count[cat] += n;
+}
+
+void bus_profile_event(int ev, uint32_t n)
+{
+   if (ev < 0 || ev >= BUSPROF_EV_COUNT)
+      return;
+   cur.ev[ev] += n;
 }
 
 /* Move the pending halfline holds into the frame.  billed_x100 is what the
@@ -215,8 +249,13 @@ static void busprof_write_frame(const struct BusProfFrame *f)
       fprintf(out_file, "\"%s\"", busprof_holder_names[top]);
    else
       fprintf(out_file, "null");
-   fprintf(out_file, ",\"worst_line\":%lu,\"worst_line_clks\":%lu}\n",
+   fprintf(out_file, ",\"worst_line\":%lu,\"worst_line_clks\":%lu",
            (unsigned long)f->worst_line, (unsigned long)f->worst_line_clks);
+   fprintf(out_file, ",\"events\":{");
+   for (i = 0; i < BUSPROF_EV_COUNT; i++)
+      fprintf(out_file, "%s\"%s\":%lu", i ? "," : "", busprof_ev_names[i],
+              (unsigned long)f->ev[i]);
+   fprintf(out_file, "}}\n");
 }
 
 /* A write to the file failed (disk full, device gone).  Stop writing so
@@ -239,9 +278,18 @@ static void busprof_drop_json(void)
    }
 }
 
+/* Share of DRAM accesses that changed the row, in percent. */
+static double busprof_miss_pct(const double *ev)
+{
+   double n = ev[BUSPROF_EV_DRAM_ROW_HIT] + ev[BUSPROF_EV_DRAM_PAGE_MISS];
+   return n > 0.0 ? ev[BUSPROF_EV_DRAM_PAGE_MISS] * 100.0 / n : 0.0;
+}
+
 static void busprof_log_window(void)
 {
-   char buf[320];
+   /* About 300 characters of text, 4 + 10 + 3 numbers and a name: room
+    * for every number at its widest. */
+   char buf[640];
    int top;
 
    if (!out_log || win_frames == 0)
@@ -251,7 +299,8 @@ static void busprof_log_window(void)
            "[bus] %lu frames: 68K held off %.1f%% (blitter %.1f%% OP %.1f%% "
            "RISC %.1f%% refresh %.1f%%), 68K waits ROM %.1f%% DRAM %.1f%%, "
            "GPU bus %.1f%%, DSP bus %.1f%%, top holder %s, worst line %lu "
-           "(%lu clks)",
+           "(%lu clks), DRAM row hits %.0f, page misses %.1f%% of %.0f, "
+           "refresh %.0f, 68K handovers %.0f",
            (unsigned long)win_frames,
            busprof_pct(win_x100[BUSPROF_M68K_STALLED], win_frame_clks),
            busprof_pct(win_x100[BUSPROF_BLIT_HOLD], win_frame_clks),
@@ -264,9 +313,15 @@ static void busprof_log_window(void)
            busprof_pct(win_x100[BUSPROF_DSP_BUS], win_frame_clks),
            top >= 0 ? busprof_holder_names[top] : "none",
            (unsigned long)win_worst_line,
-           (unsigned long)win_worst_line_clks);
+           (unsigned long)win_worst_line_clks,
+           win_ev[BUSPROF_EV_DRAM_ROW_HIT],
+           busprof_miss_pct(win_ev),
+           win_ev[BUSPROF_EV_DRAM_ROW_HIT] + win_ev[BUSPROF_EV_DRAM_PAGE_MISS],
+           win_ev[BUSPROF_EV_REFRESH],
+           win_ev[BUSPROF_EV_M68K_HANDOVER]);
    out_log(buf);
    memset(win_x100, 0, sizeof(win_x100));
+   memset(win_ev, 0, sizeof(win_ev));
    win_frame_clks = 0.0;
    win_frames = 0;
    win_worst_line = 0;
@@ -299,6 +354,11 @@ void bus_profile_end_frame(void)
       win_x100[i] += v;
       if (v > max_x100[i])
          max_x100[i] = v;
+   }
+   for (i = 0; i < BUSPROF_EV_COUNT; i++)
+   {
+      sum_ev[i] += (double)cur.ev[i];
+      win_ev[i] += (double)cur.ev[i];
    }
    sum_frame_clks += (double)cur.frame_clks;
    win_frame_clks += (double)cur.frame_clks;
@@ -357,8 +417,15 @@ static void busprof_write_summary(void)
       fprintf(out_file, "\"%s\"", busprof_holder_names[top]);
    else
       fprintf(out_file, "null");
-   fprintf(out_file, ",\"worst_frame\":%lu,\"worst_frame_stalled_clks\":%.0f}\n",
+   fprintf(out_file, ",\"worst_frame\":%lu,\"worst_frame_stalled_clks\":%.0f",
            (unsigned long)worst_frame, worst_frame_stall_x100 / 100.0);
+   fprintf(out_file, ",\"total_events\":{");
+   for (i = 0; i < BUSPROF_EV_COUNT; i++)
+      fprintf(out_file, "%s\"%s\":%.0f", i ? "," : "", busprof_ev_names[i],
+              sum_ev[i]);
+   fprintf(out_file, "},\"dram_page_miss_pct\":");
+   busprof_write_pct(out_file, busprof_miss_pct(sum_ev));
+   fprintf(out_file, "}\n");
 }
 
 void bus_profile_shutdown(void)
@@ -387,6 +454,11 @@ void bus_profile_shutdown(void)
    out_log = NULL;
 }
 
+const char *bus_profile_json_path(void)
+{
+   return out_file ? req_path : NULL;
+}
+
 void bus_profile_configure(int mask, const char *json_path,
                            bus_profile_log_t log_fn)
 {
@@ -405,22 +477,57 @@ void bus_profile_configure(int mask, const char *json_path,
    /* Same request as the last one: keep the run, its totals and its
     * file.  That holds when the file would not open or a write failed
     * too: the run goes on with what is left (the log, or nothing) and
-    * the file is not tried again until the request changes. */
-   if (req_valid && mask == req_mask
-       && (!(mask & BUSPROF_OUT_JSON) || strcmp(json_path, req_path) == 0))
+    * the file is not tried again until the request changes.
+    *
+    * BUSPROF_OUT_QUIET produces no output, so a request that differs
+    * only in it (the performance adviser came on or went off) is the
+    * same run: a profile the user started keeps its totals and its file.
+    * QUIET alone can still start a run that had stopped (nothing else
+    * left to write to) or end one that only QUIET kept going. */
+   /* That holds while the bus trace keeps the JSON file too, but not
+    * once it has let it go: then the run starts again with its file. */
+   if (req_valid
+       && (mask & ~BUSPROF_OUT_QUIET) == (req_mask & ~BUSPROF_OUT_QUIET)
+       && (!(mask & BUSPROF_OUT_JSON) || strcmp(json_path, req_path) == 0)
+       && !(req_yielded && !bus_trace_owns_file(req_path)))
    {
-      if (busProfileActive)
-         out_log = log_fn;
+      req_log = log_fn;
+      req_mask = mask;
+      out_mask = (out_mask & ~BUSPROF_OUT_QUIET) | (mask & BUSPROF_OUT_QUIET);
+      if (out_mask && !busProfileActive)
+      {
+         busprof_reset_totals();
+         busProfileActive = 1;
+      }
+      else if (!out_mask && busProfileActive)
+         busProfileActive = 0;
+      out_log = busProfileActive ? log_fn : NULL;
       return;
    }
    bus_profile_shutdown();
    busprof_reset_totals();
+   /* A new run: its first DRAM access is a page miss (bus_trace.h).  A
+    * running bus trace has had the observer follow every access, so its
+    * open row is still right and is kept. */
+   if (!busTraceActive)
+      bus_trace_observer_reset();
    req_valid = 1;
    req_mask = mask;
    req_path[0] = '\0';
    if (mask & BUSPROF_OUT_JSON)   /* under BUSPROF_PATH_MAX: checked on entry */
       memcpy(req_path, json_path, strlen(json_path) + 1);
+   req_yielded = 0;
+   req_log = log_fn;
    out_log = log_fn;
+   if ((mask & BUSPROF_OUT_JSON) && bus_trace_owns_file(json_path))
+   {
+      /* Opening it would truncate the bus trace. */
+      req_yielded = 1;
+      mask &= ~BUSPROF_OUT_JSON;
+      if (log_fn)
+         log_fn("[bus] Bus Profiler: the JSON path is the bus trace's "
+                "file, so the JSON file is not written");
+   }
    if (mask & BUSPROF_OUT_JSON)
    {
       out_file = fopen(json_path, "w");
@@ -438,4 +545,14 @@ void bus_profile_configure(int mask, const char *json_path,
    }
    out_mask = mask;
    busProfileActive = 1;
+}
+
+void bus_profile_trace_released(void)
+{
+   char path[BUSPROF_PATH_MAX];
+
+   if (!req_valid || !req_yielded || bus_trace_owns_file(req_path))
+      return;
+   memcpy(path, req_path, sizeof(path));
+   bus_profile_configure(req_mask, path, req_log);
 }

@@ -131,6 +131,63 @@ the flags (raw clients only, see above). GDB cannot disassemble them — no GDB
 backend for this ISA exists. That gap is filled by `monitor` commands rather
 than pretended away.
 
+### Selecting the debugged processor (issue #1326)
+
+`GDBSession.selTarget` is the processor thread 1 stands for — and thread 0/-1
+("any"/"all", which is how gdb and LLDB address their one thread). `monitor
+target <68k|gpu|dsp>` sets it; the engine answers that command itself (it is
+session state, not target state). `g`/`G`/`p`/`P`, `Z`/`z`, the `qXfer` target
+description and the processor a `s` arms (`GDBSessionStepTarget()`) all follow
+it; threads 2/3 keep naming the GPU/DSP explicitly. Stop replies stay
+`thread:1`, and the `O` "GPU halted" line is sent only when the halting
+processor is not the selected one. A client reads the description once per
+connection, so the selection deliberately survives `D`/`k`/disconnect
+(`GDBTargetResetState()` leaves it alone) and is reset only by
+`GDBSessionInit()` at content load. Stock gdb cannot consume the RISC
+description (its m68k architecture needs `org.gnu.gdb.m68k.core`); LLDB can,
+given a target definition file (`tools/gdb/lldb_risc_target.py`).
+
+`p`/`P` are generic in the engine: `p n` is the n-th 8-hex-digit slice of the
+target's `g` output (every register is 32 bits), `P` uses the optional
+`writeRegister` op when present and otherwise read-all/patch/write-all. The
+68K provides `writeRegister` because writing PC flushes its prefetch queue, so
+a `P` of `d0` must not rewrite PC as a whole-file `G` would.
+
+### Asynchronous halts: `?` and Ctrl-C (issue #1326)
+
+Answering `?` with `S05` while the machine kept running made the client's
+"stopped" a fiction: its next `c` sat unread in the socket until some later
+breakpoint's halt loop read it and resumed *that* halt, and the client then saw
+two stop replies and desynchronised (observed with LLDB). So a `?` that arrives
+while the machine runs (or in the same pump pass as a resume) now halts it, and
+the stop reply `GDBHalt()` sends is the answer (`T05`). A raw `0x03` outside a
+packet (Ctrl-C) does the same with `T02` (also when it follows a `?` whose
+halt has not landed yet); one that arrives while halted is stale and dropped.
+A `0x03` inside a packet's frame is a Ctrl-C only when the packet is
+abandoned: inside a frame whose checksum holds, or an unfinished binary packet
+(`X` and the like), it is data -- unless a raw `$` (never data: RSP escapes it)
+follows before the frame's `#`: that frame was abandoned for a new packet, so it
+is dropped there, any `0x03` in it is a Ctrl-C, and the new packet is parsed.
+Both arm the 68K's one-shot, so the halt is on an
+instruction boundary exactly like a breakpoint and a following `stepi` really
+executes one instruction. A 68K in `STOP` with interrupts masked never reaches
+its hook, so after two `GDBTargetServicePoll()` calls without the one-shot
+firing, the machine is halted between frames instead. Halting changes no
+emulated state, so the determinism gate is unaffected (its attach thread sends
+neither packet). A `s` received while running (not via a halt loop) arms the
+selected processor's one-shot instead of being dropped: "step" from a running
+machine is "stop before your next instruction".
+
+A stop reply answers every request the client has in flight, whichever
+processor it reports: a `^C` that loses the race to a GPU breakpoint, or a step
+of one processor that loses to another's breakpoint, is answered by that stop.
+So one-shots armed on the client's behalf (its step, `^C` or `?`) are disarmed
+as each stop reply goes out; left armed, they would halt the machine again after
+the client's next `c` with a stop reply it never asked for. One-shots armed for
+anyone else (the `gdb_wait` boot halt, `monitor halt`, the debug host's step)
+are kept, also when the client armed its own over one (a `^C` on top of the
+app's `halt_next`): that stop reply puts the app's one-shot back.
+
 ### `monitor` commands
 
 GDB forwards `monitor <text>` verbatim as `qRcmd`. The stub implements:
@@ -141,6 +198,7 @@ monitor regs [gpu|dsp]          full control-register dump, decoded
 monitor halt <gpu|dsp|68k>      halt one processor without a breakpoint
 monitor trace                   dump the #542 68K PC traceback ring
 monitor watch <addr> [r|w|rw]   memory watchpoint (also via GDB's own Z2/Z3/Z4)
+monitor target [68k|gpu|dsp]    the processor thread 1 debugs (issue #1326)
 ```
 
 `monitor trace` is deliberately included: the traceback ring is already
@@ -235,6 +293,11 @@ Consequences and mitigations:
   happen — the frontend is blocked in `retro_run()`. Nothing to handle.
 
 ### Single-step
+
+The processor that steps is the thread a `vCont` step action names
+(`vCont;s:2` steps the GPU even while thread 1 is the 68K), else the `Hc`
+thread; thread 1 (and "any"/"all") is whichever processor `monitor target`
+selected.
 
 `s` / `vCont;s` for thread 1 uses the 68K's existing `SPCFLAG_DEBUGGER` path.
 For threads 2 and 3 the stub sets a one-shot internal breakpoint at "any next

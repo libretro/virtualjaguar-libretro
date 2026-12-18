@@ -6,6 +6,7 @@
 #include "debug_mock.h"
 #include "debug_session.h"
 #include "debug_ui_fixture.h"
+#include "source_listing.h"
 
 #include "imgui.h"
 
@@ -145,6 +146,59 @@ int main() {
         CHECK(!s.watch().set && s.breakpoints().empty() && CountingIface::offCore() == 0);
         s.symbols().setContent("");
         settle(s, 2);
+    }
+
+    // 5c. Source lines (#1313): the fixture listing's 68000 code, linked at $2000 (its listing says 0), resolves row by
+    //     row by its bytes; drawing them costs no core call.
+    {
+        s.listing().setContent("/mock/game.j64");   // a listing is for a loaded game
+        s.listing().setPicked(std::string(VJ_LISTING_FIXTURES) + "/game.prn");
+        CHECK(s.listing().ensure() && !s.listing().statusIsError());
+        const ListingRun run = s.listing().listing().runs().at(0);
+        std::vector<uint8_t>& ram = fx.mock.dram();
+        for (size_t i = 0; i < run.bytes.size(); i++) ram[0x2000 + i] = run.bytes[i];
+        auto put32 = [&ram](unsigned at, unsigned v) {
+            for (int i = 0; i < 4; i++) ram[at + (unsigned)i] = (uint8_t)(v >> (24 - 8 * i));
+        };
+        put32(0x2002, 0x204C);   // move.l #gpu_code,a0
+        put32(0x2018, 0x2028);   // jsr init
+        showCpuAt(s, VJ_DBG_TARGET_M68K, 0x2000);
+        settle(s, 8);
+        CHECK(cpu_test::rowCount() >= 8);
+        CHECK(cpu_test::sourceAt(s, 0x2000) == "game.s:9  move.l  #gpu_code,a0    ; relocated");
+        CHECK(cpu_test::sourceAt(s, 0x2010) == "game.s:12  .copy:  move.l  (a0)+,(a1)+");
+        CHECK(cpu_test::sourceAt(s, 0x2016) == "game.s:14  jsr     init");
+        CHECK(cpu_test::sourceAt(s, 0x201C) == "game.s:15  move.w  #$1234,BG");   // the macro's line
+        CHECK(cpu_test::sourceAt(s, 0x2008).empty());                             // not a row (inside the lea)
+        const UiFixture::Mark src = fx.mark();
+        for (int i = 0; i < 30; i++) frame(s);
+        CHECK(fx.quietSince(src) && CountingIface::offCore() == 0);
+        // a patched instruction is no longer that line
+        ram[0x2013] ^= 0xFF;
+        s.requestRefresh();
+        settle(s, 4);
+        CHECK(cpu_test::sourceAt(s, 0x2012).empty() && cpu_test::sourceAt(s, 0x2010) == "game.s:12  .copy:  move.l  (a0)+,(a1)+");
+        ram[0x2013] ^= 0xFF;
+        // Qodo: a label wider than the row is drawn cut at the edge and the tooltip has it whole; one that fits whole
+        // has no tooltip; one with no room for twelve characters is left out, tooltip too.
+        {
+            bool drawn = false, tip = false;
+            cpu_test::sourceFit(100.0f, 50.0f, 7.0f, 400.0f, drawn, tip);
+            CHECK(drawn && !tip);
+            cpu_test::sourceFit(100.0f, 500.0f, 7.0f, 400.0f, drawn, tip);   // 12 chars fit, the rest does not
+            CHECK(drawn && tip);
+            cpu_test::sourceFit(350.0f, 500.0f, 7.0f, 400.0f, drawn, tip);   // not even 12 chars
+            CHECK(!drawn && tip);
+            cpu_test::sourceFit(350.0f, 35.0f, 7.0f, 400.0f, drawn, tip);    // short: fits whole though 12 chars would not
+            CHECK(drawn && !tip);
+            cpu_test::sourceFit(100.0f, 0.0f, 7.0f, 400.0f, drawn, tip);     // no source line
+            CHECK(!drawn && !tip);
+        }
+        // no listing: no source lines
+        s.listing().setPicked("");
+        settle(s, 3);
+        CHECK(cpu_test::sourceAt(s, 0x2010).empty());
+        s.listing().setContent("");
     }
 
     // 6. Closing the window drops its requests: the copier has nothing to serve.

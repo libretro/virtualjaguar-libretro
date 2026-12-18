@@ -51,7 +51,8 @@
  *      is a wait loop whose body contains a store.  The fire/no-fire
  *      verdict is checked, and every program that fires is also run
  *      with the skip switched off and the two end states (both register
- *      banks, all 4K of GPU local RAM, PC, flags-visible opcode count)
+ *      banks, all 4K of GPU local RAM, PC, flags-visible opcode count,
+ *      the diagnostic delay-slot count GPUGetPipeCounters reports)
  *      compared bit for bit -- the skip is only worth having if it is
  *      invisible.
  *        E. Doom's frame-wait loop verbatim            -> fires, exact
@@ -86,6 +87,7 @@
 
 #include "../harness/harness.h"
 #include "src/core/settings.h"       /* struct VJSettings: riscIdleSkip */
+#include "src/core/risc_pipe_counters.h" /* GPUGetPipeCounters */
 
 /* RISC opcode indices (src/tom/gpu.c gpu_dispatch[]) */
 #define OP_ADDQT   3
@@ -128,6 +130,7 @@ static uint64_t *p_wbfix;
 static uint8_t **p_mainram_slot;     /* jaguarMainRAM is a POINTER */
 static uint32_t (*p_readlong)(uint32_t, uint32_t);
 static void    (*p_gpuexec)(int32_t);
+static void    (*p_getpipe)(struct RiscPipeCounters *);
 static void    (*p_setpc)(uint32_t);
 static void    (*p_setflags)(uint32_t);
 static void    (*p_writelong)(uint32_t, uint32_t, uint32_t);
@@ -321,6 +324,7 @@ typedef struct {
     uint32_t bank0[32], bank1[32];
     uint8_t  ram[0x1000];
     uint32_t pc, opcount, fires, rejects;
+    uint32_t delay_slots;   /* GPUGetPipeCounters().delay_slots advanced */
 } gpu_snap;
 
 static uint32_t (*p_getpc)(void);
@@ -340,15 +344,25 @@ static void take_snap(gpu_snap *g, uint32_t fires, uint32_t rejects,
 /* Run program `k` with the skip on and (if it fired) again with it off.
  * Returns the number of fires; *exact is set to 1 when the two end
  * states are bit-identical (or when there was nothing to compare). */
+static uint32_t delay_slots_now(void)
+{
+    struct RiscPipeCounters c;
+    memset(&c, 0, sizeof c);
+    p_getpipe(&c);
+    return c.delay_slots;
+}
+
 static uint32_t run_store_prog(st_kind k, struct VJSettings *vjs_p,
                                int *exact, uint32_t *rej_out, int *fired_mem)
 {
     gpu_snap on, off;
-    uint32_t fires, rej, ops;
+    uint32_t fires, rej, ops, ds0;
 
     build_prog_store(k);
+    ds0 = delay_slots_now();
     fires = run_prog(PROG_S_OFF, 20000, &rej, &ops);
     take_snap(&on, fires, rej, ops);
+    on.delay_slots = delay_slots_now() - ds0;
     *rej_out = rej;
     *exact = 1;
     if (fired_mem)
@@ -360,15 +374,21 @@ static uint32_t run_store_prog(st_kind k, struct VJSettings *vjs_p,
     if (fires > 0) {
         vjs_p->riscIdleSkip = false;
         build_prog_store(k);
+        ds0 = delay_slots_now();
         run_prog(PROG_S_OFF, 20000, NULL, &ops);
         vjs_p->riscIdleSkip = true;
         take_snap(&off, 0, 0, ops);
+        off.delay_slots = delay_slots_now() - ds0;
         /* Opcode counts are compared too: the skip advances
-         * gpu_exec_opcode_count by exactly what the interpreter would. */
+         * gpu_exec_opcode_count by exactly what the interpreter would,
+         * and the diagnostic delay-slot count (perf adviser) by the
+         * delay slots the skipped iterations would have run. */
         *exact = (memcmp(on.bank0, off.bank0, sizeof on.bank0) == 0
                   && memcmp(on.bank1, off.bank1, sizeof on.bank1) == 0
                   && memcmp(on.ram, off.ram, sizeof on.ram) == 0
-                  && on.pc == off.pc && on.opcount == off.opcount);
+                  && on.pc == off.pc && on.opcount == off.opcount
+                  && on.delay_slots == off.delay_slots
+                  && on.delay_slots > 0);
     }
     return fires;
 }
@@ -451,12 +471,14 @@ int main(int argc, char **argv)
     p_writelong = (void (*)(uint32_t, uint32_t, uint32_t))
                   harness_dlsym(&cfg, "GPUWriteLong");
     p_getpc     = (uint32_t (*)(void))harness_dlsym(&cfg, "GPUGetPC");
+    p_getpipe   = (void (*)(struct RiscPipeCounters *))
+                  harness_dlsym(&cfg, "GPUGetPipeCounters");
     vjs_p       = (struct VJSettings *)harness_dlsym(&cfg, "vjs");
 
     if (!gpu_ram || !p_bank0 || !p_bank1 || !p_fires || !p_rejects
         || !p_opcount || !p_gpuexec || !p_setpc || !p_setflags
         || !p_writelong || !p_wbfix || !p_mainram_slot || !*p_mainram_slot
-        || !p_readlong || !p_getpc || !vjs_p) {
+        || !p_readlong || !p_getpc || !p_getpipe || !vjs_p) {
         fprintf(stderr, "gpu_idle_probe_falsify: missing test ABI symbols "
                         "(build with TEST_EXPORTS=1)\n");
         return 1;

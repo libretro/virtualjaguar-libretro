@@ -285,6 +285,10 @@ heartbeat every 600 frames). Cost enabled: one indirect call + ~256-px hash/fram
   wait/spin loop (Super Burnout spins ~446k GPU ops/frame at one sampled PC — the #378 false
   positive; regression `test/tools/test_wedge_spin`).
 - `video_stall` — FB hash unchanged 300 frames while a processor runs.
+- `deadlock` — FB hash unchanged 300 frames AND no 68K/GPU/DSP progress (each stopped, issuing
+  nothing, in STOP, or polling within 64 bytes, and no polled value changing); no joypad reads, no
+  CD FIFO drain. One line names each processor's state, PC, cycle and frame, and the addresses a
+  poll loop reads. Details: [`docs/hw-hazards.md`](../hw-hazards.md).
 - `cd_seek_wedge` — FIFO drain frozen 300 frames while a processor runs AND the drive still owes
   data: a seek outstanding, or a transfer still open (BUTCH low byte bits 0+1 = master + FIFO IRQ
   armed, AND I2CNTRL bit 2 = FIFO data enabled); dumps the CD trace ring. A game ends a transfer

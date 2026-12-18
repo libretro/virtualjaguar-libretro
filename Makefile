@@ -1355,7 +1355,7 @@ $(CORE_DIR)/libretro.o: $(VERSION_H)
 
 clean:
 	rm -f $(TARGET) $(TARGET_NRO) $(OBJECTS) $(BUILD_CONFIG_STAMP) $(LEGACY_LINK_MODE_STAMP) \
-		test/test_cheat test/test_event_queue test/test_blitter_simd test/test_bus_profile \
+		test/test_cheat test/test_event_queue test/test_blitter_simd test/test_bus_profile test/test_bus_trace test/test_perf_advisor \
 		test/test_dsp_mac40 test/test_m68k_ops test/test_m68k_irq_ssp test/test_m68k_prefetch test/test_gpu_ops test/test_gpu_interleave test/test_mmult test/test_tom_readback test/test_jerry_readback \
 		test/test_dsp_ops test/test_dsp_unit test/test_hle_bios \
 		test/test_subsystem_init test/test_subsystem_timeline \
@@ -1365,14 +1365,15 @@ clean:
 		test/test_eeprom_read_race \
 		test/test_tom_visible_window test/test_framebuffer_integrity \
 		test/test_butch_cd test/test_bios_config test/test_boot_config \
-		test/test_cart_format test/test_cart_needs_bios test/test_crash_detect_cd_wedge test/test_crash_detect_inframe \
+		test/test_cart_format test/test_cart_needs_bios test/test_crash_detect_cd_wedge test/test_crash_detect_inframe test/test_bus_hazards \
 		test/test_cd_boot test/test_cd_hle_boot test/test_cd_bios_boot test/test_cd_toc_contract test/test_cd_fifo_stream test/test_cd_ssi_stream test/test_cd_second_transfer test/test_cd_hle_idempotent test/test_cd_lost_wakeup test/test_cd_pregap test/test_cd_chd test/test_chd_unit test/test_cd_synth_read test/test_cd_synth_butch test/test_cd_synth_cdda test/test_cd_synth_subq \
 		test/test_audio_dac test/test_blitter \
 		test/test_state_compat test/test_frontend_pacing test/test_frontend_ext test/test_debug_iface test/test_hw_dump test/test_jgd test/test_jaggd_fs \
 		test/dump_pc test/heap_search \
 		tools/jagcd/jagcd-chd-check \
 		test/tools/test_memory_map test/tools/test_option_visibility test/test_memtrack test/test_nvmbios test/tools/test_dsp_audio_diag \
-		test/tools/test_frame_timing test/tools/test_runahead_determinism test/tools/test_pertitle_db test/tools/test_option_explain \
+		test/tools/test_frame_timing test/tools/test_runahead_determinism test/tools/test_gdbstub_step test/tools/test_pertitle_db test/tools/test_option_explain \
+		test/tools/test_bus_trace_core \
 		test/tools/test_disk_control test/tools/cd_wedge_probe \
 		test/test_biosdb test/test_cart_bios_loader \
 		test/test_titledb test/test_titlehook test/tools/test_hook_gate test/tools/test_upload_illegal_park test/tools/test_flipout_851 test/tools/test_ffyl_856 test/tools/test_ruiner_866 test/tools/test_raw_binary_boot test/tools/test_blitter_hung test/tools/test_club_drive_611 test/tools/test_doom_pace_gate test/tools/test_cf_canary test/tools/bus_census_probe test/tools/vjbench test/tools/vjagent \
@@ -1433,7 +1434,7 @@ test: export VJ_EXPECT_BUILD := $(shell ./scripts/build-id.sh)
 # invocations get different values.
 test: EEPROM_GEN_TOOL := /tmp/vj_gen_eeprom_test_rom_$(shell echo $$PPID)
 test: EEPROM_FIXTURE := /tmp/vj_eeprom_lifecycle_$(shell echo $$PPID).j64
-test: test/test_dram_timing test/test_bus_profile test/test_almanac_timing test/tools/vjbench test/tools/vjagent test/test_cheat test/test_event_queue test/test_jlink test/test_jlink_tcp test/test_jlink_discover test/test_voicechat test/test_jlink_netpacket test/test_voicemodem_netpacket test/test_voice_netpacket test/test_uart_loopback test/test_jlink_negotiate test/test_blitter_simd test/test_dsp_mac40 test/test_titledb test/test_titlehook test/test_biosdb test/tools/test_gdbstub_proto \
+test: test/test_dram_timing test/test_bus_profile test/test_bus_trace test/test_perf_advisor test/test_almanac_timing test/tools/vjbench test/tools/vjagent test/test_cheat test/test_event_queue test/test_jlink test/test_jlink_tcp test/test_jlink_discover test/test_voicechat test/test_jlink_netpacket test/test_voicemodem_netpacket test/test_voice_netpacket test/test_uart_loopback test/test_jlink_negotiate test/test_blitter_simd test/test_dsp_mac40 test/test_titledb test/test_titlehook test/test_biosdb test/tools/test_gdbstub_proto \
 		$(TARGET) test/test_m68k_ops test/test_m68k_irq_ssp test/test_m68k_prefetch test/test_gpu_ops test/test_gpu_interleave test/test_mmult test/test_tom_readback test/test_jerry_readback test/test_dsp_ops \
 		test/test_dsp_unit test/test_hle_bios test/test_subsystem_init \
 		test/test_subsystem_timeline test/test_irq_cascade test/test_boot_patterns \
@@ -1442,10 +1443,10 @@ test: test/test_dram_timing test/test_bus_profile test/test_almanac_timing test/
 		test/test_blitter_mmio test/test_blitter_cmd test/test_eeprom_lifecycle test/test_eeprom_read_race test/test_tom_visible_window \
 		test/test_framebuffer_integrity test/test_state_compat \
 		test/test_frontend_pacing test/test_frontend_ext test/test_debug_iface test/test_hw_dump test/test_jgd test/test_jaggd_fs \
-		test/tools/test_runahead_determinism test/tools/test_wedge_spin test/tools/test_music_demo_dsp_bank test/tools/test_texdump test/tools/test_texreplace \
+		test/tools/test_runahead_determinism test/tools/test_bus_trace_core test/tools/test_gdbstub_step test/tools/test_wedge_spin test/tools/test_music_demo_dsp_bank test/tools/test_texdump test/tools/test_texreplace \
 		test/tools/dsp_idle_probe_falsify test/tools/gpu_idle_probe_falsify test/tools/idle_skip_scale_ab \
 		test/test_butch_cd test/test_bios_config test/test_boot_config \
-		test/test_cart_format test/test_cart_needs_bios test/test_cart_bios_loader test/test_crash_detect_cd_wedge test/test_crash_detect_inframe \
+		test/test_cart_format test/test_cart_needs_bios test/test_cart_bios_loader test/test_crash_detect_cd_wedge test/test_crash_detect_inframe test/test_bus_hazards \
 		test/test_cd_boot test/test_cd_hle_boot test/test_cd_bios_boot test/test_cd_toc_contract test/test_cd_fifo_stream test/test_cd_ssi_stream test/test_cd_second_transfer test/test_cd_hle_idempotent test/test_cd_lost_wakeup test/test_cd_pregap test/test_cd_chd test/test_chd_unit test/test_cd_synth_read test/test_cd_synth_butch test/test_cd_synth_cdda test/test_cd_synth_subq \
 		test/test_audio_dac test/test_blitter \
 		test/tools/test_memory_map test/tools/test_op_gpu_object test/tools/test_option_visibility test/test_memtrack test/test_nvmbios test/test_uart_core test/test_netlink_host \
@@ -1478,6 +1479,8 @@ test: test/test_dram_timing test/test_bus_profile test/test_almanac_timing test/
 	@bash test/tools/simd_matrix_check.sh
 	./test/test_dram_timing
 	./test/test_bus_profile
+	./test/test_bus_trace
+	./test/test_perf_advisor
 	./test/test_almanac_timing
 	./test/test_cheat
 	./test/test_event_queue
@@ -1616,6 +1619,10 @@ test: test/test_dram_timing test/test_bus_profile test/test_almanac_timing test/
 	./test/test_cart_bios_loader
 	./test/test_titlehook
 	./test/tools/test_gdbstub_proto
+	@# GDB stub stepping end to end (#1326): a real socket against the real
+	@# core -- p/P, s advancing pc, Z0 breakpoint hit, monitor target gpu
+	@# stepping the GPU, ^C halting a running machine.  In-tree yarc.j64.
+	./test/tools/test_gdbstub_step ./$(TARGET) test/roms/yarc.j64 --quiet
 	./test/test_m68k_ops
 	./test/test_m68k_irq_ssp
 	./test/test_m68k_prefetch
@@ -1813,6 +1820,10 @@ test: test/test_dram_timing test/test_bus_profile test/test_almanac_timing test/
 	@# every STATE_SAVE_BUF; yarc.j64 is in-tree so this never skips, and
 	@# a real music-on title is used when the private corpus is present.
 	./test/tools/test_runahead_determinism ./$(TARGET) test/roms/yarc.j64 --quiet
+	@# Bus trace in the core (#1319 review): a trace set up at load starts
+	@# with the first frame, not the reset, and the renderer's shadow
+	@# peeks are not bus accesses.  In-tree yarc.j64 only.
+	./test/tools/test_bus_trace_core ./$(TARGET) test/roms/yarc.j64 --quiet
 	@# DSP idle-loop fast-forward (#569): the admission rule must reject a
 	@# compound period that hides an undecoded store behind a not-taken jr
 	@# plus a jump back to the loop head -- and must still fire on a
@@ -1947,6 +1958,7 @@ test: test/test_dram_timing test/test_bus_profile test/test_almanac_timing test/
 	./test/test_cart_needs_bios ./$(TARGET) --quiet
 	./test/test_crash_detect_cd_wedge ./$(TARGET)
 	./test/test_crash_detect_inframe ./$(TARGET)
+	./test/test_bus_hazards ./$(TARGET)
 	@# Uploaded-executable ILLEGAL park (#800).  The synthetic raw binary
 	@# needs no ROM and always runs; DEMO1B is the measured reproducer
 	@# (it hung retro_run forever under the accurate blitter).  The tool
@@ -2727,14 +2739,20 @@ test/tools/test_cart_probe_video: test/tools/test_cart_probe_video.c test/tools/
 	$(CC) -O2 -Wall -std=c99 $(INCFLAGS) \
 		-o $@ test/tools/test_cart_probe_video.c test/harness/harness.c -ldl -lm
 
-test/test_dram_timing: test/test_dram_timing.c src/core/bus_arbiter.c src/core/bus_arbiter.h src/core/bus_profile.c src/core/bus_profile.h
-	$(CC) -O2 -Wall -std=c99 -o $@ test/test_dram_timing.c src/core/bus_arbiter.c src/core/bus_profile.c
+test/test_dram_timing: test/test_dram_timing.c src/core/bus_arbiter.c src/core/bus_arbiter.h src/core/bus_profile.c src/core/bus_profile.h src/core/bus_trace.c src/core/bus_trace.h
+	$(CC) -O2 -Wall -std=c99 -o $@ test/test_dram_timing.c src/core/bus_arbiter.c src/core/bus_profile.c src/core/bus_trace.c
 
-test/test_bus_profile: test/test_bus_profile.c src/core/bus_arbiter.c src/core/bus_arbiter.h src/core/bus_profile.c src/core/bus_profile.h
-	$(CC) -O2 -Wall -std=c99 -o $@ test/test_bus_profile.c src/core/bus_arbiter.c src/core/bus_profile.c
+test/test_bus_profile: test/test_bus_profile.c src/core/bus_arbiter.c src/core/bus_arbiter.h src/core/bus_profile.c src/core/bus_profile.h src/core/bus_trace.c src/core/bus_trace.h
+	$(CC) -O2 -Wall -std=c99 -o $@ test/test_bus_profile.c src/core/bus_arbiter.c src/core/bus_profile.c src/core/bus_trace.c
 
-test/test_almanac_timing: test/test_almanac_timing.c test/almanac_timing.h src/core/bus_arbiter.c src/core/bus_arbiter.h src/core/bus_profile.c src/core/bus_profile.h src/core/event.h src/core/jaguar.h
-	$(CC) -O2 -Wall -std=c99 $(INCFLAGS) -o $@ test/test_almanac_timing.c src/core/bus_arbiter.c src/core/bus_profile.c
+test/test_bus_trace: test/test_bus_trace.c src/core/bus_arbiter.c src/core/bus_arbiter.h src/core/bus_profile.c src/core/bus_profile.h src/core/bus_trace.c src/core/bus_trace.h
+	$(CC) -O2 -Wall -std=c99 -o $@ test/test_bus_trace.c src/core/bus_arbiter.c src/core/bus_profile.c src/core/bus_trace.c
+
+test/test_perf_advisor: test/test_perf_advisor.c src/core/perf_advisor.c src/core/perf_advisor.h src/core/bus_profile.h src/core/risc_pipe_counters.h
+	$(CC) -O2 -Wall -std=c99 -o $@ test/test_perf_advisor.c src/core/perf_advisor.c -lm
+
+test/test_almanac_timing: test/test_almanac_timing.c test/almanac_timing.h src/core/bus_arbiter.c src/core/bus_arbiter.h src/core/bus_profile.c src/core/bus_profile.h src/core/bus_trace.c src/core/bus_trace.h src/core/event.h src/core/jaguar.h
+	$(CC) -O2 -Wall -std=c99 $(INCFLAGS) -o $@ test/test_almanac_timing.c src/core/bus_arbiter.c src/core/bus_profile.c src/core/bus_trace.c
 
 test/tools/netlink_game: test/tools/netlink_game.c test/harness/harness.c test/harness/harness.h
 	$(CC) -O2 -Wall -std=c99 $(INCFLAGS) -Itest \
@@ -2756,10 +2774,13 @@ test/test_pit_clock_rate: test/test_pit_clock_rate.c \
 # core's own -DINLINE="inline".  log.h's vj_log_cb is stubbed in the test.
 test/test_blitter_mmio: test/test_blitter_mmio.c src/tom/blitter_mmio.c \
 		src/core/bus_profile.c src/core/bus_profile.h \
+		src/core/bus_trace.c src/core/bus_trace.h \
+		src/core/perf_advisor.c src/core/perf_advisor.h \
 		src/tom/blitter_internal.h src/tom/blitter.h src/core/vjag_memory.h \
 		src/core/settings.h src/core/log.h
 	$(CC) -O2 -Wall -std=c99 -DINLINE=inline $(INCFLAGS) \
-		-o $@ test/test_blitter_mmio.c src/tom/blitter_mmio.c src/core/bus_profile.c
+		-o $@ test/test_blitter_mmio.c src/tom/blitter_mmio.c src/core/bus_profile.c \
+		src/core/bus_trace.c src/core/perf_advisor.c
 
 test/test_tom_visible_window: test/test_tom_visible_window.c src/tom/tom.c \
 		src/tom/tom.h src/core/vjag_memory.h src/core/settings.h
@@ -3184,12 +3205,27 @@ test/test_jgd: test/test_jgd.c \
 		test/harness/harness.c \
 		$(if $(filter Linux,$(shell uname -s)),-ldl -lrt) -lm
 
+test/tools/test_bus_trace_core: test/tools/test_bus_trace_core.c \
+		test/harness/harness.c test/harness/harness.h src/core/vjag_memory.h
+	$(CC) -O2 -Wall -std=c99 $(INCFLAGS) \
+		-o $@ test/tools/test_bus_trace_core.c \
+		test/harness/harness.c \
+		$(if $(filter Linux,$(shell uname -s)),-ldl -lrt) -lm
+
 test/tools/test_runahead_determinism: test/tools/test_runahead_determinism.c \
 		test/harness/harness.c test/harness/harness.h
 	$(CC) -O2 -Wall -std=c99 $(INCFLAGS) \
 		-o $@ test/tools/test_runahead_determinism.c \
 		test/harness/harness.c \
 		$(if $(filter Linux,$(shell uname -s)),-ldl -lrt) -lm
+
+test/tools/test_gdbstub_step: test/tools/test_gdbstub_step.c \
+		src/debug/vj_debug_iface.h src/core/vj_frontend_ext.h \
+		test/harness/harness.c test/harness/harness.h
+	$(CC) -O2 -Wall -std=gnu99 $(INCFLAGS) \
+		-o $@ test/tools/test_gdbstub_step.c \
+		test/harness/harness.c \
+		$(if $(filter Linux,$(shell uname -s)),-ldl -lrt) -lm -lpthread
 
 test/tools/test_texdump: test/tools/test_texdump.c \
 		test/harness/harness.c test/harness/harness.h src/core/crc32.c
@@ -3333,6 +3369,10 @@ test/test_crash_detect_cd_wedge: test/test_crash_detect_cd_wedge.c
 
 test/test_crash_detect_inframe: test/test_crash_detect_inframe.c
 	$(CC) -O2 -Wall -std=c99 -o $@ test/test_crash_detect_inframe.c -ldl
+
+# Bus-level hardware hazard checks + deadlock progress tracker (#1310).
+test/test_bus_hazards: test/test_bus_hazards.c
+	$(CC) -O2 -Wall -std=c99 -o $@ test/test_bus_hazards.c -ldl
 
 # Uploaded-executable ILLEGAL park (#800): harness tool, needs the wide
 # test ABI for m68k_get_reg.

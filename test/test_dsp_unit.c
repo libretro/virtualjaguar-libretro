@@ -13,6 +13,8 @@
 #include <dlfcn.h>
 #include <stdarg.h>
 #include <stdbool.h>
+#include <stdint.h>
+#include <unistd.h>
 #include "../libretro-common/include/libretro.h"
 
 #ifdef __APPLE__
@@ -1458,6 +1460,71 @@ static void test_dsp_pipe_model(void)
 /* ================================================================
  * Main
  * ================================================================ */
+/* #1319 review: the bus trace's start/done offsets count from where the
+ * instruction began (its `ready`), so a load that first waits on the
+ * scoreboard for its address register shows that wait.  load (r1),r1 ;
+ * load (r1),r3: the second transfer cannot start before the first is
+ * done. */
+static void test_dsp_pipe_trace(void)
+{
+   typedef int (*cfg_fn)(const char *, const char *, void (*)(const char *));
+   typedef uint64_t (*tick_fn)(int);
+   typedef void (*setclk_fn)(tick_fn);
+   cfg_fn configure = (cfg_fn)dlsym(core_handle, "bus_trace_configure");
+   setclk_fn set_clock = (setclk_fn)dlsym(core_handle, "bus_trace_set_clock");
+   tick_fn tick = (tick_fn)dlsym(core_handle, "JaguarBusTraceTick");
+   void (*begin)(void) = (void (*)(void))dlsym(core_handle, "bus_trace_begin_frame");
+   void (*stop)(void) = (void (*)(void))dlsym(core_handle, "bus_trace_shutdown");
+   uint8_t **ram = (uint8_t **)dlsym(core_handle, "jaguarMainRAM");
+   int regs[] = { 1, 0x00100000 };
+   uint16_t prog[2];
+   char tpath[64], line[256];
+   unsigned long d1 = 0, s2 = 0;
+   int got1 = 0, got2 = 0;
+   FILE *f;
+
+   printf("\n=== Test: DSP bus trace offsets include pre-access interlocks ===\n");
+   if (!configure || !set_clock || !tick || !begin || !stop || !ram || !*ram) {
+      FAIL("missing bus trace / jaguarMainRAM symbols");
+      return;
+   }
+   (*ram)[0x100000] = 0x00; (*ram)[0x100001] = 0x10;
+   (*ram)[0x100002] = 0x00; (*ram)[0x100003] = 0x04;
+   snprintf(tpath, sizeof(tpath), "/tmp/vj_dsp_pipe_trace_%ld.txt",
+            (long)getpid());
+   set_clock(tick);
+   if (!configure("100", tpath, NULL)) {
+      FAIL("bus trace not configured");
+      return;
+   }
+   begin();
+   prog[0] = OP_LOAD(1, 1); prog[1] = OP_LOAD(1, 3);
+   pipe_run(prog, 2, 2, regs, 2, 1, 200);
+   stop();
+   f = fopen(tpath, "r");
+   while (f && fgets(line, sizeof(line), f)) {
+      unsigned long seq, frame, ready, addr, data, size, start, done;
+      char who[8], rw[4], charge[16];
+      if (line[0] == '#')
+         continue;
+      if (sscanf(line, "%lu %lu %lu %7s %3s %lx %lx %lu %15s %lu %lu",
+                 &seq, &frame, &ready, who, rw, &addr, &data, &size,
+                 charge, &start, &done) != 11
+          || strcmp(who, "DSP") || strcmp(rw, "R"))
+         continue;
+      if (addr == 0x100000 && !got1) { d1 = done; got1 = 1; }
+      else if (addr == 0x100004 && !got2) { s2 = start; got2 = 1; }
+   }
+   if (f) fclose(f);
+   remove(tpath);
+   if (got1 && got2 && s2 >= d1)
+      PASS("dependent DSP load starts after the first is done (start %lu, first done %lu)",
+           s2, d1);
+   else
+      FAIL("dependent DSP load: got %d/%d, start %lu, first done %lu",
+           got1, got2, s2, d1);
+}
+
 int main(int argc, char *argv[])
 {
    void *handle;
@@ -1583,6 +1650,7 @@ int main(int argc, char *argv[])
    test_jump_flags_slot_hazards();
    test_flags_window_savestate();
    test_dsp_pipe_model();
+   test_dsp_pipe_trace();
 
    printf("\n=== Results: %d passed, %d failed ===\n", passes, fails);
 
