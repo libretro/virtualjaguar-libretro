@@ -156,6 +156,14 @@ void JoystickDone(void)
 }
 
 
+/* Reads of JOYSTICK/JOYBUTS by the emulated program (68000, GPU or DSP),
+ * counted by JERRY's read paths (jerry.c), not here: only they know who is
+ * reading, and a debugger or disassembler read is not the program polling
+ * the pads.  Read by the crash watchdog's deadlock report: a title polling
+ * the pads is waiting on the player, not deadlocked.  Diagnostic only,
+ * never savestated. */
+uint32_t joystickReadCount = 0;
+
 uint16_t JoystickReadWord(uint32_t offset)
 {
 	offset &= 0x03;

@@ -52,8 +52,13 @@ void dumpHardwareState(App& app) {
         app.toast("Hardware dump: could not write " + path, 4.0, 2);
 }
 
-void SDLCALL symbolFilePicked(void*, const char* const* files, int) {
-    if (files && files[0]) symbolsToolFilePicked(files[0]);
+// The dialog's userdata is the Symbols window's ticket: an answer that arrives after another game came in is dropped.
+void SDLCALL symbolFilePicked(void* ticket, const char* const* files, int) {
+    if (files && files[0]) symbolsToolFilePicked(files[0], reinterpret_cast<uintptr_t>(ticket));
+}
+
+void SDLCALL listingFilePicked(void* ticket, const char* const* files, int) {
+    if (files && files[0]) symbolsToolListingPicked(files[0], reinterpret_cast<uintptr_t>(ticket));
 }
 
 }  // namespace
@@ -182,9 +187,16 @@ void addDebugTools(App& app) {
     d.addProvider({[&app](DebugSession& s) {
                        SymbolsUiContext ctx;
                        ctx.contentPath = [&app] { return app.host.contentPath(); };
-                       ctx.pickFile = [&app] {
-                           static const SDL_DialogFileFilter flt[2] = {{"Jaguar executables", "cof;abs"}, {"All files", "*"}};
-                           vj::files::openFile(symbolFilePicked, nullptr, app.window(), flt, 2, nullptr, false);
+                       ctx.pickFile = [&app](uintptr_t ticket) {
+                           static const SDL_DialogFileFilter flt[3] = {
+                               {"Jaguar executables", "cof;abs"}, {"Symbol lists", "sym;txt"}, {"All files", "*"}};
+                           vj::files::openFile(symbolFilePicked, reinterpret_cast<void*>(ticket), app.window(), flt, 3,
+                                               nullptr, false);
+                       };
+                       ctx.pickListing = [&app](uintptr_t ticket) {
+                           static const SDL_DialogFileFilter flt[2] = {{"rmac listings", "prn;lst"}, {"All files", "*"}};
+                           vj::files::openFile(listingFilePicked, reinterpret_cast<void*>(ticket), app.window(), flt, 2,
+                                               nullptr, false);
                        };
                        ctx.showCpu = [&s](int target, unsigned addr) { showCpuAt(s, target, addr); };
                        ctx.showMemory = [&s](unsigned addr) { showMemoryAt(s, addr); };

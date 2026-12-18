@@ -19,7 +19,7 @@ name, watch a variable, and let the app reload your program every time you rebui
 | --- | --- |
 | the contract (C89, shared verbatim by core and app) | `src/debug/vj_debug_iface.h` |
 | core side | `src/debug/vjdebug.c` (+ the halt pump in `src/debug/gdbtarget.c`, OP snapshot in `src/tom/op.c`, blit log in `src/tom/blitter_mmio.c`, `TexReplaceReload` in `src/tom/texreplace.c`) |
-| app side, no ImGui | `app/src/debug/debug_session.{h,cpp}` (the UI thread's object: availability, breakpoints, the watchpoint, the Tools registry), `symbol_store.{h,cpp}` (the program's symbols, shared by every window), `file_watch.{h,cpp}` and `dev_boot.{h,cpp}` (reload-on-rebuild and the command line), `app/src/dev_workflow.cpp` (how a load arms the debugger) |
+| app side, no ImGui | `app/src/debug/debug_session.{h,cpp}` (the UI thread's object: availability, breakpoints, the watchpoint, the Tools registry), `symbol_store.{h,cpp}` (the program's symbols, shared by every window), `source_listing.{h,cpp}` (an rmac listing and the byte matcher behind the CPU debugger's source lines), `file_watch.{h,cpp}` and `dev_boot.{h,cpp}` (reload-on-rebuild and the command line), `app/src/dev_workflow.cpp` (how a load arms the debugger) |
 | app side, the core's half | `app/src/debug/debug_core.{h,cpp}` (owns the core's debug interface and wraps every entry point; emulation thread) and `debug_views.{h,cpp}` (the windows' requests and the buffers the emulation thread fills) |
 | app side, ImGui | `app/src/debug/debug_ui.cpp` (Tools menu, halted bar, `addDebugTools`), one `*_ui.cpp` per tool, each with its pure logic beside it (`memory_view`, `cheat_scan`, `op_decode` / `op_view` / `op_render`, `texture_pack`, `blitter_log`, `audio_ring`) |
 | a fake core for tests | `app/tests/debug_mock.h` |
@@ -93,7 +93,8 @@ virtualjaguar --break-at-boot --reload-on-change --break main --watch score:2:w 
 | **Reload when the file changes**: a rebuild of the loaded program is loaded by itself | Tools > Reload when the file changes | `--reload-on-change` |
 | a breakpoint armed before the first instruction; repeatable | CPU debugger, Symbols | `--break [68k:\|gpu:\|dsp:]ADDRESS\|SYMBOL[+OFFSET]` |
 | the memory watchpoint | CPU debugger, Symbols | `--watch ADDRESS\|SYMBOL[:LENGTH][:r\|w\|rw]` |
-| take names from this `.cof` / `.abs` | Symbols > Load... | `--symbols FILE` |
+| take names from this `.cof` / `.abs`, or a `.sym` list | Symbols > Load... | `--symbols FILE` |
+| show source lines from this rmac listing (`rmac -l`) | Symbols > Load listing... | `--listing FILE` |
 | open the debugger at start | Tools > CPU debugger... | `--show-window cpu` |
 
 The two Tools switches are settings (`debug.break_at_boot`, `debug.reload_on_change` in `config.ini`) and can be chosen
@@ -133,6 +134,10 @@ Load..., or `--symbols`) the CPU debugger shows a label in place of the instruct
 to** (`main`, `main+$12`) and in the watchpoint box, and the halt bar says where it stopped (`68000 at $802022
 main+$12`).  Equates count as names for exact addresses (a hardware register), never as the base of an offset, and an
 equate below `$1000` is taken for a constant, not a place.
+
+**Source lines.**  With an rmac listing loaded the CPU debugger shows `game.s:42  move.l (a0)+,(a1)+` beside each
+instruction that came from the listing, and a panel under the disassembly with the line for the selected row (else the
+program counter) and the lines around it.  See [Source lines](#source-lines).
 
 ### Watchpoint
 
@@ -264,6 +269,49 @@ whose names stop at 8 characters.  `rln` keeps a table only with `-s` (globals) 
 `.cof` linked without them still counts its symbols, so a table missing from the file is reported, not treated as damage.
 Standard 18-byte COFF records are accepted too, tested on a synthesized file only.  `$601A` programs are relocated at load,
 so their symbols are not read.
+
+A file that is not a `.cof` or `.abs` is read as a plain text list (`parseSymbolList`), one symbol per line, the address
+in hex with or without `$` / `0x`: `00802000 start`, `$802010 loop`, `init = $802028`, `msg: 0x80202E`, `BG equ $F00058`
+(an equate), and `nm` output (`00004000 b score`: the letter gives text, data or bss).  `;` starts a comment, and lines
+starting `#`, `*` or `//` are skipped.  When both words could be hex (`ABCD DEAD`) the address comes first, except after
+`equ` / `set`, `=` or a label's `:`, which put the name first (`FACE equ DEAD` is `FACE` = `$DEAD`).  A file with more
+lines it cannot read than lines it can, with binary bytes in it, or with more than 1048576 symbols, is not a list.  A `.sym` beside the content is
+looked for after a `.cof`.
+
+### Source lines
+
+Symbols > **Load listing...** (or `--listing FILE`) reads an rmac listing, the file `rmac -l` writes (`game.prn` by
+default; `-lgame.lst` names it).  With none picked, a `.lst` or `.prn` with the content's name beside it is used.  The
+Symbols window's status line says what was read ("44 source lines, 92 bytes of code from game.prn"), and **Reload**
+reads it again after a rebuild, as every load of the program does.
+
+The CPU debugger then shows, beside each instruction that came from the listing, the file, line and source text
+(`game.s:14  jsr init`; the tooltip has the full line), and a panel under the disassembly with that line and up to three
+either side of it, for the selected row or, with none selected, the program counter.  A macro's expanded line is shown with the
+number of the line that invoked it (marked `+` in the panel); an included file's lines show that file's name.  In a small window the panel gives way to the
+disassembly.
+
+**Matched by content, not by address.**  An rmac listing gives each line's location within its section, not where the
+code ends up: the linker moves the text, and code a program copies into GPU RAM (`$F03000-$F03FFF`) or DSP RAM
+(`$F1B000-$F1CFFF`) runs at an address the listing never mentions (a `.org` there only changes the labels).  So the
+matcher (`source_listing.*`) indexes the bytes each line emitted, in runs of contiguous code, and a row is looked up by
+the bytes the CPU debugger already read for it: the row's own instruction plus the rows before and after it, compared
+along the run.  Bytes the listing could not know (`xx`, a relocated address or a forward reference) match anything, and a
+line is only named when at least four known bytes agree.  The same code in two places in the listing (a macro used
+twice, a copied routine) is reported as "the same code is in 2 places" unless the listing's own location equals the
+address, which settles code that runs where it was assembled.  A patched byte breaks the match for that instruction only.
+
+What is read: the numbered rows (line number, location, up to 10 bytes per row with continuation rows for longer
+data), the macro (`@`), `rept` (`#`) and false-conditional (`-`) tags, page headers (`\f`, title, source name and
+subtitle) and the unpaginated `-l*` form.  An included file is recognised when its line numbers restart at 1
+after an `.include` line and end when the includer's numbering continues.  rmac lists a line once it has read the next
+one, so a page header names the file of the line after the page's first row, and the parser takes it as that; a header
+also names the source when the listing has another name (`-lNAME`).  One case only a header can settle: an include on
+line K of a file of exactly K lines, whose includer goes on with the number the included file's next line would have.
+Without a header in the way (`-l*`) those lines stay with the included file.  Equates (`=00F00058`) and `ds` space carry
+no code.  The test fixture (`app/tests/fixtures/listing`) is written by hand to the column layout in rmac's
+`listing.c`, not produced by rmac itself; a listing from a real rmac build that does not parse is a bug worth filing with
+the file attached.
 
 ### Object list
 
@@ -405,11 +453,11 @@ stub; a mid-game flip reloads).
 
 The developer loop: `debug_dev_unit` (the symbol store on synthesized tables, the watchpoint, a list carried across a
 rebuild and moved to its symbols, the boot halt the app owns, the file watch, the command line), `dev_workflow_e2e` (the real app, headless: the halt before the first frame with
-the frame hash unchanged, breakpoints by name, address and offset, `--symbols`, the watchpoint by name), and the core's `test/test_debug_iface.c` part W (a write watch around the stack halts with the
+the frame hash unchanged, breakpoints by name, address and offset, `--symbols` with a `.cof` and a `.sym` list, `--listing`, the watchpoint by name), `debug_listing_unit` (the listing parser on the fixtures, paginated and `-l*`, includes and macros, and the matcher: relocated code, a copy in GPU RAM, duplicated code, a patched byte), `debug_symbols_unit` (also the `.sym` list formats), and the core's `test/test_debug_iface.c` part W (a write watch around the stack halts with the
 watched address, and never again once cleared).
 
 Per tool, a unit test over the pure logic
 (`debug_memory_unit`, `debug_scan_unit`, `debug_op_unit`, `debug_texture_unit`, `debug_blitter_unit`, `debug_bus_timeline_unit`), a headless ImGui smoke test
-of each window over the mock (`debug_memory_ui_smoke`, `debug_scan_ui_smoke`) and end-to-end runs on the public `yarc.j64`
+of each window over the mock (`debug_memory_ui_smoke`, `debug_scan_ui_smoke`, `debug_cpu_ui_smoke` section 5c: source lines on relocated 68000 code with no core call) and end-to-end runs on the public `yarc.j64`
 (`debug_scan_e2e`, `debug_op_e2e`: at least one bitmap object comes from the core's snapshot itself); and the core's
 `test/test_debug_iface.c`.

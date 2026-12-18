@@ -18,6 +18,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "bus_arbiter.h"
+#include "bus_trace.h"
 #include "gpu.h"
 #include "jaguar.h"
 #include "m68000/m68kinterface.h"
@@ -25,6 +26,7 @@
 #include "vjag_memory.h"
 #include "tom.h"
 #include "../core/vjtrace.h"
+#include "../core/perf_advisor.h"
 #include "vj_debug_iface.h"
 #include "op_simd_neon.h"
 #include "op_simd_sse2.h"
@@ -272,12 +274,14 @@ static void OPSkipScaledDestinationPixels(uint32_t destPixels, uint16_t hscale,
  * argument the blitter's shadow_hires_sub_mid (blitter.c) uses for its
  * own local ADDRGEN walk.
  *
- * Reads via JaguarReadWord, never JaguarReadLong: JaguarReadLong charges
- * bus_arbiter_op_charge() whenever `who == OP` (see jaguar.c), which
- * would make this shadow-only peek observable in emulated 68K/GPU
- * timing -- exactly the invisibility hires_state_digest gates on.
- * JaguarReadWord never charges bus arbiter for any `who`, so the extra
- * read is free of side effects on stock state.
+ * Reads via JaguarReadWordUnobserved, never JaguarReadLong: JaguarReadLong
+ * charges bus_arbiter_op_charge() whenever `who == OP` (see jaguar.c),
+ * which would make this shadow-only peek observable in emulated 68K/GPU
+ * timing -- exactly the invisibility hires_state_digest gates on.  The
+ * word read never charges the bus arbiter for any `who`, so the extra
+ * read is free of side effects on stock state; the Unobserved form also
+ * keeps it out of the bus trace and the DRAM page observer, which would
+ * otherwise count it as an OP access and change the open row.
  *
  * Falls back to `stockValue16` (the sample already computed for the
  * pixel this peek is refining) when: the local walk would need an
@@ -320,7 +324,7 @@ static uint16_t op_hires_scale_peek(uint32_t data, int pixCount,
    if (addr >= 0xDFFF00)		// CD/TOM/JERRY window: possible read side effect
       return stockValue16;
 
-   return JaguarReadWord(addr, OP);
+   return JaguarReadWordUnobserved(addr, OP);
 }
 
 /* CLUT counterpart of op_hires_scale_peek (issue #367, design section 6.5).
@@ -382,7 +386,7 @@ static int op_hires_scale_peek_clut(uint32_t data, int pixCount,
    if (addr >= 0xDFFF00)		/* CD/TOM/JERRY window: possible read side effect */
       return stockIndex;
 
-   byte = JaguarReadByte(addr, OP);
+   byte = JaguarReadByteUnobserved(addr, OP);
    shift = 8 - bpp - (bitOff & 7);
    return (int)((byte >> shift) & ((1 << bpp) - 1));
 }
@@ -783,6 +787,10 @@ void OPDbgSnapReset(void)
  * branch, GPU and stop objects run normally. */
 static bool op_skip_bitmaps = false;
 
+/* See op.h: the adviser's OP counters. */
+uint32_t opAdvLines = 0;
+uint32_t opAdvObjects = 0;
+
 void OPProcessListNoBitmaps(int halfline)
 {
    op_skip_bitmaps = true;
@@ -811,6 +819,8 @@ void OPProcessList(int halfline, bool render)
 
    op_pointer = OPGetListPointer();
    VJT_EMIT(VJT_EV_OP_LIST_START, OP, op_pointer, (uint32_t)halfline);
+   if (perfAdvisorActive)
+      opAdvLines++;
 
    // *** BEGIN OP PROCESSOR TESTING ONLY ***
    // *** END OP PROCESSOR TESTING ONLY ***
@@ -824,6 +834,8 @@ void OPProcessList(int halfline, bool render)
 
       p0          = OPLoadPhrase(op_pointer);
       op_pointer += 8;
+      if (perfAdvisorActive)
+         opAdvObjects++;
 
       VJT_EMIT(VJT_EV_OP_OBJECT, OP, op_pointer - 8, (uint32_t)((uint8_t)p0 & 0x07));
 
@@ -861,7 +873,10 @@ void OPProcessList(int halfline, bool render)
                       * themselves are charged page-mode centrally in
                       * JaguarReadLong/JaguarWriteLong. */
                      if (busArbiter.enabled)
+                     {
                         bus_arbiter_op_charge(2u * busArbiter.dram_row_miss);
+                        BUSTRACE_NOTE(BT_OP, 200u * busArbiter.dram_row_miss);
+                     }
                      VJT_BUS_OP(OP, 2u * busArbiter.dram_row_miss);
                      VJT_BUS_OP_OBJ((int)((p1 >> 48) & 1));
                      OPProcessFixedBitmap(p0, p1, render);
@@ -915,7 +930,10 @@ void OPProcessList(int halfline, bool render)
                       * themselves are charged page-mode centrally in
                       * JaguarReadLong/JaguarWriteLong. */
                      if (busArbiter.enabled)
+                     {
                         bus_arbiter_op_charge(2u * busArbiter.dram_row_miss);
+                        BUSTRACE_NOTE(BT_OP, 200u * busArbiter.dram_row_miss);
+                     }
                      VJT_BUS_OP(OP, 2u * busArbiter.dram_row_miss);
                      VJT_BUS_OP_OBJ((int)((p1 >> 48) & 1));
                      OPProcessScaledBitmap(p0, p1, p2, render);

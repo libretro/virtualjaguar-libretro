@@ -547,6 +547,26 @@ static void testTempBreakIsNotGdb() {
     CHECK(s.haltByGdb());
 }
 
+// The rows the source listing matches (#1313): only an instruction whose bytes are all there carries them.  A GPU MOVEI
+// cut off by the end of the bus (6 bytes long, 4 read) would otherwise match a listing line on its first four bytes.
+static void testListingRows() {
+    std::vector<DisasmLine> in(5);
+    in[0].addr = 0xF03000, in[0].len = 2, in[0].bytes = "8C02";
+    in[1].addr = 0xF03002, in[1].len = 6, in[1].bytes = "9801 0058 00F0";
+    in[2].addr = 0xFFFFFA, in[2].len = 6, in[2].bytes = "9801 0058";   // truncated
+    in[3].addr = 0xFFFFFE, in[3].len = 0, in[3].bytes = "";            // could not disassemble
+    in[4].addr = 0x802000, in[4].len = 6, in[4].bytes = "4EB9 0080 2340";
+    std::vector<CodeRow> out = listingRows(in);
+    CHECK(out.size() == 5);
+    CHECK(out[0].addr == 0xF03000 && out[0].hex == "8C02");
+    CHECK(out[1].addr == 0xF03002 && out[1].hex == "9801 0058 00F0");
+    CHECK(out[2].addr == 0xFFFFFA && out[2].hex.empty());
+    CHECK(out[3].hex.empty());
+    CHECK(out[4].hex == "4EB9 0080 2340");
+    in[0].len = 0;   // an invalid line keeps no bytes even if some were read
+    CHECK(listingRows(in)[0].hex.empty());
+}
+
 int main() {
     CountingIface::reset();
     testMusashi();
@@ -563,6 +583,7 @@ int main() {
     testNavTracker();
     testControlsMarshalled();
     testTempBreakIsNotGdb();
+    testListingRows();
     std::printf("debug_cpu_unit: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

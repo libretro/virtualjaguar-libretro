@@ -15,14 +15,16 @@ Load it with:
     (lldb) gdb-remote 127.0.0.1:2345
 tools/gdb/install.sh adds the import line to ~/.lldbinit for you.
 
-WHAT LLDB CAN DO HERE (verified, issue #936): it attaches (the old
-silent-on-unknown-packet hang is fixed) and `memory read` works, and the
-`jag-*` commands below drive the stub's `monitor` commands (`thread list`
-shows only the 68K thread). It CANNOT
-debug the 68K: LLDB has no m68k target triple ("invalid triple 'm68k'"),
-so there are no registers, no disassembly and no stepping UI. Use gdb
-(`brew install gdb` has m68k) for the 68K; see docs/gdb-stub-guide.md.
-End a session with `process detach`; the emulator keeps running.
+WHAT LLDB CAN DO HERE: LLDB has no m68k target triple ("invalid triple
+'m68k'"), so on its own it attaches and reads memory, and the `jag-*`
+commands below drive the stub's `monitor` commands. Since issue #1326,
+pointing `plugin.process.gdb-remote.target-definition-file` at
+tools/gdb/lldb_m68k_target.py (or lldb_risc_target.py after `monitor
+target gpu|dsp`) also gives registers, `si`, breakpoints and `process
+interrupt` -- but still no disassembly; see "Debugging with LLDB" in
+docs/gdb-stub-guide.md. Use gdb (`brew install gdb` has m68k) when you
+need 68K disassembly. End a session with `process detach`; the emulator
+keeps running.
 
 Runs under whatever Python 3 your lldb build embeds (Xcode's, or a
 distro's liblldb). No third-party dependencies -- only the standard
