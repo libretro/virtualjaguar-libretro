@@ -10,8 +10,8 @@
  * the GPU, and that a raw ^C (0x03) halts a running machine with T02 --
  * also when it shares a pump pass with a step, or follows a packet the
  * client abandoned part-way, but not when the 0x03 is data of a binary
- * X packet (unless that X packet was abandoned too: then once the line
- * stays quiet) -- and that a step of a 68K in STOP (which
+ * X packet (not even when that X packet stalls: a stale binary frame is
+ * dropped without an interrupt) -- and that a step of a 68K in STOP (which
  * never reaches its instruction hook) is still answered. A 'P' of the
  * GPU's and the DSP's FLAGS re-selects the register bank (REGPAGE) and
  * sets the N/C/Z the RISC branches on, and a 'G' that changes REGPAGE
@@ -716,23 +716,53 @@ static void session(step_ctx *c)
         n = wait_stop(c, NULL, r, sizeof(r));
         check(c, n > 0 && strncmp(r, "T02", 3) == 0, "a real ^C after them halts with T02", r);
 
-        /* An X write the client abandons part-way, then ^Cs: the 0x03
-         * sits inside an unfinished binary frame, where it could be data,
-         * so it is held -- but only until the line has been quiet for the
-         * stub's bound (a second or two). Then the ^C is honoured and the
-         * broken frame dropped. */
+        /* A raw 0x03 inside an unfinished binary frame is never a ^C,
+         * however long the frame stalls: an X write the client abandons
+         * part-way and then ^Cs does NOT halt the machine. Once the line
+         * has been quiet for the stub's bound (a second or two) the stale
+         * frame is dropped -- with no interrupt -- and a client that
+         * resyncs with a fresh packet is answered, after which its ^C
+         * halts as usual. */
         if (send_packet(c, "c") < 0)
             c->failed++;
         usleep(100000);
         send(c->fd, "$X2000,4:\x01\x02", 11, 0);   /* never finished */
         usleep(50000);
         send(c->fd, "\x03", 1, 0);
-        n = wait_stop(c, NULL, r, sizeof(r));
-        check(c, n > 0 && strncmp(r, "T02", 3) == 0,
-              "^C behind an abandoned X write halts with T02 once the line goes quiet", r);
+        check(c, expect_silence(c, 3500, r, sizeof(r)),
+              "a 0x03 in an abandoned X write is no ^C, even once the line goes quiet", r);
         n = cmd(c, "p11", r, sizeof(r));
         check(c, n > 0 && strcmp(r, "0000101a") == 0,
-              "the abandoned X frame was dropped (next packet answers)", r);
+              "the stale X frame was dropped (next packet answers)", r);
+        send(c->fd, "\x03", 1, 0);
+        n = wait_stop(c, NULL, r, sizeof(r));
+        check(c, n > 0 && strncmp(r, "T02", 3) == 0,
+              "a ^C after the stale frame halts with T02", r);
+
+        /* A binary packet that pauses past that bound right after a raw
+         * 0x03 data byte, then sends the rest (another raw 0x03 and the
+         * checksum): the stalled frame is dropped as stale and its tail
+         * skipped, so neither 0x03 interrupts the running machine. */
+        {
+            static const char spay[] = "X2000,2:\x03\x03";
+            char stail[8];
+
+            snprintf(stail, sizeof(stail), "\x03#%02x",
+                     cksum(spay, sizeof(spay) - 1));
+            if (send_packet(c, "c") < 0)
+                c->failed++;
+            usleep(100000);
+            send(c->fd, "$", 1, 0);
+            send(c->fd, spay, sizeof(spay) - 2, 0);   /* up to the first 0x03 */
+            usleep(3500000);
+            send(c->fd, stail, strlen(stail), 0);
+            check(c, expect_silence(c, 1000, r, sizeof(r)),
+                  "an X write paused past the bound after a 0x03 brings no stop reply", r);
+            send(c->fd, "\x03", 1, 0);
+            n = wait_stop(c, NULL, r, sizeof(r));
+            check(c, n > 0 && strncmp(r, "T02", 3) == 0,
+                  "a ^C after the paused X write's tail halts with T02", r);
+        }
     }
 
     n = cmd(c, "D", r, sizeof(r));

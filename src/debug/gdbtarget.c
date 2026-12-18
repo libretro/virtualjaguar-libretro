@@ -1024,9 +1024,15 @@ static char gdbRxBuf[GDB_PACKET_MAX];
 static int  gdbRxLen = 0;
 /* When bytes last arrived from the client (time(NULL)), and how long an
  * unfinished binary packet holding a raw 0x03 may sit with no new bytes
- * before that 0x03 counts as a ^C (seconds by time(): a 1-2 s wait). */
+ * before it is dropped as stale (seconds by time(): a 1-2 s wait). Once
+ * one is dropped, gdbRxSkipStaleTail is set: the bytes that follow, up
+ * to its "#xx", are the rest of that frame (raw data, 0x03s included)
+ * and are skipped; a '$' (a fresh packet) or GDB_STALE_TAIL_SECONDS
+ * more of quiet line ends the skip too. */
 static time_t gdbRxLastTime = 0;
+static int    gdbRxSkipStaleTail = 0;
 #define GDB_BINARY_STALL_SECONDS 2
+#define GDB_STALE_TAIL_SECONDS 5
 static int  gdbHaltedTarget = -1;
 static int  gdbHaltTimeoutSeconds = 0;
 static int  gdbClientWasPresent = 0;
@@ -1263,6 +1269,7 @@ static int GDBPumpOnce(int *resumeRequested, int *resumeIsStep)
       if (n < 0)
       {
          gdbRxLen = 0;
+         gdbRxSkipStaleTail = 0;
          gdbClientWasPresent = 0;
          GDBTargetResetState();
          return 1;
@@ -1272,6 +1279,31 @@ static int GDBPumpOnce(int *resumeRequested, int *resumeIsStep)
 
       gdbRxLen += n;
       gdbRxLastTime = time(NULL);
+   }
+
+   /* The rest of a binary frame dropped as stale: skip it, through its
+    * "#xx" (or up to a fresh '$'), so none of its data bytes -- a raw
+    * 0x03 above all -- is taken for out-of-band traffic. */
+   if (gdbRxSkipStaleTail)
+   {
+      int i;
+      int cut = gdbRxLen;
+
+      if (gdbRxLen == 0 &&
+          difftime(time(NULL), gdbRxLastTime) >= GDB_STALE_TAIL_SECONDS)
+         gdbRxSkipStaleTail = 0;
+      for (i = 0; i < gdbRxLen; i++)
+      {
+         if (gdbRxBuf[i] == '$' || gdbRxBuf[i] == '#')
+         {
+            cut = (gdbRxBuf[i] == '$') ? i
+                : (i + 3 < gdbRxLen ? i + 3 : gdbRxLen);
+            gdbRxSkipStaleTail = 0;
+            break;
+         }
+      }
+      memmove(gdbRxBuf, gdbRxBuf + cut, (size_t)(gdbRxLen - cut));
+      gdbRxLen -= cut;
    }
 
    for (;;)
@@ -1322,14 +1354,18 @@ static int GDBPumpOnce(int *resumeRequested, int *resumeIsStep)
        * 0x03 is a legal unescaped byte of RSP binary data (an 'X' write,
        * vFile:pwrite, ...): a complete frame whose checksum holds is a
        * packet, 0x03 and all, and an unfinished binary packet is waited
-       * for. If that binary packet was in fact abandoned, the next
-       * packet's '#' completes the frame with a bad checksum, and the
-       * ^C is honoured then; and a client that sends nothing after its
-       * ^C is not left waiting: once no byte has arrived for
-       * GDB_BINARY_STALL_SECONDS, the frame's LAST 0x03 (the ^C a client
-       * sends after giving up, not the data before it) is honoured and
-       * the frame dropped. A valid binary packet split after a 0x03 has
-       * its next bytes long before that. */
+       * for -- a 0x03 in it is never taken for a ^C, since RSP sends no
+       * ^C inside a frame and a guess could halt the target unasked. If
+       * that binary packet was in fact abandoned, the next packet's '#'
+       * completes the frame with a bad checksum, and the ^C is honoured
+       * then. A client that sends nothing more is not left with a frame
+       * that swallows every later ^C: once no byte has arrived for
+       * GDB_BINARY_STALL_SECONDS the frame is dropped as stale, with NO
+       * interrupt, and the rest of it (should it still come) skipped;
+       * the client's next packet or ^C is then handled as usual. The
+       * cost, chosen over an unwanted halt: a valid binary packet that
+       * stalls that long mid-frame is lost, and the client retransmits
+       * it (ack mode) or times out. */
       {
          int complete = (hashAt >= 0 && hashAt + 3 <= gdbRxLen);
          int frameEnd = complete ? hashAt + 3 : gdbRxLen;
@@ -1357,17 +1393,14 @@ static int GDBPumpOnce(int *resumeRequested, int *resumeIsStep)
                if (difftime(time(NULL), gdbRxLastTime) >=
                    GDB_BINARY_STALL_SECONDS)
                {
-                  for (i = frameEnd - 1; i > intrAt; i--)
-                  {
-                     if (gdbRxBuf[i] == 0x03)
-                     {
-                        intrAt = i;
-                        break;
-                     }
-                  }
+                  LOG_INF("[GDB] dropping a stale unfinished binary "
+                          "packet\n");
+                  gdbRxLen           = 0;
+                  gdbRxSkipStaleTail = 1;
+                  gdbRxLastTime      = time(NULL);
+                  break;
                }
-               else
-                  intrAt = -1;
+               intrAt = -1;
             }
          }
          if (intrAt >= 0)
