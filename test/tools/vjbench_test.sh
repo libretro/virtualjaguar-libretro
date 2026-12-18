@@ -1225,6 +1225,37 @@ if [ "$(ls -A "$WORK/adv")" != "report.jsonl" ]; then
     exit 1
 fi
 
+# A VJ_ADVISOR that is --out, the bus profile or the ROM is refused
+# (exit 2) and the file is left as it was.
+mkdir -p "$WORK/advin"
+cp "$ROM" "$WORK/advin/rom.j64"
+printf 'keep' > "$WORK/advin/out.json"
+printf 'keep' > "$WORK/advin/prof.json"
+for advin in out prof rom; do
+    case $advin in
+        out)  ADP="$WORK/advin/out.json" ;;
+        prof) ADP="$WORK/advin/prof.json" ;;
+        rom)  ADP="$WORK/advin/rom.j64" ;;
+    esac
+    cp "$ADP" "$WORK/advin/before"
+    rc=0
+    VJ_ADVISOR="$ADP" VJ_BUS_PROFILE="$WORK/advin/prof.json" \
+        "$BENCH" "$CORE" "$WORK/advin/rom.j64" --frames 5 \
+        --out "$WORK/advin/out.json" > "$WORK/advin.json" \
+        2> "$WORK/advin.err" || rc=$?
+    if [ "$rc" -ne 2 ] || ! cmp -s "$ADP" "$WORK/advin/before" \
+            || ! grep -q "VJ_ADVISOR .* is an input or another output" \
+                "$WORK/advin.err"; then
+        echo "FAIL: VJ_ADVISOR naming the $advin file was not refused (rc=$rc)" >&2
+        cat "$WORK/advin.err" >&2
+        exit 1
+    fi
+    if ls -A "$WORK/advin" | grep -q '\.vjbench-'; then
+        echo "FAIL: temp files left after a refused VJ_ADVISOR ($advin)" >&2
+        exit 1
+    fi
+done
+
 # A VJ_ADVISOR path too long for the temp file beside it is refused
 # (exit 2, no JSON), never silently swapped for another destination.
 LONGP="$WORK/adv/$(printf 'x%.0s' $(seq 1 1010))"

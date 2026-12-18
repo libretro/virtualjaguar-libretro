@@ -1382,6 +1382,7 @@ int main(int argc, char **argv)
     int num_other = 0, k;
     int want_advisor = 0, own_advisor = 0;
     const char *env_advisor;
+    const char *adv_env;
     FILE *out;
     int rc = 0;
 
@@ -1934,6 +1935,33 @@ int main(int argc, char **argv)
                             "regular file\n", trace_out);
             goto fail;
         }
+    }
+
+    /* The adviser's report replaces this file once the run succeeds:
+     * it must not be --out, the --dump-hw-out file, the bus profile,
+     * the hot-spot report, an input, a file in the system directory
+     * or a BIOS image the core loads, also through a link. */
+    adv_env = getenv("VJ_ADVISOR");
+    for (k = 0; adv_env && adv_env[0] && k < num_other; k++)
+        if (trace_clash(adv_env, other_files[k]))
+            break;
+    if (adv_env && adv_env[0]
+        && (k < num_other || trace_clash(adv_env, out_path)
+            || (want_dump && trace_clash(adv_env, dump_path))
+            || trace_clash(adv_env, profile_path)
+            || (hs_dest[0] && trace_clash(adv_env, hs_dest))
+            || existing_under_dir(adv_env, system_dir)
+            || bios_clash(adv_env, system_dir ? system_dir : "/tmp")))
+    {
+        fprintf(stderr, "vjbench: VJ_ADVISOR '%s' is an input or "
+                        "another output of the run: give it its own "
+                        "path\n", adv_env);
+        if (own_profile)
+            remove(profile_path);
+        if (own_hs)
+            remove(hs_path);
+        rc = 2;
+        goto done;
     }
 
     /* A profile left by an earlier run must not be read back as this
