@@ -1373,9 +1373,12 @@ void GPUWriteLong(uint32_t offset, uint32_t data, uint32_t who/*=UNKNOWN*/)
       {
          case 0x00:
             {
+               uint32_t oldFlags = gpu_flags;
                bool wasIMASK = (gpu_flags & IMASK) ? 1 : 0;
                bool IMASKCleared = wasIMASK && !(data & IMASK);
                gpu_flags = (data & ~IMASK) | ((data & IMASK) ? (gpu_flags & IMASK) : 0);
+               /* virtualjaguar_hw_hazards: log only, changes nothing. */
+               BusHazardFlagsWrite(GPU, oldFlags, gpu_flags, who);
                gpu_flag_z = gpu_flags & ZERO_FLAG;
                gpu_flag_c = (gpu_flags & CARRY_FLAG) >> 1;
                gpu_flag_n = (gpu_flags & NEGA_FLAG) >> 2;

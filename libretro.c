@@ -5717,6 +5717,20 @@ bool retro_unserialize(const void *data, size_t size)
     * could commit against a partner write issued after the load. */
    M68KResetRiscWordLatch();
 
+   /* The deadlock report's streaks and fired latch, and a pending DSP
+    * store of the bus checks, describe the run before the load (never
+    * serialized).  Dropped for a user load only: run-ahead and netplay
+    * rollback load a state every frame, and clearing then would keep the
+    * report from ever building a 300-frame streak.  Same context query as
+    * retro_serialize; a frontend without it reads as a user load. */
+   {
+      enum retro_savestate_context ld_ctx = RETRO_SAVESTATE_CONTEXT_NORMAL;
+      if (!(environ_cb
+            && environ_cb(RETRO_ENVIRONMENT_GET_SAVESTATE_CONTEXT, &ld_ctx)
+            && ld_ctx != RETRO_SAVESTATE_CONTEXT_NORMAL))
+         CrashDetectStateLoaded();
+   }
+
    return true;
 }
 

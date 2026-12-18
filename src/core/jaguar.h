@@ -114,6 +114,9 @@ void HalflineCallback(void);
 double JaguarSliceElapsedUs(uint32_t who);
 double JaguarClockUs(void);
 int JaguarM68KSliceActive(void);
+/* Nonzero while a 68000 memory read is a disassembler or debugger read
+ * (m68k_read_disassembler_*), not one the emulated program makes. */
+int JaguarM68KReadIsDiagnostic(void);
 
 /* measured bus timing (m68kinterface.c): charge the second prefetch word a
  * taken jump refills */

@@ -715,6 +715,11 @@ void BlitterWriteWord(uint32_t offset, uint16_t data, uint32_t who/*=UNKNOWN*/)
       CrashDetectNoteBlit(hbCount, hbCmd, GET32(blitter_ram, A1_BASE),
                           hbFlags, hbX);
 
+      /* Hardware hazard checks (virtualjaguar_hw_hazards, #1310): BUSHI
+       * during active display, a never-ending blit.  Log only. */
+      if (hwHazards)
+         BusHazardBlit(who, hbCmd, hbCount, hbFlags, hbX);
+
       /* App debug interface: record the launch (host-side, invisible to
        * the emulated machine).  One never-taken branch when detached. */
       if (blitDbgLogOn)
