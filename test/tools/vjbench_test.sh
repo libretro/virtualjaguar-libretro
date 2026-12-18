@@ -1315,19 +1315,47 @@ if [ ! -L "$WORK/l-stdout" ] \
     echo "FAIL: --out to a /dev/stdout link did not reach stdout" >&2
     exit 1
 fi
+# A linked directory leading into /proc: --out <dir>/1 is stdout's file,
+# written through the descriptor, not replaced by a rename (Qodo on
+# #1337).  Linux only: /proc/self/fd.
+if [ -d /proc/self/fd ]; then
+    ln -s /proc/self/fd "$WORK/l-fddir"
+    : > "$WORK/l-fd.json"
+    ino0=$(ls -i "$WORK/l-fd.json" | awk '{print $1}')
+    "$BENCH" "$CORE" "$ROM" "${ARGS[@]}" --out "$WORK/l-fddir/1" \
+        > "$WORK/l-fd.json" 2> "$WORK/l-fd.err" || {
+        echo "FAIL: vjbench --out through a link to /proc/self/fd exited non-zero" >&2
+        cat "$WORK/l-fd.err" >&2
+        exit 1
+    }
+    ino1=$(ls -i "$WORK/l-fd.json" | awk '{print $1}')
+    if [ "$ino0" != "$ino1" ] \
+            || ! python3 -c 'import json,sys; json.load(open(sys.argv[1]))' \
+                 "$WORK/l-fd.json"; then
+        echo "FAIL: --out through a link to /proc/self/fd replaced stdout's file" >&2
+        exit 1
+    fi
+fi
 mkfifo "$WORK/l-fifo"
-timeout 120 cat "$WORK/l-fifo" > "$WORK/l-fifo.json" &
+# The reader gives up after 120 s, so a run that never opens the FIFO
+# cannot hang the suite.  A watchdog rather than timeout(1), which macOS
+# does not ship (Qodo on #1337).
+cat "$WORK/l-fifo" > "$WORK/l-fifo.json" &
 reader=$!
+( sleep 120; kill "$reader" 2>/dev/null ) &
+watchdog=$!
 rc=0
 "$BENCH" "$CORE" "$ROM" "${ARGS[@]}" --out "$WORK/l-fifo" \
     > "$WORK/l-fifo.stdout" 2> "$WORK/l-fifo.err" || rc=$?
 if [ "$rc" -ne 0 ] || [ ! -p "$WORK/l-fifo" ]; then
-    kill "$reader" 2>/dev/null || true
+    kill "$reader" "$watchdog" 2>/dev/null || true
     echo "FAIL: --out to a FIFO: exit $rc, or the FIFO was replaced" >&2
     cat "$WORK/l-fifo.err" >&2
     exit 1
 fi
 wait "$reader" || true
+kill "$watchdog" 2>/dev/null || true
+wait "$watchdog" 2>/dev/null || true
 if ! python3 -c 'import json,sys; json.load(open(sys.argv[1]))' \
         "$WORK/l-fifo.json"; then
     echo "FAIL: the FIFO's reader did not get the JSON" >&2

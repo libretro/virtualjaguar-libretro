@@ -1052,6 +1052,34 @@ static int same_path(const char *a, const char *b)
     return same_dir_entry(a, b);
 }
 
+/* Whether the directory holding `path` is /dev or /proc, or under one,
+ * also when reached through a linked directory (/tmp/d/1 with /tmp/d a
+ * link to /proc/self/fd) or a bind mount of /proc: a name there is a
+ * device or a descriptor's file, not one to replace. */
+static int special_dir(const char *path)
+{
+    char dir[1024];
+    char *r;
+    struct stat sd, sp, sr;
+    int hit = 0;
+
+    dir_part(path, dir, sizeof(dir));
+    r = realpath(dir, NULL);
+    if (r)
+    {
+        hit = !strcmp(r, "/dev") || !strncmp(r, "/dev/", 5)
+              || !strcmp(r, "/proc") || !strncmp(r, "/proc/", 6);
+        free(r);
+    }
+    /* Only where /proc is a mount of its own: else every directory on
+     * the root file system would match. */
+    if (!hit && stat(dir, &sd) == 0 && stat("/proc", &sp) == 0
+        && stat("/", &sr) == 0 && sp.st_dev != sr.st_dev
+        && sd.st_dev == sp.st_dev)
+        hit = 1;
+    return hit;
+}
+
 /* Where a write through `path` lands when it is a symbolic link, the
  * links followed (at most 8), into buf: 1, 0 when `path` is not a link,
  * or -1 when it is one whose end cannot be worked out (a longer chain, a
@@ -1060,7 +1088,9 @@ static int same_path(const char *a, const char *b)
  * dangling --out link still names the file the JSON is written to.
  * `special`, when given, is set when the path or a link on the way is
  * under /dev or /proc (/dev/stdout, /proc/self/fd/N), whose end is a
- * descriptor's file rather than a name to replace. */
+ * descriptor's file rather than a name to replace.  That is judged by
+ * where each one really sits (special_dir), not only by its spelling, so
+ * a linked directory leading into /proc counts too (Qodo on #1337). */
 static int link_target(const char *path, char *buf, size_t cap,
                        int *special)
 {
@@ -1077,8 +1107,9 @@ static int link_target(const char *path, char *buf, size_t cap,
     strcpy(cur, path);
     for (depth = 0;; depth++)
     {
-        if (special && (!strncmp(cur, "/dev/", 5)
-                        || !strncmp(cur, "/proc/", 6)))
+        if (special && !*special
+            && (!strncmp(cur, "/dev/", 5) || !strncmp(cur, "/proc/", 6)
+                || special_dir(cur)))
             *special = 1;
         if (lstat(cur, &st) != 0 || !S_ISLNK(st.st_mode))
             break;
