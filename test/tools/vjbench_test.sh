@@ -1379,6 +1379,56 @@ if [ "$rc" -ne 2 ] || [ -e "$WORK/l-hs-new.json" ]; then
     cat "$WORK/l-hs.err" >&2
     exit 1
 fi
+# A dangling --out link to the instruction trace or a timeline file, which
+# the run makes after the checks, is refused too and writes neither.
+for out_case in itrace tlcsv tljson; do
+    rm -f "$WORK/l-$out_case.out" "$WORK/l-$out_case.json"
+    ln -s "l-$out_case.out" "$WORK/l-$out_case.json"
+    case $out_case in
+        itrace) extra=(--instr-trace "$WORK/l-$out_case.out") ;;
+        tlcsv) extra=(--timeline-frame 5 --timeline-csv "$WORK/l-$out_case.out") ;;
+        tljson) extra=(--timeline-frame 5 --timeline-json "$WORK/l-$out_case.out") ;;
+    esac
+    rc=0
+    "$BENCH" "$CORE" "$ROM" --warmup 5 --frames 10 "${extra[@]}" \
+        --out "$WORK/l-$out_case.json" > /dev/null 2> "$WORK/l-$out_case.err" \
+        || rc=$?
+    if [ "$rc" -ne 2 ] || [ -e "$WORK/l-$out_case.out" ]; then
+        echo "FAIL: --out linking to the $out_case output was not refused (rc=$rc)" >&2
+        cat "$WORK/l-$out_case.err" >&2
+        exit 1
+    fi
+done
+# A chain of more links than are followed is refused, not checked by the
+# link it stops at: here its end is the hot-spot report, made later.
+prev="l-hs-deep.json"
+for i in 1 2 3 4 5 6 7 8 9 10; do
+    ln -s "$prev" "$WORK/l-chain$i"
+    prev="l-chain$i"
+done
+rc=0
+VJ_HOTSPOT_PROFILE="$WORK/l-hs-deep.json" \
+    "$BENCH" "$CORE" "$ROM" "${ARGS[@]}" --out "$WORK/l-chain10" \
+    > /dev/null 2> "$WORK/l-chain.err" || rc=$?
+if [ "$rc" -ne 2 ] || [ -e "$WORK/l-hs-deep.json" ] \
+        || ! grep -q "cannot be worked out" "$WORK/l-chain.err"; then
+    echo "FAIL: an --out chain of 10 links was not refused (rc=$rc)" >&2
+    cat "$WORK/l-chain.err" >&2
+    exit 1
+fi
+# A link to a regular file is replaced through a temp file beside the file
+# it reaches, so a failed last write leaves that file whole.
+printf 'old' > "$WORK/l-target.json"
+if VJBENCH_TEST_FAIL_PUBLISH=out \
+        "$BENCH" "$CORE" "$ROM" "${ARGS[@]}" --out "$WORK/l-link.json" \
+        > /dev/null 2> "$WORK/l-outfail.err"; then
+    echo "FAIL: vjbench exited 0 when its JSON could not be written" >&2
+    exit 1
+fi
+if [ ! -L "$WORK/l-link.json" ] || [ "$(cat "$WORK/l-target.json")" != old ]; then
+    echo "FAIL: a failed last write through an --out link changed its target" >&2
+    exit 1
+fi
 if ls -A "$WORK" | grep -q '\.vjbench-'; then
     echo "FAIL: temp files left beside a non-regular --out" >&2
     exit 1
