@@ -1897,7 +1897,7 @@ static void test_risc_hazards_review(void)
       for (r = 0; r <= 1; r++)
       {
          *p_hwHazards = 1;
-         p_vjs->pipetiming = true;
+         p_vjs->gpuPipelineTiming = true;
          prep();
          if (p_GPUPipeTimingReset) p_GPUPipeTimingReset();
          p_GPUWriteLong(GPU_FLAGS_ADDR, 0, 1);
@@ -1909,7 +1909,7 @@ static void test_risc_hazards_review(void)
          gw16(0x106, OP_MOVEQ(3, 0));
          gw_idle(0x108);
          run(40);
-         p_vjs->pipetiming = false;
+         p_vjs->gpuPipelineTiming = false;
          *p_hwHazards = 0;
          if (p_gpu_hazard_places[2] == (r ? 0u : 1u))
             PASS("warn, timed: slot divide, %s, moveq r0 -> %s",

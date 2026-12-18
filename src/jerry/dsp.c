@@ -3388,10 +3388,12 @@ static void dsp_hz_pre(uint32_t pc, uint32_t index)
 		}
 	}
 
-	/* a read of the slot divide's register waits for the quotient */
+	/* a read of the slot divide's register waits for the quotient; an
+	 * indexed store's data read (bit 3) is not scoreboarded and does not */
 	if (dspHzSlotDiv
 	    && (((dsp_pipe_flags[index] & 1) && dspHzSlotDiv == &dsp_reg[p1])
-	        || ((dsp_pipe_flags[index] & 2) && dspHzSlotDiv == &dsp_reg[p2])))
+	        || ((dsp_pipe_flags[index] & 10) == 2
+	            && dspHzSlotDiv == &dsp_reg[p2])))
 		dspHzSlotDiv = NULL;
 
 	if (index == 54)
