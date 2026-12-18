@@ -50,14 +50,8 @@ App::DebugBoot App::planDebugBoot(const std::string& path) {
     sym.setContent(path);
     sym.invalidate();   // read again on first use: the same path can be a new build
     // The listing moves to `path` in finishDebugBoot, once the game has loaded: a load cancelled or failed before the
-    // old game is replaced keeps the old game's listing.  (--listing below reads the file picked by hand.)
-    if (devListingPending_ && !path.empty() && toolsAllowedNextGame()) {   // --listing: say once what it holds, or why not
-        devListingPending_ = false;
-        ListingStore& lst = debug.listing();
-        lst.ensure();
-        if (lst.statusIsError()) b.notes.push_back("--listing: " + lst.status());
-        else std::fprintf(stderr, "[debug] --listing: %s\n", lst.status().c_str());
-    }
+    // old game is replaced keeps the old game's listing.  --listing is read there too: it is for a loaded game.
+    b.reportListing = devListingPending_ && !path.empty() && toolsAllowedNextGame();
     if (!toolsAllowedNextGame()) return b;   // hardcore: no tools, so nothing to arm (and no halt)
     if (b.sameProgram) {
         b.carry = debug.carry();
@@ -139,6 +133,13 @@ void App::finishDebugBoot(const DebugBoot& b, bool ok, const std::string& path) 
     }
     debug.listing().setContent(path);
     debug.listing().invalidate();   // read again on first use, as the symbols: a rebuild writes a new listing
+    if (b.reportListing && devListingPending_) {   // --listing: say once what it holds, or why not
+        devListingPending_ = false;
+        ListingStore& lst = debug.listing();
+        lst.ensure();
+        std::fprintf(stderr, "[debug] --listing: %s\n", lst.status().c_str());
+        if (lst.statusIsError()) toast("--listing: " + lst.status(), 8.0, 3);
+    }
     // The new core, now rather than at the next UI frame: the list below must not be dropped by a later syncCore().
     if (b.active) debug.adopt(b.carry, b.armed);
     else debug.syncCore();

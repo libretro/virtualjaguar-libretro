@@ -424,6 +424,7 @@ void SourceListing::clear() {
     codes_.clear();
     runs_.clear();
     index_.clear();
+    index4_.clear();
     looseIndex_.clear();
     looseOffsets_.clear();
     wild_.clear();
@@ -715,6 +716,7 @@ std::vector<size_t> SourceListing::around(size_t at, size_t span) const {
 
 void SourceListing::buildIndex() {
     index_.clear();
+    index4_.clear();
     looseIndex_.clear();
     looseOffsets_.clear();
     wild_.clear();
@@ -723,6 +725,12 @@ void SourceListing::buildIndex() {
         const ListingCode& c = codes_[i];
         const ListingRun& r = runs_[c.run];
         byLocation_.emplace_back(c.location, (uint32_t)i);
+        if (c.len >= 4 && r.known[c.pos] && r.known[c.pos + 1] && r.known[c.pos + 2] && r.known[c.pos + 3]) {
+            index4_.emplace_back((uint32_t)r.bytes[c.pos] << 24 | (uint32_t)r.bytes[c.pos + 1] << 16 |
+                                     (uint32_t)r.bytes[c.pos + 2] << 8 | r.bytes[c.pos + 3],
+                                 (uint32_t)i);
+            continue;
+        }
         if (c.len >= 2 && r.known[c.pos] && r.known[c.pos + 1]) {
             index_.emplace_back((uint16_t)((r.bytes[c.pos] << 8) | r.bytes[c.pos + 1]), (uint32_t)i);
             continue;
@@ -738,6 +746,7 @@ void SourceListing::buildIndex() {
         looseOffsets_.push_back(k);
     }
     std::sort(index_.begin(), index_.end());
+    std::sort(index4_.begin(), index4_.end());
     std::sort(looseIndex_.begin(), looseIndex_.end());
     std::sort(looseOffsets_.begin(), looseOffsets_.end());
     looseOffsets_.erase(std::unique(looseOffsets_.begin(), looseOffsets_.end()), looseOffsets_.end());
@@ -822,6 +831,14 @@ SourceHit SourceListing::match(const uint8_t* mem, size_t before, size_t after, 
         const uint16_t key = (uint16_t)((mem[0] << 8) | mem[1]);
         auto from = std::lower_bound(index_.begin(), index_.end(), std::make_pair(key, (uint32_t)0));
         auto to = std::upper_bound(from, index_.end(), std::make_pair(key, UINT32_MAX));
+        bucket(from, to);
+    }
+    // Codes whose own first four bytes are known agree only with the same four in memory: the rest of the first word's
+    // codes are not compared (nor counted), so only codes with all four bytes alike are bounded as repeated code.
+    if (after >= 4) {
+        const uint32_t key = (uint32_t)mem[0] << 24 | (uint32_t)mem[1] << 16 | (uint32_t)mem[2] << 8 | mem[3];
+        auto from = std::lower_bound(index4_.begin(), index4_.end(), std::make_pair(key, (uint32_t)0));
+        auto to = std::upper_bound(from, index4_.end(), std::make_pair(key, UINT32_MAX));
         bucket(from, to);
     }
     for (uint32_t k : looseOffsets_) {
@@ -938,9 +955,11 @@ void ListingStore::setContent(const std::string& path) {
     if (path == contentPath_) return;
     contentPath_ = path;
     // A pinned listing (--listing) goes with one game: the one loaded when it was given, or else the first to load.
-    // It stays across that game's reloads and a load that left no game; another game uses its own listing.
-    if (pinned_ && !path.empty()) {
-        if (pinnedFor_.empty()) pinnedFor_ = path;
+    // It stays across that game's reloads; it goes when that game is unloaded or another loads.  Given before any game,
+    // it waits (across a first load that failed) for the first game that loads.
+    if (pinned_) {
+        if (path.empty()) pinned_ = pinnedFor_.empty();
+        else if (pinnedFor_.empty()) pinnedFor_ = path;
         else if (path != pinnedFor_) pinned_ = false;
     }
     if (!pinned_) {
@@ -984,6 +1003,10 @@ void ListingStore::load() {
         std::snprintf(line, sizeof line, "%zu source lines, %zu bytes of code from ", listing_.lines().size(), listing_.codeBytes());
         setStatus(line + baseName(path), false);
     };
+    if (contentPath_.empty()) {   // a picked listing, even a pending --listing, is for a game: none is shown without one
+        setStatus("No game is loaded", false);
+        return;
+    }
     bool readable = false;
     if (!pickedPath_.empty()) {
         const ListingParse r = read(pickedPath_, readable);
@@ -994,10 +1017,6 @@ void ListingStore::load() {
         else if (r == ListingParse::TooDeep) setStatus(baseName(pickedPath_) + " nests includes too deeply to load", true);
         else setStatus(baseName(pickedPath_) + " is not an rmac listing (rmac -l)", true);
         if (r != ListingParse::Ok) listing_.clear();
-        return;
-    }
-    if (contentPath_.empty()) {
-        setStatus("No game is loaded", false);
         return;
     }
     for (const char* ext : {".lst", ".prn", ".LST", ".PRN"}) {

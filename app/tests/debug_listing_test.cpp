@@ -808,6 +808,28 @@ static void testRepeatedCode() {
     CHECK(bounded);
 }
 
+// Qodo: many instructions share a first word (3000 move.w #imm,d2, each its own immediate).  The ones whose own second
+// word differs from memory cannot match, so they are not among the kMaxPlaces compared: a copy of a late one is still
+// found by its bytes, and only codes that hold the same four bytes are bounded as repeated code.
+static void testSharedFirstWord() {
+    const unsigned copies = 3000;
+    std::string text;
+    char hex[16];
+    for (unsigned i = 0; i < copies; i++) {
+        std::snprintf(hex, sizeof hex, "343C%04X", i);
+        text += row(i + 1, (long)i * 4, hex, ' ', "\tmove.w\t#imm,d2");
+    }
+    SourceListing l;
+    CHECK(parse(l, text, "imm.lst") == ListingParse::Ok && l.codes().size() == copies);
+    const uint32_t late = 2500;
+    const Bytes mem = {0x34, 0x3C, (uint8_t)(late >> 8), (uint8_t)late};
+    SourceHit h = l.match(mem.data(), 0, mem.size(), 0x900000);
+    CHECK(h.found() && l.codes()[(size_t)h.code].location == late * 4 && !h.more && h.examined < 10);
+    // a two-byte window holds no second word: every code of the word is longer than it, and none matches
+    h = l.match(mem.data(), 0, 2, 0x900000);
+    CHECK(!h.found() && h.examined <= SourceListing::kMaxPlaces + 1);
+}
+
 // Codex: a large table of relocated longs (`dc.l label`, listed as xxxxxxxx) has no known byte to index, so each of its
 // codes agrees with any memory. They are compared at most kMaxPlaces times per instruction too, the listing's own
 // address first, and a search cut short reports `more`.
@@ -905,19 +927,34 @@ static void testStore() {
     CHECK(st.ensure() && st.sourcePath() == "/w/other.lst");
     st.dropPicked();
     CHECK(st.pickedPath() == "/w/other.lst");
-    st.setContent("");               // a load that failed and left no game
-    st.setContent("/w/game.j64");
-    CHECK(st.ensure() && st.sourcePath() == "/w/other.lst");
     // ...but Qodo: a different game that loads uses its own listing, not the old game's
     st.setContent("/w/nothing.j64");
     CHECK(!st.ensure() && st.pickedPath().empty() && st.status().find("No listing") == 0);
     st.setContent("/w/game.j64");
     CHECK(st.ensure() && st.sourcePath() == "/w/game.prn");
-    // pinned before any game (the command line): it belongs to the first game that loads
+    // Qodo: and when its game is unloaded (a load that failed and took the old game with it, or a no-content boot), no
+    // game is shown with it, and the pin goes with that game
+    st.setPicked("/w/other.lst", true);
+    CHECK(st.ensure() && st.sourcePath() == "/w/other.lst");
+    st.setContent("");
+    CHECK(!st.ensure() && st.sourcePath().empty() && st.pickedPath().empty() && st.status() == "No game is loaded");
+    st.setContent("/w/game.j64");
+    CHECK(st.ensure() && st.sourcePath() == "/w/game.prn");
+    // a file picked by hand with no game loaded is not shown either
+    {
+        ListingStore none;
+        none.reader = st.reader;
+        none.setPicked("/w/other.lst");
+        CHECK(!none.ensure() && none.sourcePath().empty() && none.status() == "No game is loaded");
+    }
+    // pinned before any game (the command line): nothing to show yet, and it stays pending across a first load that
+    // failed, so it belongs to the first game that loads
     ListingStore cli;
     cli.reader = st.reader;
     cli.setPicked("/w/other.lst", true);
-    CHECK(cli.ensure() && cli.sourcePath() == "/w/other.lst");
+    CHECK(!cli.ensure() && cli.sourcePath().empty() && cli.status() == "No game is loaded");
+    cli.setContent("");
+    CHECK(!cli.ensure() && cli.pickedPath() == "/w/other.lst");
     cli.setContent("/w/game.j64");
     CHECK(cli.ensure() && cli.sourcePath() == "/w/other.lst");
     cli.setContent("/w/nothing.j64");
@@ -932,6 +969,7 @@ static void testStore() {
 
     // the default reader, from disk
     ListingStore disk;
+    disk.setContent("/w/game.j64");
     disk.setPicked(fixturePath("game.prn"));
     CHECK(disk.ensure() && disk.listing().codes().size() == 24);
 }
@@ -952,6 +990,7 @@ int main() {
     testRows();
     testLimits();
     testRepeatedCode();
+    testSharedFirstWord();
     testWildTable();
     testBusWrap();
     testShorterCode();

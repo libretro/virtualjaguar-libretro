@@ -151,6 +151,7 @@ int main() {
     // 5c. Source lines (#1313): the fixture listing's 68000 code, linked at $2000 (its listing says 0), resolves row by
     //     row by its bytes; drawing them costs no core call.
     {
+        s.listing().setContent("/mock/game.j64");   // a listing is for a loaded game
         s.listing().setPicked(std::string(VJ_LISTING_FIXTURES) + "/game.prn");
         CHECK(s.listing().ensure() && !s.listing().statusIsError());
         const ListingRun run = s.listing().listing().runs().at(0);
@@ -197,6 +198,7 @@ int main() {
         s.listing().setPicked("");
         settle(s, 3);
         CHECK(cpu_test::sourceAt(s, 0x2010).empty());
+        s.listing().setContent("");
     }
 
     // 6. Closing the window drops its requests: the copier has nothing to serve.

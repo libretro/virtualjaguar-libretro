@@ -299,6 +299,7 @@ public:
         bool haltAtBoot = false;
         bool sameProgram = false;      // a reload of what is loaded: the list is kept and the tool windows stay open
         bool armed = false;            // armDebugBootOnCore attached and armed it
+        bool reportListing = false;    // --listing: say what it holds once this game has loaded
         DebugCarry carry;              // the breakpoints and the watchpoint, already moved to the new build's symbols
         int moved = 0;                 // entries that followed their symbol to a new address
         std::vector<std::string> notes;   // command-line requests that could not be honoured

@@ -124,8 +124,9 @@ public:
 
     // Fewer known bytes than this never make a match: a lone RTS or NOP is everywhere.
     static constexpr unsigned kMinScore = 4;
-    // At most this many places with the same first word (and this many the listing puts at the address) are compared
-    // for one instruction, so a listing that repeats one word many times (a table of dc.w 0) costs no more per row.
+    // At most this many places with the same first word (the same first two words for codes that know them; and this
+    // many the listing puts at the address) are compared for one instruction, so a listing that repeats one word many
+    // times (a table of dc.w 0) costs no more per row.
     static constexpr unsigned kMaxPlaces = 1024;
 
     // The instruction at `mem[0]`, whose address is `addr`: mem[-before .. after) are readable bytes of memory around it.
@@ -152,7 +153,8 @@ private:
     std::vector<SourceLine> lines_;
     std::vector<ListingCode> codes_;
     std::vector<ListingRun> runs_;
-    std::vector<std::pair<uint16_t, uint32_t>> index_;   // (first two bytes, code), sorted
+    std::vector<std::pair<uint16_t, uint32_t>> index_;   // (first two bytes, code), sorted, unless index4_ holds it
+    std::vector<std::pair<uint32_t, uint32_t>> index4_;  // (first four bytes, code), sorted: codes with all four known
     // Codes whose first two bytes are not both known: by their first known byte, (offset << 8 | byte, code) sorted,
     // and the offsets that occur.  `wild_`: codes with no known byte of their own (a dc.l of a label), which only what
     // is around them can place.
@@ -173,7 +175,8 @@ public:
     using Reader = std::function<bool(const std::string& path, std::vector<unsigned char>& out)>;
     Reader reader;
 
-    // A changed path forgets a file picked by hand; a pinned one (--listing) only when another game loads.
+    // A changed path forgets a file picked by hand; a pinned one (--listing) only when its game is unloaded or another
+    // game loads.  Nothing picked is read while no game is loaded ("").
     void setContent(const std::string& path);
     void setPicked(const std::string& path, bool pinned = false);   // pinned: for the game loaded now, or the next one
     void dropPicked();
