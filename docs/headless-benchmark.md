@@ -263,6 +263,11 @@ runs `--bus-trace` twice and checks that the trace has the asked-for lines
 in the documented format, that the two traces are identical, and that the
 JSON is the same as without the trace.  `make test` runs it.
 
+For an interactive session on the same harness (breakpoints, registers,
+memory, stepping, one JSON line per command) see `vjagent`,
+[`agent-session.md`](agent-session.md).  Its bus profile matches `vjbench`'s
+for the same frames and input.
+
 ## Credit
 
 The idea of headless scripted runs for CI comes from jagemu's `jagrun`,

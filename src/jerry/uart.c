@@ -244,6 +244,25 @@ void UARTRXCallback(void)
    UARTKickRx();
 }
 
+/* ASISTAT as a read returns it, composed from the current state only
+   (no transport pump, no idle-poll count).  Shared by UARTReadWord and
+   UARTPeekWord so the two can never disagree on the bits. */
+static uint16_t UARTStatusBits(void)
+{
+   uint16_t v = (uint16_t)(asiCtrl & 0x003F);
+   if (uartRxFull)
+      v |= ASISTAT_RBF;
+   if (!uartTxHoldFull)
+      v |= ASISTAT_TBE;
+   v |= asiErr;
+   v |= ASISTAT_SERIN;    /* phase 1: line idles at mark */
+   if (asiCtrl & ASICTRL_TXBRK)
+      v |= ASISTAT_TXBRK;
+   if (asiErr)
+      v |= ASISTAT_ERROR;
+   return v;
+}
+
 uint16_t UARTReadWord(uint32_t offset)
 {
    uint16_t v = 0;
@@ -283,17 +302,7 @@ uint16_t UARTReadWord(uint32_t offset)
                UARTKickRx();
             }
          }
-         v = (uint16_t)(asiCtrl & 0x003F);
-         if (uartRxFull)
-            v |= ASISTAT_RBF;
-         if (!uartTxHoldFull)
-            v |= ASISTAT_TBE;
-         v |= asiErr;
-         v |= ASISTAT_SERIN;    /* phase 1: line idles at mark */
-         if (asiCtrl & ASICTRL_TXBRK)
-            v |= ASISTAT_TXBRK;
-         if (asiErr)
-            v |= ASISTAT_ERROR;
+         v = UARTStatusBits();
          break;
       case 0xF10034:            /* ASICLK */
          v = asiClk;
@@ -302,6 +311,26 @@ uint16_t UARTReadWord(uint32_t offset)
          break;
    }
    return v;
+}
+
+/* What a read of ASIDATA/ASISTAT/ASICLK would return, without the read's
+   side effects: ASIDATA is not drained (RBF stays set, the receive path is
+   not kicked) and ASISTAT does not pump the link transport or count an
+   idle poll.  For the debugger (src/debug/vjdebug.c), whose reads must
+   leave the machine exactly as they found it. */
+uint16_t UARTPeekWord(uint32_t offset)
+{
+   switch (offset)
+   {
+      case 0xF10030:            /* ASIDATA */
+         return uartRxData;
+      case 0xF10032:            /* ASISTAT */
+         return UARTStatusBits();
+      case 0xF10034:            /* ASICLK */
+         return asiClk;
+      default:
+         return 0;
+   }
 }
 
 void UARTWriteWord(uint32_t offset, uint16_t data)

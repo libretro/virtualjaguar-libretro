@@ -164,7 +164,9 @@ void JoystickDone(void)
  * never savestated. */
 uint32_t joystickReadCount = 0;
 
-uint16_t JoystickReadWord(uint32_t offset)
+/* clock = 0 is the debugger's read: the same value, but non-pad devices
+ * are not stepped (InputDevClock is the only state a read changes). */
+static uint16_t JoystickReadWordImpl(uint32_t offset, int clock)
 {
 	offset &= 0x03;
 
@@ -207,8 +209,9 @@ uint16_t JoystickReadWord(uint32_t offset)
 		// 1-3 keeps every InputDev* call seeing exactly what it saw
 		// before this feature existed: those twelve row codes used to
 		// decode to 0xFF unconditionally.
-		InputDevClock(sock0 == 0 ? row0 : 0xFF,
-		              sock1 == 0 ? row1 : 0xFF);
+		if (clock)
+			InputDevClock(sock0 == 0 ? row0 : 0xFF,
+			              sock1 == 0 ? row1 : 0xFF);
 
 		if (sock0 != 0xFF)
 		{
@@ -308,6 +311,18 @@ uint16_t JoystickReadWord(uint32_t offset)
 	}
 
 	return 0xFFFF;
+}
+
+
+uint16_t JoystickReadWord(uint32_t offset)
+{
+	return JoystickReadWordImpl(offset, 1);
+}
+
+
+uint16_t JoystickPeekWord(uint32_t offset)
+{
+	return JoystickReadWordImpl(offset, 0);
 }
 
 

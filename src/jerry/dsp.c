@@ -1110,6 +1110,12 @@ uint32_t DSPReadLong(uint32_t offset, uint32_t who/*=UNKNOWN*/)
       switch (offset)
       {
          case 0x00:
+            /* A debugger read gets the same value without the store into
+             * dsp_flags (savestate-visible); see GPUReadLong. */
+            if (who == DEBUGGER)
+               return ((dsp_flags & 0xFFFFFFF8) | ((uint32_t)dsp_flag_n << 2)
+                       | ((uint32_t)dsp_flag_c << 1) | (uint32_t)dsp_flag_z)
+                      & 0xFFFFC1FF;
             dsp_flags = (dsp_flags & 0xFFFFFFF8) | (dsp_flag_n << 2) | (dsp_flag_c << 1) | dsp_flag_z;
             return dsp_flags & 0xFFFFC1FF;
          case 0x04:
