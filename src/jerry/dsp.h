@@ -49,6 +49,10 @@ bool DSPIsRunning(void);
 void DSPGetPipeCounters(struct RiscPipeCounters *out);
 uint8_t *DSPGetRAM(void);
 uint32_t DSPGetFlags(void);
+/* Nonzero while a D_FLAGS store the DSP made that cleared IMASK has not
+ * retired: the instruction in flight behind it still belongs to the
+ * interrupt handler and runs masked (see DSPWriteLong, D_FLAGS case). */
+int DSPIMaskClearPending(void);
 void DSPSetFlags(uint32_t v);
 /* GDB stub accessors (issue #652): the active register bank and PC,
  * read and write. See src/jerry/dsp.c for why the writes are raw pokes

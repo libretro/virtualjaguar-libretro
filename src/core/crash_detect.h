@@ -171,6 +171,10 @@ struct CrashDetectSpin
     * range, so a loop longer than the window first sampled at one end
     * keeps its reads while a handler past it does not. */
    uint32_t lo, hi;
+   /* 68000 only: the lowest interrupt mask (SR bits 8-10) seen at this
+    * streak's frame ends, the loop's own level.  A read made at a higher
+    * mask is an interrupt handler's, however close to the loop it sits. */
+   unsigned ipl;
 };
 int CrashDetectSpinFrame(struct CrashDetectSpin *s, int running, int issued,
                          int stopped_insn, uint32_t pc);

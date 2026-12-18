@@ -83,8 +83,12 @@ the report over, and drops a pending DSP long store of check 1. Per processor, s
 
 What a poll loop waits on: for the last 60 frames before the report would fire, the watchdog watches the reads the
 spinning processors make (`crashDetectPollWatch`; `m68k_read_memory_*` and `JaguarRead*` hand it address and value,
-the read itself unchanged). Reads made from inside the loop's 64-byte window are kept, so an interrupt handler's
-reads do not count. Instruction fetches are left out: the 68000's go through `m68k_fetch_*` (`m68kFetchIn`), so a
+the read itself unchanged). Reads made from inside the loop's 64-byte window, or within 32 bytes of its sampled code,
+are kept, so an interrupt handler's reads do not count. Nor does any read made while a handler runs, however close
+it sits: for the 68000, a read at a higher interrupt mask (SR bits 8-10) than the lowest seen at the loop's frame
+ends; for the GPU/DSP, a read with IMASK set, or by the instruction still in flight behind the handler's own
+IMASK-clearing flags store, which has not retired. A loop that raises its own mask around a read has that read left
+out the same way. Instruction fetches are left out: the 68000's go through `m68k_fetch_*` (`m68kFetchIn`), so a
 data read next to the code still counts; for the GPU/DSP, a word read at the PC or PC + 2 (opcode, MOVEI immediate).
 The first 32 addresses are watched for a change; the line names the first four, `polls $ADDR=$VALUE (unchanged)`
 (`and N more` past that), or says that no read was seen. A loop reading more than 32 different addresses has the

@@ -1748,6 +1748,14 @@ void DSPDbgGetRegs(DSPDbgRegs *o) {
 	o->acc_lo = (uint32_t)(dsp_acc & 0xFFFFFFFFu);
 }
 
+/* See dsp.h.  Only a store the DSP itself made opens the retire window;
+ * IMASKCleared says that store (or an earlier write not yet serviced)
+ * cleared IMASK. */
+int DSPIMaskClearPending(void)
+{
+	return (dspFlagsRetireDelay && IMASKCleared) ? 1 : 0;
+}
+
 /* Write side of DSPGetFlags, added for the GDB stub (issue #652) and
  * used by the debug interface's set_reg.  Leaves the flags word, the
  * live N/C/Z bits and the register bank as a host write of the same
