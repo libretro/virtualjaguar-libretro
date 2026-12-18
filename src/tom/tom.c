@@ -446,6 +446,11 @@ int32_t tomTimerCounter;
 static uint32_t tomRowsWrittenCur;
 static uint32_t tomRowsWrittenPrev;
 static uint32_t tomRowsWrittenLast;
+/* Whether the last halfline TOMExecHalfline handled fell inside the OP's
+ * active window ([VDB, VDE), as clamped by tom_op_window).  Read only by the
+ * hardware hazard checks (TOMOPLineActive); never feeds emulation and is
+ * not savestated. */
+static int tomOPLineActive;
 uint16_t tom_jerry_int_pending, tom_timer_int_pending, tom_object_int_pending,
          tom_gpu_int_pending, tom_video_int_pending;
 
@@ -750,6 +755,14 @@ uint8_t TOMGetVideoMode(void)
 uint16_t TOMGetVDB(void)
 {
    return GET16(tomRam8, VDB);
+}
+
+/* Nonzero while the display is active: the last halfline (odd ones too)
+ * fell inside the OP's [VDB, VDE) window.  For the bus hazard checks
+ * (virtualjaguar_hw_hazards, issue #1310); diagnostic only. */
+int TOMOPLineActive(void)
+{
+   return tomOPLineActive;
 }
 
 uint16_t TOMGetHC(void)
@@ -1690,6 +1703,66 @@ static void TOMFillPastHDE(uint32_t * line, uint32_t n)
    }
 }
 
+/* The Object Processor's active window for a field: halflines [*start,
+ * *end), as TOMExecHalfline runs the OP.  *late_end is nonzero when a VDE
+ * past the field was clamped (see below): the halfline the unclamped
+ * window would have run to.  Reads TOM registers only. */
+static void tom_op_window(uint16_t *start, uint16_t *end, uint16_t *late_end)
+{
+   // Initial values that "well behaved" programs use
+   *start = GET16(tomRam8, VDB);
+   *end = GET16(tomRam8, VDE);
+   *late_end = 0;
+
+   // Simulate the OP start bug here!
+   // Really, this value is somewhere around 507 for an NTSC Jaguar. But this
+   // should work in a majority of cases, at least until we can figure it out properly.
+   if (*end > GET16(tomRam8, VP))
+   {
+      *start = 0;
+
+      /* A VDE past the end of the field is the documented "OP runs every
+       * line" idiom (JTRM: set VDE=$FFFF to work around the VDE-compare
+       * bug), not a request to run the object list through vertical
+       * blanking as well.  Left unclamped it does exactly that, and the
+       * extra passes are destructive rather than merely wasted: the OP
+       * decrements an object's HEIGHT and advances its DATA pointer on
+       * every pass that reaches it, so a pass landing after the game has
+       * rebuilt its list for the next field silently eats the first line
+       * of every object in it.
+       *
+       * Super Burnout (#632) is the case that exposed this.  It sets
+       * VDB=25, VDE=$7FF, VP=523, VBB=500, VI=521, and rebuilds the
+       * display list in its vertical-interrupt handler.  The OP then ran
+       * once more at halfline 522 -- one halfline after VI -- consuming
+       * line 0 of the freshly written HUD object.  The visible result was
+       * the top scanline missing from the whole first HUD text row, so LAP
+       * rendered as LHP and POSITION as POSTTTON, identically on both
+       * blitters because the blitter was never involved.
+       *
+       * Clamp to the VISIBLE window, which is where the line-copy loop
+       * below stops reading: a pass at or past bottomVisible produces a
+       * line buffer nobody ever copies out, so declining to run it cannot
+       * change the picture, while running it can corrupt the next field.
+       *
+       * Not VBB.  Clamping to VBB was the first attempt and it was wrong:
+       * blanking begins before the display window ends on this hardware
+       * (NTSC VBB=500 against a visible window running to 511), so it cut
+       * the bottom three scanlines off every title using the VDE=$FFFF
+       * idiom -- about a third of the private corpus, including Hover
+       * Strike, JSSDemo and JagFest Demo.  "Only Super Burnout does this"
+       * was measured on five ROMs and did not survive 160. */
+      {
+         uint16_t visible_end = TOMGetBottomVisible();
+         if (visible_end > 0 && visible_end < *end)
+         {
+            *late_end = GET16(tomRam8, VP);
+            *end = visible_end;
+         }
+      }
+   }
+}
+
 void TOMExecHalfline(uint16_t halfline, bool render)
 {
    unsigned i;
@@ -1697,7 +1770,7 @@ void TOMExecHalfline(uint16_t halfline, bool render)
    bool inActiveDisplayArea = true;
    uint16_t startingHalfline;
    uint16_t endingHalfline;
-   uint16_t lateEndHalfline = 0;
+   uint16_t lateEndHalfline;
    uint32_t * TOMCurrentLine = 0;
    uint16_t topVisible;
    uint16_t bottomVisible;
@@ -1734,6 +1807,14 @@ void TOMExecHalfline(uint16_t halfline, bool render)
     * per-half-line, not per-OP-pass.  A no-op with no gun attached. */
    TOMLightgunHalfline(halfline);
 
+   /* The OP's window, worked out for every halfline: the bus hazard checks
+    * read "display active" (TOMOPLineActive) on odd halflines too, and
+    * VDB / VDE count halflines, so a window can begin or end on an odd
+    * one.  Register reads only; the OP pass itself still runs on even
+    * halflines only, below. */
+   tom_op_window(&startingHalfline, &endingHalfline, &lateEndHalfline);
+   tomOPLineActive = (halfline >= startingHalfline) && (halfline < endingHalfline);
+
    /* Execute OP only on even halflines; higher horizontal resolutions need
     * more precise halfline scheduling. */
    if (halfline & 0x01)
@@ -1743,58 +1824,6 @@ void TOMExecHalfline(uint16_t halfline, bool render)
     * counting them would dilute the average with no-ops.  No return between
     * here and VJP_LEAVE -- see the placement rule in perf_iface.h. */
    VJP_ENTER(VJP_OP);
-
-   // Initial values that "well behaved" programs use
-   startingHalfline = GET16(tomRam8, VDB);
-   endingHalfline = GET16(tomRam8, VDE);
-
-   // Simulate the OP start bug here!
-   // Really, this value is somewhere around 507 for an NTSC Jaguar. But this
-   // should work in a majority of cases, at least until we can figure it out properly.
-   if (endingHalfline > GET16(tomRam8, VP))
-   {
-      startingHalfline = 0;
-
-      /* A VDE past the end of the field is the documented "OP runs every
-       * line" idiom (JTRM: set VDE=$FFFF to work around the VDE-compare
-       * bug), not a request to run the object list through vertical
-       * blanking as well.  Left unclamped it does exactly that, and the
-       * extra passes are destructive rather than merely wasted: the OP
-       * decrements an object's HEIGHT and advances its DATA pointer on
-       * every pass that reaches it, so a pass landing after the game has
-       * rebuilt its list for the next field silently eats the first line
-       * of every object in it.
-       *
-       * Super Burnout (#632) is the case that exposed this.  It sets
-       * VDB=25, VDE=$7FF, VP=523, VBB=500, VI=521, and rebuilds the
-       * display list in its vertical-interrupt handler.  The OP then ran
-       * once more at halfline 522 -- one halfline after VI -- consuming
-       * line 0 of the freshly written HUD object.  The visible result was
-       * the top scanline missing from the whole first HUD text row, so LAP
-       * rendered as LHP and POSITION as POSTTTON, identically on both
-       * blitters because the blitter was never involved.
-       *
-       * Clamp to the VISIBLE window, which is where the line-copy loop
-       * below stops reading: a pass at or past bottomVisible produces a
-       * line buffer nobody ever copies out, so declining to run it cannot
-       * change the picture, while running it can corrupt the next field.
-       *
-       * Not VBB.  Clamping to VBB was the first attempt and it was wrong:
-       * blanking begins before the display window ends on this hardware
-       * (NTSC VBB=500 against a visible window running to 511), so it cut
-       * the bottom three scanlines off every title using the VDE=$FFFF
-       * idiom -- about a third of the private corpus, including Hover
-       * Strike, JSSDemo and JagFest Demo.  "Only Super Burnout does this"
-       * was measured on five ROMs and did not survive 160. */
-      {
-         uint16_t visible_end = TOMGetBottomVisible();
-         if (visible_end > 0 && visible_end < endingHalfline)
-         {
-            lateEndHalfline = GET16(tomRam8, VP);
-            endingHalfline = visible_end;
-         }
-      }
-   }
 
    if ((halfline >= startingHalfline) && (halfline < endingHalfline))
    {
@@ -2021,6 +2050,7 @@ void TOMReset(void)
    OPReset();
    BlitterReset();
    memset(tomRam8, 0x00, 0x4000);
+   tomOPLineActive = 0;
 
    if (vjs.hardwareTypeNTSC)
    {
