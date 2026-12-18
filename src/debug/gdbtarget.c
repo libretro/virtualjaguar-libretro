@@ -588,30 +588,50 @@ static int GDBReadRegsRISC(uint32_t (*getReg)(int), uint32_t pc, uint32_t flags,
    return GDB_RISC_NUM_REGS * 8;
 }
 
+/* A 'G' write of the whole RISC file.  The payload is parsed in full
+ * before anything is written (a malformed packet changes nothing), and
+ * FLAGS goes first: its REGPAGE selects the bank R0-R31 name, so a 'G'
+ * that changes REGPAGE puts its register values in the bank it selects,
+ * not in the one it leaves. */
 static int GDBWriteRegsRISC(void (*setReg)(int, uint32_t),
                             void (*setPC)(uint32_t), void (*setFlags)(uint32_t),
                             const char *hex, int hexLen)
 {
-   unsigned int v;
+   unsigned int v[GDB_RISC_NUM_REGS];
    int i;
 
    if (hexLen < GDB_RISC_NUM_REGS * 8)
       return -1;
 
-   for (i = 0; i < 32; i++)
+   for (i = 0; i < GDB_RISC_NUM_REGS; i++)
    {
-      if (GDBParseHexU32(hex + (i * 8), 8, &v) < 0)
+      if (GDBParseHexU32(hex + (i * 8), 8, &v[i]) < 0)
          return -1;
-      setReg(i, v);
    }
 
-   if (GDBParseHexU32(hex + (GDB_RISC_REG_PC * 8), 8, &v) < 0)
-      return -1;
-   setPC(v);
+   setFlags(v[GDB_RISC_REG_FLAGS]);
+   for (i = 0; i < 32; i++)
+      setReg(i, v[i]);
+   setPC(v[GDB_RISC_REG_PC]);
 
-   if (GDBParseHexU32(hex + (GDB_RISC_REG_FLAGS * 8), 8, &v) < 0)
+   return 0;
+}
+
+/* A 'P' write of one RISC register.  Without it the engine falls back to
+ * read-all/patch/write-all, and a 'P' of FLAGS that changes REGPAGE
+ * would then copy the bank it leaves into the bank it selects. */
+static int GDBWriteRegRISC(void (*setReg)(int, uint32_t),
+                           void (*setPC)(uint32_t), void (*setFlags)(uint32_t),
+                           int regno, unsigned int value)
+{
+   if (regno >= 0 && regno < 32)
+      setReg(regno, value);
+   else if (regno == GDB_RISC_REG_PC)
+      setPC(value);
+   else if (regno == GDB_RISC_REG_FLAGS)
+      setFlags(value);
+   else
       return -1;
-   setFlags(v);
 
    return 0;
 }
@@ -628,6 +648,12 @@ static int GDBWriteRegsGPU(void *user, const char *hex, int hexLen)
    return GDBWriteRegsRISC(GPUSetReg, GPUSetPC, GPUSetFlags, hex, hexLen);
 }
 
+static int GDBWriteRegGPU(void *user, int regno, unsigned int value)
+{
+   (void)user;
+   return GDBWriteRegRISC(GPUSetReg, GPUSetPC, GPUSetFlags, regno, value);
+}
+
 static int GDBReadRegsDSP(void *user, char *out, int outMax)
 {
    (void)user;
@@ -638,6 +664,12 @@ static int GDBWriteRegsDSP(void *user, const char *hex, int hexLen)
 {
    (void)user;
    return GDBWriteRegsRISC(DSPSetReg, DSPSetPC, DSPSetFlags, hex, hexLen);
+}
+
+static int GDBWriteRegDSP(void *user, int regno, unsigned int value)
+{
+   (void)user;
+   return GDBWriteRegRISC(DSPSetReg, DSPSetPC, DSPSetFlags, regno, value);
 }
 
 /* ------------------------------------------------------------------ */
@@ -963,6 +995,7 @@ const struct GDBTargetOps *GDBGpuOps(void)
    ops.removeBreak    = GDBGpuRemoveBreak;
    ops.targetXML      = GDBGpuTargetXML;
    ops.monitorCmd     = NULL;   /* only thread 1's ops.monitorCmd is called */
+   ops.writeRegister  = GDBWriteRegGPU;
    return &ops;
 }
 
@@ -978,6 +1011,7 @@ const struct GDBTargetOps *GDBDspOps(void)
    ops.removeBreak    = GDBDspRemoveBreak;
    ops.targetXML      = GDBDspTargetXML;
    ops.monitorCmd     = NULL;
+   ops.writeRegister  = GDBWriteRegDSP;
    return &ops;
 }
 
@@ -1021,7 +1055,19 @@ static int  gdbAsyncHaltReason  = GDB_STOP_INTERRUPT;
 static void GDBAsyncHaltRequest(int reason)
 {
    if (gdbAsyncHaltPending && gdbAsyncHaltReason != GDB_STOP_STEP)
-      return;   /* already on its way */
+   {
+      /* Already on its way. A ^C behind a `?` still owes the client
+       * the interrupt's T02, not the query's T05: upgrade the reason of
+       * both the armed one-shot and the bounded between-frames halt. */
+      if (reason == GDB_STOP_INTERRUPT && gdbAsyncHaltReason == GDB_STOP_USER)
+      {
+         gdbAsyncHaltReason = GDB_STOP_INTERRUPT;
+         if (gdbBp[GDB_TGT_68K].oneShot && gdbBp[GDB_TGT_68K].oneShotClient &&
+             gdbBp[GDB_TGT_68K].oneShotReason == GDB_STOP_USER)
+            gdbBp[GDB_TGT_68K].oneShotReason = GDB_STOP_INTERRUPT;
+      }
+      return;
+   }
    gdbBp[GDB_TGT_68K].oneShot       = 1;
    gdbBp[GDB_TGT_68K].oneShotReason = reason;
    gdbBp[GDB_TGT_68K].oneShotClient = 1;
@@ -1112,6 +1158,26 @@ static void GDBScanOutOfBand(const char *buf, int len, int resumePending)
       if (gdbHaltedTarget < 0 || resumePending)
          GDBAsyncHaltRequest(GDB_STOP_INTERRUPT);
    }
+}
+
+/* Whether the start of a packet payload (the bytes after '$' that have
+ * arrived) names one of RSP's binary-data packets, whose data may hold a
+ * raw 0x03. */
+static int GDBIsBinaryPacket(const char *pay, int len)
+{
+   static const char *const prefixes[] = {
+      "X", "vFile:pwrite:", "vFlashWrite:", "qSearch:memory:"
+   };
+   size_t k;
+
+   for (k = 0; k < sizeof(prefixes) / sizeof(prefixes[0]); k++)
+   {
+      int plen = (int)strlen(prefixes[k]);
+
+      if (len >= plen && memcmp(pay, prefixes[k], (size_t)plen) == 0)
+         return 1;
+   }
+   return 0;
 }
 
 /* Plain text -> hex, for an 'O' console packet.  Returns hex chars. */
@@ -1242,15 +1308,20 @@ static int GDBPumpOnce(int *resumeRequested, int *resumeIsStep)
       }
 
       /* A raw ^C inside the packet's frame (payload or checksum) means
-       * the client abandoned that packet and interrupted: it is never
-       * payload, since this stub takes no binary packets (no X, no
-       * vFile; GDBDecodePacket() does no '}' unescaping), and a client
-       * sends its ^C only after the bytes of any packet it finished.
-       * Left in place, it sat behind the incomplete packet unscanned and
-       * the halt it asked for never came. Honour it and drop the broken
-       * packet up to it; whatever follows is parsed afresh. */
+       * the client abandoned that packet and interrupted: a client sends
+       * its ^C only after the bytes of any packet it finished. Left in
+       * place, it sat behind the incomplete packet unscanned and the halt
+       * it asked for never came. Honour it and drop the broken packet up
+       * to it; whatever follows is parsed afresh. Two exceptions, since
+       * 0x03 is a legal unescaped byte of RSP binary data (an 'X' write,
+       * vFile:pwrite, ...): a complete frame whose checksum holds is a
+       * packet, 0x03 and all, and an unfinished binary packet is waited
+       * for. If that binary packet was in fact abandoned, the next
+       * packet's '#' completes the frame with a bad checksum, and the
+       * ^C is honoured then. */
       {
-         int frameEnd = (hashAt < 0 || hashAt + 3 > gdbRxLen) ? gdbRxLen : hashAt + 3;
+         int complete = (hashAt >= 0 && hashAt + 3 <= gdbRxLen);
+         int frameEnd = complete ? hashAt + 3 : gdbRxLen;
          int intrAt   = -1;
 
          for (i = dollarAt + 1; i < frameEnd; i++)
@@ -1260,6 +1331,18 @@ static int GDBPumpOnce(int *resumeRequested, int *resumeIsStep)
                intrAt = i;
                break;
             }
+         }
+         if (intrAt >= 0)
+         {
+            if (complete)
+            {
+               if (GDBDecodePacket(gdbRxBuf + dollarAt, hashAt + 3 - dollarAt,
+                                   payload, (int)sizeof(payload)) >= 0)
+                  intrAt = -1;
+            }
+            else if (GDBIsBinaryPacket(gdbRxBuf + dollarAt + 1,
+                                       intrAt - (dollarAt + 1)))
+               intrAt = -1;
          }
          if (intrAt >= 0)
          {

@@ -492,7 +492,7 @@ int GDBHandlePacket(struct GDBSession *s, const char *pay, int payLen,
 
    /* Hg<tid> / Hc<tid> -- select the thread subsequent g/G/m/M/Z/z (Hg) or
     * c/s/vCont (Hc) apply to. Thread IDs are hex, optionally "-1" for
-    * "all threads". */
+    * "all threads"; an id of no thread is E01. */
    if (payLen >= 2 && pay[0] == 'H' && (pay[1] == 'g' || pay[1] == 'c'))
    {
       unsigned int tid = 0;
@@ -510,6 +510,12 @@ int GDBHandlePacket(struct GDBSession *s, const char *pay, int payLen,
          if (GDBParseHexU32(pay + off, payLen - off, &tid) < 0)
             return GDBCopyReply("E01", reply, replyMax);
       }
+
+      /* Only "-1" (all), 0 (any) and threads 1-3 exist. Any other id
+       * would fall through GDBThreadToTarget() to the selected
+       * processor and act on it instead of being refused. */
+      if (neg ? tid != 1 : tid > 3)
+         return GDBCopyReply("E01", reply, replyMax);
 
       if (pay[1] == 'g')
          s->threadG = neg ? -1 : (int)tid;
@@ -807,6 +813,8 @@ int GDBHandlePacket(struct GDBSession *s, const char *pay, int payLen,
       {
          int stepThread = GDBVContStepThread(pay, payLen);
 
+         if (stepThread > 3)
+            return GDBCopyReply("E01", reply, replyMax);   /* no such thread */
          s->stepThread    = stepThread > 0 ? stepThread : 0;
          *resumeRequested = 1;
          *resumeIsStep     = stepThread >= 0;

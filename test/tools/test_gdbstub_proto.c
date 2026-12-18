@@ -732,6 +732,46 @@ TEST(explicit_threads_2_and_3_still_name_gpu_dsp) {
     ASSERT_EQ(GDBSessionStepTarget(&g_sess), GDB_TGT_68K);
 }
 
+TEST(unknown_thread_ids_are_refused) {
+    /* With the GPU selected as thread 1, Hg4 / Hc4 must not fall through
+     * to the GPU: only -1, 0 and 1-3 name a thread. */
+    char reply[GDB_PACKET_MAX]; int n;
+    setup_two_targets();
+    TF_Monitor("target gpu", reply, sizeof(reply));
+    ASSERT_EQ(g_sess.selTarget, GDB_TGT_GPU);
+    n = TF_Handle(&g_sess, "Hg4", 3, reply, sizeof(reply));
+    reply[n] = '\0';
+    ASSERT_STR(reply, "E01");
+    ASSERT_EQ(g_sess.threadG, 1);
+    n = TF_Handle(&g_sess, "Hc4", 3, reply, sizeof(reply));
+    reply[n] = '\0';
+    ASSERT_STR(reply, "E01");
+    ASSERT_EQ(g_sess.threadC, 1);
+    n = TF_Handle(&g_sess, "Hg-2", 4, reply, sizeof(reply));
+    reply[n] = '\0';
+    ASSERT_STR(reply, "E01");
+    /* the real ones still answer OK */
+    n = TF_Handle(&g_sess, "Hg-1", 4, reply, sizeof(reply));
+    reply[n] = '\0';
+    ASSERT_STR(reply, "OK");
+    n = TF_Handle(&g_sess, "Hg0", 3, reply, sizeof(reply));
+    reply[n] = '\0';
+    ASSERT_STR(reply, "OK");
+    n = TF_Handle(&g_sess, "Hc3", 3, reply, sizeof(reply));
+    reply[n] = '\0';
+    ASSERT_STR(reply, "OK");
+    ASSERT_EQ(GDBSessionStepTarget(&g_sess), GDB_TGT_DSP);
+    /* nor may a vCont step name thread 4: refused, nothing resumes */
+    {
+        int resume = 0, step = 0;
+        n = GDBHandlePacket(&g_sess, "vCont;s:4", 9, reply, sizeof(reply), &resume, &step);
+        ASSERT(n > 0);
+        reply[n] = '\0';
+        ASSERT_STR(reply, "E01");
+        ASSERT_EQ(resume, 0);
+    }
+}
+
 TEST(vcont_step_thread_picks_the_step_target) {
     char reply[GDB_PACKET_MAX];
     int resume, step;
@@ -1098,6 +1138,7 @@ int main(void) {
     RUN(monitor_target_gpu_repoints_thread_1);
     RUN(monitor_target_rejects_unknown_and_unavailable);
     RUN(explicit_threads_2_and_3_still_name_gpu_dsp);
+    RUN(unknown_thread_ids_are_refused);
     RUN(vcont_step_thread_picks_the_step_target);
     RUN(stop_replies_name_signal_and_reason);
     total_fail += REPORT();

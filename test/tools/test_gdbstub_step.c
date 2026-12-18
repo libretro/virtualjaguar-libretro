@@ -9,10 +9,12 @@
  * `monitor target gpu` re-points registers / stepping / breakpoints at
  * the GPU, and that a raw ^C (0x03) halts a running machine with T02 --
  * also when it shares a pump pass with a step, or follows a packet the
- * client abandoned part-way -- and that a step of a 68K in STOP (which
+ * client abandoned part-way, but not when the 0x03 is data of a binary
+ * X packet -- and that a step of a 68K in STOP (which
  * never reaches its instruction hook) is still answered. A 'P' of the
  * GPU's and the DSP's FLAGS re-selects the register bank (REGPAGE) and
- * sets the N/C/Z the RISC branches on (risc_flags_via_P).
+ * sets the N/C/Z the RISC branches on, and a 'G' that changes REGPAGE
+ * writes its R0-R31 into the bank it selects (risc_flags_via_P).
  *
  * The app's debug interface (vj_debug_iface.h) is attached alongside the
  * socket client, as a frontend with its debugger open would be: an app
@@ -286,7 +288,9 @@ static int connect_stub(int port)
 
 /* A single-register P write of FLAGS (register $21) on the current RISC
  * target must act as a flags write: REGPAGE re-selects the register
- * bank R0-R31 name, and N/C/Z are the condition codes the RISC branches
+ * bank R0-R31 name (without copying the old bank into the new one), a
+ * whole-file G that changes REGPAGE lands its R0-R31 in the bank it
+ * selects, and N/C/Z are the condition codes the RISC branches
  * on, not only bits of a stored word.  The RISC is halted on `at`, with
  * a nop at at+2.  Each condition is checked with a one-instruction jr
  * written at `at`: taken (delay slot executed inline) lands on at+6,
@@ -302,6 +306,7 @@ static void risc_flags_via_P(step_ctx *c, const char *who, unsigned at)
         { 0u, 0xd458u, 0, "N clear: jr MI not taken" }
     };
     char r[256], pkt[128], what[160], want[16], f0[16], r0[16], op0[16];
+    char g1[300], gp[320];
     unsigned flags0 = 0, base;
     size_t i;
     int n;
@@ -333,6 +338,34 @@ static void risc_flags_via_P(step_ctx *c, const char *who, unsigned at)
     n = cmd(c, "p0", r, sizeof(r));
     snprintf(what, sizeof(what), "%s: P21 setting REGPAGE selects bank 1 (R0 = 22222222)", who);
     check(c, n > 0 && strcmp(r, "22222222") == 0, what, r);
+
+    /* --- a G that sets REGPAGE writes R0-R31 into the bank it selects - */
+    n = cmd(c, "g", g1, sizeof(g1));                /* bank 1's file */
+    snprintf(what, sizeof(what), "%s: g in bank 1", who);
+    check(c, n == 34 * 8, what, g1);
+    snprintf(pkt, sizeof(pkt), "P21=%08x", base);
+    n = cmd(c, pkt, r, sizeof(r));
+    if (strlen(g1) == 34 * 8) {
+        memcpy(g1, "33333333", 8);                  /* R0 */
+        snprintf(want, sizeof(want), "%08x", base | 0x4000u);
+        memcpy(g1 + 33 * 8, want, 8);               /* FLAGS: REGPAGE */
+        snprintf(gp, sizeof(gp), "G%s", g1);
+        n = cmd(c, gp, r, sizeof(r));
+        snprintf(what, sizeof(what), "%s: G with REGPAGE set, from bank 0", who);
+        check(c, n > 0 && strcmp(r, "OK") == 0, what, r);
+        n = cmd(c, "p0", r, sizeof(r));
+        snprintf(what, sizeof(what), "%s: the G's R0 is in bank 1", who);
+        check(c, n > 0 && strcmp(r, "33333333") == 0, what, r);
+        n = cmd(c, "p21", r, sizeof(r));
+        snprintf(what, sizeof(what), "%s: the G's FLAGS read back", who);
+        check(c, n > 0 && strcmp(r, want) == 0, what, r);
+        snprintf(pkt, sizeof(pkt), "P21=%08x", base);
+        n = cmd(c, pkt, r, sizeof(r));
+        n = cmd(c, "p0", r, sizeof(r));
+        snprintf(what, sizeof(what), "%s: the G left bank 0 alone (R0 = 11111111)", who);
+        check(c, n > 0 && strcmp(r, "11111111") == 0, what, r);
+    }
+
     snprintf(pkt, sizeof(pkt), "P21=%08x", base);
     n = cmd(c, pkt, r, sizeof(r));
     snprintf(pkt, sizeof(pkt), "P0=%s", r0);
@@ -654,6 +687,35 @@ static void session(step_ctx *c)
               "the abandoned partial packet was dropped (next packet answers)", r);
     }
 
+    /* A raw 0x03 that is data of a binary packet (an X write, which this
+     * stub answers as unsupported) is not a ^C: the running machine is
+     * not interrupted and the packet gets its reply -- whole, or split
+     * right after the 0x03. */
+    {
+        static const char xpay[] = "X2000,1:\x03";
+        char tail[8];
+
+        snprintf(tail, sizeof(tail), "#%02x", cksum(xpay, sizeof(xpay) - 1));
+        if (send_packet(c, "c") < 0)
+            c->failed++;
+        usleep(100000);
+        if (send_packet(c, xpay) < 0)
+            c->failed++;
+        n = recv_packet(c, r, sizeof(r));
+        check(c, n == 0, "running: an X packet holding 0x03 gets its (empty) reply", r);
+        send(c->fd, "$", 1, 0);
+        send(c->fd, xpay, sizeof(xpay) - 1, 0);
+        usleep(50000);
+        send(c->fd, tail, strlen(tail), 0);
+        n = recv_packet(c, r, sizeof(r));
+        check(c, n == 0, "running: one split after its 0x03 is answered too", r);
+        check(c, expect_silence(c, 300, r, sizeof(r)),
+              "the 0x03 in the X packets did not halt the machine", r);
+        send(c->fd, "\x03", 1, 0);
+        n = wait_stop(c, NULL, r, sizeof(r));
+        check(c, n > 0 && strncmp(r, "T02", 3) == 0, "a real ^C after them halts with T02", r);
+    }
+
     n = cmd(c, "D", r, sizeof(r));
     check(c, n > 0 && strcmp(r, "OK") == 0, "D detaches", r);
     close(c->fd);
@@ -676,6 +738,21 @@ static void session(step_ctx *c)
     check(c, n > 0 && strcmp(r, "0000101a") == 0, "the attach halt is in the bra.s * loop", r);
     n = cmd(c, "?", r, sizeof(r));
     check(c, n > 0 && strcmp(r, "S05") == 0, "? while halted answers at once", r);
+    /* A ^C right behind a `?` on the running machine: one stop answers
+     * both, and it is the ^C's T02, not the query's T05. */
+    {
+        static const char queryThenIntr[] = "$?#3f\x03";
+
+        if (send_packet(c, "c") < 0)
+            c->failed++;
+        usleep(100000);
+        send(c->fd, queryThenIntr, sizeof(queryThenIntr) - 1, 0);
+        n = wait_stop(c, NULL, r, sizeof(r));
+        check(c, n > 0 && strncmp(r, "T02", 3) == 0,
+              "running: ? then ^C in one pass answers T02", r);
+        check(c, expect_silence(c, 300, r, sizeof(r)),
+              "and only one stop reply", r);
+    }
 
     /* --- stepping a 68K in STOP (interrupts masked) ------------------- */
     /* A 68K in STOP never reaches its instruction hook, so a step's

@@ -161,8 +161,11 @@ breakpoint's halt loop read it and resumed *that* halt, and the client then saw
 two stop replies and desynchronised (observed with LLDB). So a `?` that arrives
 while the machine runs (or in the same pump pass as a resume) now halts it, and
 the stop reply `GDBHalt()` sends is the answer (`T05`). A raw `0x03` outside a
-packet (Ctrl-C) does the same with `T02`; one that arrives while halted is
-stale and dropped. Both arm the 68K's one-shot, so the halt is on an
+packet (Ctrl-C) does the same with `T02` (also when it follows a `?` whose
+halt has not landed yet); one that arrives while halted is stale and dropped.
+A `0x03` inside a packet's frame is a Ctrl-C only when the packet is
+abandoned: inside a frame whose checksum holds, or an unfinished binary packet
+(`X` and the like), it is data. Both arm the 68K's one-shot, so the halt is on an
 instruction boundary exactly like a breakpoint and a following `stepi` really
 executes one instruction. A 68K in `STOP` with interrupts masked never reaches
 its hook, so after two `GDBTargetServicePoll()` calls without the one-shot
