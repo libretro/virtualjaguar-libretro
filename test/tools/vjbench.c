@@ -1822,6 +1822,27 @@ int main(int argc, char **argv)
             rc = 2;
             goto done;
         }
+        /* The report replaces what is at its path once the run succeeds:
+         * it must not be the core, the ROM or another input, the bus
+         * profile, a VJ_ADVISOR report, a file already in the system
+         * directory, or a BIOS image the core loads from there (or from
+         * /tmp by default), also through a link. */
+        for (k = 0; k < num_other; k++)
+            if (trace_clash(hs_dest, other_files[k]))
+                break;
+        if (k < num_other || trace_clash(hs_dest, profile_path)
+            || trace_clash(hs_dest, getenv("VJ_ADVISOR"))
+            || existing_under_dir(hs_dest, system_dir)
+            || bios_clash(hs_dest, system_dir ? system_dir : "/tmp"))
+        {
+            fprintf(stderr, "vjbench: VJ_HOTSPOT_PROFILE '%s' is an input "
+                            "or another output of the run: give it its "
+                            "own path\n", hs_dest);
+            if (own_profile)
+                remove(profile_path);
+            rc = 2;
+            goto done;
+        }
         /* --out would truncate the report it names: keep them apart. */
         if (out_path && same_destination(out_path, hs_dest))
         {

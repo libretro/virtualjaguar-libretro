@@ -21,7 +21,8 @@
 #   (h) without --out, a run whose report cannot be installed prints
 #       nothing, exits non-zero and keeps the earlier report; with --out
 #       it also keeps the earlier --out file;
-#   (i) an overlong VJ_HOTSPOT_PROFILE is a usage error (exit 2).
+#   (i) an overlong VJ_HOTSPOT_PROFILE is a usage error (exit 2), and so
+#       is one that names the ROM or a BIOS image in --system-dir.
 #   (j) --dump-hw (docs/hw-state-dump.md) leaves the emulation alone: the
 #       report, video_hash included, is byte-identical (host cut) with and
 #       without a dump, and the JSON dump parses with every section in it;
@@ -815,6 +816,30 @@ if "earlier" in report:
 if bench.get("hotspots") != report:
     sys.exit("FAIL: VJ_HOTSPOT_PROFILE file and \"hotspots\" disagree")
 PY
+
+# (f2) A VJ_HOTSPOT_PROFILE that is the ROM, or a BIOS image in
+# --system-dir, is refused (exit 2) and the file is left as it was.
+mkdir -p "$WORK/hsin/sys"
+cp "$ROM" "$WORK/hsin/rom.j64"
+printf 'bios' > "$WORK/hsin/sys/jagboot.rom"
+for hsin in rom bios; do
+    case $hsin in
+        rom)  HSP="$WORK/hsin/rom.j64"; HSX=() ;;
+        bios) HSP="$WORK/hsin/sys/jagboot.rom"
+              HSX=(--system-dir "$WORK/hsin/sys") ;;
+    esac
+    cp "$HSP" "$WORK/hsin/before"
+    rc=0
+    VJ_HOTSPOT_PROFILE="$HSP" "$BENCH" "$CORE" "$WORK/hsin/rom.j64" \
+        "${ARGS[@]}" "${HSX[@]}" > "$WORK/hsin.json" 2> "$WORK/hsin.err" \
+        || rc=$?
+    if [ "$rc" -ne 2 ] || ! cmp -s "$HSP" "$WORK/hsin/before" \
+            || ! grep -q "is an input or another output" "$WORK/hsin.err"; then
+        echo "FAIL: VJ_HOTSPOT_PROFILE naming the $hsin was not refused (rc=$rc)" >&2
+        cat "$WORK/hsin.err" >&2
+        exit 1
+    fi
+done
 
 # (g) The earlier report survives a run that measured fine but whose --out
 # cannot be written: the report is installed only after the output.
