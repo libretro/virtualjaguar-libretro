@@ -1683,6 +1683,31 @@ static void test_risc_hazards_review(void)
               nB1 == nB2 && memcmp(stB1, stB2, nB1) == 0);
    }
 
+   /* strict, but the instruction after the divide is not a move into
+    * its register (Qodo): the slice ends at its budget, untimed and timed */
+   for (t = 0; t <= 1; t++)
+   {
+      p_vjs->pipetiming = t ? true : false;
+      *p_hwHazards = 2;
+      hz_div_moveq_prog();
+      write_dsp_ram16(0x10A, OP_MOVEQ(3, 5));
+      p_dsp_reg_bank_0[5] = 0;
+      if (p_DSPPipeTimingReset) p_DSPPipeTimingReset();
+      for (r = 0; r < 8 && *p_dsp_pc != DSP_RAM_BASE + 0x108; r++)
+         p_DSPExec(1);
+      p_DSPExec(1);
+      pcAfter = *p_dsp_pc;
+      p_DSPWriteLong(DSP_CTRL_ADDR, 0, 6);
+      p_vjs->pipetiming = false;
+      *p_hwHazards = 0;
+      if (pcAfter == DSP_RAM_BASE + 0x10A && p_dsp_reg_bank_0[5] == 0)
+         PASS("strict%s: divide then moveq r5 -- the slice ends at its budget",
+              t ? ", timed" : "");
+      else
+         FAIL("strict%s, unrelated next op: pc=$%06X r5=%u (expected $F1B10A, 0)",
+              t ? ", timed" : "", pcAfter, p_dsp_reg_bank_0[5]);
+   }
+
    /* warn keeps the slice to its budget */
    *p_hwHazards = 1;
    hz_div_moveq_prog();

@@ -862,10 +862,11 @@ uint32_t gpu_hazard_places[8];
  * Why a state load may drop it: the one part that touches emulation is a
  * divide whose quotient strict mode writes back after the next move, and
  * that pair never straddles the end of a GPUExec call -- under strict a
- * pending divide runs the slice one instruction past its budget, the way
- * the #811 late load write-back does (hzDivArmed), and anything left at
+ * divide whose next instruction is a move/moveq into its register runs
+ * the slice one instruction past its budget, the way the #811 late load
+ * write-back does (hzDivArmed, gpu_hz_div_owed), and anything left at
  * the end is dropped.  Savestates are taken between slices, so a state
- * never holds one.  What can be left pending is warn-only (loads, the
+ * never holds one; a divide followed by anything else needs no fix-up.  What can be left pending is warn-only (loads, the
  * mmult window) and only decides what is logged.
  *
  * The history is dropped (gpu_hz_break) wherever the instruction the
@@ -896,6 +897,7 @@ static uint8_t   gpuHzMode = 0xFF;
 static uint8_t   gpuFlagsWritten;
 static void gpu_hazard(uint32_t pc, unsigned kind, const char *fmt, ...);
 static void gpu_hz_break(void);
+static int  gpu_hz_div_owed(void);
 static void gpu_hz_bank_switch(int oldBank);
 /* A GPU-issued G_FLAGS store cleared IMASK and interrupt recognition has
  * not re-opened yet.  The GPU's analog of the DSP's IMASKCleared: the
@@ -938,6 +940,14 @@ static uint8_t  gpuFlagsIRQPending = 0;
  * *when* within the slice they are spent moves. */
 static int32_t gpuSliceBudget;
 static int32_t gpuSliceSpent;
+/* Log stamps only (GPURunElapsedUs): RISC cycles the GPU ran in earlier
+ * GPUExec() calls since the scheduler's slice ended -- the Object
+ * Processor's inline steps from a halfline event -- so a later step's
+ * [hazard] line is not stamped from the same event time as an earlier one.
+ * gpuSliceOpen: between GPUBeginSlice() and GPUEndSlice(), when runs are
+ * counted in the slice instead.  Transient, not serialized. */
+static int32_t gpuEventSpent;
+static int     gpuSliceOpen;
 
 #define GPU_RUNNING	(gpu_control & 0x01)
 
@@ -2055,6 +2065,31 @@ static void gpu_hz_post(uint32_t index)
    }
 }
 
+/* Strict: is the instruction about to run (at gpu_pc) a move/moveq into
+ * the register of the divide just run, so the divide's fix-up is owed?
+ * Only then does GPUExec run it past the slice budget (hzDivArmed); an
+ * unrelated instruction is left to the next slice.  The same test as
+ * gpu_hz_pre's case 3.  Code outside local RAM is not read here: assume
+ * it is owed. */
+static int gpu_hz_div_owed(void)
+{
+   uint32_t off, n, p1, p2;
+   uint16_t op;
+
+   if (gpuHzPrevKind != 3 || hwHazards != HAZARDS_STRICT)
+      return 0;
+   if (gpu_pc < GPU_WORK_RAM_BASE || gpu_pc >= GPU_WORK_RAM_BASE + 0x1000 - 1)
+      return 1;
+   off = gpu_pc - GPU_WORK_RAM_BASE;
+   op  = ((uint16_t)gpu_ram_8[off] << 8) | (uint16_t)gpu_ram_8[off + 1];
+   n   = op >> 10;
+   p1  = (op >> 5) & 0x1F;
+   p2  = op & 0x1F;
+   if (!((n == 34 && p1 != p2) || n == 35))
+      return 0;
+   return gpuHzPrevSlot == &gpu_reg[p2];
+}
+
 /* Forget the history: the next instruction does not follow the last one
  * (interrupt, GO, the option changed).  An instruction's own strict
  * fix-up (gpuHzRestore) is left to its gpu_hz_post. */
@@ -2263,6 +2298,8 @@ void GPUReset(void)
     * savestate boundary, so it is deliberately not serialized. */
    gpuSliceBudget        = 0;
    gpuSliceSpent         = 0;
+   gpuEventSpent         = 0;
+   gpuSliceOpen          = 0;
 
    gpu_reg = gpu_reg_bank_0;
    gpu_alternate_reg = gpu_reg_bank_1;
@@ -2323,6 +2360,15 @@ void GPUBeginSlice(uint32_t riscCycles)
 {
    gpuSliceBudget = (int32_t)riscCycles;
    gpuSliceSpent  = 0;
+   gpuSliceOpen   = 1;
+}
+
+/* Called by JaguarExecuteNew() after the slice's own GPUExec(): GPU runs
+ * from here to the next GPUBeginSlice() are inline runs from events. */
+void GPUEndSlice(void)
+{
+   gpuSliceOpen  = 0;
+   gpuEventSpent = 0;
 }
 
 /* RISC cycles of the current slice that the scheduler still owes the GPU. */
@@ -2351,16 +2397,18 @@ double GPUSliceElapsedUs(void)
                         + (gpuExecSliceBudget - gpuExecSliceRemaining));
 }
 
-/* How far the running GPUExec() call alone has got, without what earlier
- * runs spent of the slice: for a GPU run outside any scheduler slice (the
- * Object Processor's inline run from a halfline event), where gpuSliceSpent
- * still holds a finished slice's 68K syncs.  Negative when it is not
- * running. */
+/* How far the GPU has got since the scheduler's slice ended, without what
+ * runs in the slice spent: for a GPU run outside any scheduler slice (the
+ * Object Processor's inline runs from a halfline event), where gpuSliceSpent
+ * still holds a finished slice's 68K syncs.  The running GPUExec() call's
+ * progress plus the earlier inline calls' (gpuEventSpent).  Negative when it
+ * is not running. */
 double GPURunElapsedUs(void)
 {
    if (!gpu_in_exec)
       return -1.0;
-   return GPUCyclesToUs(gpuExecSliceBudget - gpuExecSliceRemaining);
+   return GPUCyclesToUs(gpuEventSpent
+                        + (gpuExecSliceBudget - gpuExecSliceRemaining));
 }
 
 /* Advance the GPU to the 68000's position inside the current slice.  Called
@@ -3465,7 +3513,7 @@ void GPUExec(int32_t cycles)
       if (hazOn)
       {
          gpu_hz_post(index);
-         hzDivArmed = (gpuHzPrevKind == 3 && hwHazards == HAZARDS_STRICT);
+         hzDivArmed = gpu_hz_div_owed();
       }
       /* Issue #811: the previous instruction was an external load and
        * this one overwrote its target -- the load data lands last. */
@@ -3577,6 +3625,11 @@ void GPUExec(int32_t cycles)
     * single-step barrier) is dropped, so none outlives the slice. */
    if (hzDivArmed)
       gpu_hz_break();
+
+   /* An inline run from an event: the next one's log stamps go on from
+    * here (GPURunElapsedUs). */
+   if (!gpuSliceOpen && gpu_in_exec == 1 && gpuExecSliceBudget > cycles)
+      gpuEventSpent += gpuExecSliceBudget - cycles;
 
    gpu_in_exec--;
 

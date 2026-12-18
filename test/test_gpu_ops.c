@@ -1306,6 +1306,22 @@ static void test_risc_hazards_review(void)
    else
       FAIL("warn slice end: pc=$%06X (expected $F0310A)", pcAfter);
 
+   /* ...and so does strict when the next instruction is not a move into
+    * the quotient's register (Qodo): moveq #3,r5 is not run early. */
+   *p_hwHazards = 2;
+   div_moveq_prog();
+   gw16(0x10A, OP_MOVEQ(3, 5));
+   REG(5) = 0;
+   p_GPUExec(3);
+   pcAfter = *p_gpu_pc;
+   p_GPUWriteLong(GPU_CTRL_ADDR, 0, 1);
+   *p_hwHazards = 0;
+   if (pcAfter == GPU_RAM_BASE + 0x10A && REG(5) == 0)
+      PASS("strict: divide then moveq r5 -- the slice ends at its budget ($%06X)", pcAfter);
+   else
+      FAIL("strict, unrelated next op: pc=$%06X r5=%u (expected $F0310A, 0)",
+           pcAfter, REG(5));
+
    /* 2. History across a mode change (Qodo): a divide that ended a warn
     * slice is not the previous instruction for strict's fix-up. */
    *p_hwHazards = 1;
@@ -1536,6 +1552,38 @@ static void test_risc_hazards_review(void)
    }
    else
       printf("  SKIP: slice / m68k symbols not exported (out-of-slice stamp)\n");
+
+   /* 7b. Qodo: the Object Processor runs the GPU inline in short steps
+    * (GPUExec(16) in a loop) from one halfline event.  A hazard in a later
+    * step is stamped after one in an earlier step, not from the same base. */
+   *p_hwHazards = 1;
+   prep();
+   p_GPUWriteLong(GPU_FLAGS_ADDR, 0, 1);
+   gw32(0x800, 0x12345678);
+   gwmovei(0x100, GPU_RAM_BASE + 0x800, 2);
+   gw16(0x106, OP_LOAD(2, 3));
+   gw16(0x108, OP_MOVEQ(1, 3));          /* first hazard */
+   for (r = 0; r < 8; r++)
+      gw16((uint16_t)(0x10A + 2 * r), OP_NOP);
+   gw16(0x11A, OP_LOAD(2, 4));
+   gw16(0x11C, OP_MOVEQ(1, 4));          /* second hazard, in a later step */
+   gw_idle(0x11E);
+   hazard_lines[0][0] = hazard_lines[1][0] = 0;
+   hazard_lines_n = 0;
+   p_GPUWriteLong(GPU_PC_ADDR, GPU_RAM_BASE + 0x100, 1);
+   p_GPUWriteLong(GPU_CTRL_ADDR, GPUGO, 1);
+   for (r = 0; r < 40 && hazard_lines_n < 2; r++)
+      p_GPUExec(2);
+   p_GPUWriteLong(GPU_CTRL_ADDR, 0, 1);
+   *p_hwHazards = 0;
+   c1 = c2 = -1.0;
+   sscanf(hazard_lines[0], "[hazard] GPU $%*x (cycle %lf", &c1);
+   sscanf(hazard_lines[1], "[hazard] GPU $%*x (cycle %lf", &c2);
+   if (hazard_lines_n == 2 && c1 >= 0.0 && c2 > c1)
+      PASS("inline GPU steps from one event: stamps %.0f then %.0f", c1, c2);
+   else
+      FAIL("inline GPU steps: '%s' / '%s' -> %.0f / %.0f",
+           hazard_lines[0], hazard_lines[1], c1, c2);
 
    /* 8. Bank attribution kept while the checks are off (Qodo): a divide
     * and a bank switch run with the option off, then it is turned on for

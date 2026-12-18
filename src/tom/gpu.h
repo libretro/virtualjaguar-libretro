@@ -27,7 +27,11 @@ void GPUExec(int32_t);
 void GPUBeginSlice(uint32_t riscCycles);
 int32_t GPUSliceRemaining(void);
 double GPUSliceElapsedUs(void);
-/* The running GPUExec() call's own progress (log stamps outside a slice). */
+/* GPUEndSlice(): the slice's own GPUExec() is done; later runs until the
+ * next GPUBeginSlice() are inline runs from events. */
+void GPUEndSlice(void);
+/* The GPU's progress since the slice ended: the running GPUExec() call's
+ * plus earlier inline calls' (log stamps outside a slice). */
 double GPURunElapsedUs(void);
 void GPUSyncToM68K(void);
 void GPUUpdateRegisterBanks(void);

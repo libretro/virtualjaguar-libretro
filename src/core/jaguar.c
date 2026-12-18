@@ -1848,10 +1848,11 @@ double JaguarClockUs(void)
  * JaguarSliceElapsedUs().  For log stamps ([hazard] lines); nothing in
  * emulation reads it.
  *
- * Outside a slice (the OP's inline GPU run from a halfline event, after
- * jaguarRunUs took in the slice) the stamp is the event's time plus that
- * run's own progress: the finished slice's GPU/DSP share (its 68K syncs,
- * still in gpuSliceSpent) is already in jaguarRunUs. */
+ * Outside a slice (the OP's inline GPU runs from a halfline event, after
+ * jaguarRunUs took in the slice) the stamp is the event's time plus the
+ * GPU's progress since the slice ended, earlier inline runs included, so
+ * stamps go on rising across the OP's steps: the finished slice's GPU/DSP
+ * share (its 68K syncs, still in gpuSliceSpent) is already in jaguarRunUs. */
 uint64_t JaguarClockCycles(uint32_t who)
 {
    double tick = vjs.hardwareTypeNTSC ? RISC_CYCLE_IN_USEC
@@ -2191,6 +2192,7 @@ void JaguarExecuteNew(void)
          VJP_LEAVE(VJP_M68K);
          sliceDoneUs = timeDelta;
          GPUExec(GPUSliceRemaining());
+         GPUEndSlice();
          DSPExec(DSPSliceRemaining());
          sliceDoneUs = 0.0;
          jaguarRunUs += timeDelta;
@@ -2214,6 +2216,7 @@ void JaguarExecuteNew(void)
          VJP_LEAVE(VJP_M68K);
          sliceDoneUs = timeDelta;
          GPUExec(GPUSliceRemaining());
+         GPUEndSlice();
          DSPExec(DSPSliceRemaining());
          sliceDoneUs = 0.0;
          jaguarRunUs += timeDelta;

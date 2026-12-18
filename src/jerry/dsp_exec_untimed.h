@@ -257,7 +257,7 @@ static DSP_NOINLINE void DSP_UNTIMED_NAME(int32_t cycles)
 		if (hazOn)
 		{
 			dsp_hz_post(index);
-			hzDivArmed = (dspHzPrevKind == 3 && hwHazards == HAZARDS_STRICT);
+			hzDivArmed = dsp_hz_div_owed();
 		}
 #endif
 		cycles -= dsp_opcode_cycles[index];

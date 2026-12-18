@@ -472,10 +472,10 @@ uint32_t dsp_hazard_places[8];
  * gpu_hz_pre/gpu_hz_post, which carry the citations.  All transient,
  * reset with DSPReset and on a state load, never serialized; only
  * 'strict' touches emulation (dspHzRestore).  A state load may drop it
- * for the reason gpu.c gives at gpuHzPrevSlot: under strict a pending
- * divide runs the slice one instruction past its budget (hzDivArmed, in
- * every exec loop), so no savestate falls between a divide and the move
- * behind it.  History is dropped (dsp_hz_break) on an interrupt, a GO
+ * for the reason gpu.c gives at gpuHzPrevSlot: under strict a divide
+ * followed by a move/moveq into its register runs the slice one
+ * instruction past its budget (hzDivArmed, dsp_hz_div_owed, in every exec
+ * loop), so no savestate falls between a divide and the move behind it.  History is dropped (dsp_hz_break) on an interrupt, a GO
  * and an option change between slices (dspHzMode). */
 #define DSP_HZ_SLOT_INDEXED  0   /* indexed load/store in a delay slot */
 #define DSP_HZ_SLOT_FLAGS    1   /* bank-switching flags store there */
@@ -501,6 +501,7 @@ static void dsp_hz_pre(uint32_t pc, uint32_t index);
 static void dsp_hz_post(uint32_t index);
 static void dsp_hz_clear(void);
 static void dsp_hz_break(void);
+static int  dsp_hz_div_owed(void);
 static void dsp_hz_bank_switch(int oldBank);
 static void dsp_hz_slot_pre(uint32_t pc, uint32_t index);
 static void dsp_hz_slot_post(uint32_t index);
@@ -3308,6 +3309,29 @@ static void dsp_hz_post(uint32_t index)
 	}
 }
 
+/* Strict: is the instruction about to run (at dsp_pc) a move/moveq into
+ * the register of the divide just run (gpu.c gpu_hz_div_owed)?  Only then
+ * does a DSP exec loop run it past the slice budget (hzDivArmed).  Code
+ * outside local RAM is not read here: assume it is owed. */
+static int dsp_hz_div_owed(void)
+{
+	uint32_t off, n, p1, p2;
+	uint16_t op;
+
+	if (dspHzPrevKind != 3 || hwHazards != HAZARDS_STRICT)
+		return 0;
+	if (dsp_pc < DSP_WORK_RAM_BASE || dsp_pc >= DSP_WORK_RAM_BASE + 0x2000 - 1)
+		return 1;
+	off = dsp_pc - DSP_WORK_RAM_BASE;
+	op  = ((uint16_t)dsp_ram_8[off] << 8) | (uint16_t)dsp_ram_8[off + 1];
+	n   = op >> 10;
+	p1  = (op >> 5) & 0x1F;
+	p2  = op & 0x1F;
+	if (!((n == 34 && p1 != p2) || n == 35))
+		return 0;
+	return dspHzPrevSlot == &dsp_reg[p2];
+}
+
 /* Forget the history (interrupt, GO, option change); see gpu_hz_break. */
 static void dsp_hz_break(void)
 {
@@ -5538,7 +5562,7 @@ static DSP_NOINLINE void DSPExecTimed(int32_t cycles)
 		if (hazOn)
 		{
 			dsp_hz_post(index);
-			hzDivArmed = (dspHzPrevKind == 3 && hwHazards == HAZARDS_STRICT);
+			hzDivArmed = dsp_hz_div_owed();
 		}
 		/* Model hook: timed slice deduction. */
 		cycles -= DSPTimedCharge(index, riscScale);

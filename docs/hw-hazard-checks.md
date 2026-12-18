@@ -11,8 +11,8 @@ this core, so a bug that only shows on hardware is hard to find here. This optio
 
 Each line names the processor, the PC, the emulated clock cycle (system clock ticks run since the core was loaded; not reset by a reset or a savestate load), how many
 instructions that processor had run (delay-slot instructions included), and the rule. The cycle is the processor's own place in the running slice; a GPU
-run the Object Processor makes inline from a halfline event, outside any slice, is stamped at that event plus the run's
-own progress.
+run the Object Processor makes inline from a halfline event, outside any slice, is stamped at that event plus the GPU's
+progress since the slice ended, earlier inline runs from that event included, so the stamps keep rising.
 
 ```
 [hazard] GPU $F0310A (cycle 1203456, instruction 1802): moveq overwrites r0 right after a divide into it: ...
@@ -86,7 +86,7 @@ and when the option is changed (an instruction run with the checks off is not re
 ## Savestates
 
 The per-instruction state is not saved, so the savestate format is unchanged. In strict mode a run slice that would
-end right after a `div` runs one more instruction, the way the core already finishes a load before a slice ends
+end right after a `div` followed by a `move`/`moveq` into its register runs that one more instruction, the way the core already finishes a load before a slice ends
 (#811), so the quotient restore never has to cross a slice boundary or a savestate. Off and warn never extend a slice.
 The logged-place table is not saved either: after a load a place may be logged again.
 The pipeline model is not in the state either, so a load or divide it still has pending at a load came from the run
