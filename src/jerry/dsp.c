@@ -3519,11 +3519,12 @@ static void dsp_hz_slot_post(uint32_t index)
 	dspHzSlotRan = 1;
 	if (index == 21 && vjs.gpuPipelineTiming)
 	{
-		/* The clock moves only once the branch is done: the waits
-		 * charged so far (the slot divide's own wait for its operands
-		 * included) come before the divide issues. */
+		/* The clock moves only once the branch is done: the branch's
+		 * own tick, the slot's, and the waits charged so far (the slot
+		 * divide's own wait for its operands included) come before the
+		 * divide issues. */
 		dspHzSlotDiv     = &dsp_reg[dsp_opcode_second_parameter];
-		dspHzSlotDivDone = dsp_pipe_clock + 1u + (uint64_t)dsp_bus_stall
+		dspHzSlotDivDone = dsp_pipe_clock + 2u + (uint64_t)dsp_bus_stall
 		                 + dsp_pipe_core_stall + DSP_PIPE_DIV_TICKS;
 	}
 }

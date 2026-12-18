@@ -60,7 +60,7 @@ while a result is pending, the move in the other bank writes a different registe
 records the bank of what is still pending (also with the checks off, under the pipeline model, so turning them on
 later still knows the bank of every pending result, including one issued after the switch).
 The pipeline model does not scoreboard a `div` in a taken jump's delay slot. The checks keep that one divide (its
-register, in its bank, and when it is due) so a move into it a few instructions later is still reported; an
+register, in its bank, and when it is due, 16 ticks after the jump's own tick and the slot's) so a move into it a few instructions later is still reported; an
 instruction that reads the register first waits for the quotient and ends it.
 - External load right before: this core already makes the load data land last, in every mode (#811). The log says so.
   An external load further back is reported as pending (warn only), like a local one.

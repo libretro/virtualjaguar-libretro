@@ -2065,6 +2065,36 @@ static void test_risc_hazards_review(void)
    else
       FAIL("timed slot divide after a wait: logged=%u (expected 1)",
            p_dsp_hazard_places[2]);
+
+   /* The quotient is due 16 ticks after the divide issues, which is
+    * after the branch's own tick and the slot's: a moveq at the last
+    * tick before that still warns, one tick later it does not (Codex,
+    * Qodo).  k nops after the branch, then the moveq. */
+   for (r = 12; r <= 13; r++)
+   {
+      unsigned w;
+      *p_hwHazards = 1;
+      p_vjs->pipetiming = true;
+      hz_setup(0);
+      if (p_DSPPipeTimingReset) p_DSPPipeTimingReset();
+      p_dsp_reg_bank_0[0] = 100;
+      p_dsp_reg_bank_0[1] = 7;
+      write_dsp_ram16(0x100, OP_JR(0, 1));        /* jr T,$104 */
+      write_dsp_ram16(0x102, OP_DIV(1, 0));       /* slot */
+      for (w = 0; w < (unsigned)r; w++)
+         write_dsp_ram16(0x104 + 2 * w, OP_NOP);
+      write_dsp_ram16(0x104 + 2 * r, OP_MOVEQ(3, 0));
+      write_idle(0x106 + 2 * r);
+      hz_run(80);
+      p_vjs->pipetiming = false;
+      *p_hwHazards = 0;
+      if (p_dsp_hazard_places[2] == (r == 12 ? 1u : 0u))
+         PASS("warn, timed: slot divide, %d nops, moveq r0 -> %s",
+              r, r == 12 ? "logged (quotient still due)" : "not logged");
+      else
+         FAIL("timed slot divide, %d nops: logged=%u (expected %u)",
+              r, p_dsp_hazard_places[2], r == 12 ? 1u : 0u);
+   }
 }
 
 /* #1319 review: the bus trace's start/done offsets count from where the
