@@ -38,11 +38,11 @@ the project website.
 Virtual Jaguar is an independent open-source project and is not affiliated with
 or endorsed by Atari. Atari and Jaguar names belong to their respective owners.
 
-Website: https://jaguar.provenance-emu.com/
+Website: https://virtualjaguar.org/
 
 Support: https://github.com/libretro/virtualjaguar-libretro/issues
 
-Privacy: https://jaguar.provenance-emu.com/privacy.html
+Privacy: https://virtualjaguar.org/privacy.html
 
 Do not mark this as Early Access or claim Steam Cloud, Steam Achievements, Steam
 Deck Verified, Remote Play Together or full controller support without the

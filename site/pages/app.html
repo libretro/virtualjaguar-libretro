@@ -1,6 +1,6 @@
 <!-- title: The Virtual Jaguar App | Virtual Jaguar libretro -->
 <!-- nav: App -->
-<!-- description: The standalone Virtual Jaguar app for macOS, Windows and Linux: game library with box art, save states, shaders, themes, cheats, RetroAchievements, Discord, netplay and debug tools. -->
+<!-- description: The standalone Virtual Jaguar app for macOS, Windows and Linux: game library with box art, save states, shaders, themes, cheats, video recording, RetroAchievements, Discord, netplay and debug tools. -->
 
 <h1>The Virtual Jaguar app</h1>
 <p class="lede">
@@ -13,7 +13,8 @@
 <p>
   Two ways to play: the <a href="./">RetroArch core</a>, or this app. The core
   is not going away, and nothing here changes how it works.
-  <a href="#gallery">Jump to the screenshots.</a>
+  <a href="#gallery">Jump to the screenshots</a>, or see
+  <a href="#recording">recording video</a>.
 </p>
 
 {{APP_DOWNLOADS}}
@@ -69,6 +70,70 @@
   </div>
 </section>
 
+<section class="win" id="recording">
+  <h2>Recording video</h2>
+  <div class="win-body">
+    <p>
+      The app records the game&rsquo;s video and sound to a file. Press
+      <strong>F12</strong> to start and stop, <strong>Shift+F12</strong> to
+      pause and resume, or use the File menu. New in v3.16.0.
+    </p>
+    <ul>
+      <li>macOS and Windows: nothing to install. Without ffmpeg the app uses
+        the system encoder (VideoToolbox on macOS, Media Foundation on
+        Windows; Windows N editions need the Media Feature Pack). With
+        ffmpeg 5.1 or newer installed, every preset works if that ffmpeg has
+        its encoder (AV1 needs SVT-AV1).</li>
+      <li>Linux: install ffmpeg from your distribution. The Flatpak already
+        includes one.</li>
+      <li>A small red dot and the recorded time show at the top right of the
+        game while it records. When the file is closed, a message gives its
+        name and a button shows the file in Finder or your file manager (in
+        TV mode the message names the folder instead).</li>
+      <li>Files go to Settings &gt; Recording &gt; Folder, or by default to
+        <code>Virtual Jaguar</code> in your Videos folder (in portable mode,
+        <code>recordings</code> in the data folder), named after the game and
+        the time.</li>
+      <li>The default preset is H.264 MP4. Others: HEVC, lossless FFV1,
+        ProRes for editing, AV1 for small files, and PNG image sequences.
+        Record the game&rsquo;s own picture or what you see with the
+        shader.</li>
+      <li>Recordings follow the game&rsquo;s clock, so fast-forward, mute
+        and pausing the game do not change the file. Pausing the recording
+        with Shift+F12 leaves out what happens until you resume.</li>
+      <li>The keys can be changed in Settings &gt; Recording. F12 is no
+        longer passed to the game.</li>
+    </ul>
+    <p>
+      Recording has been tested on Apple silicon. Reports from other
+      hardware are welcome in
+      <a href="{{REPO}}/issues/1278">#1278</a>. The full guide, including
+      overlays, live streaming and batch export, is
+      <a href="{{REPO}}/blob/develop/docs/app-recording.md">docs/app-recording.md</a>.
+    </p>
+    <div class="gallery">
+      <figure class="gal-card">
+        <a class="gal-link" href="assets/app_recording.png" aria-label="Enlarge: Recording">
+          <img src="assets/app_recording.png" width="1280" height="860" loading="lazy" alt="The app running the homebrew game 2048 by toarnold, title screen. At the top right, a red dot and 00:04 show that a recording is running.">
+        </a>
+        <figcaption><strong>Recording</strong> <span class="gal-cap">The red dot and time at the top right. Game: 2048 by toarnold (MIT).</span></figcaption>
+      </figure>
+      <figure class="gal-card">
+        <a class="gal-link" href="assets/app_recording_settings.png" aria-label="Enlarge: Settings &gt; Recording">
+          <img src="assets/app_recording_settings.png" width="1280" height="860" loading="lazy" alt="Settings window on the Recording tab: picture source set to the game's picture, preset Share (H.264 MP4), encoder set to the preset's own, and the recordings folder with Choose and Show folder buttons.">
+        </a>
+        <figcaption><strong>Settings &gt; Recording</strong> <span class="gal-cap">Picture, preset, encoder and folder. Taken on Linux, which needs ffmpeg.</span></figcaption>
+      </figure>
+      <figure class="gal-card">
+        <a class="gal-link" href="assets/app_recording_output.png" aria-label="Enlarge: The recorded file">
+          <img src="assets/app_recording_output.png" width="1280" height="873" loading="lazy" alt="A frame taken from the recorded H.264 MP4 file: the 2048 title screen with no menu bar and no recording indicator.">
+        </a>
+        <figcaption><strong>The recorded file</strong> <span class="gal-cap">A frame from the MP4: the game only, no menus or indicator.</span></figcaption>
+      </figure>
+    </div>
+  </div>
+</section>
+
 <section class="win" id="gallery">
   <h2>Screenshot gallery</h2>
   <div class="win-body">
@@ -82,6 +147,7 @@
     <ul>
       <li>Your games on the home screen, in Cartridges, Jaguar CD and BIOS &amp; system tabs, with search, filters and a size slider.</li>
       <li>Identified by CRC32 against the libretro database (No-Intro, Redump); box art comes from libretro-thumbnails on demand and is cached.</li>
+      <li>Games on your own Emulation Server or RomM server, as tabs beside your local ones.</li>
       <li>Favorites and Recently played, as tabs, strips or both; a Save states tab lists every game with states.</li>
       <li>Jaguar CD discs get box art too, from the project&rsquo;s own thumbnail mirror (libretro-thumbnails has none for the system); a disc without art gets a readable title card, or your own PNG.</li>
     </ul>
@@ -118,6 +184,7 @@
       <li>Per-device and per-game remapping, all 12 keypad keys on a gamepad, the Tempest rotary, mice, light gun and Team Tap.</li>
       <li>Cheats from the libretro database and community packs you install from the Cheats window, plus manual codes.</li>
       <li>Netplay for the link-cable games (Doom, BattleSphere, AirCars, Ultra Vortek) on a local network; it is not rollback netplay and not for the Internet.</li>
+      <li>Record gameplay to video with F12, with or without the shader, and stream it live; add overlays, or re-encode recordings in a batch. macOS and Windows need nothing extra installed; Linux, streaming and some formats use ffmpeg. New in v3.16.0: <a href="{{REPO}}/blob/develop/docs/app-recording.md">recording guide</a>.</li>
       <li>Several windows at once (File &gt; New window) for local multiplayer or netplay tests on one machine.</li>
     </ul>
     <p>

@@ -1,15 +1,18 @@
 # Site maintenance
 
-The project website (<https://jaguar.provenance-emu.com/>) is a static site
+The project website (<https://virtualjaguar.org/>) is a static site
 generated from **committed repository data** — no CMS, no external
 dependencies, no hand-maintained compatibility tables.
 
 ## Where the site is hosted, and why
 
 The site is GitHub Pages on the **Provenance-Emu fork** with the verified
-custom domain `jaguar.provenance-emu.com` (DNS: a `CNAME` to
-`libretro.github.io`, proxy disabled so GitHub can see it and issue the
-certificate).
+custom domain `virtualjaguar.org`.
+
+The old address, `jaguar.provenance-emu.com`, redirects to the same path on
+`virtualjaguar.org`. Keep that redirect: apps released before the move
+(v3.16.0 and earlier) still request the old host for the Sparkle update
+feed, box-art thumbnails and the community cheat store.
 
 It is not served from the `libretro` org repo because that org's Pages
 configuration redirects every project site to
@@ -129,7 +132,7 @@ tags into a page fragment** — that is how tags drift apart page to page.
   fallback with `--build-date YYYY-MM-DD` (default: today, UTC — never
   hardcoded in the script).
 - **robots.txt** is emitted with an absolute `Sitemap:` line. The site is a
-  domain root (`jaguar.provenance-emu.com`), so crawlers honour it as the
+  domain root (`virtualjaguar.org`), so crawlers honour it as the
   host's policy: everything may be crawled.
 - **llms.txt / llms-full.txt** ([llmstxt.org](https://llmstxt.org)) are
   generated from the same page fragments: the index lists every page with its

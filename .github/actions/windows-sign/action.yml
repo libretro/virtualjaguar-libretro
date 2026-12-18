@@ -145,7 +145,7 @@ runs:
         timestamp-rfc3161: http://timestamp.acs.microsoft.com
         timestamp-digest: SHA256
         description: ${{ inputs.description }}
-        description-url: https://jaguar.provenance-emu.com/
+        description-url: https://virtualjaguar.org/
         exclude-environment-credential: true
         exclude-workload-identity-credential: true
         exclude-managed-identity-credential: true
