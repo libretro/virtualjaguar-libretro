@@ -1019,6 +1019,38 @@ int main(void)
           && f->busy[BUSTL_M68K] == 8 && well_formed(f),
           "state load: the next frame holds only its own charges");
 
+    /* A finished frame-N capture stays finished: a load after it does not
+     * record or write the files again. */
+    bus_timeline_shutdown();
+    remove(csv);
+    remove(json);
+    req.capture_frame = 1;
+    req.csv_path = csv;
+    req.json_path = json;
+    clk_now = 11000.0;
+    bus_timeline_configure(&req, count_log);
+    BUSTL_BEGIN_FRAME();
+    BUSTL_HALFLINE(0);
+    BUSTL_ACCESS(BUSTL_M68K, 800);
+    clk_now = 11300.0;
+    BUSTL_END_FRAME();
+    check(busTimelineOn == 0 && file_size(csv) > 0 && file_size(json) > 0,
+          "state load after capture: frame 1 written, recording off");
+    remove(csv);
+    remove(json);
+    clk_now = 5000.0;
+    bus_timeline_state_loaded();
+    check(busTimelineOn == 0, "state load after capture: stays off");
+    BUSTL_BEGIN_FRAME();
+    BUSTL_HALFLINE(0);
+    BUSTL_ACCESS(BUSTL_M68K, 800);
+    clk_now = 5300.0;
+    BUSTL_END_FRAME();
+    check(file_size(csv) < 0 && file_size(json) < 0,
+          "state load after capture: the files are not written again");
+    req.csv_path = NULL;
+    req.json_path = NULL;
+
     /* ---- off again ---------------------------------------------------- */
     bus_timeline_shutdown();
     check(busTimelineOn == 0 && busTimelineActive == 0 && bus_timeline_last() == NULL,

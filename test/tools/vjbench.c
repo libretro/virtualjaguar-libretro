@@ -184,7 +184,7 @@ static void usage(void)
         "                    frame N (numbered like --press)\n"
         "  --timeline-csv FILE   write it as CSV (needs --timeline-frame)\n"
         "  --timeline-json FILE  write it as JSON (needs --timeline-frame)\n"
-        "  --timeline-lines A:B  only scanlines A to B (default all)\n"
+        "  --timeline-lines A:B  only scanlines A to B, 0-1023 (default all)\n"
         "  --hotspots N      add the top N PCs per processor (1-%d) as\n"
         "                    \"hotspots\" (the core's hot-spot profiler)\n"
         "  --instr-trace FILE        write a GPU/DSP instruction trace (CSV)\n"
@@ -1497,10 +1497,12 @@ int main(int argc, char **argv)
             if (!colon
                 || !parse_count(val, (size_t)(colon - val), 0, &lo)
                 || !parse_count(colon + 1, strlen(colon + 1), 0, &hi)
-                || hi < lo)
+                || hi < lo || hi > 1023)
             {
+                /* The core clamps a line past 1023 (the last line the
+                 * 11-bit halfline counter reaches) without a word. */
                 fprintf(stderr, "vjbench: bad --timeline-lines '%s' (want "
-                                "FIRST:LAST)\n", val);
+                                "FIRST:LAST, lines 0-1023)\n", val);
                 rc = 2;
                 goto done;
             }
@@ -1780,10 +1782,20 @@ int main(int argc, char **argv)
             goto fail;
         }
         snprintf(num, sizeof(num), "%u", tl_frame);
-        setenv("VJ_BUS_TIMELINE_FRAME", num, 1);
-        setenv("VJ_BUS_TIMELINE_CSV", tl_csv_tmp ? tl_csv_tmp : "", 1);
-        setenv("VJ_BUS_TIMELINE_JSON", tl_json_tmp ? tl_json_tmp : "", 1);
-        setenv("VJ_BUS_TIMELINE_LINES", tl_lines ? tl_lines : "", 1);
+        /* One left unset, the core would read the caller's value: another
+         * frame, or a path it would write in place of the temp file. */
+        if (setenv("VJ_BUS_TIMELINE_FRAME", num, 1) != 0
+            || setenv("VJ_BUS_TIMELINE_CSV",
+                      tl_csv_tmp ? tl_csv_tmp : "", 1) != 0
+            || setenv("VJ_BUS_TIMELINE_JSON",
+                      tl_json_tmp ? tl_json_tmp : "", 1) != 0
+            || setenv("VJ_BUS_TIMELINE_LINES",
+                      tl_lines ? tl_lines : "", 1) != 0)
+        {
+            fprintf(stderr, "vjbench: cannot set the bus timeline "
+                            "environment: %s\n", strerror(errno));
+            goto fail;
+        }
     }
 
     /* Hot-spot report.  A VJ_HOTSPOT_PROFILE path the caller set turns it
