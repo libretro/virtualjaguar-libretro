@@ -29,6 +29,9 @@ includes memory access stalls and branch delay-slot and refill costs. A
 scoreboard wait on an external load is recorded under `score` even though it
 waits for the bus.
 
+For the same breakdown per executed instruction, with PC and disassembly,
+see the instruction trace ([`instruction-trace.md`](instruction-trace.md)).
+
 ## Per-opcode histograms
 
 `gpu_pipe_raw_by_op[64]`, `gpu_pipe_score_by_op[64]` (and the `dsp_` pair)

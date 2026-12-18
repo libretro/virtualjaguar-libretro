@@ -17,8 +17,14 @@
  * it only while that option is on.  The armed instance has them too,
  * gated on the option at slice entry.
  *
- * The includer defines DSP_UNTIMED_NAME, DSP_UNTIMED_GDB and
- * DSP_UNTIMED_HAZ; this file #undefs all three.  dsp.c is the only includer; no include guard, by design.
+ * DSP_UNTIMED_TRACE adds the instruction-trace hook (instr_trace.h) on its
+ * own, so the trace works in a build without the GDB hook: the armed
+ * instance carries it, and a build with no GDB hook makes a fourth,
+ * DSPExecUntimedTraced, with the trace and the gated hazard checks and
+ * no GDB code.
+ *
+ * The includer defines DSP_UNTIMED_NAME, DSP_UNTIMED_GDB, DSP_UNTIMED_HAZ
+ * and DSP_UNTIMED_TRACE; this file #undefs all four.  dsp.c is the only includer; no include guard, by design.
  */
 static DSP_NOINLINE void DSP_UNTIMED_NAME(int32_t cycles)
 {
@@ -113,6 +119,14 @@ static DSP_NOINLINE void DSP_UNTIMED_NAME(int32_t cycles)
 	              && !(dsp_control & 0x18);
 #ifdef VJ_TRACE
 	if (vjtrace_armed || vjtrace_nwatch)
+		idleSkipActive = 0;
+#endif
+#if DSP_UNTIMED_TRACE
+	/* The instruction trace records every instruction; the fast-forward
+	 * skips them (bit-exact, so turning it off changes nothing else).
+	 * DSPExec() sends every traced untimed slice here.  Not tied to the
+	 * GDB gate below, which VJ_GDB_STUB_DISABLE_IDLE_GATE removes. */
+	if (instrTraceDSP)
 		idleSkipActive = 0;
 #endif
 #if DSP_UNTIMED_GDB && !defined(VJ_GDB_STUB_DISABLE_IDLE_GATE)
@@ -279,6 +293,16 @@ static DSP_NOINLINE void DSP_UNTIMED_NAME(int32_t cycles)
 			ldxArmed = DSPLoadOverwritePeek(&ldxVal, &ldxPc);
 			dsp_ldx_slot = NULL;
 		}
+#if DSP_UNTIMED_TRACE
+		/* Instruction trace (instr_trace.h): DSPExec sends a traced
+		 * untimed slice here, so the plain instance carries no hook.
+		 * Untimed: every instruction costs its table cycles, no stall. */
+		if (instrTraceDSP)
+			instr_trace_record(ITRACE_CPU_DSP, pcThis, dsp_pc, opcode,
+			                   dsp_reg[opcode & 0x1F],
+			                   index == 38 ? DSPTraceMoveiImm() : 0u,
+			                   (uint32_t)dsp_opcode_cycles[index], 0, 0, 0);
+#endif
 
 		/* Idle-loop fast-forward (issue #569).  A taken `jr` that landed
 		 * on or behind its own address, up to its full reach of 15 words
@@ -315,4 +339,5 @@ static DSP_NOINLINE void DSP_UNTIMED_NAME(int32_t cycles)
 
 #undef DSP_UNTIMED_NAME
 #undef DSP_UNTIMED_GDB
+#undef DSP_UNTIMED_TRACE
 #undef DSP_UNTIMED_HAZ
