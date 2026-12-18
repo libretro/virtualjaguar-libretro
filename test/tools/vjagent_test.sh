@@ -298,11 +298,17 @@ def raw_cmd(raw):
     s.p.stdin.buffer.write(raw + b"\n")
     s.p.stdin.buffer.flush()
     return s.read(raw)
+# Some file systems (APFS on macOS) refuse a name that is not UTF-8 with
+# EILSEQ; there the error reply must still be JSON, with the byte as U+FFFD.
 d = raw_cmd(b"shot " + os.fsencode(work) + b"/bad\xff\xc3(.ppm")
-expect(d["ok"] and d["file"] == work + "/bad\ufffd\ufffd(.ppm",
-       "shot to a non-UTF-8 name: %r" % d)
-expect(os.path.exists(os.fsencode(work) + b"/bad\xff\xc3(.ppm"),
-       "shot to a non-UTF-8 name wrote no file")
+if d["ok"] is False and "Illegal byte sequence" in d.get("error", ""):
+    expect("bad\ufffd\ufffd(" in d["error"],
+           "shot error to a refused non-UTF-8 name: %r" % d)
+else:
+    expect(d["ok"] and d["file"] == work + "/bad\ufffd\ufffd(.ppm",
+           "shot to a non-UTF-8 name: %r" % d)
+    expect(os.path.exists(os.fsencode(work) + b"/bad\xff\xc3(.ppm"),
+           "shot to a non-UTF-8 name wrote no file")
 d = raw_cmd(b"shot " + os.fsencode(work) + b"/no\xffdir/x.ppm")
 expect(d["ok"] is False and "no\ufffddir" in d["error"],
        "shot error with a non-UTF-8 name: %r" % d)
