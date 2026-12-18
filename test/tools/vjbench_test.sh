@@ -11,10 +11,20 @@
 #   (c) DETERMINISM: two runs of the same command are byte-identical once
 #       the "host" object (wall-clock numbers) is removed;
 #   (d) a ROM the core rejects gives a non-zero exit and no JSON;
-#   (e) --dump-hw (docs/hw-state-dump.md) leaves the emulation alone: the
+#   (e) --bus-trace (#1311): the trace has the asked-for access lines in
+#       the documented format, is byte-identical across two runs, and
+#       turning it on changes no emulated number in the JSON;
+#   (f) a --bus-trace-out that is another file of the run (the bus
+#       profile, --out or a dangling --out link to it, the ROM, a BIOS
+#       image in --system-dir or linked from it, or a BIOS name in the
+#       default system directory), also spelled another way, or that is a
+#       directory, is refused, and nothing is removed;
+#   (g) a trace path that is not UTF-8 still gives JSON that parses, and
+#       its "file" gives the path's bytes back (surrogateescape);
+#   (h) --dump-hw (docs/hw-state-dump.md) leaves the emulation alone: the
 #       report, video_hash included, is byte-identical (host cut) with and
 #       without a dump, and the JSON dump parses with every section in it;
-#   (f) --out naming the --dump-hw-out file (same string, or a second name
+#   (i) --out naming the --dump-hw-out file (same string, or a second name
 #       for it) is refused and never truncates the dump.
 #   (g) --advisor adds an "advisor" object for exactly the measured
 #       window and changes no other emulated number.
@@ -106,8 +116,9 @@ for key, kind in (("schema_version", int), ("rom", str), ("rom_size", int),
                   ("game_frame_ms_avg", num), ("game_frame_ms_worst", num),
                   ("video_hash", str), ("bus", dict), ("host", dict)):
     need(d, key, kind)
-if "load_state" not in d:
-    sys.exit("FAIL: missing key load_state")
+for key in ("load_state", "bus_trace"):
+    if key not in d:
+        sys.exit("FAIL: missing key " + key)
 
 cats = ("m68k_wait_rom", "m68k_wait_dram", "m68k_wait_io", "gpu_bus",
         "dsp_bus", "op_hold", "refresh_hold", "risc_hold", "blit_hold",
@@ -128,6 +139,11 @@ for key in ("op", "blitter", "gpu", "dsp", "refresh", "m68k_wait"):
 for group in ("clks_avg", "clks_max", "count"):
     for key in cats:
         need(bus[group], key, num, "bus.%s." % group)
+need(bus, "events", dict, "bus.")
+need(bus, "dram_page_miss_pct", num, "bus.")
+for key in ("dram_row_hits", "dram_page_misses", "refresh_cycles",
+            "m68k_handovers"):
+    need(bus["events"], key, int, "bus.events.")
 host = d["host"]
 need(host, "deterministic", bool, "host.")
 for key in ("retro_run_ms_avg", "retro_run_ms_p50", "retro_run_ms_p95",
@@ -159,6 +175,14 @@ expect(bus["m68k_stalled_pct_worst"] >= bus["m68k_stalled_pct"],
        "bus.m68k_stalled_pct_worst < average")
 expect(30 < bus["m68k_stalled_worst_frame"] <= 120,
        "bus.m68k_stalled_worst_frame outside the measured window")
+expect(d["bus_trace"] is None, "bus_trace is not null without --bus-trace")
+ev = bus["events"]
+expect(ev["refresh_cycles"] > 0 and ev["m68k_handovers"] > 0
+       and ev["dram_row_hits"] > 0 and ev["dram_page_misses"] > 0,
+       "bus.events has a zero counter: %r" % ev)
+expect(abs(bus["dram_page_miss_pct"] - 100.0 * ev["dram_page_misses"]
+           / (ev["dram_row_hits"] + ev["dram_page_misses"])) < 0.001,
+       "bus.dram_page_miss_pct does not match bus.events")
 expect(host["deterministic"] is False, "host.deterministic")
 expect(host["retro_run_ms_avg"] > 0 and host["host_fps"] > 0, "host timing")
 
@@ -244,7 +268,7 @@ if ! grep -q "vjbench: the core failed to load ROM" "$WORK/bad.err"; then
     exit 1
 fi
 
-# (e) --dump-hw: same report with and without a dump, text and JSON.
+# (h) --dump-hw: same report with and without a dump, text and JSON.
 "$BENCH" "$CORE" "$ROM" "${ARGS[@]}" --dump-hw 60 --dump-hw-format json \
     --dump-hw-out "$WORK/hw.json" > "$WORK/c.json" 2> "$WORK/c.err" || {
     echo "FAIL: vjbench --dump-hw (json) exited non-zero" >&2
@@ -286,7 +310,7 @@ print("vjbench_test: --dump-hw leaves the report (video_hash %s) identical"
       % json.loads(cut[0])["video_hash"])
 PY
 
-# (f) --out must never truncate the --dump-hw-out file.  The same string is
+# (i) --out must never truncate the --dump-hw-out file.  The same string is
 # a usage error before the run (exit 2, nothing written); a second name for
 # it (here with a "./" in it, the file does not exist yet) is caught once
 # the dump exists: exit 1, the dump kept intact, no report.
@@ -335,6 +359,193 @@ for BAD in "--frames 12abc" "--frames" "--press" "--load-state" \
         exit 1
     fi
 done
+
+# (e) the bus trace.  Same run as (a), tracing 3000 accesses from frame
+# 40 (warmup included, as --press counts), twice.
+for T in t1 t2; do
+    "$BENCH" "$CORE" "$ROM" "${ARGS[@]}" --bus-trace 3000@40+1000 \
+        --bus-trace-out "$WORK/$T.txt" > "$WORK/$T.json" 2> "$WORK/$T.err" || {
+        echo "FAIL: vjbench --bus-trace exited non-zero" >&2
+        cat "$WORK/$T.err" >&2
+        exit 1
+    }
+done
+if ! cmp -s "$WORK/t1.txt" "$WORK/t2.txt"; then
+    echo "FAIL: two bus traces of the same run differ" >&2
+    exit 1
+fi
+python3 - "$WORK/a.json" "$WORK/t1.json" "$WORK/t1.txt" <<'PY'
+import json
+import re
+import sys
+
+def expect(cond, what):
+    if not cond:
+        sys.exit("FAIL: " + what)
+
+a, t = (json.load(open(p)) for p in sys.argv[1:3])
+bt = t["bus_trace"]
+expect(isinstance(bt, dict) and bt.get("spec") == "3000@40+1000"
+       and bt.get("lines") == 3000 and bt.get("complete") is True,
+       "bus_trace object: %r" % (bt,))
+for d in (a, t):
+    d.pop("host")
+    d.pop("bus_trace")
+expect(a == t, "turning the bus trace on changed an emulated number")
+
+line_re = re.compile(r"-?\d+ \d+ -?\d+ (68K|GPU|DSP|OP|BLT|REF) [RWFB-] "
+                     r"[0-9a-f]{6} [0-9a-f]+ [0124] \d+\.\d\d -?\d+ -?\d+ "
+                     r"(hit|miss|-)\Z")
+lines = open(sys.argv[3]).read().splitlines()
+expect(lines[0].startswith("# Virtual Jaguar bus trace 1"), "trace header")
+expect(lines[-1].startswith("# end: 3000 accesses, frames 40 to "),
+       "trace end line: %r" % lines[-1])
+body = [l for l in lines if not l.startswith("#")]
+expect(len(body) == 3000, "trace has %d access lines" % len(body))
+masters = set()
+for n, l in enumerate(body):
+    expect(line_re.match(l), "trace line %d not as documented: %r" % (n, l))
+    f = l.split()
+    expect(int(f[0]) == n and int(f[1]) >= 40,
+           "trace line %d: seq or frame" % n)
+    masters.add(f[3])
+expect(int(body[0].split()[2]) >= 1000, "+1000 did not skip the frame's start")
+expect({"68K", "OP", "REF"} <= masters, "trace lacks a master: %r" % masters)
+print("vjbench_test: bus trace ok (%d lines, masters %s), emulation unchanged"
+      % (len(body), " ".join(sorted(masters))))
+PY
+
+# A spec the core refuses fails before the run, with no JSON.
+for BAD in "--bus-trace" "--bus-trace 0" "--bus-trace 5@x" \
+           "--bus-trace 5@1+"; do
+    # $BAD deliberately unquoted: it is a flag plus an optional value.
+    if "$BENCH" "$CORE" "$ROM" --frames 3 --warmup 0 $BAD \
+            --bus-trace-out "$WORK/bad-trace.txt" \
+            > "$WORK/arg.json" 2> "$WORK/arg.err"; then
+        echo "FAIL: vjbench accepted '$BAD'" >&2
+        exit 1
+    fi
+    if [ -s "$WORK/arg.json" ]; then
+        echo "FAIL: vjbench printed output for '$BAD'" >&2
+        exit 1
+    fi
+done
+
+# A trace path that is another file of the run is refused before anything
+# is removed or written: the bus profile (the core would write both to
+# one file), the JSON output, or the ROM itself.
+cp "$ROM" "$WORK/rom-copy.j64"
+printf 'keep' > "$WORK/keep.json"
+# A profile an earlier run left, named another way (it must still be there
+# when the paths are compared), and one that does not exist yet.
+printf 'stale' > "$WORK/prof.txt"
+# A BIOS image in the system directory (the core loads it from there),
+# and an --out link that points at the trace path, not written yet.
+mkdir -p "$WORK/sys/jaguar"
+printf 'bios' > "$WORK/sys/jagboot.rom"
+printf 'bios' > "$WORK/sys/jaguar/boot.rom"
+ln -s "$WORK/linked.json" "$WORK/out-link.json"
+# A BIOS the system directory links to from outside it, and the core's
+# own default system directory (/tmp) when --system-dir is not given.
+mkdir -p "$WORK/sys2" "$WORK/bios-store"
+printf 'bios' > "$WORK/bios-store/jagboot.rom"
+ln -s "$WORK/bios-store/jagboot.rom" "$WORK/sys2/jagboot.rom"
+TMP_BIOS_WAS=no
+[ -e /tmp/jagboot.rom ] && TMP_BIOS_WAS=yes
+for CASE in profile profile-alias profile-alias-new out rom bios bios-sub \
+        bios-link bios-default out-link; do
+    case "$CASE" in
+        profile) EXTRA=(--bus-trace-out "$WORK/same.txt")
+                 export VJ_BUS_PROFILE="$WORK/same.txt" ;;
+        profile-alias)
+                 EXTRA=(--bus-trace-out "$WORK/./prof.txt")
+                 export VJ_BUS_PROFILE="$WORK/prof.txt" ;;
+        profile-alias-new)
+                 EXTRA=(--bus-trace-out "$WORK/./new-prof.txt")
+                 export VJ_BUS_PROFILE="$WORK/new-prof.txt" ;;
+        out)     EXTRA=(--bus-trace-out "$WORK/keep.json"
+                        --out "$WORK/./keep.json") ;;
+        rom)     EXTRA=(--bus-trace-out "$WORK/./rom-copy.j64") ;;
+        bios)    EXTRA=(--system-dir "$WORK/sys"
+                        --bus-trace-out "$WORK/sys/jagboot.rom") ;;
+        bios-sub) EXTRA=(--system-dir "$WORK/./sys"
+                         --bus-trace-out "$WORK/sys/jaguar/boot.rom") ;;
+        bios-link) EXTRA=(--system-dir "$WORK/sys2"
+                          --bus-trace-out "$WORK/bios-store/jagboot.rom") ;;
+        bios-default) EXTRA=(--bus-trace-out /tmp/jagboot.rom) ;;
+        out-link) EXTRA=(--bus-trace-out "$WORK/linked.json"
+                         --out "$WORK/out-link.json") ;;
+    esac
+    if "$BENCH" "$CORE" "$WORK/rom-copy.j64" --frames 3 --warmup 0 \
+            --bus-trace 10 "${EXTRA[@]}" > "$WORK/clash.json" \
+            2> "$WORK/clash.err"; then
+        echo "FAIL: vjbench accepted a bus trace path that is the $CASE" >&2
+        exit 1
+    fi
+    unset VJ_BUS_PROFILE
+    if ! grep -q "is also another file of this run" "$WORK/clash.err"; then
+        echo "FAIL: the $CASE clash was not the reason vjbench gave" >&2
+        cat "$WORK/clash.err" >&2
+        exit 1
+    fi
+done
+if ! cmp -s "$ROM" "$WORK/rom-copy.j64" \
+        || [ "$(cat "$WORK/keep.json")" != keep ] \
+        || [ "$(cat "$WORK/prof.txt")" != stale ] \
+        || [ -e "$WORK/new-prof.txt" ] || [ -e "$WORK/linked.json" ] \
+        || [ "$(cat "$WORK/sys/jagboot.rom")" != bios ] \
+        || [ "$(cat "$WORK/sys/jaguar/boot.rom")" != bios ] \
+        || [ "$(cat "$WORK/bios-store/jagboot.rom")" != bios ] \
+        || { [ "$TMP_BIOS_WAS" = no ] && [ -e /tmp/jagboot.rom ]; }; then
+    echo "FAIL: a refused trace path still removed or wrote a file" >&2
+    exit 1
+fi
+
+# A directory is not replaced (remove() would delete an empty one).
+mkdir "$WORK/trace-dir"
+if "$BENCH" "$CORE" "$ROM" --frames 3 --warmup 0 --bus-trace 10 \
+        --bus-trace-out "$WORK/trace-dir" > "$WORK/dir.json" \
+        2> "$WORK/dir.err"; then
+    echo "FAIL: vjbench accepted a directory as the bus trace path" >&2
+    exit 1
+fi
+if [ ! -d "$WORK/trace-dir" ] \
+        || ! grep -q "is not a regular file" "$WORK/dir.err"; then
+    echo "FAIL: a directory trace path was removed, or not the reason" >&2
+    cat "$WORK/dir.err" >&2
+    exit 1
+fi
+
+# A trace path that is not UTF-8: the JSON still parses, and "file" gives
+# the bytes back.
+# Some file systems (APFS on macOS) refuse names that are not UTF-8; skip
+# the check there rather than fail on the file system.
+NONUTF="$WORK/tr"$'\xff\xc3-\xc3\xa9.txt'
+if ! : > "$NONUTF" 2>/dev/null; then
+    echo "vjbench_test: SKIP non-UTF-8 trace path (this file system refuses the name)"
+else
+rm -f "$NONUTF"
+"$BENCH" "$CORE" "$ROM" --frames 3 --warmup 0 --bus-trace 10 \
+    --bus-trace-out "$NONUTF" > "$WORK/nonutf.json" 2> "$WORK/nonutf.err" || {
+    echo "FAIL: vjbench failed with a non-UTF-8 trace path" >&2
+    cat "$WORK/nonutf.err" >&2
+    exit 1
+}
+python3 - "$WORK/nonutf.json" "$WORK" <<'PY'
+import json
+import os
+import sys
+
+raw = open(sys.argv[1], "rb").read()
+raw.decode("utf-8")   # the JSON text itself is UTF-8
+f = json.loads(raw)["bus_trace"]["file"]
+want = os.fsencode(sys.argv[2]) + b"/tr\xff\xc3-\xc3\xa9.txt"
+if os.fsencode(f) != want:
+    sys.exit("FAIL: bus_trace.file %r does not give the path back" % f)
+if not os.path.exists(want):
+    sys.exit("FAIL: the non-UTF-8 trace file was not written")
+PY
+fi
 
 # The core uses the first of a repeated option, so the JSON must name it.
 "$BENCH" "$CORE" "$ROM" --warmup 5 --frames 10 \

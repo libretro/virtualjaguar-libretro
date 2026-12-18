@@ -38,6 +38,7 @@
 #include "m68000/cpudefs.h"   /* regs.remainingCycles — 68K DRAM self-cost */
 #include "bus_arbiter.h"
 #include "bus_profile.h"
+#include "bus_trace.h"
 #include "perf_advisor.h"
 #include "memtrack.h"
 #include "jaggd.h"
@@ -521,6 +522,18 @@ static int m68kBusNoCharge = 0;
       VJT_BUS_M68K((addr), (naccesses), m68kBusNoCharge); \
    } while (0)
 
+/* Bus trace / DRAM page observer (bus_trace.h): one record per 68000
+ * access, after M68K_BUS_CHARGE has noted what it charged.  Observation
+ * only; disassembler reads (m68kBusNoCharge) are not bus traffic. */
+#define M68K_BUS_OBS(rw, addr, data, size) \
+   do { \
+      if (BUSOBS_ON() && !m68kBusNoCharge) \
+         bus_trace_access(BT_M68K, (rw), (addr), (data), (size)); \
+   } while (0)
+#define M68K_BUS_OBS_READ(addr, data, size) \
+   M68K_BUS_OBS(busArbiter.m68k_kind == BUS_K_FETCH ? BT_FETCH : BT_READ, \
+                (addr), (data), (size))
+
 /* A 68000 READ from GPU local RAM samples the state of a coprocessor that
  * is running concurrently, so the GPU has to be advanced to where the
  * 68000 already is inside this scheduler slice before the value is taken
@@ -573,7 +586,9 @@ static void M68KGPURAMSyncRead(unsigned int address, unsigned int length)
  * same read and hands address and value to the watchdog.  m68kPollIn keeps
  * the inner read (and a long's two word halves) from being counted again.
  * Disassembler reads are not the program's and are left out, and so are
- * instruction fetches (m68kFetchIn), however near the PC a data read is. */
+ * instruction fetches (m68kFetchIn), however near the PC a data read is.
+ * The watch sits in the public m68k_read_memory_* wrappers, not the
+ * bodies, so a watched read reaches the bus trace once. */
 static int m68kPollIn = 0;
 /* Inside m68k_fetch_*: an instruction-stream read, not data. */
 static int m68kFetchIn = 0;
@@ -595,9 +610,12 @@ static unsigned int m68k_poll_read(unsigned int address, unsigned size)
             && !m68kFetchIn) \
            return m68k_poll_read((address), (size)); } while (0)
 
-unsigned int m68k_read_memory_8(unsigned int address)
+/* The read bodies.  The public m68k_read_memory_* below wrap them to
+ * show the access, with its data, to the bus trace. */
+static unsigned int m68k_read_memory_16_bus(unsigned int address);
+
+static unsigned int m68k_read_memory_8_bus(unsigned int address)
 {
-   M68K_POLL_WATCH(address, 1);
 #ifdef ALPINE_FUNCTIONS
    /* GDB stub (issue #652): rides this pre-existing memory-breakpoint
     * gate rather than adding a new one. bpmActive/bpmAddress1 are owned
@@ -652,9 +670,8 @@ unsigned int m68k_read_memory_8(unsigned int address)
 void gpu_dump_disassembly(void);
 void gpu_dump_registers(void);
 
-unsigned int m68k_read_memory_16(unsigned int address)
+static unsigned int m68k_read_memory_16_bus(unsigned int address)
 {
-   M68K_POLL_WATCH(address, 2);
 #ifdef ALPINE_FUNCTIONS
    /* GDB stub (issue #652): see m68k_read_memory_8 above. isWrite=0. */
    if (bpmActive)
@@ -704,9 +721,8 @@ unsigned int m68k_read_memory_16(unsigned int address)
 }
 
 
-unsigned int m68k_read_memory_32(unsigned int address)
+static unsigned int m68k_read_memory_32_bus(unsigned int address)
 {
-   M68K_POLL_WATCH(address, 4);
 #ifdef ALPINE_FUNCTIONS
    /* GDB stub (issue #652): see m68k_read_memory_8 above. isWrite=0. */
    if (bpmActive)
@@ -758,10 +774,40 @@ unsigned int m68k_read_memory_32(unsigned int address)
    {
       unsigned int v;
       m68kInLongRead++;
-      v = (m68k_read_memory_16(address) << 16) | m68k_read_memory_16(address + 2);
+      /* The _bus bodies: one trace record for the long, not one per
+       * half (both halves' charges are noted and land on it). */
+      v = (m68k_read_memory_16_bus(address) << 16)
+        | m68k_read_memory_16_bus(address + 2);
       m68kInLongRead--;
       return v;
    }
+}
+
+unsigned int m68k_read_memory_8(unsigned int address)
+{
+   unsigned int v;
+   M68K_POLL_WATCH(address, 1);
+   v = m68k_read_memory_8_bus(address);
+   M68K_BUS_OBS_READ(address & 0x00FFFFFF, v, 1);
+   return v;
+}
+
+unsigned int m68k_read_memory_16(unsigned int address)
+{
+   unsigned int v;
+   M68K_POLL_WATCH(address, 2);
+   v = m68k_read_memory_16_bus(address);
+   M68K_BUS_OBS_READ(address & 0x00FFFFFF, v, 2);
+   return v;
+}
+
+unsigned int m68k_read_memory_32(unsigned int address)
+{
+   unsigned int v;
+   M68K_POLL_WATCH(address, 4);
+   v = m68k_read_memory_32_bus(address);
+   M68K_BUS_OBS_READ(address & 0x00FFFFFF, v, 4);
+   return v;
 }
 
 
@@ -903,6 +949,7 @@ void m68k_write_memory_8(unsigned int address, unsigned int value)
     * events of the catch-up before the write they precede. */
    M68K_BUS_CHARGE_W(address, 1);
    M68KGPURAMSync(address, 1);
+   M68K_BUS_OBS(BT_WRITE, address, value & 0xFFu, 1);
    VJT_WATCH_WR(address, value & 0xFFu, M68K);
 
    // Note that the Jaguar only has 2M of RAM, not 4!
@@ -959,6 +1006,9 @@ void m68k_write_memory_16(unsigned int address, unsigned int value)
     * like a committing write, and either way the GPU must not observe
     * the new value in cycles that precede it (see M68KGPURAMSync). */
    M68KGPURAMSync(address, 2);
+   /* A half of a long write runs with m68kBusNoCharge: the long is
+    * recorded once, by m68k_write_memory_32. */
+   M68K_BUS_OBS(BT_WRITE, address, value & 0xFFFFu, 2);
    VJT_WATCH_WR(address, value & 0xFFFFu, M68K);
 
    /* GPU/DSP local RAM is a 16-bit port with a commit-on-partner latch --
@@ -1027,6 +1077,7 @@ void m68k_write_memory_32(unsigned int address, unsigned int value)
        * `value` already matches JaguarWriteLong's record shape. */
       VJT_WATCH_WR(address, value, M68K);
       M68K_BUS_CHARGE_W(address, 2);
+      M68K_BUS_OBS(BT_WRITE, address, value, 4);
       if (M68K_PF_NEAR(address, 4))
          M68KPrefetchSnoop(address, 4);   /* self-modifying code, #811 */
       if (blitMemoMode)
@@ -1040,6 +1091,7 @@ void m68k_write_memory_32(unsigned int address, unsigned int value)
    M68K_BUS_CHARGE_W(address, 1);
    M68K_BUS_CHARGE_W((address + 2) & 0x00FFFFFF, 1);
    M68KGPURAMSync(address, 4);
+   M68K_BUS_OBS(BT_WRITE, address, value, 4);
    m68kInLongWrite++;
    m68kBusNoCharge++;
    m68k_write_memory_16(address, value >> 16);
@@ -1134,7 +1186,9 @@ unsigned int m68k_read_disassembler_32(unsigned int address)
 
 /* Deadlock report watch, GPU/DSP side: see m68k_poll_read.  Reads that
  * stay inside the GPU or DSP (its local RAM, its own registers) never
- * reach these functions and are not seen. */
+ * reach these functions and are not seen.  As on the 68000 side, the
+ * watch sits in the public JaguarRead* wrappers, so a watched read
+ * reaches the bus trace once. */
 static int riscPollIn = 0;
 
 static uint32_t jaguar_poll_read(uint32_t offset, uint32_t who, unsigned size)
@@ -1153,9 +1207,25 @@ static uint32_t jaguar_poll_read(uint32_t offset, uint32_t who, unsigned size)
    do { if (crashDetectPollWatch && !riscPollIn && ((who) == GPU || (who) == DSP)) \
            return jaguar_poll_read((offset), (who), (size)); } while (0)
 
-uint8_t JaguarReadByte(uint32_t offset, uint32_t who)
+/* Bus trace / DRAM page observer for the GPU, DSP and Object Processor
+ * (bus_trace.h): one record per access at the Jaguar dispatch, after the
+ * access, so a read carries its data.  The public JaguarRead/Write*
+ * wrap static bodies, and a long that the body splits into two words
+ * calls the word BODY, so it is recorded once.  The blitter is shown per
+ * blit (blitter_mmio.c), the 68000 by its own m68k_* handlers. */
+#define JAG_BUS_OBS(who, rw, addr, data, size) \
+   do { \
+      if (BUSOBS_ON() && ((who) == GPU || (who) == DSP || (who) == OP)) \
+         bus_trace_access((who) == GPU ? BT_GPU : (who) == DSP ? BT_DSP \
+                                                   : BT_OP, \
+                          (rw), (addr), (data), (size)); \
+   } while (0)
+
+static uint16_t jaguar_read_word(uint32_t offset, uint32_t who);
+static void jaguar_write_word(uint32_t offset, uint16_t data, uint32_t who);
+
+static uint8_t jaguar_read_byte(uint32_t offset, uint32_t who)
 {
-   RISC_POLL_WATCH(offset, who, 1);
    /* Mask BEFORE the watch check -- a caller passing an address with
     * upper bits set must still compare against the real 24-bit bus
     * address a watch range was defined against.  The memo hook sits
@@ -1190,9 +1260,17 @@ uint8_t JaguarReadByte(uint32_t offset, uint32_t who)
    return 0x00;
 }
 
-uint16_t JaguarReadWord(uint32_t offset, uint32_t who)
+uint8_t JaguarReadByte(uint32_t offset, uint32_t who)
 {
-   RISC_POLL_WATCH(offset, who, 2);
+   uint8_t v;
+   RISC_POLL_WATCH(offset, who, 1);
+   v = jaguar_read_byte(offset, who);
+   JAG_BUS_OBS(who, BT_READ, offset, v, 1);
+   return v;
+}
+
+static uint16_t jaguar_read_word(uint32_t offset, uint32_t who)
+{
    /* Mask before the watch check -- see JaguarReadByte. */
    offset &= 0xFFFFFF;
    VJT_WATCH_RD(offset, 0, who);
@@ -1225,10 +1303,34 @@ uint16_t JaguarReadWord(uint32_t offset, uint32_t who)
 }
 
 
+uint16_t JaguarReadWord(uint32_t offset, uint32_t who)
+{
+   uint16_t v;
+   RISC_POLL_WATCH(offset, who, 2);
+   v = jaguar_read_word(offset, who);
+   JAG_BUS_OBS(who, BT_READ, offset, v, 2);
+   return v;
+}
+
+/* The renderer's shadow-only peeks (op.c's hi-res scale peeks) read
+ * through these: the same read, with no record for the bus trace or the
+ * DRAM page observer, because the peek is not a bus access the machine
+ * makes (#1319 review). */
+uint8_t JaguarReadByteUnobserved(uint32_t offset, uint32_t who)
+{
+   return jaguar_read_byte(offset, who);
+}
+
+uint16_t JaguarReadWordUnobserved(uint32_t offset, uint32_t who)
+{
+   return jaguar_read_word(offset, who);
+}
+
 void JaguarWriteByte(uint32_t offset, uint8_t data, uint32_t who)
 {
    /* Mask before the watch check -- see JaguarReadByte. */
    offset &= 0xFFFFFF;
+   JAG_BUS_OBS(who, BT_WRITE, offset, data, 1);
    VJT_WATCH_WR(offset, data, who);
    VJT_BUS_DSP(who, offset, 1);
    if (blitMemoMode)
@@ -1283,6 +1385,12 @@ void JaguarWriteByte(uint32_t offset, uint8_t data, uint32_t who)
 
 void JaguarWriteWord(uint32_t offset, uint16_t data, uint32_t who)
 {
+   JAG_BUS_OBS(who, BT_WRITE, offset, data, 2);
+   jaguar_write_word(offset, data, who);
+}
+
+static void jaguar_write_word(uint32_t offset, uint16_t data, uint32_t who)
+{
    /* Mask before the watch check -- see JaguarReadByte. */
    offset &= 0xFFFFFF;
    VJT_WATCH_WR(offset, data, who);
@@ -1331,16 +1439,18 @@ void JaguarWriteWord(uint32_t offset, uint16_t data, uint32_t who)
 }
 
 
-uint32_t JaguarReadLong(uint32_t offset, uint32_t who)
+static uint32_t jaguar_read_long(uint32_t offset, uint32_t who)
 {
    uint32_t addr = offset & 0xFFFFFF;
-   RISC_POLL_WATCH(offset, who, 4);
    /* OP bus occupancy: every 32-bit read the object processor makes is
     * half a phrase; page-mode phrase cost is 2 system clocks (OP
     * streaming is sequential -> page hits), so charge 1 clock per long.
     * Row-change overhead is added per rendered object in op.c. */
    if (busArbiter.enabled && who == OP)
+   {
       bus_arbiter_op_charge(1);
+      BUSTRACE_NOTE(BT_OP, 100u);
+   }
    VJT_BUS_OP(who, 1);
    if (addr < 0x800000)
    {
@@ -1356,7 +1466,17 @@ uint32_t JaguarReadLong(uint32_t offset, uint32_t who)
          BlitMemoNoteRead(addr, 4);
       return GET32(jaguarMainRAM, addr & 0x1FFFFF);
    }
-   return (JaguarReadWord(offset, who) << 16) | JaguarReadWord(offset+2, who);
+   return ((uint32_t)jaguar_read_word(offset, who) << 16)
+      | jaguar_read_word(offset+2, who);
+}
+
+uint32_t JaguarReadLong(uint32_t offset, uint32_t who)
+{
+   uint32_t v;
+   RISC_POLL_WATCH(offset, who, 4);
+   v = jaguar_read_long(offset, who);
+   JAG_BUS_OBS(who, BT_READ, offset, v, 4);
+   return v;
 }
 
 
@@ -1368,8 +1488,12 @@ void JaguarWriteLong(uint32_t offset, uint32_t data, uint32_t who)
     * (OP streaming is sequential -> page hits), so charge 1 clock per
     * long. Row-change overhead is added per rendered object in op.c. */
    if (busArbiter.enabled && who == OP)
+   {
       bus_arbiter_op_charge(1);
+      BUSTRACE_NOTE(BT_OP, 100u);
+   }
    VJT_BUS_OP(who, 1);
+   JAG_BUS_OBS(who, BT_WRITE, addr, data, 4);
    /* CDDA-DIAG (Primal Rage): $F1B274 is the game's DSP command mailbox --
     * cmd 1 enables the DSP ISR's CD-audio mix (r20), cmd 2 disables.  The
     * missing "cmd 1" write is the open question in
@@ -1395,8 +1519,8 @@ void JaguarWriteLong(uint32_t offset, uint32_t data, uint32_t who)
    /* Unpopulated $200000-$7FFFFF: discard (see JaguarWriteByte). */
    else if (addr < 0x800000)
       return;
-   JaguarWriteWord(offset, data >> 16, who);
-   JaguarWriteWord(offset+2, data & 0xFFFF, who);
+   jaguar_write_word(offset, data >> 16, who);
+   jaguar_write_word(offset+2, data & 0xFFFF, who);
 }
 
 
@@ -1948,6 +2072,26 @@ int JaguarM68KSliceActive(void)
 double JaguarClockUs(void)
 {
    return jaguarRunUs + JaguarSliceElapsedUs(M68K);
+}
+
+/* The bus trace's clock: where a master is in emulated time, in system
+ * clocks since power-on.  The GPU and the DSP at their own place in their
+ * slice when they are running one, everyone else (and they otherwise) at
+ * the 68000's -- between slices, the end of the last one, which is where
+ * the Object Processor and refresh run.  Reads state only. */
+uint64_t JaguarBusTraceTick(int master)
+{
+   double us = -1.0;
+   double tick = vjs.hardwareTypeNTSC ? RISC_CYCLE_IN_USEC
+                                      : RISC_CYCLE_PAL_IN_USEC;
+
+   if (master == BT_GPU)
+      us = GPUSliceElapsedUs();
+   else if (master == BT_DSP)
+      us = DSPSliceElapsedUs();
+   if (us < 0.0)
+      us = JaguarSliceElapsedUs(M68K);
+   return (uint64_t)((jaguarRunUs + us) / tick + 0.5);
 }
 
 double JaguarSliceElapsedUs(uint32_t who)
