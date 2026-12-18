@@ -158,7 +158,8 @@ const struct BusTlFrame *bus_timeline_last(void);
 /* Stable name of a master ("m68k", "gpu", ...), NULL if out of range. */
 const char *bus_timeline_master_name(int master);
 
-/* Write a captured frame.  Return 1, or 0 when the file cannot be written. */
+/* Write a captured frame.  Return 1, or 0 when the file cannot be written
+ * (a write that fails part way leaves the file empty). */
 int bus_timeline_write_csv(const struct BusTlFrame *f, const char *path);
 int bus_timeline_write_json(const struct BusTlFrame *f, const char *path);
 

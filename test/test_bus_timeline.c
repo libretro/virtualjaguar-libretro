@@ -18,6 +18,11 @@
 #include "../src/core/bus_arbiter.h"
 #include "../src/core/bus_profile.h"
 #include "../src/core/bus_timeline.h"
+#if defined(__unix__) || defined(__APPLE__)
+#include <signal.h>
+#include <sys/resource.h>
+#define TEST_FSIZE_LIMIT 1
+#endif
 
 static int fails = 0;
 static int passes = 0;
@@ -158,6 +163,20 @@ static int file_lines(const char *path, const char *needle, int *matches)
         if (needle && strstr(line, needle))
             (*matches)++;
     }
+    fclose(fp);
+    return n;
+}
+
+static long file_size(const char *path)
+{
+    long n;
+    FILE *fp = fopen(path, "rb");
+    if (!fp)
+        return -1;
+    if (fseek(fp, 0, SEEK_END) != 0)
+        n = -1;
+    else
+        n = ftell(fp);
     fclose(fp);
     return n;
 }
@@ -494,6 +513,44 @@ int main(void)
                                     10u * (BUSTL_MAX_SPANS + 10u) + 5000u, 3, 3, 0),
           "cap: the charge past the cap keeps its own span");
     check(f && well_formed(f), "cap: spans well formed");
+
+    /* At the cap, joins stay on one scanline: a row's spans either side of
+     * a line start are not joined, even across the smallest gap, so no
+     * clock billed on line 1 is counted on line 0. */
+    bus_timeline_debug(0, 0, 0);
+    bus_timeline_debug(1, 0, BUSTL_MAX_LINE);
+    clk_now = 12000000.0;
+    BUSTL_BEGIN_FRAME();
+    BUSTL_HALFLINE(0);                       /* line 0 at 0              */
+    for (i = 0; i < 3u; i++)
+    {
+        clk_now = 12000000.0 + 10.0 * i;     /* 0, 10, 20 on line 0      */
+        BUSTL_ACCESS(BUSTL_DSP, 100);
+    }
+    clk_now = 12000023.0;
+    BUSTL_HALFLINE(2);                       /* line 1 at 23             */
+    clk_now = 12000024.0;                    /* 3 clocks after 20..21    */
+    BUSTL_ACCESS(BUSTL_DSP, 100);
+    for (i = 0; i < BUSTL_MAX_SPANS + 10u; i++)
+    {
+        clk_now = 12000034.0 + 10.0 * i;     /* 9 clocks apart, line 1   */
+        BUSTL_ACCESS(BUSTL_DSP, 100);
+    }
+    clk_now += 100.0;
+    BUSTL_END_FRAME();
+    f = bus_timeline_last();
+    check(f && f->merged > 0
+          && f->busy[BUSTL_DSP] == BUSTL_MAX_SPANS + 14u
+          && busy_on_line(f, BUSTL_DSP, 0) == 3u
+          && busy_on_line(f, BUSTL_DSP, 1) == BUSTL_MAX_SPANS + 11u,
+          "cap: joins stay on one scanline");
+    sum = 0;
+    for (i = 0; f && i < f->nspans; i++)
+        if (f->spans[i].master == BUSTL_DSP && f->spans[i].line == 0
+            && f->spans[i].start + f->spans[i].len > 23u)
+            sum++;
+    check(f && sum == 0 && well_formed(f),
+          "cap: no line 0 span runs past the line 1 start");
 
     /* ---- frame ownership at the boundary --------------------------------
      * A RISC can be ahead of the 68000 in the last slice: a charge whose own
@@ -847,6 +904,34 @@ int main(void)
           && well_formed(f),
           "refrate change: overdue refreshes land in their window");
     bus_arbiter_update_memcon2(0x35CC);
+
+#ifdef TEST_FSIZE_LIMIT
+    /* A write that fails part way leaves the file empty, not a partial
+     * timeline that reads as a whole one (vjbench publishes a nonempty
+     * file as the core's export). */
+    {
+        struct rlimit old_lim, lim;
+        int wc = -1, wj = -1;
+        long sc = -2, sj = -2;
+        if (f && f->nspans > 2 && getrlimit(RLIMIT_FSIZE, &old_lim) == 0)
+        {
+            void (*old_sig)(int) = signal(SIGXFSZ, SIG_IGN);
+            lim = old_lim;
+            lim.rlim_cur = 48;
+            if (setrlimit(RLIMIT_FSIZE, &lim) == 0)
+            {
+                wc = bus_timeline_write_csv(f, csv);
+                wj = bus_timeline_write_json(f, json);
+                setrlimit(RLIMIT_FSIZE, &old_lim);
+                sc = file_size(csv);
+                sj = file_size(json);
+            }
+            signal(SIGXFSZ, old_sig);
+        }
+        check(wc == 0 && wj == 0 && sc == 0 && sj == 0,
+              "a write that fails part way leaves the file empty");
+    }
+#endif
 
     /* ---- off again ---------------------------------------------------- */
     bus_timeline_shutdown();

@@ -549,12 +549,21 @@ static char *tl_tmp_make(const char *path)
     return t;
 }
 
-/* Nonzero when the core wrote TMP: mkstemp left it empty, and every
- * timeline file has at least a header. */
+/* Nonzero when the core wrote TMP whole: mkstemp left it empty, every
+ * timeline file has at least a header, and a write that fails part way
+ * leaves the file empty again (bus_timeline_write_csv/_json). */
 static int tl_tmp_written(const char *tmp)
 {
     struct stat st;
     return stat(tmp, &st) == 0 && st.st_size > 0;
+}
+
+static char **hargv_mem = NULL;
+
+static void hargv_free(void)
+{
+    free(hargv_mem);
+    hargv_mem = NULL;
 }
 
 int main(int argc, char **argv)
@@ -575,7 +584,7 @@ int main(int argc, char **argv)
     char profile_path[1024];
     char core_name[128], core_version[128];
     char **hargv;
-    double *ms, *sorted;
+    double *ms = NULL, *sorted = NULL;
     double refresh_hz, ms_sum = 0.0, ms_worst = 0.0, game_seconds;
     uint64_t prev_hash = 0;
     uint32_t rom_crc = 0;
@@ -590,6 +599,8 @@ int main(int argc, char **argv)
     hargv = (char **)calloc((size_t)argc + 1, sizeof(char *));
     if (!hargv)
         return 1;
+    hargv_mem = hargv;
+    atexit(hargv_free);   /* main has many exits */
     hargv[hargc++] = argv[0];
     for (a = 1; a < argc; a++)
     {
@@ -949,8 +960,9 @@ int main(int argc, char **argv)
         if ((tl_csv_tmp && !tl_tmp_written(tl_csv_tmp))
             || (tl_json_tmp && !tl_tmp_written(tl_json_tmp)))
         {
-            fprintf(stderr, "vjbench: the core wrote no bus timeline "
-                            "(is this core older than the timeline?)\n");
+            fprintf(stderr, "vjbench: the core wrote no bus timeline (a "
+                            "write failed, or this core is older than the "
+                            "timeline)\n");
             goto fail;
         }
         if ((tl_csv_tmp && rename(tl_csv_tmp, tl_csv) != 0)
@@ -980,6 +992,8 @@ int main(int argc, char **argv)
     if (!out)
     {
         fprintf(stderr, "vjbench: cannot write '%s'\n", out_path);
+        free(ms);
+        free(sorted);
         return 1;
     }
     game_seconds = (double)cfg.frames / refresh_hz;
@@ -1048,16 +1062,19 @@ int main(int argc, char **argv)
     if (out_path && fclose(out) != 0)
     {
         fprintf(stderr, "vjbench: error writing '%s'\n", out_path);
+        free(ms);
+        free(sorted);
         return 1;
     }
     free(ms);
     free(sorted);
-    free(hargv);
     return 0;
 
 fail:
     if (own_profile)
         remove(profile_path);
     tl_tmp_drop();
+    free(ms);
+    free(sorted);
     return 1;
 }

@@ -168,29 +168,32 @@ static void bustl_reset_frame(void)
    win_seen = 0;
 }
 
-/* Every clock of [from, to) on a line of the range.  Both ends are kept
- * clocks (on the range's lines), and a frame's lines only grow, so the
- * stretch between them leaves the range only where the line count starts
- * over (the line carried in from the previous frame). */
-static int bustl_gap_in_range(uint32_t from, uint32_t to)
+/* No scanline starts in (from, to]: every clock from `from` to `to` is on
+ * the line in progress at `from`.  (Comparing the two lines is not enough:
+ * the line carried in at the frame start comes round again at its end.) */
+static int bustl_one_line(uint32_t from, uint32_t to)
 {
-   if (eff_first == 0 && eff_last >= BUSTL_MAX_LINE)
-      return 1;
-   if (to <= from)
-      return 1;
-   return bustl_in_range(bustl_line_at(from))
-          && bustl_line_at(to) >= bustl_line_at(from);
+   uint32_t k   = bustl_mark_after(from);
+   uint32_t end = bustl_mark_after(to);
+   uint16_t line = bustl_line_at(from);
+
+   for (; k < end; k++)
+      if (marks[k].line != line)
+         return 0;
+   return 1;
 }
 
 /* One pass over work[]: join each span into its row's previous one when
- * the gap between them is at most `gap` (and, `strict`, on the range's
- * lines), a span at most once a pass, until `need` are joined.  Counts only
+ * the gap between them is at most `gap` (and, `strict`, both are on one
+ * scanline with no line start between them, so the joined span's `line`
+ * is every clock's), a span at most once a pass, until `need` are joined.  Counts only
  * unless `apply`.  Returns how many it joins. */
 static uint32_t bustl_join_pass(uint32_t gap, uint32_t need, int strict,
                                 int apply)
 {
    int32_t  last[BUSTL_MASTER_COUNT];
    uint32_t last_end[BUSTL_MASTER_COUNT];
+   uint16_t last_line[BUSTL_MASTER_COUNT];
    int      joinable[BUSTL_MASTER_COUNT];
    uint32_t i, n = 0, joined = 0;
    int m;
@@ -199,6 +202,7 @@ static uint32_t bustl_join_pass(uint32_t gap, uint32_t need, int strict,
    {
       last[m] = -1;
       last_end[m] = 0;
+      last_line[m] = 0;
       joinable[m] = 0;
    }
    for (i = 0; i < nwork; i++)
@@ -208,7 +212,8 @@ static uint32_t bustl_join_pass(uint32_t gap, uint32_t need, int strict,
       m = s.master;
       d = s.start > last_end[m] ? s.start - last_end[m] : 0u;
       if (joined < need && joinable[m] && d <= gap
-          && (!strict || bustl_gap_in_range(last_end[m], s.start)))
+          && (!strict || (s.line == last_line[m]
+                          && bustl_one_line(last_end[m] - 1u, s.start))))
       {
          if (apply)
          {
@@ -227,6 +232,7 @@ static uint32_t bustl_join_pass(uint32_t gap, uint32_t need, int strict,
          work[n] = s;
       last[m] = (int32_t)n;
       last_end[m] = s.start + s.len;
+      last_line[m] = s.line;
       joinable[m] = 1;
       n++;
    }
@@ -252,8 +258,10 @@ static void bustl_compact(void)
    can = bustl_join_pass(hi, need, 1, 0);
    if (can == 0)
    {
-      /* Nothing joins on the range's lines alone (cannot happen with six
-       * rows and a range of whole lines): join across, so a slot frees. */
+      /* Nothing joins within a scanline.  Cannot happen: a row's spans on
+       * one line are neighbours, and BUSTL_MAX_SPANS spans in six rows over
+       * at most BUSTL_MAX_LINE + 2 stretches of a line always put two in
+       * one.  Join across anyway, so a slot frees. */
       strict = 0;
       can = bustl_join_pass(hi, need, 0, 0);
    }
@@ -1087,6 +1095,15 @@ static void bustl_write_pct(FILE *fp, uint64_t part, uint64_t whole)
            (unsigned long)(v % 100u));
 }
 
+/* After a write that failed part way: leave the file empty, so no partial
+ * timeline passes for a whole one (a whole file always has a header). */
+static void bustl_truncate(const char *path)
+{
+   FILE *fp = fopen(path, "w");
+   if (fp)
+      fclose(fp);
+}
+
 int bus_timeline_write_csv(const struct BusTlFrame *f, const char *path)
 {
    FILE *fp;
@@ -1110,6 +1127,8 @@ int bus_timeline_write_csv(const struct BusTlFrame *f, const char *path)
    failed = ferror(fp);
    if (fclose(fp) != 0)
       failed = 1;
+   if (failed)
+      bustl_truncate(path);
    return !failed;
 }
 
@@ -1155,5 +1174,7 @@ int bus_timeline_write_json(const struct BusTlFrame *f, const char *path)
    failed = ferror(fp);
    if (fclose(fp) != 0)
       failed = 1;
+   if (failed)
+      bustl_truncate(path);
    return !failed;
 }
