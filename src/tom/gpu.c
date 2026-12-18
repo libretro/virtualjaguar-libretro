@@ -40,6 +40,7 @@
 #include "settings.h"
 #include "blit_memo.h"
 #include "../core/vjtrace.h"
+#include "../core/instr_trace.h"
 #include "../core/crash_detect.h"
 #include "../core/hotspot.h"
 #include "perf_iface.h"
@@ -232,6 +233,10 @@ uint64_t gpu_pipe_stall_raw   = 0;
 uint64_t gpu_pipe_stall_port  = 0;
 uint64_t gpu_pipe_stall_flags = 0;
 uint64_t gpu_pipe_stall_extra = 0;   /* MOVEI/indexed issue extras (R16/R6/R7) */
+/* The part of `score` that waited on an EXTERNAL load's data, which is
+ * charged as wall time (gpu_bus_stall).  Lets the instruction trace
+ * (instr_trace.c) tell it apart from the external bus/memory stall. */
+uint64_t gpu_pipe_stall_score_ext = 0;
 uint64_t gpu_pipe_issue_total = 0;
 uint64_t gpu_pipe_ticks_total = 0;
 /* Of the stalls above, the wall-time ones (system clocks): waits on the
@@ -421,6 +426,7 @@ static void GPUPipeCheckUse(uint32_t index)
       if (wait_is_ext)
       {
          gpu_bus_stall += wait;
+         gpu_pipe_stall_score_ext += wait;
          gpu_pipe_stall_wall += wait;
          gpu_pipe_stall_score_wall += wait;  /* only a scoreboard wait
                                               * can be external */
@@ -2320,6 +2326,7 @@ void GPUReset(void)
    gpu_pipe_stall_port  = 0;
    gpu_pipe_stall_flags = 0;
    gpu_pipe_stall_extra = 0;
+   gpu_pipe_stall_score_ext = 0;
    gpu_pipe_issue_total = 0;
    gpu_pipe_ticks_total = 0;
    gpu_pipe_stall_wall  = 0;
@@ -3403,6 +3410,30 @@ static int32_t GPUIdleLoopProbe(int32_t cycles, uint32_t head, uint32_t jrAddr)
 	return cycles;
 }
 
+/* Instruction trace (instr_trace.h): the 32-bit immediate the movei at
+ * `pc` executed, for the row's disassembly.  Rn after the instruction is
+ * not always that value: an external load's late write-back (issue #811,
+ * see gpu_ldx_slot) can land on the same register.  A movei whose
+ * immediate is in local RAM read it straight from gpu_ram_8 (its fast
+ * path), so it is read back from there the same way; any other one went
+ * through GPUReadWord, which may have side effects, so its slow path keeps
+ * the value it read in gpu_movei_imm_slow.  Called only while tracing,
+ * right after the movei ran. */
+static uint32_t gpu_movei_imm_slow = 0;
+
+static uint32_t GPUTraceMoveiImm(uint32_t pc)
+{
+   uint32_t a = pc + 2;
+
+   if (a >= GPU_WORK_RAM_BASE && a <= GPU_WORK_RAM_BASE + 0x0FFC)
+   {
+      a -= GPU_WORK_RAM_BASE;
+      return ((uint32_t)gpu_ram_8[a] << 8) | (uint32_t)gpu_ram_8[a + 1]
+           | ((uint32_t)gpu_ram_8[a + 2] << 24) | ((uint32_t)gpu_ram_8[a + 3] << 16);
+   }
+   return gpu_movei_imm_slow;
+}
+
 // Main GPU execution core
 
 void GPUExec(int32_t cycles)
@@ -3433,6 +3464,9 @@ void GPUExec(int32_t cycles)
     * instruction (see gpu_ldx_slot). */
    uint32_t *ldxArmed = NULL;
    uint32_t ldxVal = 0, ldxPc = 0;
+   /* Instruction trace (instr_trace.h), cached like gdbArmedSlice: it
+    * only changes at frame boundaries. */
+   int      traceSlice;
 
    if (!GPU_RUNNING)
       return;
@@ -3502,6 +3536,11 @@ void GPUExec(int32_t cycles)
    if (vjtrace_armed || vjtrace_nwatch)
       idleSkipActive = 0;
 #endif
+   /* The instruction trace records every instruction; the fast-forward
+    * skips them (bit-exact, so turning it off changes nothing else). */
+   traceSlice = instrTraceGPU;
+   if (traceSlice)
+      idleSkipActive = 0;
 #if !defined(VJ_GDB_STUB_DISABLE_HOOKS) && !defined(VJ_GDB_STUB_DISABLE_IDLE_GATE)
    /* GDB stub (issue #652): a GPU breakpoint or pending step inside the
     * loop would be stepped clean over -- same reasoning as DSPExec. */
@@ -3662,23 +3701,34 @@ void GPUExec(int32_t cycles)
        * same wall time at any RISC clock scale (bus_arbiter.h contract):
        * at 2x the budget holds twice the cycles per wall second, so the
        * same stall must consume twice the cycles.  Stock scale takes
-       * the identity branch — bit-exact pre-#318 behavior. */
+       * the identity -- bit-exact pre-#318 behavior. */
       /* gpu_pipe_core_stall is already in the GPU's own cycle domain
-       * (see the domain note at its declaration): deduct it unscaled
-       * in both branches.  Only gpu_bus_stall -- wall-time memory
-       * latency -- goes through the scale conversion. */
-      if (riscScale != 100u && gpu_bus_stall != 0)
+       * (see the domain note at its declaration): deduct it unscaled.
+       * Only gpu_bus_stall -- wall-time memory latency -- goes through
+       * the scale conversion. */
       {
-         uint32_t stall_scaled;
-         gpu_stall_scale_accum += gpu_bus_stall * riscScale;
-         stall_scaled = gpu_stall_scale_accum / 100u;
-         gpu_stall_scale_accum %= 100u;
-         cycles -= gpu_opcode_cycles[index] + (int32_t)stall_scaled
+         uint32_t stallCharged = gpu_bus_stall;
+         if (riscScale != 100u && gpu_bus_stall != 0)
+         {
+            gpu_stall_scale_accum += gpu_bus_stall * riscScale;
+            stallCharged = gpu_stall_scale_accum / 100u;
+            gpu_stall_scale_accum %= 100u;
+         }
+
+         /* Instruction trace: one never-taken branch when off.  It is
+          * given the stall as charged here, so its cycles match the
+          * slice deduction at any clock scale. */
+         if (traceSlice)
+            instr_trace_record(ITRACE_CPU_GPU, pcThis, gpu_pc, opcode,
+                               gpu_reg[opcode & 0x1F],
+                               index == 38 ? GPUTraceMoveiImm(pcThis) : 0u,
+                               (uint32_t)gpu_opcode_cycles[index],
+                               gpu_bus_stall, stallCharged,
+                               gpu_pipe_core_stall);
+
+         cycles -= gpu_opcode_cycles[index] + (int32_t)stallCharged
                  + (int32_t)gpu_pipe_core_stall;
       }
-      else
-         cycles -= gpu_opcode_cycles[index] + (int32_t)gpu_bus_stall
-                 + (int32_t)gpu_pipe_core_stall;
       /* Hot-spot profiler (hotspot.h): one never-taken branch when off. */
       HOTSPOT_RISC_PC(HOTSPOT_GPU, pcThis, gpu_bus_stall + gpu_pipe_core_stall);
 
@@ -4561,7 +4611,13 @@ GPU_OP_HOT void gpu_opcode_movei(void)
          | ((uint32_t)gpu_ram_8[off + 2] << 24) | ((uint32_t)gpu_ram_8[off + 3] << 16);
    }
    else
-      RN = (uint32_t)GPUReadWord(gpu_pc, GPU) | ((uint32_t)GPUReadWord(gpu_pc + 2, GPU) << 16);
+   {
+      /* Kept for the instruction trace (GPUTraceMoveiImm): this path is
+       * the one it cannot read back without the reads' side effects. */
+      gpu_movei_imm_slow = (uint32_t)GPUReadWord(gpu_pc, GPU)
+                         | ((uint32_t)GPUReadWord(gpu_pc + 2, GPU) << 16);
+      RN = gpu_movei_imm_slow;
+   }
    gpu_pc += 4;
 }
 

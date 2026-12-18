@@ -36,6 +36,9 @@ core and with a `TEST_EXPORTS=1` core alike.
 | `--bios` | Boot through the BIOS instead of HLE |
 | `--system-dir DIR` | Where the BIOS is looked up (default `/tmp`) |
 | `--hotspots N` | Also run the core's hot-spot profiler and add its report, with the top `N` (1-64) addresses per processor, as `hotspots` (see below) |
+| `--instr-trace FILE` | Also write a GPU/DSP instruction trace to `FILE` ([`instruction-trace.md`](instruction-trace.md)); the JSON gains an `instr_trace` object with the row count. An inherited `VJ_INSTR_TRACE*` is cleared, and `--option virtualjaguar_instr_trace=` anything but `disabled` (its off value) is refused without it, so this flag is the only way to turn the trace on here |
+| `--instr-trace-cpu C` | `gpu`, `dsp` or `both` (default `both`) |
+| `--instr-trace-frames S:N` | Trace `N` frames from frame `S` (default: the first measured frame only) |
 | `--bus-trace SPEC` | Also write a per-access bus trace.  `SPEC` is `N[@FRAME][+CLK][,gpudsp[:WINDOW]]` or `N@gpudsp[:WINDOW]`, as in [`bus-profiler.md`](bus-profiler.md#bus-trace); `FRAME` counts like `--press` |
 | `--bus-trace-out FILE` | Where the trace goes (default `vjbench-bus-trace.txt` in the current directory, or `$VJ_BUS_TRACE` when that is set).  The file is replaced, and kept after the run.  A path that is also the bus profile (`$VJ_BUS_PROFILE`), the adviser report (`$VJ_ADVISOR`), the hot-spot report (`$VJ_HOTSPOT_PROFILE`), `--out`, `--dump-hw-out`, the core, the ROM, `--load-state` or `--system-dir` is refused (exit 1) before anything is removed, and so is a path that names a directory, a device or anything else that is not a regular file (or a link) |
 | `--advisor` | Add the Performance Adviser's report on the measured frames as `advisor` (see below) |
@@ -282,11 +285,12 @@ checks the schema, that `bus.m68k_stalled_pct` is above 0, that two runs are
 byte-identical once `host` is removed, that a rejected ROM gives a
 non-zero exit and no JSON, that `--hotspots` adds a deterministic
 `hotspots` report for the measured frames without changing anything else,
-and that a run with `--dump-hw` (text and JSON) gives the same report as
-one without, with a dump that parses.  It also runs `--bus-trace` twice
-and checks that the trace has the asked-for lines in the documented
-format, that the two traces are identical, and that the JSON is the same
-as without the trace.  `make test` runs it.
+that `--instr-trace` writes rows for the first measured frame whose wait
+parts add up, and that a run with `--dump-hw` (text and JSON) gives the
+same report as one without, with a dump that parses.  It also runs
+`--bus-trace` twice and checks that the trace has the asked-for lines in
+the documented format, that the two traces are identical, and that the
+JSON is the same as without the trace.  `make test` runs it.
 
 For an interactive session on the same harness (breakpoints, registers,
 memory, stepping, one JSON line per command) see `vjagent`,

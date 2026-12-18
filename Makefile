@@ -1356,6 +1356,7 @@ $(CORE_DIR)/libretro.o: $(VERSION_H)
 clean:
 	rm -f $(TARGET) $(TARGET_NRO) $(OBJECTS) $(BUILD_CONFIG_STAMP) $(LEGACY_LINK_MODE_STAMP) \
 		test/test_cheat test/test_event_queue test/test_blitter_simd test/test_bus_profile test/test_bus_trace test/test_perf_advisor test/test_hotspot \
+		test/test_instr_trace test/test_instr_trace_core \
 		test/test_dsp_mac40 test/test_m68k_ops test/test_m68k_irq_ssp test/test_m68k_prefetch test/test_gpu_ops test/test_gpu_interleave test/test_mmult test/test_tom_readback test/test_jerry_readback \
 		test/test_dsp_ops test/test_dsp_unit test/test_hle_bios \
 		test/test_subsystem_init test/test_subsystem_timeline \
@@ -1434,7 +1435,7 @@ test: export VJ_EXPECT_BUILD := $(shell ./scripts/build-id.sh)
 # invocations get different values.
 test: EEPROM_GEN_TOOL := /tmp/vj_gen_eeprom_test_rom_$(shell echo $$PPID)
 test: EEPROM_FIXTURE := /tmp/vj_eeprom_lifecycle_$(shell echo $$PPID).j64
-test: test/test_dram_timing test/test_bus_profile test/test_bus_trace test/test_perf_advisor test/test_hotspot test/test_almanac_timing test/tools/vjbench test/tools/vjagent test/test_cheat test/test_event_queue test/test_jlink test/test_jlink_tcp test/test_jlink_discover test/test_voicechat test/test_jlink_netpacket test/test_voicemodem_netpacket test/test_voice_netpacket test/test_uart_loopback test/test_jlink_negotiate test/test_blitter_simd test/test_dsp_mac40 test/test_titledb test/test_titlehook test/test_biosdb test/tools/test_gdbstub_proto \
+test: test/test_dram_timing test/test_bus_profile test/test_bus_trace test/test_perf_advisor test/test_hotspot test/test_instr_trace test/test_instr_trace_core test/test_almanac_timing test/tools/vjbench test/tools/vjagent test/test_cheat test/test_event_queue test/test_jlink test/test_jlink_tcp test/test_jlink_discover test/test_voicechat test/test_jlink_netpacket test/test_voicemodem_netpacket test/test_voice_netpacket test/test_uart_loopback test/test_jlink_negotiate test/test_blitter_simd test/test_dsp_mac40 test/test_titledb test/test_titlehook test/test_biosdb test/tools/test_gdbstub_proto \
 		$(TARGET) test/test_m68k_ops test/test_m68k_irq_ssp test/test_m68k_prefetch test/test_gpu_ops test/test_gpu_interleave test/test_mmult test/test_tom_readback test/test_jerry_readback test/test_dsp_ops \
 		test/test_dsp_unit test/test_hle_bios test/test_subsystem_init \
 		test/test_subsystem_timeline test/test_irq_cascade test/test_boot_patterns \
@@ -1629,6 +1630,10 @@ test: test/test_dram_timing test/test_bus_profile test/test_bus_trace test/test_
 	./test/test_m68k_prefetch
 	./test/test_gpu_ops
 	./test/test_gpu_interleave
+	@# Instruction trace (#1323, docs/instruction-trace.md): the module on
+	@# its own, then through the real GPU/DSP exec loops.
+	./test/test_instr_trace
+	./test/test_instr_trace_core
 	./test/test_mmult
 	./test/test_tom_readback
 	./test/test_jerry_readback
@@ -2831,6 +2836,17 @@ test/test_gpu_interleave: test/test_gpu_interleave.c
 	$(CC) -O2 -Wall -Wno-unused-function -std=c99 $(INCFLAGS) \
 		-o $@ test/test_gpu_interleave.c -ldl
 
+# Instruction trace (#1323): the module alone (it reads the GPU/DSP stall
+# counters and TOM's VC, which the test defines), and through the core.
+test/test_instr_trace: test/test_instr_trace.c src/core/instr_trace.c src/core/instr_trace.h \
+		src/debug/gdbdisasm.h
+	$(CC) -O2 -Wall -std=c99 $(INCFLAGS) \
+		-o $@ test/test_instr_trace.c src/core/instr_trace.c
+
+test/test_instr_trace_core: test/test_instr_trace_core.c
+	$(CC) -O2 -Wall -Wno-unused-function -std=c99 $(INCFLAGS) \
+		-o $@ test/test_instr_trace_core.c -ldl
+
 test/test_dsp_ops: test/test_dsp_ops.c
 	$(CC) -O2 -Wall -Wno-unused-function -std=c99 $(INCFLAGS) \
 		-o $@ test/test_dsp_ops.c -ldl
@@ -3570,7 +3586,7 @@ tools/jagcd/jagcd-chd-check: tools/jagcd/jagcd-chd-check.c $(SOURCES_LIBCHDR)
 # variable, so it lives outside the TEST_EXPORTS=1 branch and runs against
 # a plain `make` core as well as the wide-ABI one `make test` builds.
 test/tools/vjbench: test/tools/vjbench.c src/core/crc32.c src/core/crc32.h \
-		src/core/vj_frontend_ext.h src/debug/vj_debug_iface.h \
+		src/core/instr_trace.h src/core/vj_frontend_ext.h src/debug/vj_debug_iface.h \
 		test/harness/harness.c test/harness/harness.h
 	$(CC) -O2 -Wall -std=c99 $(INCFLAGS) \
 		-o $@ test/tools/vjbench.c test/harness/harness.c \

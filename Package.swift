@@ -48,6 +48,7 @@ let coreSources: [String] = [
     "src/core/event.c",
     "src/core/file.c",
     "src/core/filedb.c",
+    "src/core/instr_trace.c",
     "src/core/jaggd.c",
     "src/core/jaggd_fs.c",
     "src/core/jaguar.c",

@@ -128,6 +128,9 @@ _shadowHiresReplActive
 # translation unit and its own name prefix.
 _TitleHook*
 _vjtrace_*
+# Instruction trace (#1323): test/test_instr_trace_core.c.
+_instr_trace_*
+_instrTrace*
 # _VJPerf* / _vjPerfActive: the libretro perf-interface plumbing (#510).
 # test/tools/perf_iface_witness.c dlsyms these to prove the counters really
 # register and that the probe regions stay balanced -- neither has any other
