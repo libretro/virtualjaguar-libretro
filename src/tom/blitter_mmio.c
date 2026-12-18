@@ -9,6 +9,7 @@
 #include "bus_arbiter.h"
 #include "../core/bus_profile.h"
 #include "../core/bus_trace.h"
+#include "../core/perf_advisor.h"
 #include "../m68000/cpudefs.h"   /* regs.remainingCycles: measured-mode blit stall */
 extern uint32_t m68kClockScalePct;   /* jaguar.c: the 68K clock scale */
 extern int JaguarM68KSliceActive(void);   /* jaguar.c: inside m68k_execute() */
@@ -452,7 +453,7 @@ uint32_t BlitterReadLong(uint32_t offset, uint32_t who/*=UNKNOWN*/)
 }
 
 
-void BlitterWriteByte(uint32_t offset, uint8_t data, uint32_t who/*=UNKNOWN*/)
+static void blitter_write_byte(uint32_t offset, uint8_t data, uint32_t who)
 {
    offset &= 0xFF;
 
@@ -520,6 +521,31 @@ void BlitterWriteByte(uint32_t offset, uint8_t data, uint32_t who/*=UNKNOWN*/)
    }
    else
       blitter_ram[offset] = data;
+}
+
+
+/* Performance adviser: one setup write to a blitter register by `who`
+ * (observation only). */
+static void perfadv_blit_setup_write(uint32_t who)
+{
+   if (who == M68K)
+      perf_advisor_blit_write(PERFADV_MASTER_M68K);
+   else if (who == GPU)
+      perf_advisor_blit_write(PERFADV_MASTER_GPU);
+   else if (who == DSP)
+      perf_advisor_blit_write(PERFADV_MASTER_DSP);
+}
+
+
+/* A byte-wide write from a master (TOMWriteByte): one 68000 bus cycle,
+ * or one GPU/DSP storeb, so one setup write.  BlitterWriteWord splits
+ * into blitter_write_byte() directly, so its two halves are not counted
+ * here a second time. */
+void BlitterWriteByte(uint32_t offset, uint8_t data, uint32_t who/*=UNKNOWN*/)
+{
+   if (perfAdvisorActive)
+      perfadv_blit_setup_write(who);
+   blitter_write_byte(offset, data, who);
 }
 
 
@@ -606,8 +632,15 @@ void BlitterDbgLogReset(void)
 
 void BlitterWriteWord(uint32_t offset, uint16_t data, uint32_t who/*=UNKNOWN*/)
 {
-   BlitterWriteByte(offset + 0, data >> 8, who);
-   BlitterWriteByte(offset + 1, data & 0xFF, who);
+   blitter_write_byte(offset + 0, data >> 8, who);
+   blitter_write_byte(offset + 1, data & 0xFF, who);
+
+   /* Performance adviser: blit setup traffic.  A 68000 bus cycle moves
+    * 16 bits, so each word it writes is one; a GPU/DSP long arrives here
+    * as two words and counts once (the high word).  Byte-wide writes
+    * count in BlitterWriteByte(). */
+   if (perfAdvisorActive && (who == M68K || !(offset & 2)))
+      perfadv_blit_setup_write(who);
 
    if ((offset & 0xFF) == 0x3A)
    {
@@ -701,6 +734,10 @@ void BlitterWriteWord(uint32_t offset, uint16_t data, uint32_t who/*=UNKNOWN*/)
                     (hbCmd & CMD_DSTA2) ? GET32(blitter_ram, BDBG_A2_BASE)
                                         : GET32(blitter_ram, A1_BASE),
                     hbCmd, busClks);
+      /* Performance adviser: the blit and its bus time in the current
+       * model, whatever the timing options say (read only). */
+      if (perfAdvisorActive)
+         perf_advisor_blit(BlitDurationSysclks());
 
       /* Texture dump (issue #369): capture the register-described
        * source window BEFORE dispatch, engine-independently.  Read-only
@@ -722,6 +759,11 @@ void BlitterWriteWord(uint32_t offset, uint16_t data, uint32_t who/*=UNKNOWN*/)
        * ends, so the per-frame watchdog would never see it. */
       CrashDetectNoteBlit(hbCount, hbCmd, GET32(blitter_ram, A1_BASE),
                           hbFlags, hbX);
+
+      /* Hardware hazard checks (virtualjaguar_hw_hazards, #1310): BUSHI
+       * during active display, a never-ending blit.  Log only. */
+      if (hwHazards)
+         BusHazardBlit(who, hbCmd, hbCount, hbFlags, hbX);
 
       /* App debug interface: record the launch (host-side, invisible to
        * the emulated machine).  One never-taken branch when detached. */

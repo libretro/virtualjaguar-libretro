@@ -264,6 +264,61 @@ int main(void)
     else
         printf("SKIP no /dev/full here: write failures not exercised\n");
 
+    /* The adviser runs the profiler quietly (BUSPROF_OUT_QUIET).  Turning
+     * it on or off while the user's own profile runs must not restart
+     * that profile: same totals, frame numbers go on, the file is not
+     * truncated and gets one summary at the real end. */
+    remove(path);
+    bus_profile_configure(BUSPROF_OUT_JSON | BUSPROF_OUT_LOG, path, count_log);
+    BUSPROF_END_FRAME();
+    BUSPROF_END_FRAME();
+    bus_profile_configure(BUSPROF_OUT_JSON | BUSPROF_OUT_LOG | BUSPROF_OUT_QUIET,
+                          path, count_log);
+    BUSPROF_END_FRAME();
+    f = bus_profile_last();
+    check(busProfileActive == 1 && f != NULL && f->frame == 2,
+          "adviser on: the user's profile keeps running (frame 2)");
+    bus_profile_configure(BUSPROF_OUT_JSON | BUSPROF_OUT_LOG, path, count_log);
+    BUSPROF_END_FRAME();
+    f = bus_profile_last();
+    check(busProfileActive == 1 && f != NULL && f->frame == 3,
+          "adviser off: the user's profile keeps running (frame 3)");
+    bus_profile_shutdown();
+    nlines = nsummary = 0;
+    fp = fopen(path, "r");
+    if (fp)
+    {
+        while (fgets(line, sizeof(line), fp))
+        {
+            nlines++;
+            if (strstr(line, "\"summary\":true"))
+                nsummary++;
+        }
+        fclose(fp);
+    }
+    check(nlines == 5 && nsummary == 1,
+          "adviser toggles: the file holds 4 frames and one summary");
+    remove(path);
+
+    /* QUIET alone starts a run that had nothing left to write to (JSON
+     * only, file will not open), and ending it stops that run again. */
+    open_fails = 0;
+    bus_profile_configure(BUSPROF_OUT_JSON,
+                          "no-such-dir-for-test/profile.jsonl", count_file_errors);
+    check(busProfileActive == 0 && open_fails == 1,
+          "JSON only, file will not open: off");
+    bus_profile_configure(BUSPROF_OUT_JSON | BUSPROF_OUT_QUIET,
+                          "no-such-dir-for-test/profile.jsonl", count_file_errors);
+    BUSPROF_END_FRAME();
+    check(busProfileActive == 1 && open_fails == 1
+          && bus_profile_last() != NULL,
+          "adviser on: runs quietly, the file is not retried");
+    bus_profile_configure(BUSPROF_OUT_JSON,
+                          "no-such-dir-for-test/profile.jsonl", count_file_errors);
+    check(busProfileActive == 0 && open_fails == 1,
+          "adviser off: stops again, the file is not retried");
+    bus_profile_shutdown();
+
     /* count is the accesses that waited, in both timing modes. */
     bus_profile_configure(BUSPROF_OUT_LOG, "", NULL);
     bus_arbiter_set_measured(1);

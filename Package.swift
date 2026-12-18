@@ -52,6 +52,7 @@ let coreSources: [String] = [
     "src/core/jaguar.c",
     "src/core/memtrack.c",
     "src/core/nvmbios.c",
+    "src/core/perf_advisor.c",
     "src/core/perf_counters.c",
     "src/core/perf_iface.c",
     "src/core/settings.c",

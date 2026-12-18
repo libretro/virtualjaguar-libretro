@@ -65,6 +65,10 @@ _CDROM*
 _CDIntf*
 _CDTrace*
 _CrashDetect*
+_crashDetectPollWatch
+_BusHazard*
+_vj_log_cb
+_joystickReadCount
 _BUTCH*
 _GetRamPtr
 _bootConfig

@@ -280,6 +280,12 @@ What the times can and cannot tell you:
 - With DRAM Timing `disabled` the charges are mostly 0 and `start`/`done`
   say little; the accesses, data and page column are still right.
 
+The [Performance Adviser](perf-advisor.md) reads the profiler's frames and
+turns them into per-processor shares and ranked hints.  While it is on it
+keeps the profiler running in a quiet mode; the profiler's own output still
+follows its own option.  Turning the adviser on or off does not restart a
+profile you are running: its totals, frame numbers and file go on.
+
 ## Limits
 
 - An accounting of the emulator's model, not a logic-analyser capture.

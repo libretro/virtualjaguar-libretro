@@ -477,16 +477,31 @@ void bus_profile_configure(int mask, const char *json_path,
    /* Same request as the last one: keep the run, its totals and its
     * file.  That holds when the file would not open or a write failed
     * too: the run goes on with what is left (the log, or nothing) and
-    * the file is not tried again until the request changes. */
+    * the file is not tried again until the request changes.
+    *
+    * BUSPROF_OUT_QUIET produces no output, so a request that differs
+    * only in it (the performance adviser came on or went off) is the
+    * same run: a profile the user started keeps its totals and its file.
+    * QUIET alone can still start a run that had stopped (nothing else
+    * left to write to) or end one that only QUIET kept going. */
    /* That holds while the bus trace keeps the JSON file too, but not
     * once it has let it go: then the run starts again with its file. */
-   if (req_valid && mask == req_mask
+   if (req_valid
+       && (mask & ~BUSPROF_OUT_QUIET) == (req_mask & ~BUSPROF_OUT_QUIET)
        && (!(mask & BUSPROF_OUT_JSON) || strcmp(json_path, req_path) == 0)
        && !(req_yielded && !bus_trace_owns_file(req_path)))
    {
       req_log = log_fn;
-      if (busProfileActive)
-         out_log = log_fn;
+      req_mask = mask;
+      out_mask = (out_mask & ~BUSPROF_OUT_QUIET) | (mask & BUSPROF_OUT_QUIET);
+      if (out_mask && !busProfileActive)
+      {
+         busprof_reset_totals();
+         busProfileActive = 1;
+      }
+      else if (!out_mask && busProfileActive)
+         busProfileActive = 0;
+      out_log = busProfileActive ? log_fn : NULL;
       return;
    }
    bus_profile_shutdown();

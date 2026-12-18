@@ -39,12 +39,14 @@
 #include "bus_arbiter.h"
 #include "bus_profile.h"
 #include "bus_trace.h"
+#include "perf_advisor.h"
 #include "memtrack.h"
 #include "jaggd.h"
 #include "nvmbios.h"
 #include "settings.h"
 #include "budboot/budboot.h"
 #include "tom.h"
+#include "crash_detect.h"  /* BusHazard* (virtualjaguar_hw_hazards) */
 #include "vjtrace.h"
 #ifdef VJ_TRACE
 #include "op.h"
@@ -370,6 +372,11 @@ uint32_t m68kPCSample[0x2000];
 uint32_t gpuPCSample[0x2000];
 uint32_t m68kPCSampleIdx = 0;
 
+/* 68000 instructions executed, for the performance adviser
+ * (perf_advisor.h).  Bumped once per instruction in M68KInstructionHook;
+ * the emulation never reads it.  Wraps; readers take differences. */
+uint32_t m68kInsnCount = 0;
+
 // Breakpoint on memory access vars (exported)
 bool bpmActive = false;
 uint32_t bpmAddress1;
@@ -386,6 +393,8 @@ void M68KInstructionHook(void)
     * instead, because this hook runs once per emulated 68K instruction
     * and a cross-TU call is not free at that rate. */
    uint32_t m68kPC = regs.pc;
+
+   m68kInsnCount++;
 
    // For tracebacks...
    pcQueue[pcQPtr] = m68kPC;
@@ -506,7 +515,10 @@ static int m68kBusNoCharge = 0;
 #define M68K_BUS_CHARGE(addr, naccesses) \
    do { \
       if (busArbiter.enabled && !m68kBusNoCharge) \
+      { \
          regs.remainingCycles -= (int32_t)bus_arbiter_m68k_access((addr), (naccesses), m68kClockScalePct); \
+         PERFADV_M68K_BUS(naccesses); \
+      } \
       VJT_BUS_M68K((addr), (naccesses), m68kBusNoCharge); \
    } while (0)
 
@@ -569,6 +581,35 @@ static void M68KGPURAMSyncRead(unsigned int address, unsigned int length)
       DSPSyncToM68K();
 }
 
+/* Deadlock report watch (crash_detect.c, crashDetectPollWatch): while it
+ * is set, a 68000 read is made through m68k_poll_read, which does the very
+ * same read and hands address and value to the watchdog.  m68kPollIn keeps
+ * the inner read (and a long's two word halves) from being counted again.
+ * Disassembler reads are not the program's and are left out, and so are
+ * instruction fetches (m68kFetchIn), however near the PC a data read is.
+ * The watch sits in the public m68k_read_memory_* wrappers, not the
+ * bodies, so a watched read reaches the bus trace once. */
+static int m68kPollIn = 0;
+/* Inside m68k_fetch_*: an instruction-stream read, not data. */
+static int m68kFetchIn = 0;
+
+static unsigned int m68k_poll_read(unsigned int address, unsigned size)
+{
+   unsigned int v;
+   m68kPollIn = 1;
+   v = (size == 1) ? m68k_read_memory_8(address)
+     : (size == 2) ? m68k_read_memory_16(address)
+     : m68k_read_memory_32(address);
+   m68kPollIn = 0;
+   CrashDetectPollRead(M68K, address & 0x00FFFFFF, size, v);
+   return v;
+}
+
+#define M68K_POLL_WATCH(address, size) \
+   do { if (crashDetectPollWatch && !m68kPollIn && !m68kBusNoCharge \
+            && !m68kFetchIn) \
+           return m68k_poll_read((address), (size)); } while (0)
+
 /* The read bodies.  The public m68k_read_memory_* below wrap them to
  * show the access, with its data, to the bus trace. */
 static unsigned int m68k_read_memory_16_bus(unsigned int address);
@@ -612,7 +653,11 @@ static unsigned int m68k_read_memory_8_bus(unsigned int address)
    else if ((address >= 0xDFFF00) && (address <= 0xDFFFFF))
       return CDROMReadByte(address, UNKNOWN);
    else if ((address >= 0xF00000) && (address <= 0xF0FFFF))
+   {
+      if (hwHazards && !m68kBusNoCharge)
+         BusHazardM68KRead(address, pcQueue[(pcQPtr - 1) & 0x3FF]);
       return TOMReadByte(address, M68K);
+   }
    else if ((address >= 0xF10000) && (address <= 0xF1FFFF))
       return JERRYReadByte(address, M68K);
    else
@@ -664,7 +709,11 @@ static unsigned int m68k_read_memory_16_bus(unsigned int address)
    else if ((address >= 0xDFFF00) && (address <= 0xDFFFFE))
       return CDROMReadWord(address, M68K);
    else if ((address >= 0xF00000) && (address <= 0xF0FFFE))
+   {
+      if (hwHazards && !m68kBusNoCharge)
+         BusHazardM68KRead(address, pcQueue[(pcQPtr - 1) & 0x3FF]);
       return TOMReadWord(address, M68K);
+   }
    else if ((address >= 0xF10000) && (address <= 0xF1FFFE))
       return JERRYReadWord(address, M68K);
 
@@ -736,21 +785,27 @@ static unsigned int m68k_read_memory_32_bus(unsigned int address)
 
 unsigned int m68k_read_memory_8(unsigned int address)
 {
-   unsigned int v = m68k_read_memory_8_bus(address);
+   unsigned int v;
+   M68K_POLL_WATCH(address, 1);
+   v = m68k_read_memory_8_bus(address);
    M68K_BUS_OBS_READ(address & 0x00FFFFFF, v, 1);
    return v;
 }
 
 unsigned int m68k_read_memory_16(unsigned int address)
 {
-   unsigned int v = m68k_read_memory_16_bus(address);
+   unsigned int v;
+   M68K_POLL_WATCH(address, 2);
+   v = m68k_read_memory_16_bus(address);
    M68K_BUS_OBS_READ(address & 0x00FFFFFF, v, 2);
    return v;
 }
 
 unsigned int m68k_read_memory_32(unsigned int address)
 {
-   unsigned int v = m68k_read_memory_32_bus(address);
+   unsigned int v;
+   M68K_POLL_WATCH(address, 4);
+   v = m68k_read_memory_32_bus(address);
    M68K_BUS_OBS_READ(address & 0x00FFFFFF, v, 4);
    return v;
 }
@@ -1047,12 +1102,19 @@ void m68k_write_memory_32(unsigned int address, unsigned int value)
 
 /* Disassemble M68K instructions at the given offset */
 
-/* instruction fetches (inlines.h get_i*): reads charged as fetches */
+/* instruction fetches (inlines.h get_i*): reads charged as fetches in
+ * measured mode (m68kChargeJumps), and marked by m68kFetchIn for the
+ * deadlock report's poll watch, which keeps code out of what a loop
+ * polls.  Reached only with one of the two on (inlines.h
+ * M68K_FETCH_ROUTE), so neither changes the access kind otherwise. */
 unsigned int m68k_fetch_8(unsigned int address)
 {
    unsigned int v;
-   busArbiter.m68k_kind = BUS_K_FETCH;
+   if (m68kChargeJumps)
+      busArbiter.m68k_kind = BUS_K_FETCH;
+   m68kFetchIn = 1;
    v = m68k_read_memory_8(address);
+   m68kFetchIn = 0;
    busArbiter.m68k_kind = BUS_K_READ;
    return v;
 }
@@ -1060,8 +1122,11 @@ unsigned int m68k_fetch_8(unsigned int address)
 unsigned int m68k_fetch_16(unsigned int address)
 {
    unsigned int v;
-   busArbiter.m68k_kind = BUS_K_FETCH;
+   if (m68kChargeJumps)
+      busArbiter.m68k_kind = BUS_K_FETCH;
+   m68kFetchIn = 1;
    v = m68k_read_memory_16(address);
+   m68kFetchIn = 0;
    busArbiter.m68k_kind = BUS_K_READ;
    return v;
 }
@@ -1069,10 +1134,18 @@ unsigned int m68k_fetch_16(unsigned int address)
 unsigned int m68k_fetch_32(unsigned int address)
 {
    unsigned int v;
-   busArbiter.m68k_kind = BUS_K_FETCH;
+   if (m68kChargeJumps)
+      busArbiter.m68k_kind = BUS_K_FETCH;
+   m68kFetchIn = 1;
    v = m68k_read_memory_32(address);
+   m68kFetchIn = 0;
    busArbiter.m68k_kind = BUS_K_READ;
    return v;
+}
+
+int JaguarM68KReadIsDiagnostic(void)
+{
+   return m68kBusNoCharge != 0;
 }
 
 unsigned int m68k_read_disassembler_8(unsigned int address)
@@ -1104,6 +1177,36 @@ unsigned int m68k_read_disassembler_32(unsigned int address)
    return v;
 }
 
+/* Bus-level hardware hazard checks (virtualjaguar_hw_hazards, #1310):
+ * every GPU/DSP access that leaves its own chip passes here.  One branch
+ * on a global when the option is off. */
+#define BUS_HAZARD_RISC(who, addr, size, write) \
+   do { if (hwHazards && ((who) == GPU || (who) == DSP)) \
+           BusHazardRiscAccess((who), (addr), (size), (write)); } while (0)
+
+/* Deadlock report watch, GPU/DSP side: see m68k_poll_read.  Reads that
+ * stay inside the GPU or DSP (its local RAM, its own registers) never
+ * reach these functions and are not seen.  As on the 68000 side, the
+ * watch sits in the public JaguarRead* wrappers, so a watched read
+ * reaches the bus trace once. */
+static int riscPollIn = 0;
+
+static uint32_t jaguar_poll_read(uint32_t offset, uint32_t who, unsigned size)
+{
+   uint32_t v;
+   riscPollIn = 1;
+   v = (size == 1) ? JaguarReadByte(offset, who)
+     : (size == 2) ? JaguarReadWord(offset, who)
+     : JaguarReadLong(offset, who);
+   riscPollIn = 0;
+   CrashDetectPollRead(who, offset & 0xFFFFFF, size, v);
+   return v;
+}
+
+#define RISC_POLL_WATCH(offset, who, size) \
+   do { if (crashDetectPollWatch && !riscPollIn && ((who) == GPU || (who) == DSP)) \
+           return jaguar_poll_read((offset), (who), (size)); } while (0)
+
 /* Bus trace / DRAM page observer for the GPU, DSP and Object Processor
  * (bus_trace.h): one record per access at the Jaguar dispatch, after the
  * access, so a read carries its data.  The public JaguarRead/Write*
@@ -1132,6 +1235,7 @@ static uint8_t jaguar_read_byte(uint32_t offset, uint32_t who)
    VJT_BUS_DSP(who, offset, 1);
    if (blitMemoRecording)
       BlitMemoNoteRead(offset, 1);
+   BUS_HAZARD_RISC(who, offset, 1, 0);
 
    // First 2M is mirrored in the $0 - $7FFFFF range
    if (offset < 0x800000)
@@ -1158,7 +1262,9 @@ static uint8_t jaguar_read_byte(uint32_t offset, uint32_t who)
 
 uint8_t JaguarReadByte(uint32_t offset, uint32_t who)
 {
-   uint8_t v = jaguar_read_byte(offset, who);
+   uint8_t v;
+   RISC_POLL_WATCH(offset, who, 1);
+   v = jaguar_read_byte(offset, who);
    JAG_BUS_OBS(who, BT_READ, offset, v, 1);
    return v;
 }
@@ -1171,6 +1277,7 @@ static uint16_t jaguar_read_word(uint32_t offset, uint32_t who)
    VJT_BUS_DSP(who, offset, 1);
    if (blitMemoRecording)
       BlitMemoNoteRead(offset, 2);
+   BUS_HAZARD_RISC(who, offset, 2, 0);
 
    // First 2M is mirrored in the $0 - $7FFFFF range
    if (offset < 0x800000)
@@ -1198,7 +1305,9 @@ static uint16_t jaguar_read_word(uint32_t offset, uint32_t who)
 
 uint16_t JaguarReadWord(uint32_t offset, uint32_t who)
 {
-   uint16_t v = jaguar_read_word(offset, who);
+   uint16_t v;
+   RISC_POLL_WATCH(offset, who, 2);
+   v = jaguar_read_word(offset, who);
    JAG_BUS_OBS(who, BT_READ, offset, v, 2);
    return v;
 }
@@ -1226,6 +1335,7 @@ void JaguarWriteByte(uint32_t offset, uint8_t data, uint32_t who)
    VJT_BUS_DSP(who, offset, 1);
    if (blitMemoMode)
       BlitMemoWriteHook(offset, 1, data);
+   BUS_HAZARD_RISC(who, offset, 1, 1);
 
    /* Only 2MB of DRAM is populated ($0-$1FFFFF; JTRM memory map and the
     * MiSTer core's address decode agree — $200000-$7FFFFF is unpopulated
@@ -1287,6 +1397,7 @@ static void jaguar_write_word(uint32_t offset, uint16_t data, uint32_t who)
    VJT_BUS_DSP(who, offset, 1);
    if (blitMemoMode)
       BlitMemoWriteHook(offset, 2, data);
+   BUS_HAZARD_RISC(who, offset, 2, 1);
 
    /* Unpopulated $200000-$7FFFFF: discard (see JaguarWriteByte). */
    if (offset <= 0x1FFFFE)
@@ -1343,6 +1454,7 @@ static uint32_t jaguar_read_long(uint32_t offset, uint32_t who)
    VJT_BUS_OP(who, 1);
    if (addr < 0x800000)
    {
+      BUS_HAZARD_RISC(who, addr, 4, 0);
       VJT_BUS_DSP(who, addr, 2);
       /* Fast path: bypasses JaguarReadWord, so the watch check there
        * never sees this access -- check it here instead.  Use addr
@@ -1360,7 +1472,9 @@ static uint32_t jaguar_read_long(uint32_t offset, uint32_t who)
 
 uint32_t JaguarReadLong(uint32_t offset, uint32_t who)
 {
-   uint32_t v = jaguar_read_long(offset, who);
+   uint32_t v;
+   RISC_POLL_WATCH(offset, who, 4);
+   v = jaguar_read_long(offset, who);
    JAG_BUS_OBS(who, BT_READ, offset, v, 4);
    return v;
 }
@@ -1389,6 +1503,7 @@ void JaguarWriteLong(uint32_t offset, uint32_t data, uint32_t who)
    if (addr == 0xF1B274 && data != 0)
       LOG_DBG("[CDDA] DSP mailbox $F1B274 = %08X who=%u 68kpc=$%06X\n",
               data, who, m68k_get_reg(NULL, M68K_REG_PC));
+   BUS_HAZARD_RISC(who, addr, 4, 1);
    if (addr < 0x200000)
    {
       /* Fast path: bypasses JaguarWriteWord, so the watch check there
@@ -1575,6 +1690,9 @@ void HalflineCallback(void)
       BUSPROF_HALFLINE(vc & 0x7FF, 0,
             USEC_TO_RISC_CYCLES(JaguarGetHalflinePeriodUs()));
    }
+   /* Performance adviser: which processors were running on this
+    * halfline (a sample per halfline, read only). */
+   PERFADV_HALFLINE(regs.stopped != 0, GPUIsRunning(), DSPIsRunning() ? 1 : 0);
    VJT_BUS_HALFLINE((uint32_t)vc);
 
    /* Blitter bus-time window decays with real time: a blit finishes on

@@ -47,6 +47,8 @@ extern uint32_t bpmAddress1;
  * Default off -- see the comment on its definition in jaguar.c (#540).
  * Exported in the test ABI only; set it before the first retro_run(). */
 extern bool startM68KTracing;
+/* 68000 instructions executed (performance adviser); wraps. */
+extern uint32_t m68kInsnCount;
 
 #ifdef __cplusplus
 extern "C" {
@@ -121,6 +123,9 @@ double JaguarClockUs(void);
  * place of bus master `master` (a BT_* value) in the running slice. */
 uint64_t JaguarBusTraceTick(int master);
 int JaguarM68KSliceActive(void);
+/* Nonzero while a 68000 memory read is a disassembler or debugger read
+ * (m68k_read_disassembler_*), not one the emulated program makes. */
+int JaguarM68KReadIsDiagnostic(void);
 
 /* measured bus timing (m68kinterface.c): charge the second prefetch word a
  * taken jump refills */

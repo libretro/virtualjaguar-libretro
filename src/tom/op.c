@@ -26,6 +26,7 @@
 #include "vjag_memory.h"
 #include "tom.h"
 #include "../core/vjtrace.h"
+#include "../core/perf_advisor.h"
 #include "vj_debug_iface.h"
 #include "op_simd_neon.h"
 #include "op_simd_sse2.h"
@@ -786,6 +787,10 @@ void OPDbgSnapReset(void)
  * branch, GPU and stop objects run normally. */
 static bool op_skip_bitmaps = false;
 
+/* See op.h: the adviser's OP counters. */
+uint32_t opAdvLines = 0;
+uint32_t opAdvObjects = 0;
+
 void OPProcessListNoBitmaps(int halfline)
 {
    op_skip_bitmaps = true;
@@ -814,6 +819,8 @@ void OPProcessList(int halfline, bool render)
 
    op_pointer = OPGetListPointer();
    VJT_EMIT(VJT_EV_OP_LIST_START, OP, op_pointer, (uint32_t)halfline);
+   if (perfAdvisorActive)
+      opAdvLines++;
 
    // *** BEGIN OP PROCESSOR TESTING ONLY ***
    // *** END OP PROCESSOR TESTING ONLY ***
@@ -827,6 +834,8 @@ void OPProcessList(int halfline, bool render)
 
       p0          = OPLoadPhrase(op_pointer);
       op_pointer += 8;
+      if (perfAdvisorActive)
+         opAdvObjects++;
 
       VJT_EMIT(VJT_EV_OP_OBJECT, OP, op_pointer - 8, (uint32_t)((uint8_t)p0 & 0x07));
 

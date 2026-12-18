@@ -36,7 +36,8 @@ core and with a `TEST_EXPORTS=1` core alike.
 | `--bios` | Boot through the BIOS instead of HLE |
 | `--system-dir DIR` | Where the BIOS is looked up (default `/tmp`) |
 | `--bus-trace SPEC` | Also write a per-access bus trace.  `SPEC` is `N[@FRAME][+CLK][,gpudsp[:WINDOW]]` or `N@gpudsp[:WINDOW]`, as in [`bus-profiler.md`](bus-profiler.md#bus-trace); `FRAME` counts like `--press` |
-| `--bus-trace-out FILE` | Where the trace goes (default `vjbench-bus-trace.txt` in the current directory, or `$VJ_BUS_TRACE` when that is set).  The file is replaced, and kept after the run.  A path that is also the bus profile (`$VJ_BUS_PROFILE`), `--out`, `--dump-hw-out`, the core, the ROM, `--load-state` or `--system-dir` is refused (exit 1) before anything is removed, and so is a path that names a directory, a device or anything else that is not a regular file (or a link) |
+| `--bus-trace-out FILE` | Where the trace goes (default `vjbench-bus-trace.txt` in the current directory, or `$VJ_BUS_TRACE` when that is set).  The file is replaced, and kept after the run.  A path that is also the bus profile (`$VJ_BUS_PROFILE`), the adviser report (`$VJ_ADVISOR`), `--out`, `--dump-hw-out`, the core, the ROM, `--load-state` or `--system-dir` is refused (exit 1) before anything is removed, and so is a path that names a directory, a device or anything else that is not a regular file (or a link) |
+| `--advisor` | Add the Performance Adviser's report on the measured frames as `advisor` (see below) |
 | `--dump-hw N` | Print a hardware-state dump ([`hw-state-dump.md`](hw-state-dump.md)) once frame `N` has run; `0` dumps right after the ROM loads, before the first frame.  Once per run |
 | `--dump-hw-format text\|json` | Format of that dump (default `text`) |
 | `--dump-hw-out FILE` | Write the dump to `FILE` (default: stderr, so stdout keeps only the JSON report) |
@@ -201,6 +202,17 @@ the holds.
 | `complete` | boolean | `true` when the trace reached its count; `false` when the run ended first (or the trigger never came) |
 
 Turning the trace on changes no other number in the JSON.
+`advisor` (only with `--advisor`, or when `VJ_ADVISOR` is set; deterministic):
+the [Performance Adviser](perf-advisor.md)'s report on exactly the measured
+frames, copied as the core wrote it: one JSON object with the schema given
+in [`perf-advisor.md`](perf-advisor.md#json-schema).  `vjbench` sets
+`VJ_ADVISOR_SKIP` to `--warmup` and `VJ_ADVISOR_EVERY` to `--frames`, so the
+core's first complete report is the window, and its `game.new_pictures`
+equals `unique_frames` (both count the frames whose picture changed).
+`null` (and a line on stderr)
+when the core wrote no complete report, for example a core built before the
+adviser existed.  Without `--advisor` the key is absent and the output is
+unchanged.
 
 `host` (not deterministic):
 
@@ -233,6 +245,12 @@ The time the tool itself spends hashing each frame is subtracted.
   Otherwise it uses a temporary file and removes it.
 - Without `--bus-trace`, a `VJ_BUS_TRACE` already in the environment still
   makes the core trace, but `bus_trace` reads `null`.
+- In the same way, if `VJ_ADVISOR` is already set, `--advisor` is implied
+  and the report is left in that file.  The adviser writes to a temporary
+  file beside it, which replaces it only when the run succeeds: a failed
+  run leaves an earlier report there untouched.  A `VJ_ADVISOR` path
+  longer than 1008 bytes leaves no room for that temporary name: the tool
+  exits with status 2 and an error instead of writing anywhere else.
 
 ## Test
 
