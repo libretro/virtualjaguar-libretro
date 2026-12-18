@@ -24,6 +24,7 @@ int64_t rfread(void* buffer, size_t elem_size, size_t elem_count, RFILE* stream)
 #include "crc32.h"
 #include "biosdb.h"
 #include "bus_arbiter.h"
+#include "bus_timeline.h"
 #include "bus_profile.h"
 #include "hotspot.h"
 #include "bus_trace.h"
@@ -3493,6 +3494,87 @@ static void bus_profile_log_line(const char *line)
       vj_log_cb(RETRO_LOG_INFO, "%s\n", line);
 }
 
+/* Bus timeline (bus_timeline.h, docs/bus-timeline.md).  Option
+ * virtualjaguar_bus_timeline: "file" records the next frame into the save
+ * directory, "live" keeps the newest frame for a debugger window.  For
+ * headless runs VJ_BUS_TIMELINE_FRAME=N records frame N (1 = the first
+ * frame after the load or the option change) to VJ_BUS_TIMELINE_CSV and/or
+ * VJ_BUS_TIMELINE_JSON, whatever the option says; VJ_BUS_TIMELINE_LINES=
+ * FIRST:LAST limits either to a scanline range. */
+static void bus_timeline_check_variables(void)
+{
+   struct retro_variable var;
+   struct BusTlRequest req;
+   const char *env_frame = getenv("VJ_BUS_TIMELINE_FRAME");
+   const char *env_lines = getenv("VJ_BUS_TIMELINE_LINES");
+   const char *dir = NULL;
+   char csv[1024], json[1024], *end;
+   unsigned long v;
+   static int no_dir_warned = 0;
+
+   memset(&req, 0, sizeof(req));
+   req.last_line = BUSTL_MAX_LINE;
+   csv[0] = json[0] = '\0';
+   if (env_frame && env_frame[0])
+   {
+      v = strtoul(env_frame, &end, 10);
+      if (*end == '\0' && v >= 1ul && v <= 100000000ul)
+      {
+         req.on = 1;
+         req.capture_frame = (uint32_t)v;
+         req.csv_path = getenv("VJ_BUS_TIMELINE_CSV");
+         req.json_path = getenv("VJ_BUS_TIMELINE_JSON");
+      }
+   }
+   if (!req.on)
+   {
+      var.key = "virtualjaguar_bus_timeline";
+      var.value = NULL;
+      if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
+      {
+         if (strcmp(var.value, "live") == 0)
+            req.on = 1;
+         else if (strcmp(var.value, "file") == 0)
+         {
+            if (!(environ_cb(RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY, &dir)
+                  && dir && dir[0]))
+               dir = NULL;
+            if (dir && strlen(dir) + 40 < sizeof(csv))
+            {
+               sprintf(csv, "%s/virtualjaguar-bus-timeline.csv", dir);
+               sprintf(json, "%s/virtualjaguar-bus-timeline.json", dir);
+               req.on = 1;
+               req.capture_frame = 1;
+               req.csv_path = csv;
+               req.json_path = json;
+               no_dir_warned = 0;
+            }
+            else if (!no_dir_warned)
+            {
+               bus_profile_log_line("[bus timeline] the frontend gave no "
+                                    "usable save directory: nothing is "
+                                    "recorded");
+               no_dir_warned = 1;
+            }
+         }
+      }
+   }
+   if (req.on && env_lines && env_lines[0])
+   {
+      unsigned long a = strtoul(env_lines, &end, 10), b;
+      if (*end == ':')
+      {
+         b = strtoul(end + 1, &end, 10);
+         if (*end == '\0' && a <= b)
+         {
+            req.first_line = (uint32_t)(a > BUSTL_MAX_LINE ? BUSTL_MAX_LINE : a);
+            req.last_line = (uint32_t)(b > BUSTL_MAX_LINE ? BUSTL_MAX_LINE : b);
+         }
+      }
+   }
+   bus_timeline_configure(&req, bus_profile_log_line);
+}
+
 /* Hot-spot profiler (hotspot.h): a whole number from the environment, or 0
  * when the variable is unset or not a whole number. */
 static uint32_t hotspot_env_u32(const char *name)
@@ -3955,6 +4037,7 @@ static void check_variables(void)
    bus_arbiter_set_measured(busArbiter.enabled && var.value
                             && strcmp(var.value, "measured") == 0);
    m68kChargeJumps = busArbiter.measured;
+   bus_timeline_check_variables();   /* bus timeline (developers) */
 
    /* Bus profiler (developers): a readout of what the arbiter above
     * charges, so it is read after it.  VJ_BUS_PROFILE=<path> switches the
@@ -6210,6 +6293,11 @@ bool retro_unserialize(const void *data, size_t size)
     * could commit against a partner write issued after the load. */
    M68KResetRiscWordLatch();
 
+   /* The bus timeline's frame in progress, waiting charges and cursors
+    * are on the clock before the load: record again from the next whole
+    * frame (observation only, never serialized). */
+   bus_timeline_state_loaded();
+
    /* The deadlock report's streaks and fired latch, and a pending DSP
     * store of the bus checks, describe the run before the load (never
     * serialized).  Dropped for a user load only: run-ahead and netplay
@@ -7356,6 +7444,7 @@ bool retro_load_game(const struct retro_game_info *info)
 
    /* A load that failed after the bus profiler started never reaches
     * retro_unload_game(): close that run so this one starts clean. */
+   bus_timeline_shutdown();
    bus_profile_shutdown();
    hotspot_shutdown();
    instr_trace_shutdown();   /* same, and frame 1 is this load's first */
@@ -7767,6 +7856,7 @@ bool retro_load_game(const struct retro_game_info *info)
          free(sampleBuffer);
          sampleBuffer = NULL;
          TitleDBSetContent(NULL, 0);
+         bus_timeline_shutdown();
          bus_profile_shutdown();
          hotspot_shutdown();
          instr_trace_shutdown();
@@ -7916,6 +8006,7 @@ bool retro_load_game(const struct retro_game_info *info)
       free(sampleBuffer);
       sampleBuffer = NULL;
       TitleDBSetContent(NULL, 0);
+      bus_timeline_shutdown();
       bus_profile_shutdown();
       hotspot_shutdown();
       instr_trace_shutdown();
@@ -7941,6 +8032,7 @@ bool retro_load_game(const struct retro_game_info *info)
          free(sampleBuffer);
          sampleBuffer = NULL;
          TitleDBSetContent(NULL, 0);
+         bus_timeline_shutdown();
          bus_profile_shutdown();
          hotspot_shutdown();
          instr_trace_shutdown();
@@ -8036,6 +8128,7 @@ void retro_unload_game(void)
    no_game_active    = false;
    update_option_visibility();
    /* Close the bus profile: writes its summary and closes the file. */
+   bus_timeline_shutdown();
    bus_profile_shutdown();
    hotspot_shutdown();
    instr_trace_shutdown();
@@ -8417,6 +8510,7 @@ void retro_deinit(void)
 
    /* Frontends may deinit without unloading: write the bus profile's
     * summary and close its file here too (a no-op when already closed). */
+   bus_timeline_shutdown();
    bus_profile_shutdown();
    hotspot_shutdown();
    instr_trace_shutdown();
@@ -9090,7 +9184,9 @@ void retro_run(void)
       perf_advisor_picture(NULL, 1, 0);
    }
    instr_trace_frame_begin();
+   BUSTL_BEGIN_FRAME();
    JaguarExecuteNew();
+   BUSTL_END_FRAME();
    instr_trace_frame_end();
    BUSPROF_END_FRAME();
    HOTSPOT_END_FRAME();

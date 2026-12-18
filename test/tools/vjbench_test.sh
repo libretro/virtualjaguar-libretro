@@ -48,6 +48,9 @@
 #       or could not finish writing (a file that fills up), fails the run.
 #       A VJ_INSTR_TRACE (or _MAX) inherited from the caller never reaches
 #       the core, and the trace's core option is refused without the flag.
+#   (q) --timeline-frame writes the bus timeline as CSV and JSON, and the
+#       run is otherwise byte-identical to one without it (same
+#       video_hash: the timeline only observes);
 #
 # Works with a plain `make` core and with a TEST_EXPORTS=1 core.
 #
@@ -136,9 +139,9 @@ for key, kind in (("schema_version", int), ("rom", str), ("rom_size", int),
                   ("game_frame_ms_avg", num), ("game_frame_ms_worst", num),
                   ("video_hash", str), ("bus", dict), ("host", dict)):
     need(d, key, kind)
-for key in ("load_state", "bus_trace"):
+for key in ("load_state", "timeline_frame", "bus_trace"):
     if key not in d:
-        sys.exit("FAIL: missing key " + key)
+        sys.exit("FAIL: missing key %s" % key)
 
 cats = ("m68k_wait_rom", "m68k_wait_dram", "m68k_wait_io", "gpu_bus",
         "dsp_bus", "op_hold", "refresh_hold", "risc_hold", "blit_hold",
@@ -370,6 +373,14 @@ for BAD in "--frames 12abc" "--frames" "--press" "--load-state" \
            "--frmaes 10" "extra-positional" "--instr-trace" \
            "--instr-trace-cpu 68k" "--instr-trace-frames 5" \
            "--instr-trace-frames 0:1" "--instr-trace-frames 3:0" \
+           "--timeline-frame 0" \
+           "--timeline-frame 5" "--timeline-csv $WORK/x.csv" \
+           "--timeline-frame 5 --timeline-csv" \
+           "--timeline-frame 5 --timeline-json $WORK/x.json --timeline-lines 9:3" \
+           "--timeline-frame 5 --timeline-json $WORK/x.json --timeline-lines 9" \
+           "--timeline-frame 5 --timeline-csv $WORK/x.tl --timeline-json $WORK/x.tl" \
+           "--timeline-frame 5 --timeline-csv $WORK/x.tl --timeline-json $WORK/./x.tl" \
+           "--timeline-frame 5 --timeline-csv $WORK/x.tl --dump-hw 5 --dump-hw-out $WORK/./x.tl" \
            "--dump-hw" "--dump-hw x" \
            "--dump-hw 5 --dump-hw 6" "--dump-hw-format xml" \
            "--dump-hw 100000"; do
@@ -380,6 +391,25 @@ for BAD in "--frames 12abc" "--frames" "--press" "--load-state" \
     fi
     if [ -s "$WORK/arg.json" ]; then
         echo "FAIL: vjbench printed output for '$BAD'" >&2
+        exit 1
+    fi
+done
+
+# The report must not replace a timeline file: refused before either is
+# written, however the two paths are spelled.
+for TL in "--timeline-csv" "--timeline-json" \
+          "--timeline-csv-alias" "--timeline-json-alias"; do
+    rm -f "$WORK/same.out"
+    OUT="$WORK/same.out"
+    case "$TL" in *-alias) TL="${TL%-alias}"; OUT="$WORK/./same.out" ;; esac
+    if "$BENCH" "$CORE" "$ROM" --frames 10 --timeline-frame 5 \
+            "$TL" "$WORK/same.out" --out "$OUT" \
+            > "$WORK/same.json" 2> "$WORK/same.err"; then
+        echo "FAIL: vjbench accepted --out naming the $TL file" >&2
+        exit 1
+    fi
+    if [ -e "$WORK/same.out" ] || [ -s "$WORK/same.json" ]; then
+        echo "FAIL: vjbench wrote output with --out naming the $TL file" >&2
         exit 1
     fi
 done
@@ -597,6 +627,95 @@ if [ -e "$WORK/stale.jsonl" ]; then
     echo "FAIL: an earlier run's bus profile was left in place" >&2
     exit 1
 fi
+
+# A run that fails before it records leaves an earlier export alone.
+echo 'earlier export' > "$WORK/keep.csv"
+if "$BENCH" "$WORK/no-such-core.so" "$ROM" --frames 10 --timeline-frame 5 \
+        --timeline-csv "$WORK/keep.csv" > "$WORK/keep.json" 2> "$WORK/keep.err"; then
+    echo "FAIL: vjbench exited 0 without a core" >&2
+    exit 1
+fi
+if [ "$(cat "$WORK/keep.csv" 2>/dev/null)" != 'earlier export' ]; then
+    echo "FAIL: a failed run removed or changed an earlier timeline export" >&2
+    exit 1
+fi
+
+# (q) the bus timeline: run frame 60 of the same command, as CSV and JSON.
+# Files from an earlier run are replaced by this run's.
+echo 'stale' > "$WORK/tl.csv"
+echo 'stale' > "$WORK/tl.json"
+"$BENCH" "$CORE" "$ROM" "${ARGS[@]}" --timeline-frame 60 \
+    --timeline-csv "$WORK/tl.csv" --timeline-json "$WORK/tl.json" \
+    --out "$WORK/tl_run.json" 2> "$WORK/tl.err" || {
+    echo "FAIL: vjbench --timeline-frame exited non-zero" >&2
+    cat "$WORK/tl.err" >&2
+    exit 1
+}
+# A frame past the end of the run is an error, not a silent no-file, and
+# does not count an earlier run's file as this one's or remove it.
+echo 'earlier export' > "$WORK/late.csv"
+if "$BENCH" "$CORE" "$ROM" --warmup 0 --frames 5 --timeline-frame 6 \
+        --timeline-csv "$WORK/late.csv" > "$WORK/late.json" 2> "$WORK/late.err"; then
+    echo "FAIL: vjbench accepted a timeline frame past the run" >&2
+    exit 1
+fi
+if [ "$(cat "$WORK/late.csv" 2>/dev/null)" != 'earlier export' ]; then
+    echo "FAIL: a failed timeline run removed or changed an earlier export" >&2
+    exit 1
+fi
+# No temporary timeline file is left behind, run passed or failed.
+if ls "$WORK" | grep -Eq '\.(csv|json|tl|out)\.[A-Za-z0-9]{6}$'; then
+    echo "FAIL: vjbench left a temporary timeline file:" >&2
+    ls "$WORK" >&2
+    exit 1
+fi
+python3 - "$WORK/b.json" "$WORK/tl_run.json" "$WORK/tl.csv" "$WORK/tl.json" <<'PY'
+import csv
+import json
+import re
+import sys
+
+def expect(cond, what):
+    if not cond:
+        sys.exit("FAIL: " + what)
+
+host_re = re.compile(r',\s*"host":\{[^{}]*\}\}\s*\Z')
+off, on = (host_re.sub("}", open(p).read()) for p in sys.argv[1:3])
+off_d, on_d = json.loads(off), json.loads(on)
+expect(off_d["timeline_frame"] is None and on_d["timeline_frame"] == 60,
+       "timeline_frame not reported")
+on_d["timeline_frame"] = None
+expect(off_d == on_d, "recording the timeline changed the run (video_hash "
+       "%s vs %s)" % (off_d["video_hash"], on_d["video_hash"]))
+
+masters = ["m68k", "gpu", "dsp", "blitter", "op", "refresh", "idle"]
+tl = json.load(open(sys.argv[4]))
+expect(tl["frame"] == 60, "timeline frame is %r" % tl["frame"])
+expect(tl["frame_clks"] > 0 and tl["window_clks"] == tl["frame_clks"],
+       "timeline window is not the whole frame")
+expect(sorted(tl["busy_clks"]) == sorted(masters), "busy_clks keys")
+expect(sorted(tl["share_pct"]) == sorted(masters), "share_pct keys")
+expect(tl["span_fields"] == ["master", "start", "len", "busy", "line"],
+       "span_fields")
+expect(len(tl["spans"]) == tl["spans_kept"] > 0, "spans_kept")
+expect(tl["busy_clks"]["op"] > 0 and tl["busy_clks"]["refresh"] > 0,
+       "no OP or refresh time in the timeline")
+ends = {}
+last = -1
+for m, start, length, busy, line in tl["spans"]:
+    expect(m in masters and 0 < busy <= length and 0 <= line <= 1023,
+           "bad span %r" % [m, start, length, busy, line])
+    expect(start >= last, "spans not sorted by start")
+    expect(start >= ends.get(m, 0), "a master's spans overlap")
+    last, ends[m] = start, start + length
+rows = list(csv.reader(open(sys.argv[3])))
+expect(rows[0] == ["frame", "master", "start", "len", "busy", "line"],
+       "csv header %r" % rows[0])
+expect([[r[1]] + [int(x) for x in r[2:]] for r in rows[1:]] == tl["spans"],
+       "csv rows differ from the JSON spans")
+print("vjbench_test: timeline ok, %d spans, video_hash %s identical with it"
+      % (len(tl["spans"]), on_d["video_hash"]))
+PY
 
 # (e) hot-spot report: two runs with --hotspots, compared with run 1 above.
 for R in h1 h2; do

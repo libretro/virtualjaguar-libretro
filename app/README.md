@@ -1238,7 +1238,7 @@ The **Tools** menu is a set of developer windows over a private debug interface 
 Writes go to RAM freely; hardware registers need "Allow register writes"; the CD registers (`$DFFF00-$DFFFFF`) and
 `B_CMD`, `G_CTRL`, `D_CTRL`, `OLP`, `LTXD`, `RTXD` are never written from here.  Everything greys out (and closes) while
 RetroAchievements hardcore is on.  Extra app instances keep their own windows but do not dump textures.  Developers can
-open one at start-up: `--show-window memory|bitmap|palette|scanner|cpu|objects|blitter|textures|scope` (with `--screenshot`).
+open one at start-up: `--show-window memory|bitmap|palette|scanner|cpu|objects|blitter|bustimeline|textures|scope` (with `--screenshot`).
 
 ## Smoke tests
 

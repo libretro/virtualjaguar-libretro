@@ -2,7 +2,9 @@
 #include "debug_views.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdio>
+#include <cstring>
 
 #include "debug_session.h"   // DebugSession::kDramSize
 
@@ -54,6 +56,16 @@ bool DebugViews::read(Id id, ViewBuffer& out) const {
     return true;
 }
 
+bool DebugViews::readChanged(Id id, uint64_t seen, ViewBuffer& out) const {
+    const uint64_t ep = epoch();
+    std::lock_guard<std::mutex> lk(mu_);
+    auto it = slots_.find(id);
+    if (it == slots_.end() || it->second.front.serial == 0 || it->second.front.epoch != ep) return false;
+    if (seen != 0 && it->second.front.changed == seen) return false;   // checked before the copy: nothing new
+    out = it->second.front;
+    return true;
+}
+
 size_t DebugViews::count() const {
     std::lock_guard<std::mutex> lk(mu_);
     return slots_.size();
@@ -86,6 +98,17 @@ static std::string hexWords(const unsigned char* b, unsigned n) {
         s += t;
     }
     return s;
+}
+
+// The core's newest recorded frame is still `had` (same frame, range and totals): its spans need not be read again.
+// Runs with no lock held, on the emulation thread.
+bool DebugViews::sameBusFrame(const vj_debug_iface* iface, const vj_debug_bus_tl_frame& had) {
+    if (iface->size < offsetof(vj_debug_iface, bus_timeline_get) + sizeof iface->bus_timeline_get ||
+        !iface->bus_timeline_get)
+        return false;
+    vj_debug_bus_tl_frame now{};
+    if (iface->bus_timeline_get(&now, nullptr, 0) < 0) return false;
+    return std::memcmp(&now, &had, sizeof now) == 0;
 }
 
 // Builds b.req's answer.  Runs with no lock held, on the emulation thread.
@@ -163,6 +186,24 @@ void DebugViews::fillOne(const vj_debug_iface* iface, const DisasmFn& dfn, ViewB
             }
             return;
         }
+        case ViewRequest::Kind::BusTimeline: {
+            // Appended to the struct later: check `size` covers it.
+            if (iface->size < offsetof(vj_debug_iface, bus_timeline_get) + sizeof iface->bus_timeline_get ||
+                !iface->bus_timeline_get)
+                return;
+            if (iface->bus_timeline_get(&b.busFrame, nullptr, 0) < 0) return;   // nothing recorded yet
+            b.busSpans.resize(b.busFrame.nspans);
+            const int n = b.busFrame.nspans
+                              ? iface->bus_timeline_get(&b.busFrame, b.busSpans.data(), (int)b.busSpans.size())
+                              : 0;
+            if (n < 0) {
+                b.busSpans.clear();
+                return;
+            }
+            b.busSpans.resize((size_t)n);
+            b.ok = true;
+            return;
+        }
     }
 }
 
@@ -172,6 +213,8 @@ size_t DebugViews::fill(const vj_debug_iface* iface, uint64_t serial) {
         Id id;
         ViewRequest req;
         uint64_t rev;
+        bool haveBus;               // BusTimeline: the front holds a frame of this request, in this epoch
+        vj_debug_bus_tl_frame bus;     // ... and its header
     };
     std::vector<Job> jobs;
     DisasmFn dfn;
@@ -179,7 +222,12 @@ size_t DebugViews::fill(const vj_debug_iface* iface, uint64_t serial) {
         std::lock_guard<std::mutex> lk(mu_);
         const uint64_t ep = epoch();
         for (const auto& kv : slots_)
-            if (stale(kv.second, serial, ep)) jobs.push_back({kv.first, kv.second.req, kv.second.rev});
+            if (stale(kv.second, serial, ep)) {
+                const ViewBuffer& fb = kv.second.front;
+                const bool haveBus = kv.second.req.kind == ViewRequest::Kind::BusTimeline && fb.serial != 0 &&
+                                     fb.epoch == ep && fb.ok;
+                jobs.push_back({kv.first, kv.second.req, kv.second.rev, haveBus, haveBus ? fb.busFrame : vj_debug_bus_tl_frame{}});
+            }
         if (!jobs.empty()) dfn = disasm_;
     }
     size_t installed = 0;
@@ -189,6 +237,17 @@ size_t DebugViews::fill(const vj_debug_iface* iface, uint64_t serial) {
         b.epoch = epoch();   // read BEFORE the fill: a content switch during it leaves the buffer unreadable
         b.serial = serial;
         b.frame = iface->frame_number ? iface->frame_number() : 0;
+        b.changed = serial;
+        if (j.haveBus && sameBusFrame(iface, j.bus)) {
+            // The core still holds the frame the front has: republish nothing, keep its spans (and `changed`).
+            std::lock_guard<std::mutex> lk(mu_);
+            auto it = slots_.find(j.id);
+            if (it == slots_.end() || it->second.rev != j.rev || it->second.front.epoch != b.epoch) continue;
+            it->second.front.serial = serial;
+            it->second.front.frame = b.frame;
+            installed++;
+            continue;
+        }
         fillOne(iface, dfn, b);
         std::lock_guard<std::mutex> lk(mu_);
         auto it = slots_.find(j.id);

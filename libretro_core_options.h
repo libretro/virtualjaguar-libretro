@@ -361,6 +361,21 @@ struct retro_core_option_v2_definition option_defs_us[] = {
       "frame_1"
    },
    {
+      "virtualjaguar_bus_timeline",
+      "Bus Timeline (Developers)",
+      NULL,
+      "For homebrew developers: record who owned the main bus, span by span, through one frame: the 68000, GPU, DSP, blitter, Object Processor, DRAM refresh, and the time nobody used it, each with its start clock, length and scanline. 'Next Frame to File' records the next frame and writes virtualjaguar-bus-timeline.csv and .json to the save directory once; turn it Off and back on for another. 'Newest Frame' keeps the latest frame in memory for a debugger window. Like the Bus Profiler it only places what the timing model charges, so turn DRAM Timing to Enabled or Measured. Changes nothing about emulation. Leave Off for playing games.",
+      NULL,
+      "diagnostics",
+      {
+         { "disabled", "Off" },
+         { "file",     "Next Frame to File" },
+         { "live",     "Newest Frame" },
+         { NULL, NULL },
+      },
+      "disabled"
+   },
+   {
       "virtualjaguar_advisor",
       "Performance Adviser (Developers)",
       NULL,

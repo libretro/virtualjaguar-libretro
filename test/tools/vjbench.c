@@ -20,6 +20,13 @@
  * virtualjaguar_dram_timing defaults to "measured" here unless the caller
  * passes their own --option virtualjaguar_dram_timing=...
  *
+ * --timeline-frame N records the bus ownership timeline of run frame N
+ * (numbered like --press: 1 = the first frame, warmup included) to
+ * --timeline-csv and/or --timeline-json, through the VJ_BUS_TIMELINE_*
+ * environment variables (docs/bus-timeline.md).  The timeline only
+ * observes, so every other number, and "video_hash", is the same with it
+ * or without it.
+ *
  * With --hotspots N (or VJ_HOTSPOT_PROFILE in the environment) the core's
  * hot-spot profiler (docs/profiling.md) also runs: the tool points it at a
  * temp file with one window that is exactly the measured frames
@@ -173,6 +180,11 @@ static void usage(void)
         "  --load-state F    restore a save state after the ROM loads\n"
         "  --bios            boot through the BIOS\n"
         "  --system-dir DIR  where the BIOS is looked up (default /tmp)\n"
+        "  --timeline-frame N    record the bus ownership timeline of run\n"
+        "                    frame N (numbered like --press)\n"
+        "  --timeline-csv FILE   write it as CSV (needs --timeline-frame)\n"
+        "  --timeline-json FILE  write it as JSON (needs --timeline-frame)\n"
+        "  --timeline-lines A:B  only scanlines A to B (default all)\n"
         "  --hotspots N      add the top N PCs per processor (1-%d) as\n"
         "                    \"hotspots\" (the core's hot-spot profiler)\n"
         "  --instr-trace FILE        write a GPU/DSP instruction trace (CSV)\n"
@@ -1232,6 +1244,69 @@ static int dump_hw(const char *path, int json)
     return ok;
 }
 
+/* The core writes the timeline to a fresh temp file beside each requested
+ * one; it replaces the requested file only once this run is known to have
+ * written it, so a failed run leaves an earlier export alone and a stale
+ * one never passes for this run's. */
+static char *tl_csv_tmp = NULL, *tl_json_tmp = NULL;
+
+static void tl_tmp_drop(void)
+{
+    if (tl_csv_tmp)
+        remove(tl_csv_tmp);
+    if (tl_json_tmp)
+        remove(tl_json_tmp);
+    free(tl_csv_tmp);
+    free(tl_json_tmp);
+    tl_csv_tmp = tl_json_tmp = NULL;
+}
+
+/* A new empty file named PATH.XXXXXX, its name malloc'd; NULL on error. */
+static char *tl_tmp_make(const char *path)
+{
+    size_t n = strlen(path) + 8;
+    char *t = (char *)malloc(n);
+    int tfd;
+    if (!t)
+        return NULL;
+    snprintf(t, n, "%s.XXXXXX", path);
+    tfd = mkstemp(t);
+    if (tfd < 0)
+    {
+        free(t);
+        return NULL;
+    }
+    close(tfd);
+    return t;
+}
+
+/* Nonzero when the core wrote TMP whole: mkstemp left it empty, every
+ * timeline file has at least a header, and a write that fails part way
+ * leaves the file empty again (bus_timeline_write_csv/_json). */
+static int tl_tmp_written(const char *tmp)
+{
+    struct stat st;
+    return stat(tmp, &st) == 0 && st.st_size > 0;
+}
+
+/* Nonzero when A and B name the same file, or would once created: the
+ * timeline checks, made before either file exists.  (dump_same_file() below
+ * is the --dump-hw one, which matches a not-yet-created file by string
+ * only and asks again once the dump exists.) */
+static int same_target(const char *a, const char *b)
+{
+    static char ca[4096], cb[4096];
+#ifndef _WIN32
+    struct stat sa, sb;
+    /* Two names of one existing file (a hard link included). */
+    if (stat(a, &sa) == 0 && stat(b, &sb) == 0)
+        return sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino;
+#endif
+    canon_path(a, ca, sizeof(ca));
+    canon_path(b, cb, sizeof(cb));
+    return !strcmp(ca, cb);
+}
+
 /* Whether two output paths are the same file: the same string, or two
  * names for one existing file (same device and inode; POSIX only, since
  * Windows' stat() reports no inode).  A name for a file that does not
@@ -1267,6 +1342,8 @@ int main(int argc, char **argv)
     void (*get_avinfo)(struct retro_system_av_info *);
     const char *press[MAX_PRESS];
     const char *out_path = NULL, *env_profile, *dram_timing = NULL;
+    const char *tl_csv = NULL, *tl_json = NULL, *tl_lines = NULL;
+    unsigned tl_frame = 0;
     const char *itrace_path = NULL, *itrace_cpu = "both";
     char itrace_frames[32] = "";
     unsigned itrace_start = 0, itrace_count = 0;
@@ -1359,6 +1436,9 @@ int main(int argc, char **argv)
             && strcmp(arg, "--frames") && strcmp(arg, "--press")
             && strcmp(arg, "--option") && strcmp(arg, "--load-state")
             && strcmp(arg, "--system-dir") && strcmp(arg, "--hotspots")
+            && strcmp(arg, "--timeline-frame")
+            && strcmp(arg, "--timeline-csv") && strcmp(arg, "--timeline-json")
+            && strcmp(arg, "--timeline-lines")
             && strcmp(arg, "--instr-trace")
             && strcmp(arg, "--instr-trace-cpu")
             && strcmp(arg, "--instr-trace-frames")
@@ -1382,6 +1462,49 @@ int main(int argc, char **argv)
         if (!strcmp(arg, "--out"))
         {
             out_path = val;
+            continue;
+        }
+        /* The timeline flags are ours alone: the core reads them from
+         * the environment, set below. */
+        if (!strcmp(arg, "--timeline-frame"))
+        {
+            if (!parse_count(val, strlen(val), 1, &tl_frame))
+            {
+                fprintf(stderr, "vjbench: bad --timeline-frame '%s'\n", val);
+                rc = 2;
+                goto done;
+            }
+            continue;
+        }
+        if (!strcmp(arg, "--timeline-csv") || !strcmp(arg, "--timeline-json"))
+        {
+            if (!val[0])
+            {
+                fprintf(stderr, "vjbench: %s needs a file name\n", arg);
+                rc = 2;
+                goto done;
+            }
+            if (arg[11] == 'c')
+                tl_csv = val;
+            else
+                tl_json = val;
+            continue;
+        }
+        if (!strcmp(arg, "--timeline-lines"))
+        {
+            const char *colon = strchr(val, ':');
+            unsigned lo, hi;
+            if (!colon
+                || !parse_count(val, (size_t)(colon - val), 0, &lo)
+                || !parse_count(colon + 1, strlen(colon + 1), 0, &hi)
+                || hi < lo)
+            {
+                fprintf(stderr, "vjbench: bad --timeline-lines '%s' (want "
+                                "FIRST:LAST)\n", val);
+                rc = 2;
+                goto done;
+            }
+            tl_lines = val;
             continue;
         }
         if (!strcmp(arg, "--hotspots"))
@@ -1532,6 +1655,57 @@ int main(int argc, char **argv)
         hargv[hargc++] = argv[a];
     }
 
+    /* The bus timeline, like the bus profile below, is configured from
+     * the environment before the core reads its options. */
+    if ((tl_csv || tl_json || tl_lines) && !tl_frame)
+    {
+        fprintf(stderr, "vjbench: --timeline-csv/-json/-lines need "
+                        "--timeline-frame\n");
+        rc = 2;
+        goto done;
+    }
+    if (tl_frame && !tl_csv && !tl_json)
+    {
+        fprintf(stderr, "vjbench: --timeline-frame needs --timeline-csv "
+                        "and/or --timeline-json\n");
+        rc = 2;
+        goto done;
+    }
+    /* One file for both: the JSON would overwrite the CSV, and both
+     * would still pass for written. */
+    if (tl_csv && tl_json && same_target(tl_csv, tl_json))
+    {
+        fprintf(stderr, "vjbench: --timeline-csv and --timeline-json name "
+                        "the same file\n");
+        rc = 2;
+        goto done;
+    }
+    /* Nor the report's: it is written last and would replace the
+     * timeline after the check that the core wrote it. */
+    if (out_path && ((tl_csv && same_target(tl_csv, out_path))
+                     || (tl_json && same_target(tl_json, out_path))))
+    {
+        fprintf(stderr, "vjbench: --out names a timeline file\n");
+        rc = 2;
+        goto done;
+    }
+    /* Nor the dump's: the timeline replaces its file after the run, and
+     * would drop the dump written during it. */
+    if (want_dump && dump_path
+        && ((tl_csv && same_target(tl_csv, dump_path))
+            || (tl_json && same_target(tl_json, dump_path))))
+    {
+        fprintf(stderr, "vjbench: --dump-hw-out names a timeline file\n");
+        rc = 2;
+        goto done;
+    }
+    if (!tl_frame)
+    {
+        /* One left in the caller's environment would record a frame
+         * nobody asked this run for. */
+        unsetenv("VJ_BUS_TIMELINE_FRAME");
+    }
+
     /* The instruction trace is vjbench's to set, through --instr-trace*
      * only: a VJ_INSTR_TRACE inherited from the caller would reach the
      * core without the path checks below and could replace the ROM or
@@ -1593,6 +1767,23 @@ int main(int argc, char **argv)
         close(fd);
         own_profile = 1;
         setenv("VJ_BUS_PROFILE", profile_path, 1);
+    }
+
+    if (tl_frame)
+    {
+        char num[16];
+        if ((tl_csv && !(tl_csv_tmp = tl_tmp_make(tl_csv)))
+            || (tl_json && !(tl_json_tmp = tl_tmp_make(tl_json))))
+        {
+            fprintf(stderr, "vjbench: cannot create a file beside the "
+                            "timeline file\n");
+            goto fail;
+        }
+        snprintf(num, sizeof(num), "%u", tl_frame);
+        setenv("VJ_BUS_TIMELINE_FRAME", num, 1);
+        setenv("VJ_BUS_TIMELINE_CSV", tl_csv_tmp ? tl_csv_tmp : "", 1);
+        setenv("VJ_BUS_TIMELINE_JSON", tl_json_tmp ? tl_json_tmp : "", 1);
+        setenv("VJ_BUS_TIMELINE_LINES", tl_lines ? tl_lines : "", 1);
     }
 
     /* Hot-spot report.  A VJ_HOTSPOT_PROFILE path the caller set turns it
@@ -2149,6 +2340,33 @@ int main(int argc, char **argv)
     }
     if (!read_bus_profile(profile_path, warmup, total - warmup, &bt))
         goto fail;
+    if (tl_frame)
+    {
+        if (tl_frame > total)
+        {
+            fprintf(stderr, "vjbench: --timeline-frame %u is past the run's "
+                            "%u frames\n", tl_frame, total);
+            goto fail;
+        }
+        if ((tl_csv_tmp && !tl_tmp_written(tl_csv_tmp))
+            || (tl_json_tmp && !tl_tmp_written(tl_json_tmp)))
+        {
+            fprintf(stderr, "vjbench: the core wrote no bus timeline (a "
+                            "write failed, or this core is older than the "
+                            "timeline)\n");
+            goto fail;
+        }
+        if ((tl_csv_tmp && rename(tl_csv_tmp, tl_csv) != 0)
+            || (tl_json_tmp && rename(tl_json_tmp, tl_json) != 0))
+        {
+            fprintf(stderr, "vjbench: cannot replace the timeline file: "
+                            "%s\n", strerror(errno));
+            goto fail;
+        }
+        free(tl_csv_tmp);
+        free(tl_json_tmp);
+        tl_csv_tmp = tl_json_tmp = NULL;
+    }
     if (own_profile)
         remove(profile_path);
     own_profile = 0;
@@ -2312,8 +2530,12 @@ int main(int argc, char **argv)
             unique, (double)unique / game_seconds, runs,
             (double)cfg.frames / (double)runs * 1000.0 / refresh_hz,
             (double)run_worst * 1000.0 / refresh_hz);
-    fprintf(out, "\"video_hash\":\"%016llx\",\n",
+    fprintf(out, "\"video_hash\":\"%016llx\",\"timeline_frame\":",
             (unsigned long long)vs.run_hash);
+    if (tl_frame)
+        fprintf(out, "%u,\n", tl_frame);
+    else
+        fprintf(out, "null,\n");
     write_bus(out, &bt);
     if (itrace_path)
     {
@@ -2426,8 +2648,10 @@ fail:
         remove(advisor_path);
     rc = 1;
 done:
-    /* Every exit frees what main allocated, so a leak checker run on an
-     * error path reports nothing and the exit code stays the one set. */
+    /* Every exit frees what main allocated, so a sanitizer build with
+     * leak checking reports the exit code the caller expects.  A
+     * timeline temp file still held here was never renamed into place. */
+    tl_tmp_drop();
     free(ms);
     free(sorted);
     free(hargv);

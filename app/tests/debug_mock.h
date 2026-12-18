@@ -95,6 +95,8 @@ public:
         iface_.watch_set = &MockDebugIface::sWatchSet;
         iface_.watch_clear = &MockDebugIface::sWatchClear;
         iface_.hw_dump = &MockDebugIface::sHwDump;
+        iface_.bus_timeline_enable = &MockDebugIface::sBusEnable;
+        iface_.bus_timeline_get = &MockDebugIface::sBusGet;
         prev_ = current();
         current() = this;
     }
@@ -122,6 +124,15 @@ public:
     unsigned opArms = 0;
     std::vector<std::pair<int, unsigned>> breakpoints;   // (target, addr), in set order
     std::vector<int> haltNexts;                          // targets halt_next() was called for
+    // The bus timeline: what bus_timeline_enable() left, and the frame bus_timeline_get() serves while on (one per
+    // recordBusFrame(); none until the first).  busEnableFails makes enable refuse (a core out of memory).
+    bool busOn = false;
+    unsigned busFirst = 0, busLast = 0, busEnables = 0;
+    bool busEnableFails = false;
+    bool busHaveFrame = false;
+    unsigned busSpanReads = 0;                           // bus_timeline_get() calls that copied spans out
+    vj_debug_bus_tl_frame busFrame{};
+    std::vector<vj_debug_bus_span> busSpans;
     bool watchArmed = false;                             // the one watchpoint slot, as watch_set() left it
     unsigned watchAddr = 0, watchLen = 0, watchKind = 0;
     int watchSets = 0, watchClears = 0;
@@ -156,6 +167,34 @@ public:
     }
     int haltedStepTarget = -1;   // the target a STEP verdict asked to single-step
 
+    // Bus timeline: one recorded frame over the range in effect, as the core keeps it: frame `n`, 1000 clocks, the window the whole
+    // frame; per range line one OP span at its start, an idle gap, a 68000 span and a GPU span overlapping it.
+    void recordBusFrame(unsigned n) {
+        busFrame = vj_debug_bus_tl_frame{};
+        busSpans.clear();
+        busFrame.frame = n;
+        busFrame.first_line = busFirst;
+        busFrame.last_line = busLast;
+        const unsigned lines = busLast - busFirst + 1 > 4 ? 4 : busLast - busFirst + 1;
+        const unsigned per = 1000 / lines;
+        busFrame.frame_clks = per * lines;
+        busFrame.window_start = 0;
+        busFrame.window_clks = busFrame.frame_clks;
+        for (unsigned l = 0; l < lines; l++) {
+            const unsigned base = l * per, line = busFirst + l;
+            const vj_debug_bus_span op = {base, 40, 40, line, VJ_DBG_BUS_OP};
+            const vj_debug_bus_span idle = {base + 40, 10, 10, line, VJ_DBG_BUS_IDLE};
+            const vj_debug_bus_span m68k = {base + 50, 100, 80, line, VJ_DBG_BUS_M68K};
+            const vj_debug_bus_span gpu = {base + 60, 30, 30, line, VJ_DBG_BUS_GPU};
+            const vj_debug_bus_span rest = {base + 150, per - 150, per - 150, line, VJ_DBG_BUS_IDLE};
+            for (const vj_debug_bus_span& sp : {op, idle, m68k, gpu, rest}) {
+                busSpans.push_back(sp);
+                busFrame.busy[sp.master] += sp.busy;
+            }
+        }
+        busFrame.nspans = (unsigned)busSpans.size();
+        busHaveFrame = true;
+    }
     // Shrinks the blit ring so tests can exercise wrap (default VJ_DBG_BLIT_LOG_SIZE).
     void setBlitRingForTest(unsigned n) { blitRing_ = n; }
     // Adds one more blit launch to the log (as a game's B_CMD write would).
@@ -438,6 +477,33 @@ private:
         // Not the real CRY table: a fixed 565 expansion, enough to be deterministic and non-trivial.
         unsigned r = (v16 >> 11) & 31, g = (v16 >> 5) & 63, b = v16 & 31;
         return ((r << 3 | r >> 2) << 16) | ((g << 2 | g >> 4) << 8) | (b << 3 | b >> 2);
+    }
+
+    // ---- bus timeline ---------------------------------------------------------------------------------------------
+    static int sBusEnable(int on, unsigned first, unsigned last) {
+        MockDebugIface* m = M();
+        if (!m) return 0;
+        m->busEnables++;
+        if (on && m->busEnableFails) {
+            m->busOn = false;
+            m->busHaveFrame = false;
+            return 0;
+        }
+        m->busOn = on != 0;
+        m->busFirst = first > 1023 ? 1023 : first;
+        m->busLast = last > 1023 ? 1023 : last;
+        m->busHaveFrame = false;   // a new recording (or none): nothing until the next frame
+        return 1;
+    }
+    static int sBusGet(vj_debug_bus_tl_frame* info, vj_debug_bus_span* out, int max) {
+        MockDebugIface* m = M();
+        if (!m || !m->busOn || !m->busHaveFrame) return -1;
+        if (info) *info = m->busFrame;
+        int n = 0;
+        if (out) m->busSpanReads++;
+        if (out)
+            for (; n < max && n < (int)m->busSpans.size(); n++) out[n] = m->busSpans[(size_t)n];
+        return n;
     }
 
     // ---- blitter log ----------------------------------------------------------------------------------------------

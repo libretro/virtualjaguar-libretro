@@ -35,6 +35,10 @@ core and with a `TEST_EXPORTS=1` core alike.
 | `--load-state FILE` | Restore a save state right after the ROM loads |
 | `--bios` | Boot through the BIOS instead of HLE |
 | `--system-dir DIR` | Where the BIOS is looked up (default `/tmp`) |
+| `--timeline-frame N` | Record the [bus ownership timeline](bus-timeline.md) of run frame `N` (numbered like `--press`).  Needs `--timeline-csv` and/or `--timeline-json` |
+| `--timeline-csv FILE` | Write that frame's timeline as CSV.  `FILE` is replaced only when the run succeeds |
+| `--timeline-json FILE` | Write that frame's timeline as JSON.  `FILE` is replaced only when the run succeeds |
+| `--timeline-lines A:B` | Record only scanlines `A` to `B` of that frame (default all) |
 | `--hotspots N` | Also run the core's hot-spot profiler and add its report, with the top `N` (1-64) addresses per processor, as `hotspots` (see below) |
 | `--instr-trace FILE` | Also write a GPU/DSP instruction trace to `FILE` ([`instruction-trace.md`](instruction-trace.md)); the JSON gains an `instr_trace` object with the row count. An inherited `VJ_INSTR_TRACE*` is cleared, and `--option virtualjaguar_instr_trace=` anything but `disabled` (its off value) is refused without it, so this flag is the only way to turn the trace on here |
 | `--instr-trace-cpu C` | `gpu`, `dsp` or `both` (default `both`) |
@@ -96,7 +100,7 @@ Example (the command above; line breaks as printed):
 "input":["150:b:5","200:right:30"],
 "warmup_frames":120,"frames":300,"refresh_hz":60.0544,
 "unique_frames":289,"game_fps":57.852,"game_frame_runs":289,"game_frame_ms_avg":17.285,"game_frame_ms_worst":33.303,
-"video_hash":"2ac692b7b3b77847",
+"video_hash":"2ac692b7b3b77847","timeline_frame":null,
 "bus":{"frames":300,"frame_clks_avg":442780.0,
   "share_pct":{"op":14.190,"blitter":8.238,"gpu":2.502,"dsp":0.000,"refresh":0.781,"m68k_wait":1.454},
   "m68k_stalled_pct":23.501,"m68k_stalled_pct_worst":23.841,"m68k_stalled_worst_frame":175,
@@ -141,6 +145,7 @@ Identity and configuration:
 | `input` | array of strings | The `--press` arguments, as given and in order |
 | `warmup_frames` | integer | Frames run before measuring |
 | `frames` | integer | Frames measured |
+| `timeline_frame` | integer or null | The `--timeline-frame` frame, or `null`.  Recording the timeline changes no other key |
 
 Game speed, from the video output of the measured frames:
 
