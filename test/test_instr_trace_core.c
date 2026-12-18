@@ -30,7 +30,7 @@
  *     the DSP's does not rest on the GDB idle gate, which
  *     VJ_GDB_STUB_DISABLE_IDLE_GATE removes);
  *   - a load that fails after the options opened the trace (a disc that
- *     will not open) closes it again;
+ *     will not open) closes it again, logged as cut short, not as whole;
  *   - a movei whose immediate runs past the end of local RAM (read through
  *     the general path), and whose register a late load write-back
  *     overwrote, shows the immediate it read;
@@ -875,9 +875,12 @@ int main(void)
       unsetenv("VJ_INSTR_TRACE");
       CHECK(strstr(itrace_log, "recording") != NULL,
             "the options opened the trace before the disc was tried: %s", itrace_log);
-      CHECK(strstr(itrace_log, "wrote 0 instructions") != NULL,
-            "and the failed load closed it: %s", itrace_log);
+      /* Closed before its window ran: an empty trace, not a whole one. */
+      CHECK(strstr(itrace_log, "stopped before its window ended") != NULL
+            && strstr(itrace_log, "wrote 0 instructions") == NULL,
+            "and the failed load closed it as cut short: %s", itrace_log);
       remove("/tmp/vj_itrace_core_failed_load.csv");
+      remove("/tmp/vj_itrace_core_failed_load.csv.part");
    }
 
    /* ---- the option on, but no directory to write to ----------------------- */

@@ -23,7 +23,10 @@
  * itself (instr_trace_set_plain_only, vjbench), and a destination that stops
  * taking data (the trace stops, reports itself incomplete, counts no row
  * of the failed flush as written, and leaves no file at the path, only
- * path.part; a complete trace is renamed to the path).
+ * path.part; a complete trace is renamed to the path), and a trace cut
+ * short by unloading or turning the option off mid-window (status
+ * stopped, logged as incomplete, rows left at path.part, nothing at the
+ * path).
  *
  * The real hooks in gpu.c/dsp.c are covered by test_instr_trace_core.c.
  */
@@ -627,6 +630,45 @@ int main(void)
             cell(2, "clock"));
    }
    instr_trace_shutdown();
+
+   /* ---- a trace stopped before its window ends is not a whole one ---- */
+   /* Unloading the game, or turning the option off, one frame into a
+    * three-frame window must not leave a short file at the path that
+    * looks like the whole window. */
+   {
+      int how;
+      for (how = 0; how < 2; how++)
+      {
+         instr add = { OP(0, 1, 2), 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+         instr_trace_shutdown();
+         remove(path);
+         remove(part);
+         logbuf[0] = '\0';
+         CHECK(instr_trace_configure(ITRACE_MASK_GPU, path, 0, 3, 0, log_line),
+               "configure a three-frame window to cut short");
+         instr_trace_frame_begin();
+         run_gpu(0xF03000, &add);
+         instr_trace_frame_end();
+         if (how == 0)
+            instr_trace_shutdown();                  /* game unloaded */
+         else
+            instr_trace_configure(0, "", 0, 1, 0, log_line); /* option off */
+         CHECK(!instrTraceGPU, "cut short (%d): disarmed", how);
+         CHECK(instr_trace_status() == ITRACE_STATUS_STOPPED,
+               "cut short (%d): status stopped, not complete (%d)", how,
+               instr_trace_status());
+         CHECK(!exists(path) && exists(part),
+               "cut short (%d): nothing at the path, the rows stay at path.part",
+               how);
+         CHECK(strstr(logbuf, "stopped before its window ended") != NULL
+               && strstr(logbuf, "wrote 1 instructions") == NULL,
+               "cut short (%d): logged as incomplete: %s", how, logbuf);
+      }
+      instr_trace_shutdown();
+      CHECK(instr_trace_status() == ITRACE_STATUS_STOPPED,
+            "status kept across a later shutdown");
+      remove(part);
+   }
 
    /* ---- shutdown restarts the frame count --------------------------------- */
    instr_trace_shutdown();

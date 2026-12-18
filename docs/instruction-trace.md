@@ -29,7 +29,11 @@ then on again.
 
 While the window runs, rows go to `FILE.part`.  The core renames it to
 `FILE` only after every row is written and the file is closed without an
-error, so a file at `FILE` is always a whole trace.  A path that exists and
+error, so a file at `FILE` is always a whole trace.  If the trace stops
+before its window ends (the option is turned off or changed, or the game
+is unloaded), the rows so far stay at `FILE.part`, nothing is left at
+`FILE`, and the core logs `[itrace] trace to FILE stopped before its
+window ended ...` instead of `wrote N instructions`.  A path that exists and
 is not a plain file (`/dev/null`, a FIFO, a symlink) is written in place
 instead, with no `.part` and no rename.  `FILE.part` itself is always
 created new: whatever is at that name first (an earlier partial trace, or

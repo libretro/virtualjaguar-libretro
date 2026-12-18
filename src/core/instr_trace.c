@@ -330,8 +330,10 @@ static void it_disarm(void)
 }
 
 /* Close the file and report.  The configuration is kept, so an
- * unchanged option does not restart a finished window. */
-static void it_finish(void)
+ * unchanged option does not restart a finished window.  cut_short: the
+ * trace is being stopped before its window ended (option changed, game
+ * unloaded), so it is not a whole trace and does not take the path. */
+static void it_finish(int cut_short)
 {
    char n_rows[ITRACE_U64_CHARS], n_gpu[ITRACE_U64_CHARS];
    char n_dsp[ITRACE_U64_CHARS], n_written[ITRACE_U64_CHARS];
@@ -346,13 +348,14 @@ static void it_finish(void)
    it_file = NULL;
    /* Only a whole trace takes the name the caller asked for.  remove()
     * first: rename() does not replace an existing file on Windows. */
-   if (!it_write_failed && !it_direct)
+   if (!it_write_failed && !cut_short && !it_direct)
    {
       remove(it_path);
       if (rename(it_part, it_path) != 0)
          it_write_failed = 1;
    }
    it_status = it_write_failed ? ITRACE_STATUS_FAILED
+             : cut_short       ? ITRACE_STATUS_STOPPED
                                : ITRACE_STATUS_COMPLETE;
    if (it_write_failed)
       snprintf(it_line, sizeof(it_line),
@@ -362,6 +365,16 @@ static void it_finish(void)
                u64_dec(it_cpu_rows[ITRACE_CPU_GPU], n_gpu),
                u64_dec(it_cpu_rows[ITRACE_CPU_DSP], n_dsp),
                u64_dec(it_written, n_written), it_part);
+   else if (cut_short)
+      snprintf(it_line, sizeof(it_line),
+               "[itrace] trace to %s stopped before its window ended "
+               "(frames %lu-%lu, stopped at frame %lu): the trace is "
+               "incomplete (%s instructions recorded, GPU %s, DSP %s; "
+               "left at %s)", it_path, (unsigned long)it_start,
+               (unsigned long)(it_start + it_count - 1),
+               (unsigned long)it_frame, u64_dec(it_rows, n_rows),
+               u64_dec(it_cpu_rows[ITRACE_CPU_GPU], n_gpu),
+               u64_dec(it_cpu_rows[ITRACE_CPU_DSP], n_dsp), it_part);
    else
       snprintf(it_line, sizeof(it_line),
                "[itrace] wrote %s instructions (GPU %s, DSP %s) to %s",
@@ -394,7 +407,9 @@ static void it_finish(void)
 
 static void it_stop(void)
 {
-   it_finish();
+   /* A file still open here is mid-window: instr_trace_frame_begin/end
+    * close it, and set it_done, when the window ends. */
+   it_finish(1);
    free(it_buf);
    it_buf = NULL;
    it_n = 0;
@@ -519,7 +534,7 @@ void instr_trace_frame_begin(void)
       return;
    if (it_frame - it_start >= it_count)
    {
-      it_finish();
+      it_finish(0);
       it_done = 1;
       return;
    }
@@ -549,7 +564,7 @@ void instr_trace_frame_end(void)
    if ((it_frame >= it_start && it_frame - it_start + 1 >= it_count)
        || it_rows >= it_max || it_write_failed)
    {
-      it_finish();
+      it_finish(0);
       it_done = 1;
    }
 }

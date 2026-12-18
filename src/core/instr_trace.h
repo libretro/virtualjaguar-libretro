@@ -70,8 +70,12 @@ enum
    ITRACE_STATUS_NONE = 0,   /* no trace started since the module loaded */
    ITRACE_STATUS_RECORDING,  /* the file is open                          */
    ITRACE_STATUS_COMPLETE,   /* written, closed and renamed to its path   */
-   ITRACE_STATUS_FAILED      /* could not open, or a write, flush, close
+   ITRACE_STATUS_FAILED,     /* could not open, or a write, flush, close
                               * or the rename failed: no file at the path */
+   ITRACE_STATUS_STOPPED     /* stopped before its window ended (option
+                              * changed, game unloaded): the rows so far
+                              * are at path.part (a special path: in
+                              * place), no file at the path            */
 };
 
 /* Rows written before the trace stops by itself, when the caller gives
