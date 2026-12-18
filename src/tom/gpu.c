@@ -1112,12 +1112,13 @@ void GPUSetPC(uint32_t pc)
 	gpu_pc = pc;
 }
 
-/* Diagnostic-only accessor: raw GPU_FLAGS/control register value. Like
- * dsp_flags read by DSPGetFlags() in dsp.c, the live N/C/Z bits (kept
- * separately in gpu_flag_n/c/z for cheap RMW) are merged into gpu_flags
- * only on the $F02100 register-read path (see the case 0x00 block
- * above), so this can read one flag update stale mid-instruction --
- * snapshot-quality only, not for cycle-exact NCZ probes.
+/* Diagnostic accessor: the GPU_FLAGS register value.  The live N/C/Z
+ * bits are kept separately in gpu_flag_n/c/z (cheap RMW for the ALU
+ * ops) and folded into gpu_flags only on the $F02100 bus-read path, so
+ * the word's own low bits can be stale; this returns the word with the
+ * live bits merged in, like a DEBUGGER read of $F02100, and stores
+ * nothing (the fold into gpu_flags is savestate-visible).  Unlike that
+ * read it does not mask the write-only CINT strobe bits.
  *
  * Originally vjtrace-only (#408) and gated behind VJ_TRACE; the GDB stub
  * (issue #652) needs it in every build (shipped-by-default, off by
@@ -1126,17 +1127,32 @@ void GPUSetPC(uint32_t pc)
  * production links still use exports.list, which never listed this. */
 uint32_t GPUGetFlags(void)
 {
-	return gpu_flags;
+	return (gpu_flags & 0xFFFFFFF8)
+		| ((uint32_t)(gpu_flag_n ? 1 : 0) << 2)
+		| ((uint32_t)(gpu_flag_c ? 1 : 0) << 1)
+		| (uint32_t)(gpu_flag_z ? 1 : 0);
 }
 
-/* Write side of GPUGetFlags, added for the GDB stub (issue #652). A raw
- * poke of gpu_flags -- see the GPUSetPC comment above for why this
- * bypasses the G_FLAGS MMIO write path (interrupt-mask side effects a
- * debugger write should not trigger as a side effect of merely wanting
- * to see a different N/C/Z combination). */
+/* Write side of GPUGetFlags, added for the GDB stub (issue #652) and
+ * used by the debug interface's set_reg.  Leaves the GPU in the state a
+ * host write of the same value to G_FLAGS leaves it in, as far as the
+ * flags themselves go: the word, the live N/C/Z bits the ALU and the
+ * condition codes actually use, and the register bank REGPAGE / IMASK
+ * select.  It is still not the G_FLAGS MMIO write path -- see the
+ * GPUSetPC comment above: no interrupt-latch clear (the CINT strobes act
+ * on G_CTRL, not on the flags), no interrupt dispatch, and IMASK is
+ * taken as given, so a debugger can put back a flags word it read
+ * (a bus write can only clear IMASK).  An IMASK this clears is serviced
+ * when the GPU next runs: GPUExec re-checks interrupts on entry.  A
+ * GPU-issued G_FLAGS store still in its retire window keeps its
+ * interrupt re-check; its bank commit recomputes the same bank. */
 void GPUSetFlags(uint32_t v)
 {
-	gpu_flags = v;
+	gpu_flags  = v;
+	gpu_flag_z = (uint8_t)(v & ZERO_FLAG);
+	gpu_flag_c = (uint8_t)((v & CARRY_FLAG) >> 1);
+	gpu_flag_n = (uint8_t)((v & NEGA_FLAG) >> 2);
+	GPUUpdateRegisterBanks();
 }
 
 /* See gpu.h.  Pure reads: nothing here is written. */
