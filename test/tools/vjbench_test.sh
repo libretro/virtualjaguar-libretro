@@ -51,6 +51,10 @@
 #   (q) --timeline-frame writes the bus timeline as CSV and JSON, and the
 #       run is otherwise byte-identical to one without it (same
 #       video_hash: the timeline only observes);
+#   (r) --out naming something that is not a regular file is written
+#       directly, as before staging: a symlink (to a file, or to
+#       /dev/stdout) stays a symlink and its target gets the JSON, and a
+#       FIFO stays a FIFO and its reader gets the JSON.
 #
 # Works with a plain `make` core and with a TEST_EXPORTS=1 core.
 #
@@ -1206,6 +1210,59 @@ if [ "$rc" -ne 2 ] || [ -s "$WORK/long.json" ] \
         || ! grep -q "VJ_ADVISOR path is too long" "$WORK/long.err"; then
     echo "FAIL: a too-long VJ_ADVISOR path was not refused (rc=$rc)" >&2
     cat "$WORK/long.err" >&2
+    exit 1
+fi
+
+# (r) --out that is not a regular file is written through, not replaced by
+# a renamed temp file (which fails in a directory like /dev, and as root
+# replaces the device node or symlink).
+printf 'old' > "$WORK/l-target.json"
+ln -s l-target.json "$WORK/l-link.json"
+"$BENCH" "$CORE" "$ROM" "${ARGS[@]}" --out "$WORK/l-link.json" \
+    > "$WORK/l-link.stdout" 2> "$WORK/l-link.err" || {
+    echo "FAIL: vjbench --out through a symlink exited non-zero" >&2
+    cat "$WORK/l-link.err" >&2
+    exit 1
+}
+if [ ! -L "$WORK/l-link.json" ] \
+        || ! python3 -c 'import json,sys; json.load(open(sys.argv[1]))' \
+             "$WORK/l-target.json"; then
+    echo "FAIL: --out replaced a symlink instead of writing its target" >&2
+    exit 1
+fi
+ln -s /dev/stdout "$WORK/l-stdout"
+"$BENCH" "$CORE" "$ROM" "${ARGS[@]}" --out "$WORK/l-stdout" \
+    > "$WORK/l-stdout.json" 2> "$WORK/l-stdout.err" || {
+    echo "FAIL: vjbench --out to a /dev/stdout link exited non-zero" >&2
+    cat "$WORK/l-stdout.err" >&2
+    exit 1
+}
+if [ ! -L "$WORK/l-stdout" ] \
+        || ! python3 -c 'import json,sys; json.load(open(sys.argv[1]))' \
+             "$WORK/l-stdout.json"; then
+    echo "FAIL: --out to a /dev/stdout link did not reach stdout" >&2
+    exit 1
+fi
+mkfifo "$WORK/l-fifo"
+timeout 120 cat "$WORK/l-fifo" > "$WORK/l-fifo.json" &
+reader=$!
+rc=0
+"$BENCH" "$CORE" "$ROM" "${ARGS[@]}" --out "$WORK/l-fifo" \
+    > "$WORK/l-fifo.stdout" 2> "$WORK/l-fifo.err" || rc=$?
+if [ "$rc" -ne 0 ] || [ ! -p "$WORK/l-fifo" ]; then
+    kill "$reader" 2>/dev/null || true
+    echo "FAIL: --out to a FIFO: exit $rc, or the FIFO was replaced" >&2
+    cat "$WORK/l-fifo.err" >&2
+    exit 1
+fi
+wait "$reader" || true
+if ! python3 -c 'import json,sys; json.load(open(sys.argv[1]))' \
+        "$WORK/l-fifo.json"; then
+    echo "FAIL: the FIFO's reader did not get the JSON" >&2
+    exit 1
+fi
+if ls -A "$WORK" | grep -q '\.vjbench-'; then
+    echo "FAIL: temp files left beside a non-regular --out" >&2
     exit 1
 fi
 

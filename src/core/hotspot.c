@@ -5,7 +5,9 @@
 /* The report's temporary file is created exclusively (see hs_open_tmp):
  * POSIX open()/fdopen() on Unix-likes, the CRT's _open() and
  * MoveFileExA() on Windows, plain stdio elsewhere (consoles). */
-#if defined(_WIN32) && !defined(_XBOX)
+#if defined(HOTSPOT_TEST_STDIO_FILES)
+/* test/test_hotspot_stdio only: the plain-stdio fallback on any host. */
+#elif defined(_WIN32) && !defined(_XBOX)
 #define HS_FILE_WIN32 1
 #elif defined(__unix__) || defined(__APPLE__) || defined(__HAIKU__)
 #define HS_FILE_POSIX 1
@@ -542,13 +544,25 @@ static int hs_install_tmp(void)
    return rename(json_tmp, json_path) == 0;
 #else
    /* Elsewhere rename() may refuse to replace.  Move the old report aside
-    * rather than deleting it, so a failure can put it back. */
-   char old_path[HS_PATH_MAX + 8];
+    * rather than deleting it, so a failure can put it back.  The name it
+    * moves to is one nothing opens under: a file of the user's there is
+    * never removed or replaced. */
+   char old_path[HS_PATH_MAX + 32];
+   unsigned tries;
+   FILE *probe;
 
    if (rename(json_tmp, json_path) == 0)
       return 1;
-   sprintf(old_path, "%s.old", json_path);
-   remove(old_path);
+   for (tries = 0; tries < 16; tries++)
+   {
+      sprintf(old_path, "%s.%u.old", json_path, tries);
+      probe = fopen(old_path, "rb");
+      if (!probe)
+         break;
+      fclose(probe);
+   }
+   if (tries == 16)
+      return 0;
    if (rename(json_path, old_path) != 0)
       return 0;
    if (rename(json_tmp, json_path) != 0)

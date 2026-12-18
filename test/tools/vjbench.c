@@ -2450,14 +2450,19 @@ int main(int argc, char **argv)
     /* The JSON is staged in a temp file and reaches stdout, or replaces
      * --out, only once every step that can fail has succeeded, so a run
      * that exits 1 prints no result and leaves an earlier --out file as
-     * it was. */
+     * it was.  An --out that exists and is not a regular file (a symlink,
+     * /dev/stdout, /dev/null, a FIFO) is written directly instead: a
+     * rename would replace it, or fail where no temp file can be made. */
     if (out_path)
     {
         struct stat st;
         mode_t mask;
 
         out = NULL;
-        if (!(stat(out_path, &st) == 0 && S_ISDIR(st.st_mode))
+        if (lstat(out_path, &st) == 0 && !S_ISREG(st.st_mode)
+                && !S_ISDIR(st.st_mode))
+            out = fopen(out_path, "w");
+        else if (!(stat(out_path, &st) == 0 && S_ISDIR(st.st_mode))
                 && (size_t)snprintf(out_tmp, sizeof(out_tmp),
                                     "%s.vjbench-XXXXXX", out_path)
                        < sizeof(out_tmp)
