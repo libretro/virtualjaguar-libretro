@@ -337,9 +337,7 @@ void syncSource(const DebugSession& s, TabState& t) {
         t.srcGen = ls.generation();
         return;
     }
-    std::vector<CodeRow> rows;
-    rows.reserve(t.rows.size());
-    for (const DisasmLine& L : t.rows) rows.push_back({L.addr, L.len != 0 ? L.bytes : std::string()});
+    std::vector<CodeRow> rows = listingRows(t.rows);
     const bool same = t.srcGen == ls.generation() && t.src.size() == rows.size() && rows.size() == t.srcRows.size() &&
                       std::equal(rows.begin(), rows.end(), t.srcRows.begin(),
                                  [](const CodeRow& a, const CodeRow& b) { return a.addr == b.addr && a.hex == b.hex; });

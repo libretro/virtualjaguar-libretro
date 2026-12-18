@@ -2046,6 +2046,7 @@ void App::closeContent() {
     }
     busy.completed();
     transientCart_.reset();
+    debug.listing().setContent("");   // the game is gone: a --listing pinned to it goes too, even if it is opened again
     host.pinSnapshot();
     if (threaded()) adoptFrameEpoch();
     debug.requestRefresh();
