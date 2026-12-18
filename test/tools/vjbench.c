@@ -28,6 +28,17 @@
  * option virtualjaguar_instr_trace is refused without --instr-trace, so
  * the trace is on only with --instr-trace, and only at a path vjbench has
  * checked.
+ * --bus-trace SPEC also records a per-access bus trace (#1311): the tool
+ * sets VJ_BUS_TRACE / VJ_BUS_TRACE_SPEC before the core loads, keeps the
+ * file, and names it with its access count under "bus_trace".  SPEC is
+ * the core's (docs/bus-profiler.md): N[@FRAME][+CLK][,gpudsp[:WINDOW]]
+ * or N@gpudsp[:WINDOW]; FRAME counts from the first frame of the run,
+ * warmup included, as --press does.
+ * --advisor adds the Performance Adviser's report on the measured frames
+ * (docs/perf-advisor.md) as "advisor": the tool points VJ_ADVISOR at a temp
+ * file with VJ_ADVISOR_SKIP = --warmup and VJ_ADVISOR_EVERY = --frames, and
+ * copies the first complete report.  A VJ_ADVISOR path the caller set gets
+ * the file once the run succeeds.
  *
  * Needs only the retro_* ABI: works with a plain `make` core and with a
  * TEST_EXPORTS=1 core alike.
@@ -85,6 +96,7 @@
 #define VJBENCH_SCHEMA_VERSION 1
 #define DRAM_TIMING_KEY "virtualjaguar_dram_timing"
 #define DEFAULT_WARMUP 60
+#define DEFAULT_TRACE_FILE "vjbench-bus-trace.txt"
 #define MAX_PRESS HARNESS_MAX_INPUT_EVENTS
 
 /* Bus profiler categories, as named in its JSON (docs/bus-profiler.md). */
@@ -102,6 +114,14 @@ static const char *const cat_names[C__N] =
     "m68k_stalled"
 };
 
+/* Bus profiler event counters (its "events" object, #1311). */
+enum { E_ROW_HITS, E_PAGE_MISSES, E_REFRESH, E_HANDOVERS, E__N };
+
+static const char *const ev_names[E__N] =
+{
+    "dram_row_hits", "dram_page_misses", "refresh_cycles", "m68k_handovers"
+};
+
 typedef struct
 {
     unsigned frames;              /* measured frames found in the profile   */
@@ -114,6 +134,8 @@ typedef struct
     double   worst_line_clks;
     unsigned worst_line;
     unsigned worst_line_frame;
+    unsigned ev_frames;           /* measured frames that carried "events"  */
+    double   ev[E__N];            /* event sums over those frames           */
 } bus_totals;
 
 /* Video state shared with the video callback. */
@@ -145,12 +167,107 @@ static void usage(void)
         "  --instr-trace-cpu C       gpu, dsp or both (default both)\n"
         "  --instr-trace-frames S:N  N frames from frame S (default: the\n"
         "                    first measured frame, 1 frame)\n"
+        "  --bus-trace SPEC  also write a per-access bus trace:\n"
+        "                    N[@FRAME][+CLK][,gpudsp[:WINDOW]] or\n"
+        "                    N@gpudsp[:WINDOW] (docs/bus-profiler.md)\n"
+        "  --bus-trace-out FILE  where it goes (default %s, or\n"
+        "                    $VJ_BUS_TRACE when set)\n"
+        "  --advisor         add the Performance Adviser's report on the\n"
+        "                    measured frames (docs/perf-advisor.md)\n"
         "  --dump-hw N       hardware-state dump once frame N has run (same\n"
         "                    numbering as --press; 0 = before the first)\n"
         "  --dump-hw-format text|json   dump format (default text)\n"
         "  --dump-hw-out FILE           write the dump there (default stderr)\n"
         "Schema: docs/headless-benchmark.md\n",
-        DEFAULT_WARMUP);
+        DEFAULT_WARMUP, DEFAULT_TRACE_FILE);
+}
+
+/* Move this run's file `from` to `to`, replacing what was there.  When
+ * `from` is missing or empty (the adviser made no report), it is removed
+ * and so is `to`, so an earlier run's report does not pass for this
+ * one's.  rename() does not replace an existing file on every platform:
+ * retry once after removing it.  1 on success. */
+static int replace_file(const char *from, const char *to)
+{
+    FILE *fp = fopen(from, "rb");
+    int empty;
+    if (!fp)
+        return remove(to) == 0 || errno == ENOENT;
+    empty = fgetc(fp) == EOF;
+    fclose(fp);
+    if (empty)
+    {
+        remove(from);
+        return remove(to) == 0 || errno == ENOENT;
+    }
+    if (rename(from, to) == 0)
+        return 1;
+    if (remove(to) != 0 && errno != ENOENT)
+        return 0;
+    return rename(from, to) == 0;
+}
+
+/* The Performance Adviser's report on the measured window: the first
+ * complete ("partial":false) JSON line in its output file, copied whole
+ * into *line (malloc'd, no newline).  0 when the file holds none. */
+static int read_advisor_report(const char *path, char **line)
+{
+    FILE *fp;
+    char *buf = NULL, *p, *end;
+    size_t len = 0, cap = 0, n;
+
+    *line = NULL;
+    fp = fopen(path, "rb");
+    if (!fp)
+        return 0;
+    for (;;)
+    {
+        if (len + 4096 + 1 > cap)
+        {
+            char *nb;
+            cap = cap ? cap * 2 : 65536;
+            nb = (char *)realloc(buf, cap);
+            if (!nb)
+            {
+                free(buf);
+                fclose(fp);
+                return 0;
+            }
+            buf = nb;
+        }
+        n = fread(buf + len, 1, 4096, fp);
+        len += n;
+        if (n < 4096)
+            break;
+    }
+    fclose(fp);
+    if (!buf)
+        return 0;
+    buf[len] = '\0';
+    for (p = buf; *p; p = end + (*end ? 1 : 0))
+    {
+        end = strchr(p, '\n');
+        if (!end)
+            end = p + strlen(p);
+        if (end > p && p[0] == '{' && end[-1] == '}')
+        {
+            char save = *end;
+            *end = '\0';
+            if (strstr(p, "\"partial\":false"))
+            {
+                *line = (char *)malloc((size_t)(end - p) + 1);
+                if (*line)
+                    memcpy(*line, p, (size_t)(end - p) + 1);
+                free(buf);
+                return *line != NULL;
+            }
+            *end = save;
+        }
+        if (!*end)
+            break;
+    }
+    free(buf);
+    return 0;
 }
 
 /* Largest frame count or frame number a flag may carry.  Two of them
@@ -365,18 +482,60 @@ static double percentile(const double *sorted, unsigned n, double p)
     return sorted[rank - 1];
 }
 
+/* Length of the well-formed UTF-8 sequence at s (1-4), or 0 when the
+ * byte there does not start one (RFC 3629: no overlongs, no surrogates,
+ * nothing past U+10FFFF). */
+static int utf8_len(const unsigned char *s)
+{
+    unsigned char c = s[0];
+    int n, i;
+
+    if (c < 0x80)
+        return 1;
+    if (c >= 0xC2 && c <= 0xDF)
+        n = 2;
+    else if (c >= 0xE0 && c <= 0xEF)
+        n = 3;
+    else if (c >= 0xF0 && c <= 0xF4)
+        n = 4;
+    else
+        return 0;
+    for (i = 1; i < n; i++)
+        if ((s[i] & 0xC0) != 0x80)
+            return 0;
+    if ((c == 0xE0 && s[1] < 0xA0) || (c == 0xED && s[1] > 0x9F)
+        || (c == 0xF0 && s[1] < 0x90) || (c == 0xF4 && s[1] > 0x8F))
+        return 0;
+    return n;
+}
+
+/* A JSON string.  Text that is not UTF-8 (a file name is bytes) cannot be
+ * copied into JSON as is: each byte XX that does not start a well-formed
+ * sequence is written as the escape \udcXX, the "surrogateescape" form
+ * (PEP 383), so a reader gets the bytes back exactly (Python:
+ * os.fsencode(value)).  docs/headless-benchmark.md says so. */
 static void json_string(FILE *out, const char *s)
 {
+    const unsigned char *p = (const unsigned char *)s;
+    int n;
+
     fputc('"', out);
-    for (; s && *s; s++)
+    while (p && *p)
     {
-        unsigned char c = (unsigned char)*s;
+        unsigned char c = *p;
         if (c == '"' || c == '\\')
             fprintf(out, "\\%c", c);
         else if (c < 0x20)
             fprintf(out, "\\u%04x", c);
+        else if ((n = utf8_len(p)) == 0)
+            fprintf(out, "\\udc%02x", c);
         else
-            fputc(c, out);
+        {
+            fwrite(p, 1, (size_t)n, out);
+            p += n;
+            continue;
+        }
+        p++;
     }
     fputc('"', out);
 }
@@ -523,6 +682,23 @@ static int read_bus_profile(const char *path, unsigned warmup,
             bt->worst_line = (unsigned)wl;
             bt->worst_line_frame = seen;
         }
+        /* Event counters: a core older than #1311 has none, and then
+         * "events" reads null rather than failing the run. */
+        {
+            const char *ev = strstr(cnt_end, "\"events\":{");
+            const char *ev_end = ev ? strchr(ev, '}') : NULL;
+            double e[E__N];
+            int k, all = ev_end != NULL;
+
+            for (k = 0; all && k < E__N; k++)
+                all = json_num(ev, ev_end, ev_names[k], &e[k]);
+            if (all)
+            {
+                bt->ev_frames++;
+                for (k = 0; k < E__N; k++)
+                    bt->ev[k] += e[k];
+            }
+        }
     }
     fclose(f);
     if (bt->frames != frames)
@@ -595,7 +771,233 @@ static void write_bus(FILE *out, const bus_totals *bt)
     for (c = 0; c < C__N; c++)
         fprintf(out, "%s\"%s\":%.0f", c ? "," : "", cat_names[c],
                 bt->count[c]);
-    fprintf(out, "}}");
+    fprintf(out, "},\n  \"events\":");
+    /* Only when every measured frame carried them: a partial sum would
+     * read as a lower rate. */
+    if (bt->ev_frames == bt->frames)
+    {
+        double acc = bt->ev[E_ROW_HITS] + bt->ev[E_PAGE_MISSES];
+
+        fprintf(out, "{");
+        for (c = 0; c < E__N; c++)
+            fprintf(out, "%s\"%s\":%.0f", c ? "," : "", ev_names[c],
+                    bt->ev[c]);
+        fprintf(out, "},\"dram_page_miss_pct\":%.3f",
+                acc > 0.0 ? bt->ev[E_PAGE_MISSES] * 100.0 / acc : 0.0);
+    }
+    else
+        fprintf(out, "null,\"dram_page_miss_pct\":null");
+    fprintf(out, "}");
+}
+
+/* The directory part of `path` ("." when it has none) into buf. */
+static void dir_part(const char *path, char *buf, size_t cap)
+{
+    const char *slash = strrchr(path, '/');
+    size_t n;
+
+    if (!slash)
+    {
+        snprintf(buf, cap, ".");
+        return;
+    }
+    n = (size_t)(slash - path);
+    if (n == 0)
+        n = 1;   /* "/name": the root */
+    if (n >= cap)
+        n = cap - 1;
+    memcpy(buf, path, n);
+    buf[n] = '\0';
+}
+
+/* Same name in the same directory (by device and inode). */
+static int same_dir_entry(const char *a, const char *b)
+{
+    char da[1024], db[1024];
+    struct stat sa, sb;
+    const char *na = strrchr(a, '/'), *nb = strrchr(b, '/');
+
+    na = na ? na + 1 : a;
+    nb = nb ? nb + 1 : b;
+    if (strcmp(na, nb) != 0 || !na[0])
+        return 0;
+    dir_part(a, da, sizeof(da));
+    dir_part(b, db, sizeof(db));
+    if (stat(da, &sa) != 0 || stat(db, &sb) != 0)
+        return 0;
+    return sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino;
+}
+
+/* Whether two paths name the same file: the same text, or (both
+ * existing) the same device and inode, or (one not written yet) the same
+ * name in the same directory.  Used for the bus trace path, which is
+ * checked before the run; --dump-hw uses dump_same_file() below. */
+static int same_path(const char *a, const char *b)
+{
+    struct stat sa, sb;
+
+    if (!a || !b || !a[0] || !b[0])
+        return 0;
+    if (!strcmp(a, b))
+        return 1;
+    if (stat(a, &sa) == 0 && stat(b, &sb) == 0)
+        return sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino;
+    /* One does not exist (yet): two spellings of one path still name one
+     * file once it is written ($D/./p.txt and $D/p.txt), so compare the
+     * directories and the names in them. */
+    return same_dir_entry(a, b);
+}
+
+/* Where a write through `path` lands when it is a symbolic link, the
+ * links followed (at most 8), into buf: 1, or 0 when `path` is not a
+ * link.  The target need not exist: a dangling --out link still names
+ * the file the JSON is written to. */
+static int link_target(const char *path, char *buf, size_t cap)
+{
+    char cur[1024], tgt[1024], dir[1024];
+    struct stat st;
+    ssize_t n;
+    size_t dl;
+    int depth, linked = 0;
+
+    if (strlen(path) >= sizeof(cur))
+        return 0;
+    strcpy(cur, path);
+    for (depth = 0; depth < 8; depth++)
+    {
+        if (lstat(cur, &st) != 0 || !S_ISLNK(st.st_mode))
+            break;
+        n = readlink(cur, tgt, sizeof(tgt) - 1);
+        if (n <= 0)
+            break;
+        tgt[n] = '\0';
+        if (tgt[0] == '/')
+            strcpy(cur, tgt);
+        else
+        {
+            dir_part(cur, dir, sizeof(dir));
+            dl = strlen(dir);
+            if (dl + 1 + (size_t)n >= sizeof(cur))
+                break;
+            memcpy(cur, dir, dl);
+            cur[dl] = '/';
+            memcpy(cur + dl + 1, tgt, (size_t)n + 1);
+        }
+        linked = 1;
+    }
+    if (!linked || strlen(cur) >= cap)
+        return 0;
+    strcpy(buf, cur);
+    return 1;
+}
+
+/* Whether the trace path names `other`, also through a link `other` is
+ * (which may point at a trace file not written yet). */
+static int trace_clash(const char *trace, const char *other)
+{
+    char tgt[1024];
+
+    if (same_path(trace, other))
+        return 1;
+    return other && link_target(other, tgt, sizeof(tgt))
+           && same_path(trace, tgt);
+}
+
+/* Whether `path` is an existing entry in directory `dir` or below it:
+ * the core reads its BIOS images from the system directory and named
+ * sub-directories of it, so the trace must not replace one there.  The
+ * directories are compared by device and inode, walking up with "..". */
+static int existing_under_dir(const char *path, const char *dir)
+{
+    char cur[1024];
+    struct stat st, sd, sc, sp;
+    size_t len;
+    int depth;
+
+    if (!path || !dir || !dir[0] || lstat(path, &st) != 0
+        || stat(dir, &sd) != 0)
+        return 0;
+    dir_part(path, cur, sizeof(cur));
+    if (stat(cur, &sc) != 0)
+        return 0;
+    for (depth = 0; depth < 64; depth++)
+    {
+        if (sc.st_dev == sd.st_dev && sc.st_ino == sd.st_ino)
+            return 1;
+        len = strlen(cur);
+        if (len + 4 > sizeof(cur))
+            return 0;
+        memcpy(cur + len, "/..", 4);
+        if (stat(cur, &sp) != 0
+            || (sp.st_dev == sc.st_dev && sp.st_ino == sc.st_ino))
+            return 0;   /* the root */
+        sc = sp;
+    }
+    return 0;
+}
+
+/* Whether the trace path names a BIOS image the core looks up in the
+ * system directory `dir` (the harness gives /tmp when --system-dir is
+ * not set): the names and sub-directories load_external_cart_boot_rom,
+ * load_external_cd_bios and the Model-M boot ROM search in libretro.c.
+ * trace_clash() also catches a link there to a file elsewhere. */
+static int bios_clash(const char *trace, const char *dir)
+{
+    static const char *const names[] = {
+        "jagboot.rom", "boot.rom", "boot0.rom", "jagboot_m.rom",
+        "[BIOS] Atari Jaguar (World).j64",
+        "[BIOS] Atari Jaguar Stubulator '94 (World).j64",
+        "[BIOS] Atari Jaguar Stubulator '93 (World).j64",
+        "[BIOS] Atari Jaguar CD (World).j64",
+        "[BIOS] Atari Jaguar CD (World).rom",
+        "[BIOS] Atari Jaguar CD (World).bin",
+        "[BIOS] Atari Jaguar Developer CD (World).j64",
+        "[BIOS] Atari Jaguar Developer CD (World).rom",
+        "[BIOS] Atari Jaguar Developer CD (World).bin",
+        "jaguarcd_bios.bin", "jagcd_bios.bin", "jaguarcd.bin", "jagcd.bin",
+        "Jaguar CD BIOS.rom", "Jaguar CD BIOS.bin",
+        NULL
+    };
+    static const char *const subs[] = {
+        "", "Atari - Jaguar/", "Atari - Jaguar CD/", "jaguar/", "jaguarcd/",
+        NULL
+    };
+    char path[1200];
+    int n, d;
+
+    for (d = 0; subs[d]; d++)
+        for (n = 0; names[n]; n++)
+        {
+            snprintf(path, sizeof(path), "%s/%s%s", dir, subs[d], names[n]);
+            if (trace_clash(trace, path))
+                return 1;
+        }
+    return 0;
+}
+
+/* The trace file's access lines (everything that is not a # comment),
+ * and whether its closing "# end:" line says the count was reached.
+ * Returns -1 when the file cannot be read. */
+static long count_trace_lines(const char *path, int *complete)
+{
+    FILE *f = fopen(path, "r");
+    char line[512];
+    long n = 0;
+    int at_start = 1;
+
+    *complete = 0;
+    if (!f)
+        return -1;
+    while (fgets(line, sizeof(line), f))
+    {
+        if (at_start && line[0] != '#' && line[0] != '\n')
+            n++;
+        if (at_start && !strncmp(line, "# end: ", 7))
+            *complete = 1;
+        at_start = strchr(line, '\n') != NULL;
+    }
+    fclose(f);
+    return n;
 }
 
 /* ---- --dump-hw: play the app's side of the private frontend channel ---- */
@@ -706,9 +1108,14 @@ int main(int argc, char **argv)
     unsigned itrace_start = 0, itrace_count = 0;
     char itrace_part[ITRACE_PATH_MAX + sizeof(ITRACE_PART_SUFFIX)];
     long itrace_rows = -1;
+    const char *trace_spec = NULL, *trace_out = NULL, *env_trace;
+    long trace_lines = 0;
+    int trace_complete = 0;
     const char *dump_path = NULL;
+    const char *system_dir = NULL;
     const char *tmpdir;
-    char profile_path[1024];
+    char profile_path[1024], advisor_path[1024], advisor_dest[1024];
+    char *advisor_line = NULL;
     char core_name[128], core_version[128];
     char **hargv;
     double *ms = NULL, *sorted = NULL;
@@ -721,6 +1128,14 @@ int main(int argc, char **argv)
     int want_dump = 0, dump_json = 0;
     unsigned unique = 0, runs = 0, run_len = 0, run_worst = 0;
     int have_prev = 0, own_profile = 0, hargc = 0, positionals = 0, a, fd;
+    int stale_profile = 0;
+    struct stat st;
+    /* Files the run reads or writes besides the trace: the trace path
+     * must not name one (it is removed, then written by the core). */
+    const char *other_files[16];
+    int num_other = 0, k;
+    int want_advisor = 0, own_advisor = 0;
+    const char *env_advisor;
     FILE *out;
     int rc = 0;
 
@@ -748,6 +1163,11 @@ int main(int argc, char **argv)
             hargv[hargc++] = argv[a];
             continue;
         }
+        if (!strcmp(arg, "--advisor"))
+        {
+            want_advisor = 1;
+            continue;
+        }
         if (arg[0] != '-')
         {
             /* The core and the ROM.  The harness drops a third one. */
@@ -759,6 +1179,8 @@ int main(int argc, char **argv)
                 goto done;
             }
             hargv[hargc++] = argv[a];
+            if (num_other < (int)(sizeof(other_files) / sizeof(other_files[0])))
+                other_files[num_other++] = arg;
             continue;
         }
         /* Every other flag takes a value.  The harness skips a flag it
@@ -770,6 +1192,7 @@ int main(int argc, char **argv)
             && strcmp(arg, "--system-dir") && strcmp(arg, "--instr-trace")
             && strcmp(arg, "--instr-trace-cpu")
             && strcmp(arg, "--instr-trace-frames")
+            && strcmp(arg, "--bus-trace") && strcmp(arg, "--bus-trace-out")
             && strcmp(arg, "--dump-hw") && strcmp(arg, "--dump-hw-format")
             && strcmp(arg, "--dump-hw-out"))
         {
@@ -830,6 +1253,38 @@ int main(int argc, char **argv)
             strcpy(itrace_frames, val);
             continue;
         }
+        if ((!strcmp(arg, "--load-state") || !strcmp(arg, "--system-dir"))
+            && num_other < (int)(sizeof(other_files) / sizeof(other_files[0])))
+            other_files[num_other++] = val;
+        if (!strcmp(arg, "--system-dir"))
+            system_dir = val;
+        if (!strcmp(arg, "--bus-trace"))
+        {
+            /* The core checks the grammar and says no by writing no
+             * file (checked after the load); refuse the obvious here. */
+            if (val[0] < '1' || val[0] > '9'
+                || strspn(val, "0123456789@+,:gpuds") != strlen(val)
+                || strlen(val) > 64)
+            {
+                fprintf(stderr, "vjbench: bad --bus-trace '%s' (want "
+                                "N[@FRAME][+CLK][,gpudsp[:WINDOW]])\n", val);
+                rc = 2;
+                goto done;
+            }
+            trace_spec = val;
+            continue;
+        }
+        if (!strcmp(arg, "--bus-trace-out"))
+        {
+            if (!val[0])
+            {
+                fprintf(stderr, "vjbench: empty --bus-trace-out\n");
+                rc = 2;
+                goto done;
+            }
+            trace_out = val;
+            continue;
+        }
         if (!strcmp(arg, "--dump-hw"))
         {
             if (want_dump || !parse_count(val, strlen(val), 0, &dump_frame))
@@ -857,6 +1312,8 @@ int main(int argc, char **argv)
         if (!strcmp(arg, "--dump-hw-out"))
         {
             dump_path = val;
+            if (num_other < (int)(sizeof(other_files) / sizeof(other_files[0])))
+                other_files[num_other++] = val;
             continue;
         }
         if (!strcmp(arg, "--warmup"))
@@ -914,7 +1371,7 @@ int main(int argc, char **argv)
     if (env_profile && env_profile[0]
         && strlen(env_profile) < sizeof(profile_path))
     {
-        strcpy(profile_path, env_profile);
+        snprintf(profile_path, sizeof(profile_path), "%s", env_profile);
         /* A trace path that names the profile is refused before the
          * profile is removed below: the refusal must leave it as it was. */
         if (itrace_path)
@@ -931,15 +1388,9 @@ int main(int argc, char **argv)
                 { rc = 2; goto done; }
             }
         }
-        /* A file left there by an earlier run must not be read back as
-         * this run's if the core turns out to write none. */
-        if (remove(profile_path) != 0 && errno != ENOENT)
-        {
-            fprintf(stderr, "vjbench: cannot replace the bus profile at "
-                            "'%s'\n", profile_path);
-            rc = 1;
-            goto done;
-        }
+        /* Removed below, once the trace path has been checked against it
+         * (a removed file has no inode to compare). */
+        stale_profile = 1;
     }
     else
     {
@@ -959,6 +1410,88 @@ int main(int argc, char **argv)
         close(fd);
         own_profile = 1;
         setenv("VJ_BUS_PROFILE", profile_path, 1);
+    }
+
+    /* The bus trace, like the profile, is configured when the core reads
+     * its options.  Without --bus-trace, a VJ_BUS_TRACE the caller set
+     * stays theirs: the core traces, and the JSON says nothing of it. */
+    if (trace_spec)
+    {
+        env_trace = getenv("VJ_BUS_TRACE");
+        if (!trace_out)
+            trace_out = (env_trace && env_trace[0]) ? env_trace
+                                                    : DEFAULT_TRACE_FILE;
+        if (strlen(trace_out) >= 1000)
+        {
+            fprintf(stderr, "vjbench: --bus-trace-out path too long\n");
+            goto fail;
+        }
+        /* Removed below and written by the core: refuse a path that is
+         * also the bus profile (the core would write both to one file),
+         * the JSON output (also through a link to it), the core, the
+         * ROM, another input, or a file already in the system directory
+         * (a BIOS image the core loads from there) or a BIOS the core
+         * would load through a link there, or from /tmp by default.  A
+         * VJ_ADVISOR file the caller set is refused too: the adviser's
+         * report replaces it once the run succeeds. */
+        for (k = 0; k < num_other; k++)
+            if (trace_clash(trace_out, other_files[k]))
+                break;
+        if (itrace_path)
+            snprintf(itrace_part, sizeof(itrace_part), "%s%s", itrace_path,
+                     ITRACE_PART_SUFFIX);
+        if (k < num_other || trace_clash(trace_out, profile_path)
+            || trace_clash(trace_out, getenv("VJ_ADVISOR"))
+            || trace_clash(trace_out, out_path)
+            || (itrace_path && (trace_clash(trace_out, itrace_path)
+                                || trace_clash(trace_out, itrace_part)))
+            || existing_under_dir(trace_out, system_dir)
+            || bios_clash(trace_out, system_dir ? system_dir : "/tmp"))
+        {
+            fprintf(stderr, "vjbench: the bus trace path '%s' is also "
+                            "another file of this run\n", trace_out);
+            goto fail;
+        }
+        /* Only a file (or a link, which remove() takes away, not what it
+         * points to) is replaced: never a directory, a device or a
+         * pipe. */
+        if (lstat(trace_out, &st) == 0 && !S_ISREG(st.st_mode)
+            && !S_ISLNK(st.st_mode))
+        {
+            fprintf(stderr, "vjbench: the bus trace path '%s' is not a "
+                            "regular file\n", trace_out);
+            goto fail;
+        }
+    }
+
+    /* A profile left by an earlier run must not be read back as this
+     * run's if the core turns out to write none.  Like the trace, only a
+     * file or a link is removed. */
+    if (stale_profile && lstat(profile_path, &st) == 0
+        && !S_ISREG(st.st_mode) && !S_ISLNK(st.st_mode))
+    {
+        fprintf(stderr, "vjbench: the bus profile path '%s' is not a "
+                        "regular file\n", profile_path);
+        goto fail;
+    }
+    if (stale_profile && remove(profile_path) != 0 && errno != ENOENT)
+    {
+        fprintf(stderr, "vjbench: cannot replace the bus profile at "
+                        "'%s'\n", profile_path);
+        goto fail;
+    }
+
+    if (trace_spec)
+    {
+        /* An old file must not be read back as this run's. */
+        if (remove(trace_out) != 0 && errno != ENOENT)
+        {
+            fprintf(stderr, "vjbench: cannot replace the bus trace at "
+                            "'%s'\n", trace_out);
+            goto fail;
+        }
+        setenv("VJ_BUS_TRACE", trace_out, 1);
+        setenv("VJ_BUS_TRACE_SPEC", trace_spec, 1);
     }
 
     /* stdout carries the JSON and nothing else, and stays empty with
@@ -1029,7 +1562,7 @@ int main(int argc, char **argv)
     if (itrace_path)
     {
         struct stat st;
-        const char *taken[6], *what[6];
+        const char *taken[7], *what[7];
         unsigned n_taken = 0, k;
 
         /* An explicit window must end inside the run: frames after the
@@ -1057,6 +1590,7 @@ int main(int argc, char **argv)
         taken[n_taken] = cfg.load_state_path; what[n_taken++] = "--load-state";
         taken[n_taken] = out_path;            what[n_taken++] = "--out";
         taken[n_taken] = profile_path;        what[n_taken++] = "the bus profile";
+        taken[n_taken] = getenv("VJ_ADVISOR"); what[n_taken++] = "VJ_ADVISOR";
         if (want_dump)
         {
             taken[n_taken] = dump_path;       what[n_taken++] = "--dump-hw-out";
@@ -1113,6 +1647,84 @@ int main(int argc, char **argv)
         }
     }
 
+    /* The Performance Adviser: one report covering exactly the measured
+     * frames.  Like the bus profile it must be in the environment before
+     * the ROM loads; a VJ_ADVISOR path the caller set also turns it on.
+     * The core always writes to a temp file of ours, so this run's report
+     * is the only one read back.  A path the caller set is replaced only
+     * once the run has succeeded (the temp sits beside it so the rename
+     * stays on one filesystem): a run that fails leaves it as it was. */
+    advisor_dest[0] = '\0';
+    env_advisor = getenv("VJ_ADVISOR");
+    if (env_advisor && env_advisor[0])
+    {
+        /* Room for the temp file's ".vjbench-XXXXXX" beside it.  A path
+         * too long for that is refused, never swapped for another. */
+        if (strlen(env_advisor) + 16 > sizeof(advisor_dest))
+        {
+            fprintf(stderr, "vjbench: the VJ_ADVISOR path is too long "
+                            "(at most %u bytes)\n",
+                    (unsigned)(sizeof(advisor_dest) - 16));
+            if (own_profile)
+                remove(profile_path);
+            rc = 2;
+            goto done;
+        }
+        want_advisor = 1;
+        snprintf(advisor_dest, sizeof(advisor_dest), "%s", env_advisor);
+    }
+    if (want_advisor)
+    {
+        if (advisor_dest[0])
+            snprintf(advisor_path, sizeof(advisor_path),
+                     "%s.vjbench-XXXXXX", advisor_dest);
+        else
+        {
+            tmpdir = getenv("TMPDIR");
+            if (!tmpdir || !tmpdir[0] || strlen(tmpdir) > 900)
+                tmpdir = "/tmp";
+            snprintf(advisor_path, sizeof(advisor_path),
+                     "%s/vjbench-adv-XXXXXX", tmpdir);
+        }
+        fd = mkstemp(advisor_path);
+        if (fd < 0)
+        {
+            fprintf(stderr, "vjbench: cannot create a temp file for the "
+                            "adviser report ('%s')\n", advisor_path);
+            goto fail;
+        }
+        close(fd);
+        /* Kept, not removed: the core reopens this file of ours with
+         * fopen("w"), so no other process can put a symlink in its place
+         * between the two.  Left empty, it means the core wrote no
+         * report. */
+        own_advisor = 1;
+        /* Unchecked, a failed update would leave a caller's VJ_ADVISOR in
+         * place: the core would write there, and the empty temp file
+         * would then replace that report. */
+        if (setenv("VJ_ADVISOR", advisor_path, 1) != 0)
+        {
+            fprintf(stderr, "vjbench: cannot set VJ_ADVISOR\n");
+            goto fail;
+        }
+    }
+    if (want_advisor)
+    {
+        char num[16];
+        snprintf(num, sizeof(num), "%u", cfg.frames);
+        if (setenv("VJ_ADVISOR_EVERY", num, 1) != 0)
+        {
+            fprintf(stderr, "vjbench: cannot set VJ_ADVISOR_EVERY\n");
+            goto fail;
+        }
+        snprintf(num, sizeof(num), "%u", warmup);
+        if (setenv("VJ_ADVISOR_SKIP", num, 1) != 0)
+        {
+            fprintf(stderr, "vjbench: cannot set VJ_ADVISOR_SKIP\n");
+            goto fail;
+        }
+    }
+
     /* Bus numbers are zero without DRAM Timing: default it on. */
     /* The harness gives the core the first match, so report that one. */
     for (i = 0; i < cfg.num_options && !dram_timing; i++)
@@ -1140,6 +1752,24 @@ int main(int argc, char **argv)
         fprintf(stderr, "vjbench: the core failed to load ROM '%s'\n",
                 cfg.rom_path);
         goto fail;
+    }
+    /* The core opens the trace and writes its header while loading; no
+     * file now means it refused the spec or the path, or predates #1311.
+     * Say so before spending the run. */
+    if (trace_spec)
+    {
+        FILE *tf = fopen(trace_out, "r");
+
+        if (!tf)
+        {
+            fprintf(stderr, "vjbench: the core opened no bus trace at '%s' "
+                            "-- a spec it refused (see its log), a path it "
+                            "cannot write, or a core without the bus "
+                            "trace\n", trace_out);
+            harness_shutdown(&cfg);
+            goto fail;
+        }
+        fclose(tf);
     }
 
     memset(&sysinfo, 0, sizeof(sysinfo));
@@ -1233,6 +1863,7 @@ int main(int argc, char **argv)
         goto fail;
     if (own_profile)
         remove(profile_path);
+    own_profile = 0;
     /* The core closed the trace at unload too: count its rows.  A trace
      * that was asked for and not written whole fails the run, rather than
      * reporting a row count beside a benchmark that looks fine. */
@@ -1254,6 +1885,29 @@ int main(int argc, char **argv)
             goto fail;
         }
     }
+    if (trace_spec)
+    {
+        trace_lines = count_trace_lines(trace_out, &trace_complete);
+        if (trace_lines < 0)
+        {
+            fprintf(stderr, "vjbench: cannot read the bus trace '%s'\n",
+                    trace_out);
+            goto fail;
+        }
+    }
+    if (want_advisor)
+    {
+        if (!read_advisor_report(advisor_path, &advisor_line))
+            fprintf(stderr, "vjbench: the adviser wrote no complete report "
+                            "(\"advisor\" is null)\n");
+        /* A caller's VJ_ADVISOR file is replaced only after the JSON has
+         * been written (below): a run whose --out fails keeps it. */
+        if (!advisor_dest[0])
+        {
+            remove(advisor_path);
+            own_advisor = 0;
+        }
+    }
 
     for (i = 0; i < cfg.frames; i++)
     {
@@ -1271,15 +1925,13 @@ int main(int argc, char **argv)
         fprintf(stderr, "vjbench: --out '%s' is the --dump-hw-out file "
                         "'%s'; the dump is kept, no report written\n",
                 out_path, dump_path);
-        rc = 1;
-        goto done;
+        goto fail;
     }
     out = out_path ? fopen(out_path, "w") : stdout;
     if (!out)
     {
         fprintf(stderr, "vjbench: cannot write '%s'\n", out_path);
-        rc = 1;
-        goto done;
+        goto fail;
     }
     game_seconds = (double)cfg.frames / refresh_hz;
     fprintf(out, "{\"schema_version\":%d,\n", VJBENCH_SCHEMA_VERSION);
@@ -1342,6 +1994,21 @@ int main(int argc, char **argv)
         json_string(out, itrace_frames);
         fprintf(out, ",\"rows\":%ld}", itrace_rows);
     }
+    fprintf(out, ",\n\"bus_trace\":");
+    if (trace_spec)
+    {
+        fprintf(out, "{\"spec\":");
+        json_string(out, trace_spec);
+        fprintf(out, ",\"file\":");
+        json_string(out, trace_out);
+        fprintf(out, ",\"lines\":%ld,\"complete\":%s}", trace_lines,
+                trace_complete ? "true" : "false");
+    }
+    else
+        fprintf(out, "null");
+    if (want_advisor)
+        fprintf(out, ",\n\"advisor\":%s",
+                advisor_line ? advisor_line : "null");
     fprintf(out, ",\n\"host\":{\"deterministic\":false,"
                  "\"retro_run_ms_avg\":%.3f,\"retro_run_ms_p50\":%.3f,"
                  "\"retro_run_ms_p95\":%.3f,\"retro_run_ms_worst\":%.3f,"
@@ -1350,17 +2017,29 @@ int main(int argc, char **argv)
             percentile(sorted, cfg.frames, 0.50),
             percentile(sorted, cfg.frames, 0.95), ms_worst,
             ms_sum > 0.0 ? (double)cfg.frames * 1000.0 / ms_sum : 0.0);
-    if (out_path && fclose(out) != 0)
+    if (out_path ? fclose(out) != 0 : fflush(out) != 0 || ferror(out))
     {
-        fprintf(stderr, "vjbench: error writing '%s'\n", out_path);
-        rc = 1;
-        goto done;
+        fprintf(stderr, "vjbench: error writing '%s'\n",
+                out_path ? out_path : "stdout");
+        goto fail;
     }
+    if (own_advisor && !replace_file(advisor_path, advisor_dest))
+    {
+        fprintf(stderr, "vjbench: cannot replace the adviser report "
+                        "at '%s'\n", advisor_dest);
+        /* No JSON on failure: take back the file just written. */
+        if (out_path)
+            remove(out_path);
+        goto fail;
+    }
+    own_advisor = 0;
     goto done;
 
 fail:
     if (own_profile)
         remove(profile_path);
+    if (own_advisor)
+        remove(advisor_path);
     rc = 1;
 done:
     /* Every exit frees what main allocated, so a sanitizer build with
@@ -1368,5 +2047,6 @@ done:
     free(ms);
     free(sorted);
     free(hargv);
+    free(advisor_line);
     return rc;
 }

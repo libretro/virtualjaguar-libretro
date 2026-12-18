@@ -29,6 +29,12 @@ extern "C" {
 /* Lifecycle */
 void CrashDetectInit(void);
 void CrashDetectReset(void);   /* retro_load_game and retro_reset */
+/* After a savestate is loaded (retro_unserialize, a user load, not
+ * run-ahead's or netplay rollback's per-frame loads): forget the deadlock
+ * report's streaks, its fired latch and the bus checks' pending DSP store,
+ * which describe the run before the load.  The other watchdogs and the
+ * once-per-place hazard log are kept, as before. */
+void CrashDetectStateLoaded(void);
 void CrashDetectSetMode(int mode);
 
 /* Record G_PC at every GPU GO so gpu_runaway can tell a program the GPU
@@ -79,6 +85,107 @@ int CrashDetectBlitIsAbsurd(uint32_t b_count);
  * (A2_FLAGS when B_CMD.DSTA2), dst_x = that pointer's X.  Split out for the
  * unit test. */
 int CrashDetectBlitNeverEnds(uint32_t b_count, uint32_t dst_flags, uint32_t dst_x);
+
+/* ---- Bus-level hardware hazard checks (virtualjaguar_hw_hazards, #1310) ----
+ *
+ * The system-level counterpart of the RISC delay-slot checks in gpu.c /
+ * dsp.c: code shapes the Atari documentation (or console reports) call
+ * unreliable on a real console that this core otherwise runs cleanly.
+ * Every check is LOG ONLY, in 'warn' and 'strict' alike -- none of them
+ * changes what the emulated machine does.  Each (processor, kind, PC) is
+ * logged once:
+ *    [hazard] <proc> $PC cycle=N: <what>
+ * The list, each check's source and its status: docs/hw-hazards.md. */
+enum
+{
+   BUS_HAZARD_DSP_LONG_STORE = 0, /* DSP long store off JERRY, no external load after it */
+   BUS_HAZARD_68K_GFLAGS,         /* 68000 read of G_FLAGS ($F02100) */
+   BUS_HAZARD_BUSHI_ACTIVE,       /* blit with BUSHI started during active display */
+   BUS_HAZARD_GPU_DMAEN_ACTIVE,   /* GPU external access, DMAEN set, display active */
+   BUS_HAZARD_DSP_DMAEN,          /* DSP external access with DMAEN set */
+   BUS_HAZARD_RISC_CART_READ,     /* GPU/DSP data read of cartridge ROM after boot */
+   BUS_HAZARD_BLIT_NEVER_ENDS,    /* phrase-mode blit below 8bpp (never ends) */
+   BUS_HAZARD_GPU_DMAEN_SET_ACTIVE, /* G_FLAGS DMAEN set during active display */
+   BUS_HAZARD_DSP_DMAEN_SET_ACTIVE, /* D_FLAGS DMAEN set during active display */
+   BUS_HAZARD_KINDS
+};
+
+void BusHazardReset(void);
+/* A GPU or DSP access to anything outside its own chip, as it reaches
+ * JaguarReadX / JaguarWriteX (src/core/jaguar.c).  size 1, 2 or 4. */
+void BusHazardRiscAccess(uint32_t who, uint32_t addr, unsigned size, int write);
+/* A 68000 read in TOM space; pc = the reading instruction. */
+void BusHazardM68KRead(uint32_t addr, uint32_t pc);
+/* A blit about to start (B_CMD write); who = the writer.  dst_flags and
+ * dst_x as for CrashDetectNoteBlit. */
+void BusHazardBlit(uint32_t who, uint32_t b_cmd, uint32_t b_count,
+                   uint32_t dst_flags, uint32_t dst_x);
+/* A write to G_FLAGS (chip = GPU) or D_FLAGS (chip = DSP) by who, as
+ * GPUWriteLong / DSPWriteLong apply it: old_flags and new_flags are the
+ * register before and after.  Debugger writes (who = DEBUGGER) are left
+ * out. */
+void BusHazardFlagsWrite(uint32_t chip, uint32_t old_flags, uint32_t new_flags,
+                         uint32_t who);
+/* End of a frame (called from CrashDetectFrameTick, whatever the watchdog
+ * mode). */
+void BusHazardFrameTick(void);
+/* A savestate was loaded (from CrashDetectStateLoaded): drop the pending
+ * DSP long store, which belongs to the run before the load. */
+void BusHazardStateLoaded(void);
+/* Places logged so far of one kind since BusHazardReset (tests). */
+unsigned BusHazardCount(unsigned kind);
+
+/* Deadlock report (issue #1310): per-processor progress tracker, split out
+ * for the unit test.  Feed one frame's sample; returns 1 when this frame
+ * showed NO progress, 0 when it did.  s->state gets one of CD_DL_*. */
+enum
+{
+   CD_DL_STOPPED = 0,   /* GPU/DSP GO bit clear */
+   CD_DL_NO_ISSUE,      /* flagged running, no instruction issued */
+   CD_DL_STOP_INSN,     /* 68000 halted in STOP: waits on an interrupt */
+   CD_DL_SPIN,          /* running, sampled PC held in one small window */
+   CD_DL_PROGRESS       /* running somewhere else: making progress */
+};
+#define CD_DL_POLL_MAX  32   /* addresses whose values are watched */
+#define CD_DL_POLL_SHOW 4    /* of those, named in the report line */
+struct CrashDetectSpin
+{
+   uint32_t anchor;     /* the window's PC */
+   unsigned streak;     /* frames without progress so far */
+   unsigned outside;    /* samples outside the window in this streak */
+   int      state;      /* CD_DL_* of the last frame */
+   /* What a CD_DL_SPIN loop reads (CrashDetectPollNote), recorded only in
+    * the last frames before a report: the first CD_DL_POLL_MAX addresses
+    * (an address read at two widths is two entries) and the last value
+    * each returned.  Every one of them is checked for
+    * a change; the report names the first CD_DL_POLL_SHOW. */
+   uint32_t poll_addr[CD_DL_POLL_MAX];
+   uint32_t poll_val[CD_DL_POLL_MAX];
+   uint8_t  poll_size[CD_DL_POLL_MAX]; /* bytes read: one entry per width */
+   unsigned poll_n;     /* entries used */
+   unsigned poll_more;  /* 1: an address past the table was read (not kept) */
+   int      poll_changed; /* a recorded address returned a new value */
+};
+int CrashDetectSpinFrame(struct CrashDetectSpin *s, int running, int issued,
+                         int stopped_insn, uint32_t pc);
+/* A data read val = [addr] made at pc by the processor s tracks.  Kept
+ * only while s is in CD_DL_SPIN and pc is inside its window (a read by an
+ * interrupt handler is not the loop's).  A loop whose read returns a new
+ * value is waiting on something that moves (a timer, a counter an
+ * interrupt bumps), not deadlocked: poll_changed is set. */
+void CrashDetectPollNote(struct CrashDetectSpin *s, uint32_t pc,
+                         uint32_t addr, unsigned size, uint32_t val);
+
+/* Nonzero while the deadlock report watches what the stuck processors
+ * read (the last frames before it would fire).  The bus read paths in
+ * src/core/jaguar.c then pass every 68000 data read and every GPU/DSP
+ * read that leaves its chip to CrashDetectPollRead, with the value read.
+ * Diagnostic only; one branch on this global when clear. */
+extern int crashDetectPollWatch;
+void CrashDetectPollRead(uint32_t who, uint32_t addr, unsigned size, uint32_t val);
+/* Deadlock reports logged since the last CrashDetectReset (tests).  One
+ * the log throttle holds back is not counted until it is logged. */
+unsigned CrashDetectDeadlockFires(void);
 
 /* Per-frame hook -- call once at the END of JaguarExecuteNew so all
  * subsystems have been advanced.  fb may be NULL if no framebuffer
