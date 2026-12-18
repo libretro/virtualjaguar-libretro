@@ -183,6 +183,30 @@ int main() {
         frame(s);
     }
 
+    // 10. Qodo: a dialog that answers after the window was closed by hand still reaches the CPU debugger, which reads
+    //     the session's listing and symbols with this window shut.
+    {
+        const std::string prn = std::string(VJ_LISTING_FIXTURES) + "/game.prn";
+        const std::string abs = dir + "/symbols.abs";
+        content = dir + "/globals.cof";
+        tool->toggle();
+        frame(s);
+        const uintptr_t ticket = symbolsToolTicket();   // the dialogs open...
+        tool->toggle();                                  // ...the window is closed...
+        CHECK(!(tool->isOpen && tool->isOpen()));
+        frame(s);
+        symbolsToolListingPicked(prn, ticket);           // ...and then they answer
+        symbolsToolFilePicked(abs, ticket);
+        frame(s);
+        CHECK(s.listing().pickedPath() == prn);
+        s.listing().ensure();
+        CHECK(s.listing().sourcePath() == prn);
+        s.symbols().ensure();
+        CHECK(s.symbols().sourcePath() == abs);
+        s.closeAllTools("hardcore");
+        frame(s);
+    }
+
     ImGui::DestroyContext();
     std::printf("debug_symbols_ui_smoke: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;

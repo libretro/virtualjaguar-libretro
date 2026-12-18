@@ -33,8 +33,8 @@ void registerSymbolsTool(DebugSession& s, const SymbolsUiContext& ctx);
 void drawSymbolsTool(DebugSession& s);
 
 // The pickFile dialog's answer, with the ticket the dialog was opened with.  Any thread (SDL may call back off the UI
-// thread); the next draw loads it.  An answer to a dialog opened before the tools were last switched off (another game)
-// is dropped, and so is one picked but not yet loaded when they were.
+// thread); the next frame hands it to the session, window open or not.  An answer to a dialog opened before the tools
+// were last switched off (another game) is dropped, and so is one picked but not yet loaded when they were.
 void symbolsToolFilePicked(const std::string& path, uintptr_t ticket);
 // The pickListing dialog's answer, likewise.
 void symbolsToolListingPicked(const std::string& path, uintptr_t ticket);

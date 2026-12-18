@@ -79,31 +79,39 @@ bool readSymbolFile(const std::string& path, std::vector<unsigned char>& out) {
     return readFile(path, out);
 }
 
+// A file a dialog picked goes to the session's stores on the next frame, open window or not: the CPU debugger reads
+// them with this window shut.  The stores learn the current content first, so a content change does not drop the pick.
+void takePicked() {
+    std::string sym, lst;
+    {
+        std::lock_guard<std::mutex> lk(g.pendingLock);
+        sym.swap(g.pendingPath);
+        lst.swap(g.pendingListing);
+    }
+    if (sym.empty() && lst.empty()) return;
+    const std::string content = g.ctx.contentPath ? g.ctx.contentPath() : std::string();
+    if (!sym.empty() && g.store) {
+        g.store->setContent(content);
+        g.store->setPicked(sym);
+    }
+    if (!lst.empty() && g.listing) {
+        g.listing->setContent(content);
+        g.listing->setPicked(lst);
+    }
+}
+
 // The current source: the content may have moved (another game, a disc swap, a rebuild), and a picked file may have
 // arrived.  The store reads only when something changed; a new read rebuilds the view and the status line.
 void syncSource(bool reload = false) {
     if (!g.store) return;
     SymbolStore& st = *g.store;
     st.setContent(g.ctx.contentPath ? g.ctx.contentPath() : std::string());
-    {
-        std::lock_guard<std::mutex> lk(g.pendingLock);
-        if (!g.pendingPath.empty()) {
-            st.setPicked(g.pendingPath);
-            g.pendingPath.clear();
-        }
-    }
+    if (g.listing) g.listing->setContent(g.ctx.contentPath ? g.ctx.contentPath() : std::string());
+    takePicked();
     if (reload) st.invalidate();
     st.ensure();
     if (g.listing) {
         ListingStore& ls = *g.listing;
-        ls.setContent(g.ctx.contentPath ? g.ctx.contentPath() : std::string());
-        {
-            std::lock_guard<std::mutex> lk(g.pendingLock);
-            if (!g.pendingListing.empty()) {
-                ls.setPicked(g.pendingListing);
-                g.pendingListing.clear();
-            }
-        }
         if (reload) ls.invalidate();
         ls.ensure();
         if (g.listingGen != ls.generation()) {
@@ -344,7 +352,10 @@ void registerSymbolsTool(DebugSession& s, const SymbolsUiContext& ctx) {
 }
 
 void drawSymbolsTool(DebugSession& s) {
-    if (!g.open) return;
+    if (!g.open) {
+        takePicked();   // a dialog that answered after the window closed still reaches the CPU debugger
+        return;
+    }
     syncSource();
     drawWindow(s);
 }
