@@ -46,12 +46,17 @@ void TexReplacePostBlit(void) {}
 void CrashDetectNoteBlit(uint32_t b_count, uint32_t b_cmd, uint32_t a1_base,
                          uint32_t dst_flags, uint32_t dst_x)
 { (void)b_count; (void)b_cmd; (void)a1_base; (void)dst_flags; (void)dst_x; }   /* inframe_hang (#740, #800) */
+uint32_t hwHazards = 0;                  /* hardware hazard checks off (#1310) */
+void BusHazardBlit(uint32_t who, uint32_t b_cmd, uint32_t b_count,
+                   uint32_t dst_flags, uint32_t dst_x)
+{ (void)who; (void)b_cmd; (void)b_count; (void)dst_flags; (void)dst_x; }
 
 /* Blitter bus-time model dependencies (vjs.blitterTiming stays 0 in the
  * stub settings above, so the timing path short-circuits; these only
  * need to link). */
 #include "bus_arbiter.h"
 #include "bus_profile.h"
+#include "perf_advisor.h"
 struct BusArbiter busArbiter;
 void GPUChargeBusStall(uint32_t sysclks) { (void)sysclks; }
 /* the 68K's registers: measured mode stalls the 68K for a blit it starts
@@ -370,6 +375,73 @@ static void test_measured_dsta2_units(void)
    memset(&busArbiter, 0, sizeof(busArbiter));
 }
 
+/* Performance adviser: register setup writes are counted once per access
+ * a master makes, whatever its width.  setup_clks_per_field is the count
+ * times the master's estimated cost (68000 8, GPU 2, DSP 5 clocks), so
+ * one field of writes per case reads the count back. */
+enum { W_BYTE, W_WORD, W_LONG };
+
+static double adviser_setup_clks(int width, uint32_t offset, uint32_t who)
+{
+   struct PerfAdvFrame f;
+   const struct PerfAdvReport *r;
+
+   memset(&f, 0, sizeof(f));
+   f.sysclk_hz = 26590906.0;
+   f.field_hz = 60.0;
+   f.risc_scale_pct = 100;
+   perf_advisor_baseline(&f);
+   if (width == W_BYTE)
+      BlitterWriteByte(offset, 0x12, who);
+   else if (width == W_WORD)
+      BlitterWriteWord(offset, 0x1234, who);
+   else
+      BlitterWriteLong(offset, 0x12345678, who);
+   perf_advisor_frame(&f);
+   r = perf_advisor_last();
+   return r ? r->setup_clks_per_field : -1.0;
+}
+
+static void test_adviser_setup_write_widths(void)
+{
+   static const struct
+   {
+      const char *name;
+      int width;
+      uint32_t offset;
+      uint32_t who;
+      double clks;
+   } cases[] =
+   {
+      { "68K byte",            W_BYTE, 0x01, M68K, 8.0 },
+      { "GPU byte",            W_BYTE, 0x01, GPU,  2.0 },
+      { "DSP byte",            W_BYTE, 0x03, DSP,  5.0 },
+      { "68K word",            W_WORD, 0x00, M68K, 8.0 },
+      { "68K word, low half",  W_WORD, 0x02, M68K, 8.0 },
+      { "GPU word",            W_WORD, 0x00, GPU,  2.0 },
+      { "DSP word",            W_WORD, 0x00, DSP,  5.0 },
+      { "68K long (2 cycles)", W_LONG, 0x00, M68K, 16.0 },
+      { "GPU long",            W_LONG, 0x00, GPU,  2.0 },
+      { "DSP long",            W_LONG, 0x00, DSP,  5.0 },
+      { "blitter's own write", W_BYTE, 0x01, BLITTER, 0.0 }
+   };
+   unsigned i;
+
+   BlitterReset();
+   perf_advisor_configure(PERFADV_OUT_LOG, NULL, 1, 0, NULL);
+   CHECK(perfAdvisorActive, "%s", "adviser: configure did not start it");
+   for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
+   {
+      double got = adviser_setup_clks(cases[i].width, cases[i].offset,
+                                      cases[i].who);
+      CHECK(got == cases[i].clks,
+            "adviser: %s counted %.1f setup clocks, expected %.1f",
+            cases[i].name, got, cases[i].clks);
+   }
+   perf_advisor_shutdown();
+   BlitterReset();
+}
+
 int main(void)
 {
    printf("test_blitter_mmio: 64-bit register byte ordering\n");
@@ -388,6 +460,7 @@ int main(void)
    test_measured_blit_charge();
    test_measured_blit_profile();
    test_measured_dsta2_units();
+   test_adviser_setup_write_widths();
 
    if (failures == 0)
       printf("All tests passed.\n");

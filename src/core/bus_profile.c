@@ -405,12 +405,27 @@ void bus_profile_configure(int mask, const char *json_path,
    /* Same request as the last one: keep the run, its totals and its
     * file.  That holds when the file would not open or a write failed
     * too: the run goes on with what is left (the log, or nothing) and
-    * the file is not tried again until the request changes. */
-   if (req_valid && mask == req_mask
+    * the file is not tried again until the request changes.
+    *
+    * BUSPROF_OUT_QUIET produces no output, so a request that differs
+    * only in it (the performance adviser came on or went off) is the
+    * same run: a profile the user started keeps its totals and its file.
+    * QUIET alone can still start a run that had stopped (nothing else
+    * left to write to) or end one that only QUIET kept going. */
+   if (req_valid
+       && (mask & ~BUSPROF_OUT_QUIET) == (req_mask & ~BUSPROF_OUT_QUIET)
        && (!(mask & BUSPROF_OUT_JSON) || strcmp(json_path, req_path) == 0))
    {
-      if (busProfileActive)
-         out_log = log_fn;
+      req_mask = mask;
+      out_mask = (out_mask & ~BUSPROF_OUT_QUIET) | (mask & BUSPROF_OUT_QUIET);
+      if (out_mask && !busProfileActive)
+      {
+         busprof_reset_totals();
+         busProfileActive = 1;
+      }
+      else if (!out_mask && busProfileActive)
+         busProfileActive = 0;
+      out_log = busProfileActive ? log_fn : NULL;
       return;
    }
    bus_profile_shutdown();
@@ -418,8 +433,8 @@ void bus_profile_configure(int mask, const char *json_path,
    req_valid = 1;
    req_mask = mask;
    req_path[0] = '\0';
-   if (mask & BUSPROF_OUT_JSON)
-      strcpy(req_path, json_path);
+   if (mask & BUSPROF_OUT_JSON)   /* under BUSPROF_PATH_MAX: checked on entry */
+      memcpy(req_path, json_path, strlen(json_path) + 1);
    out_log = log_fn;
    if (mask & BUSPROF_OUT_JSON)
    {

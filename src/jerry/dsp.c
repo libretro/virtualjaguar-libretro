@@ -34,6 +34,7 @@
 #include "blit_memo.h"
 #include "bus_arbiter.h"
 #include "../core/vjtrace.h"
+#include "../core/crash_detect.h" /* BusHazardFlagsWrite */
 #include "perf_iface.h"
 #include "gdbstub.h"
 
@@ -618,6 +619,11 @@ uint64_t dsp_pipe_score_by_op[64];
 uint64_t dsp_pipe_issue_total = 0;
 uint64_t dsp_pipe_ticks_total = 0;
 uint64_t dsp_pipe_ext_total   = 0;
+/* Of the stalls above, the wall-time ones (system clocks): waits on the
+ * gateway and on pending external loads (risc_pipe_counters.h).  Same
+ * epoch as dsp_pipe_stall_total.  Read through DSPGetPipeCounters(). */
+static uint64_t dsp_pipe_stall_wall = 0;
+static uint64_t dsp_pipe_stall_score_wall = 0;
 
 /* Operand classification per DSP opcode.  Bit 0: field 1 names a
  * register this op reads.  Bit 1: field 2 names a register this op
@@ -758,7 +764,12 @@ static void DSPPipeCheckUse(uint32_t index)
 	if (wait)
 	{
 		if (wait_is_ext)
+		{
 			dsp_bus_stall += wait;
+			dsp_pipe_stall_wall += wait;
+			dsp_pipe_stall_score_wall += wait;	/* only a scoreboard
+								 * wait can be external */
+		}
 		else
 			dsp_pipe_core_stall += wait;
 		dsp_pipe_stall_total += wait;
@@ -836,6 +847,7 @@ static void DSPPipeMemAccess(uint32_t addr, int isLoad, int isLong)
 	{
 		dsp_bus_stall += (uint32_t)(t - t0);
 		dsp_pipe_stall_total += t - t0;
+		dsp_pipe_stall_wall += t - t0;
 	}
 	cost = bus_arbiter_dsp_access(addr, isLong);
 	done = t + DSP_PIPE_EXT_ISSUE + DSP_PIPE_GRANT_CLKS + cost
@@ -1290,6 +1302,7 @@ void DSPWriteLong(uint32_t offset, uint32_t data, uint32_t who/*=UNKNOWN*/)
       {
          case 0x00:
             {
+               uint32_t oldFlags = dsp_flags;
                /* OR, not assign: a host write to D_FLAGS must not drop
                 * an interrupt DSPSetIRQLine latched for the next
                 * instruction boundary.  Re-checking is always safe --
@@ -1301,6 +1314,8 @@ void DSPWriteLong(uint32_t offset, uint32_t data, uint32_t who/*=UNKNOWN*/)
                IMASKCleared = IMASKCleared
                   || ((dsp_flags & IMASK) && !(data & IMASK));
                dsp_flags = (data & ~IMASK) | ((data & IMASK) ? (dsp_flags & IMASK) : 0);
+               /* virtualjaguar_hw_hazards: log only, changes nothing. */
+               BusHazardFlagsWrite(DSP, oldFlags, dsp_flags, who);
                dsp_flag_z = dsp_flags & 0x01;
                dsp_flag_c = (dsp_flags >> 1) & 0x01;
                dsp_flag_n = (dsp_flags >> 2) & 0x01;
@@ -1661,24 +1676,77 @@ bool DSPIsRunning(void)
 	return (DSP_RUNNING ? true : false);
 }
 
+/* See risc_pipe_counters.h.  A plain copy of the diagnostic counters;
+ * the emulation never reads them.  dsp_exec_opcode_count already
+ * includes delay slots. */
+void DSPGetPipeCounters(struct RiscPipeCounters *out)
+{
+	if (!out)
+		return;
+	out->opcodes     = dsp_exec_opcode_count;
+	out->delay_slots = 0;	/* included in the count, not split out */
+	out->issue       = dsp_pipe_issue_total;
+	out->ticks       = dsp_pipe_ticks_total;
+	out->stall_total = dsp_pipe_stall_total;
+	out->stall_score = dsp_pipe_stall_score;
+	out->stall_raw   = dsp_pipe_stall_raw;
+	out->stall_port  = dsp_pipe_stall_port;
+	out->stall_flags = dsp_pipe_stall_flags;
+	out->stall_extra = dsp_pipe_stall_extra;
+	out->ext         = dsp_pipe_ext_total;
+	out->stall_wall  = dsp_pipe_stall_wall;
+	out->stall_score_wall = dsp_pipe_stall_score_wall;
+	out->raw_by_op   = dsp_pipe_raw_by_op;
+	out->score_by_op = dsp_pipe_score_by_op;
+}
+
 uint8_t * DSPGetRAM(void)
 {
 	return dsp_ram_8;
 }
 
+/* The D_FLAGS register value with the live N/C/Z bits (dsp_flag_n/c/z)
+ * merged in, storing nothing -- see GPUGetFlags in src/tom/gpu.c. */
 uint32_t DSPGetFlags(void)
 {
-	return dsp_flags;
+	return (dsp_flags & 0xFFFFFFF8) | ((uint32_t)dsp_flag_n << 2)
+		| ((uint32_t)dsp_flag_c << 1) | (uint32_t)dsp_flag_z;
 }
 
-/* Write side of DSPGetFlags, added for the GDB stub (issue #652). A raw
- * poke of dsp_flags -- see GPUSetFlags in src/tom/gpu.c for why this
- * bypasses the D_FLAGS MMIO write path (interrupt-mask side effects a
- * debugger write should not trigger as a side effect of merely wanting
- * to see a different N/C/Z combination). */
+/* See dsp.h.  Pure reads: nothing here is written (the D_FLAGS and D_CTRL
+ * MMIO reads are not: the first writes the live flags back, the second
+ * runs the HLE DSPGO auto-clear). */
+void DSPDbgGetRegs(DSPDbgRegs *o) {
+	if (!o)
+		return;
+	o->flags = ((dsp_flags & 0xFFFFFFF8) | ((dsp_flag_n ? 1u : 0u) << 2) | ((dsp_flag_c ? 1u : 0u) << 1) | (dsp_flag_z ? 1u : 0u)) & 0xFFFFC1FF;
+	o->mtxc = dsp_matrix_control;
+	o->mtxa = dsp_pointer_to_matrix;
+	o->end = dsp_data_organization;
+	o->mod = dsp_modulo;
+	o->remain = dsp_remain;
+	o->divctrl = dsp_div_control;
+	o->acc_hi = (uint32_t)(int32_t)(int8_t)(uint8_t)((dsp_acc >> 32) & 0xFF);
+	o->acc_lo = (uint32_t)(dsp_acc & 0xFFFFFFFFu);
+}
+
+/* Write side of DSPGetFlags, added for the GDB stub (issue #652) and
+ * used by the debug interface's set_reg.  Leaves the flags word, the
+ * live N/C/Z bits and the register bank as a host write of the same
+ * value to D_FLAGS leaves them -- see GPUSetFlags in src/tom/gpu.c for
+ * what it deliberately does not do (latch clears via the CINT strobes,
+ * IMASK set by a bus write being ignored).  An IMASK this clears arms
+ * the same deferred re-check a host write arms (IMASKCleared): nothing
+ * is dispatched here, DSPExec services it at its next boundary. */
 void DSPSetFlags(uint32_t v)
 {
-	dsp_flags = v;
+	IMASKCleared = IMASKCleared
+		|| ((dsp_flags & IMASK) && !(v & IMASK));
+	dsp_flags  = v;
+	dsp_flag_z = (uint8_t)(v & ZERO_FLAG);
+	dsp_flag_c = (uint8_t)((v & CARRY_FLAG) >> 1);
+	dsp_flag_n = (uint8_t)((v & NEGA_FLAG) >> 2);
+	DSPUpdateRegisterBanks();
 	/* the enables now hold what the debugger chose (see GPUSetFlags) */
 	dspFlagsWritten = 1;
 }
@@ -1758,6 +1826,8 @@ void DSPReset(void)
 	dsp_pipe_stall_extra  = 0;
 	dsp_pipe_issue_total  = 0;
 	dsp_pipe_ticks_total  = 0;
+	dsp_pipe_stall_wall   = 0;
+	dsp_pipe_stall_score_wall = 0;
 	{
 		unsigned k;
 		for (k = 0; k < 64; k++)

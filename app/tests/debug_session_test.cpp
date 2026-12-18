@@ -7,6 +7,7 @@
 #include "debug_session.h"
 
 #include <chrono>
+#include <cstddef>
 #include <cstdarg>
 #include <cstdio>
 #include <string>
@@ -621,6 +622,19 @@ static void testCoreWrappers() {
     DebugCore d;
     d.setIface(&old);
     CHECK(d.texReplaceReload() == -1, "texReplaceReload: -1 when the core does not offer it");
+    std::string hw;
+    CHECK(c.hwDumpSupported() && c.hwDump(VJ_DBG_HWDUMP_JSON, hw) && hw == "{\"meta\":{\"format_version\":1}}\n" &&
+              m.hwDumps == 2 && m.hwDumpFlags == VJ_DBG_HWDUMP_JSON,
+          "hw_dump: a size query, then the whole JSON dump");
+    CHECK(c.hwDump(0, hw) && hw.compare(0, 6, "[meta]") == 0, "hw_dump: text");
+    m.hwDumpNoContent = true;
+    CHECK(!c.hwDump(VJ_DBG_HWDUMP_JSON, hw) && hw.empty(), "hw_dump: false and empty without content");
+    m.hwDumpNoContent = false;
+    vj_debug_iface shorter = *m.iface();
+    shorter.size = (unsigned)offsetof(vj_debug_iface, hw_dump);   // a core built before hw_dump
+    DebugCore e;
+    e.setIface(&shorter);
+    CHECK(!e.hwDumpSupported() && !e.hwDump(VJ_DBG_HWDUMP_JSON, hw), "hw_dump: not offered by an older core");
     vj_debug_region reg;
     CHECK(c.region(0, reg) && reg.name, "region");
     c.setIface(nullptr);

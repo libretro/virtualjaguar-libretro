@@ -67,7 +67,7 @@ key, so the list itself can be trusted before the hashes in it are:
 
 ```bash
 # The public key is docs/release-signing.pub in the repository and on
-# https://jaguar.provenance-emu.com/download.html
+# https://virtualjaguar.org/download.html
 minisign -Vm SHA256SUMS.txt -p release-signing.pub
 ```
 

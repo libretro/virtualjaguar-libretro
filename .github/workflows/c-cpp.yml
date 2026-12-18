@@ -769,8 +769,8 @@ jobs:
           src\tom\gpu.c src\core\jaguar.c src\jerry\jerry.c src\tom\tom.c src\tom\op.c ^
           src\cd\cdintf.c src\cd\cdrom.c src\core\crc32.c src\core\biosdb.c src\core\event.c ^
           src\jerry\eeprom.c src\core\filedb.c src\jerry\joystick.c src\core\settings.c ^
-          src\core\memtrack.c src\core\vjag_memory.c src\core\cheat.c src\core\bus_profile.c ^
-          src\core\universalhdr.c src\jerry\wavetable.c src\jerry\voicemodem.c src\core\vj_frontend_ext.c src\debug\vjdebug.c ^
+          src\core\memtrack.c src\core\vjag_memory.c src\core\cheat.c src\core\bus_profile.c src\core\perf_advisor.c ^
+          src\core\universalhdr.c src\jerry\wavetable.c src\jerry\voicemodem.c src\core\vj_frontend_ext.c src\debug\vjdebug.c src\debug\hwdump.c ^
           src\bios\jagbios.c ^
           src\bios\jagbios_m.c ^
           src\bios\budboot\budboot.c ^

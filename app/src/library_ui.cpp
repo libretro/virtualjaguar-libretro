@@ -1216,7 +1216,8 @@ void drawServerGrid(App& app, LibraryService& svc, ContentServerTab& tab, const 
         const ecs::Game& g = tab.games[i];
         if (tab.filter == 1 && ecs::isDisc(g)) continue;
         if (tab.filter == 2 && !ecs::isDisc(g)) continue;
-        if (!needle.empty() && lower(g.name).find(needle) == std::string::npos) continue;
+        if (!needle.empty() && lower(g.name).find(needle) == std::string::npos &&
+            lower(ecs::fileName(g)).find(needle) == std::string::npos) continue;   // name or file name, as in the local library
         shown.push_back((int)i);
     }
     const float fs = ImGui::GetFontSize();

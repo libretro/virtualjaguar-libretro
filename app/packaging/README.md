@@ -129,10 +129,12 @@ committed as `docs/release-signing.pub` and shown on the site's Download page; t
 same key. Without the secret the step prints a loud warning and ships no signature; once the public key
 is committed the gate below fails a tag or `release/**` build that lacks the signature.
 
-The maintainer generates the key on their own machine. `minisign` is in Homebrew and in Ubuntu 23.04+:
+The maintainer generates the key on their own machine. `minisign` is in Homebrew and in Ubuntu 23.04+.
+The key must be Ed25519: minisign 2.0 makes post-quantum SLH-DSA keys by default, which 0.12 and older
+cannot verify, so pass `-E` there (0.12 and older have no `-E` and always make Ed25519 keys):
 
 ```sh
-minisign -G -p docs/release-signing.pub -s ~/.minisign/virtualjaguar-release.key   # asks for a password
+minisign -G -E -p docs/release-signing.pub -s ~/.minisign/virtualjaguar-release.key   # asks for a password
 cat docs/release-signing.pub                     # two lines; the second is the key itself
 gh secret set MINISIGN_SECRET_KEY --repo libretro/virtualjaguar-libretro < ~/.minisign/virtualjaguar-release.key
 gh secret set MINISIGN_PASSWORD   --repo libretro/virtualjaguar-libretro   # paste the password
@@ -157,7 +159,7 @@ sections zeroed and runs `gpg --verify`, on Linux or macOS. The public key is co
 `docs/release-signing-appimage.asc`; once it is, the gate requires every AppImage to be signed by it.
 
 ```sh
-gpg --quick-generate-key "Virtual Jaguar release signing <releases@jaguar.provenance-emu.com>" ed25519 sign never
+gpg --quick-generate-key "Virtual Jaguar release signing <releases@virtualjaguar.org>" ed25519 sign never
 gpg --armor --export  "Virtual Jaguar release signing" > docs/release-signing-appimage.asc
 gpg --armor --export-secret-keys "Virtual Jaguar release signing" \
   | gh secret set APPIMAGE_GPG_PRIVATE_KEY --repo libretro/virtualjaguar-libretro

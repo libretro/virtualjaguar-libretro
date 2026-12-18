@@ -219,7 +219,7 @@ static void testThumbnailNames() {
 
     // the site mirror serves the same layout under "Atari - Jaguar CD"
     CHECK_EQ(lib::thumbnailUrl("Named_Boxarts", "Myst (USA)", lib::kMirrorBase, lib::kThumbSystemCd),
-             "https://jaguar.provenance-emu.com/thumbnails/Atari%20-%20Jaguar%20CD/Named_Boxarts/Myst%20%28USA%29.png");
+             "https://virtualjaguar.org/thumbnails/Atari%20-%20Jaguar%20CD/Named_Boxarts/Myst%20%28USA%29.png");
     CHECK_EQ(lib::thumbnailCachePath("/data/", "Named_Titles", "Myst (USA)", lib::kThumbSystemCd),
              "/data/thumbnails/Atari - Jaguar CD/Named_Titles/Myst (USA).png");   // the mirror has its own cache folder
     CHECK_EQ(lib::thumbnailMissPath("/data/", "Named_Titles", "Myst (USA)", lib::kThumbSystemCd),

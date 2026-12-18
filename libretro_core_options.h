@@ -248,7 +248,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
       "virtualjaguar_hw_hazards",
       "Hardware Hazard Checks (Developers)",
       NULL,
-      "For homebrew developers: watch for code the Atari documentation says is unreliable on a real console, which this core otherwise runs cleanly. 'Warn' logs each place once per rule and changes nothing. 'Strict' also makes it fail the way the console can, so a hazard shows up here instead of only on hardware. Checked now: a GPU/DSP flags store in the delay slot of a taken jump that switches the register bank (the branch target can run in the old bank; JTRM v8 p.140), an indexed load/store in a jump's delay slot with interrupts enabled (warned only), a move/moveq to a register a load or divide is still writing (the late result lands last, JTRM bug 13; strict makes a divide's result win), a register write between two mmult instructions and an mmult with an external load still pending (both reported, unconfirmed, in JTRM v8 p.140; warned only), a GPU/DSP started before its flags register's interrupt enables were ever written (warned only), and GameDrive calls the real cartridge hangs on (a read into a buffer not on a 4-byte boundary, a read past the end of a file, a sixth open file, a second debug string with nothing reading the USB port). Leave Off for playing games.",
+      "For homebrew developers: watch for code the Atari documentation says is unreliable on a real console, which this core otherwise runs cleanly. 'Warn' logs each place once per rule and changes nothing. 'Strict' also makes it fail the way the console can, so a hazard shows up here instead of only on hardware. Checked now: a GPU/DSP flags store in the delay slot of a taken jump that switches the register bank (the branch target can run in the old bank; JTRM v8 p.140), an indexed load/store in a jump's delay slot with interrupts enabled (warned only), a move/moveq to a register a load or divide is still writing (the late result lands last, JTRM bug 13; strict makes a divide's result win), a register write between two mmult instructions and an mmult with an external load still pending (both reported, unconfirmed, in JTRM v8 p.140; warned only), a GPU/DSP started before its flags register's interrupt enables were ever written (warned only), and GameDrive calls the real cartridge hangs on (a read into a buffer not on a 4-byte boundary, a read past the end of a file, a sixth open file, a second debug string with nothing reading the USB port). Bus checks, logged only in both modes: a DSP long store to DRAM with no external load after it, a DSP load/store with DMAEN set, a GPU load/store with DMAEN or a blit with BUSHI during active display (TRM bug 24, black stripes), a 68000 read of G_FLAGS, a GPU/DSP read of cartridge ROM during play, and a phrase-mode blit below 8bpp (never ends); each line gives processor, PC and cycle. Leave Off for playing games.",
       NULL,
       "diagnostics",
       {
@@ -274,6 +274,39 @@ struct retro_core_option_v2_definition option_defs_us[] = {
          { NULL, NULL },
       },
       "disabled"
+   },
+   {
+      "virtualjaguar_advisor",
+      "Performance Adviser (Developers)",
+      NULL,
+      "For homebrew developers: what slows your game down. Every report interval it sums up who held the bus (Object Processor, blitter, GPU, DSP, 68000, refresh, idle), how many instructions the 68000, GPU and DSP ran per field, how long the 68000 waited for the bus, GPU/DSP loads and stores outside local RAM, pipeline stalls by cause (with GPU/DSP Pipeline Timing on), blits per field and their setup cost, and milliseconds per field per processor, then lists ranked hints with their cost, an estimated saving and the rule behind each. 'Log' writes the report to the frontend log. 'JSON File' appends one JSON object per report to virtualjaguar-advisor.jsonl in the save directory. Set DRAM Timing to Measured for the bus numbers. Changes nothing about emulation. Leave Off for playing games.",
+      NULL,
+      "diagnostics",
+      {
+         { "disabled", "Off" },
+         { "log",      "Log" },
+         { "json",     "JSON File" },
+         { "both",     "Log + JSON File" },
+         { NULL, NULL },
+      },
+      "disabled"
+   },
+   {
+      "virtualjaguar_advisor_interval",
+      "Performance Adviser Report Interval",
+      NULL,
+      "How many fields (60 a second on NTSC, 50 on PAL) each Performance Adviser report covers.",
+      NULL,
+      "diagnostics",
+      {
+         { "60",   "60 fields" },
+         { "120",  "120 fields" },
+         { "300",  "300 fields" },
+         { "600",  "600 fields" },
+         { "1800", "1800 fields" },
+         { NULL, NULL },
+      },
+      "300"
    },
    /* Speed category, ordered by what a user should try first: the two
     * free fast-forwards (identical output, less work), then the two

@@ -10,7 +10,14 @@
 #       the default DRAM Timing ("measured");
 #   (c) DETERMINISM: two runs of the same command are byte-identical once
 #       the "host" object (wall-clock numbers) is removed;
-#   (d) a ROM the core rejects gives a non-zero exit and no JSON.
+#   (d) a ROM the core rejects gives a non-zero exit and no JSON;
+#   (e) --dump-hw (docs/hw-state-dump.md) leaves the emulation alone: the
+#       report, video_hash included, is byte-identical (host cut) with and
+#       without a dump, and the JSON dump parses with every section in it;
+#   (f) --out naming the --dump-hw-out file (same string, or a second name
+#       for it) is refused and never truncates the dump.
+#   (g) --advisor adds an "advisor" object for exactly the measured
+#       window and changes no other emulated number.
 #
 # Works with a plain `make` core and with a TEST_EXPORTS=1 core.
 #
@@ -97,7 +104,7 @@ for key, kind in (("schema_version", int), ("rom", str), ("rom_size", int),
                   ("refresh_hz", num), ("unique_frames", int),
                   ("game_fps", num), ("game_frame_runs", int),
                   ("game_frame_ms_avg", num), ("game_frame_ms_worst", num),
-                  ("bus", dict), ("host", dict)):
+                  ("video_hash", str), ("bus", dict), ("host", dict)):
     need(d, key, kind)
 if "load_state" not in d:
     sys.exit("FAIL: missing key load_state")
@@ -134,6 +141,7 @@ def expect(cond, what):
 expect(d["schema_version"] == 1, "schema_version != 1")
 expect(d["rom"] == "yarc.j64", "rom is %r" % d["rom"])
 expect(re.fullmatch(r"[0-9a-f]{8}", d["rom_crc32"]), "rom_crc32 format")
+expect(re.fullmatch(r"[0-9a-f]{16}", d["video_hash"]), "video_hash format")
 expect(d["dram_timing"] == "measured", "dram_timing default not measured")
 expect(d["options"].get("virtualjaguar_dram_timing") == "measured",
        "options lacks the dram_timing default")
@@ -174,6 +182,51 @@ if [ -s "$WORK/b.stdout" ]; then
     exit 1
 fi
 
+# (g) --advisor: an "advisor" object for exactly the measured window, and
+# every other emulated number unchanged (the adviser only observes).
+"$BENCH" "$CORE" "$ROM" "${ARGS[@]}" --advisor --out "$WORK/c.json" \
+    2> "$WORK/c.err" || {
+    echo "FAIL: vjbench --advisor exited non-zero" >&2
+    cat "$WORK/c.err" >&2
+    exit 1
+}
+python3 - "$WORK/a.json" "$WORK/c.json" <<'PY'
+import json
+import sys
+
+a, c = (json.load(open(p)) for p in sys.argv[1:3])
+def expect(cond, what):
+    if not cond:
+        sys.exit("FAIL: --advisor: " + what)
+
+expect("advisor" not in a, "advisor present without --advisor")
+adv = c.get("advisor")
+expect(isinstance(adv, dict), "advisor is %r" % (adv,))
+expect(adv.get("partial") is False and adv.get("frames") == 90
+       and adv.get("first_frame") == 30, "window is not the measured frames")
+for key in ("bus_share_pct", "m68k", "gpu", "dsp", "blitter", "op", "game",
+            "ms_per_field", "hints"):
+    expect(key in adv, "missing advisor." + key)
+expect(adv.get("bus_measured") is True, "bus not measured")
+op = adv["op"]
+expect(op["lines_per_field"] > 0 and op["objects_per_line"] > 0,
+       "OP objects per line not counted: %r" % (op,))
+game = adv["game"]
+# The adviser's picture signal and vjbench's own frame hash must agree.
+expect(game["fps_source"] == "picture" and game["picture_fields"] == 90,
+       "fps not from the picture: %r" % (game,))
+expect(game["new_pictures"] == c["unique_frames"],
+       "adviser new_pictures %r != vjbench unique_frames %r"
+       % (game["new_pictures"], c["unique_frames"]))
+expect(isinstance(adv["hints"], list), "hints is not a list")
+for d in (a, c):
+    d.pop("host", None)
+    d.pop("advisor", None)
+expect(a == c, "the emulated numbers changed with the adviser on")
+print("vjbench_test: --advisor ok, %d hint(s), emulation unchanged"
+      % len(adv["hints"]))
+PY
+
 # (d) a rejected ROM: non-zero exit, a message, no JSON.
 head -c 64 "$ROM" > "$WORK/bad.j64"
 if "$BENCH" "$CORE" "$WORK/bad.j64" --frames 5 --warmup 0 \
@@ -191,11 +244,87 @@ if ! grep -q "vjbench: the core failed to load ROM" "$WORK/bad.err"; then
     exit 1
 fi
 
+# (e) --dump-hw: same report with and without a dump, text and JSON.
+"$BENCH" "$CORE" "$ROM" "${ARGS[@]}" --dump-hw 60 --dump-hw-format json \
+    --dump-hw-out "$WORK/hw.json" > "$WORK/c.json" 2> "$WORK/c.err" || {
+    echo "FAIL: vjbench --dump-hw (json) exited non-zero" >&2
+    cat "$WORK/c.err" >&2
+    exit 1
+}
+"$BENCH" "$CORE" "$ROM" "${ARGS[@]}" --dump-hw 0 \
+    > "$WORK/d.json" 2> "$WORK/hw.txt" || {
+    echo "FAIL: vjbench --dump-hw (text, stderr) exited non-zero" >&2
+    cat "$WORK/hw.txt" >&2
+    exit 1
+}
+python3 - "$WORK/a.json" "$WORK/c.json" "$WORK/d.json" "$WORK/hw.json" \
+    "$WORK/hw.txt" <<'PY'
+import json
+import re
+import sys
+
+host_re = re.compile(r',\s*"host":\{[^{}]*\}\}\s*\Z')
+cut = [host_re.sub("}\n", open(p).read()) for p in sys.argv[1:4]]
+if not (cut[0] == cut[1] == cut[2]):
+    sys.exit("FAIL: --dump-hw changed the emulation (report differs):\n%s\n---\n%s"
+             % (cut[0], cut[1] if cut[0] != cut[1] else cut[2]))
+hw = json.load(open(sys.argv[4]))
+for sec in ("meta", "tom", "op_list", "blitter", "jerry", "interrupts",
+            "gpu", "dsp", "m68k"):
+    if sec not in hw:
+        sys.exit("FAIL: hw dump lacks section %s" % sec)
+if hw["meta"]["frame"] != 60:
+    sys.exit("FAIL: hw dump frame is %r, expected 60" % hw["meta"]["frame"])
+if hw["tom"]["timing"]["line_rate_hz"] <= 0 or hw["op_list"]["objects"] < 1:
+    sys.exit("FAIL: hw dump timing / op list empty")
+if len(hw["gpu"]["bank0"]) != 32 or len(hw["m68k"]["d"]) != 8:
+    sys.exit("FAIL: hw dump register arrays")
+txt = open(sys.argv[5]).read()
+if "[m68k]" not in txt or "[op_list]" not in txt:
+    sys.exit("FAIL: text hw dump on stderr lacks sections")
+print("vjbench_test: --dump-hw leaves the report (video_hash %s) identical"
+      % json.loads(cut[0])["video_hash"])
+PY
+
+# (f) --out must never truncate the --dump-hw-out file.  The same string is
+# a usage error before the run (exit 2, nothing written); a second name for
+# it (here with a "./" in it, the file does not exist yet) is caught once
+# the dump exists: exit 1, the dump kept intact, no report.
+if "$BENCH" "$CORE" "$ROM" --warmup 0 --frames 2 --dump-hw 1 \
+        --dump-hw-out "$WORK/same.out" --out "$WORK/same.out" \
+        > "$WORK/same.stdout" 2> "$WORK/same.err"; then
+    echo "FAIL: vjbench accepted the same file for --out and --dump-hw-out" >&2
+    exit 1
+elif [ $? -ne 2 ] || [ -e "$WORK/same.out" ] || [ -s "$WORK/same.stdout" ]; then
+    echo "FAIL: same --out/--dump-hw-out: want exit 2 and nothing written" >&2
+    exit 1
+fi
+if "$BENCH" "$CORE" "$ROM" --warmup 0 --frames 2 --dump-hw 1 \
+        --dump-hw-format json --dump-hw-out "$WORK/alias.out" \
+        --out "$WORK/./alias.out" \
+        > "$WORK/alias.stdout" 2> "$WORK/alias.err"; then
+    echo "FAIL: vjbench accepted a second name of --dump-hw-out as --out" >&2
+    exit 1
+fi
+python3 - "$WORK/alias.out" <<'PY2'
+import json
+import sys
+d = json.load(open(sys.argv[1]))
+if "schema_version" in d or "meta" not in d:
+    sys.exit("FAIL: --out overwrote the --dump-hw-out file")
+PY2
+if [ -s "$WORK/alias.stdout" ]; then
+    echo "FAIL: vjbench printed a report after refusing --out" >&2
+    exit 1
+fi
+
 # A typo in the script must fail, not print a benchmark of something else.
 for BAD in "--frames 12abc" "--frames" "--press" "--load-state" \
            "--warmup 4294967295" "--warmup 5x" "--press nope:a:1" \
            "--press 10:a:x" "--press 10:a:0" "--press 10" \
-           "--frmaes 10" "extra-positional"; do
+           "--frmaes 10" "extra-positional" "--dump-hw" "--dump-hw x" \
+           "--dump-hw 5 --dump-hw 6" "--dump-hw-format xml" \
+           "--dump-hw 100000"; do
     # $BAD deliberately unquoted: it is a flag plus an optional value.
     if "$BENCH" "$CORE" "$ROM" $BAD > "$WORK/arg.json" 2> "$WORK/arg.err"; then
         echo "FAIL: vjbench accepted '$BAD'" >&2
@@ -231,6 +360,76 @@ if VJ_BUS_PROFILE="$WORK/stale.jsonl" "$BENCH" "$WORK/no-such-core.so" "$ROM" \
 fi
 if [ -e "$WORK/stale.jsonl" ]; then
     echo "FAIL: an earlier run's bus profile was left in place" >&2
+    exit 1
+fi
+
+# A report left at VJ_ADVISOR by an earlier run survives a run that fails
+# (here: no core), and no temp file is left beside it.
+mkdir "$WORK/adv"
+echo '{"earlier":true}' > "$WORK/adv/report.jsonl"
+if VJ_ADVISOR="$WORK/adv/report.jsonl" "$BENCH" "$WORK/no-such-core.so" \
+        "$ROM" --frames 5 > "$WORK/adv.json" 2> "$WORK/adv.err"; then
+    echo "FAIL: vjbench exited 0 without a core (VJ_ADVISOR)" >&2
+    exit 1
+fi
+if [ "$(cat "$WORK/adv/report.jsonl")" != '{"earlier":true}' ]; then
+    echo "FAIL: a failed run removed or changed the earlier adviser report" >&2
+    exit 1
+fi
+# A run that succeeds replaces it with this run's report, and the JSON
+# carries the same report.
+VJ_ADVISOR="$WORK/adv/report.jsonl" "$BENCH" "$CORE" "$ROM" --warmup 5 \
+    --frames 10 > "$WORK/adv.json" 2> "$WORK/adv.err" || {
+    echo "FAIL: vjbench with VJ_ADVISOR set exited non-zero" >&2
+    cat "$WORK/adv.err" >&2
+    exit 1
+}
+if [ "$(ls -A "$WORK/adv")" != "report.jsonl" ]; then
+    echo "FAIL: temp files left beside VJ_ADVISOR: $(ls -A "$WORK/adv")" >&2
+    exit 1
+fi
+python3 - "$WORK/adv.json" "$WORK/adv/report.jsonl" <<'PY'
+import json
+import sys
+
+bench = json.load(open(sys.argv[1]))
+lines = [json.loads(l) for l in open(sys.argv[2]) if l.strip()]
+if "earlier" in lines[0]:
+    sys.exit("FAIL: VJ_ADVISOR still holds the earlier report")
+full = [l for l in lines if l.get("partial") is False]
+if not full or bench.get("advisor") != full[0]:
+    sys.exit("FAIL: VJ_ADVISOR file and \"advisor\" disagree")
+PY
+
+# A run whose --out cannot be written fails and keeps the report already
+# at VJ_ADVISOR: it is replaced only after the JSON is out.
+cp "$WORK/adv/report.jsonl" "$WORK/adv-before.jsonl"
+if VJ_ADVISOR="$WORK/adv/report.jsonl" "$BENCH" "$CORE" "$ROM" --warmup 5 \
+        --frames 10 --out "$WORK/no-such-dir/out.json" \
+        2> "$WORK/adv-out.err"; then
+    echo "FAIL: vjbench exited 0 with an unwritable --out (VJ_ADVISOR)" >&2
+    exit 1
+fi
+if ! cmp -s "$WORK/adv/report.jsonl" "$WORK/adv-before.jsonl"; then
+    echo "FAIL: a run whose --out failed replaced the adviser report" >&2
+    exit 1
+fi
+if [ "$(ls -A "$WORK/adv")" != "report.jsonl" ]; then
+    echo "FAIL: temp files left beside VJ_ADVISOR after a failed --out:" \
+        "$(ls -A "$WORK/adv")" >&2
+    exit 1
+fi
+
+# A VJ_ADVISOR path too long for the temp file beside it is refused
+# (exit 2, no JSON), never silently swapped for another destination.
+LONGP="$WORK/adv/$(printf 'x%.0s' $(seq 1 1010))"
+rc=0
+VJ_ADVISOR="$LONGP" "$BENCH" "$CORE" "$ROM" --frames 5 \
+    > "$WORK/long.json" 2> "$WORK/long.err" || rc=$?
+if [ "$rc" -ne 2 ] || [ -s "$WORK/long.json" ] \
+        || ! grep -q "VJ_ADVISOR path is too long" "$WORK/long.err"; then
+    echo "FAIL: a too-long VJ_ADVISOR path was not refused (rc=$rc)" >&2
+    cat "$WORK/long.err" >&2
     exit 1
 fi
 

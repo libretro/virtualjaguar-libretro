@@ -32,6 +32,7 @@
 #include "blitter.h"
 #include "texreplace.h"
 #include "settings.h"
+#include "hwdump.h"
 
 /* The stock CRY -> XRGB table the renderer uses (tom.c). */
 extern uint32_t CRY16ToRGB32[0x10000];
@@ -549,7 +550,9 @@ static int VJDbgHaltReason(void)
       return VJ_DBG_STOP_NONE;
    if (r == GDB_STOP_STEP)
       return VJ_DBG_STOP_STEP;
-   if (r == GDB_STOP_USER)
+   /* A socket client's ^C is a halt someone asked for, like halt_next(),
+    * not a breakpoint hit. */
+   if (r == GDB_STOP_USER || r == GDB_STOP_INTERRUPT)
       return VJ_DBG_STOP_USER;
    if (r == GDB_STOP_WATCHPOINT)
       return VJ_DBG_STOP_WATCHPOINT;
@@ -606,6 +609,18 @@ static unsigned int VJDbgFrame(void)
    return vjDebugFrame;
 }
 
+static int VJDbgHwDump(char *out, unsigned int max, unsigned int flags)
+{
+   if (!vjdbg_loaded)
+   {
+      if (out && max > 0)
+         out[0] = '\0';
+      return VJ_DBG_ERR_STATE;
+   }
+   return VJHwDump(out, max, (flags & VJ_DBG_HWDUMP_JSON) ? VJ_HWDUMP_JSON : 0u,
+                   vjDebugFrame);
+}
+
 /* ------------------------------------------------------------------ */
 /* The interface and its lifecycle                                      */
 /* ------------------------------------------------------------------ */
@@ -643,6 +658,7 @@ const struct vj_debug_iface *VJDebugIface(void)
       vjdbg_iface.halt_reason       = VJDbgHaltReason;
       vjdbg_iface.watch_set         = VJDbgWatchSet;
       vjdbg_iface.watch_clear       = VJDbgWatchClear;
+      vjdbg_iface.hw_dump           = VJDbgHwDump;
       vjdbg_iface_ready = 1;
    }
    return &vjdbg_iface;

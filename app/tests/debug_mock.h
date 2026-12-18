@@ -94,6 +94,7 @@ public:
         iface_.halt_reason = &MockDebugIface::sHaltReason;
         iface_.watch_set = &MockDebugIface::sWatchSet;
         iface_.watch_clear = &MockDebugIface::sWatchClear;
+        iface_.hw_dump = &MockDebugIface::sHwDump;
         prev_ = current();
         current() = this;
     }
@@ -127,6 +128,8 @@ public:
     bool watchHeldByGdb = false;                         // a gdb client holds the slot: watch_set() answers 0
     bool refuseAttach = false;                           // attach() answers 0
     bool opReady = true;                                 // op_snapshot_get() returns -1 while false
+    unsigned hwDumps = 0, hwDumpFlags = 0;               // hw_dump() calls, and the flags of the last one
+    bool hwDumpNoContent = false;                        // hw_dump() answers VJ_DBG_ERR_STATE
     void clearOpSnapshot() { op_.clear(); }              // op_snapshot_get() then returns 0 (an older core / no list)
 
     // Plays the core's halt loop: calls the attached host's halt_pump (as GDBHalt does every
@@ -477,6 +480,21 @@ private:
     static unsigned sFrame() {
         MockDebugIface* m = M();
         return m ? m->frame : 0;
+    }
+    // snprintf semantics, as the core's: the whole length back, at most max bytes written, NUL-terminated.
+    static int sHwDump(char* out, unsigned max, unsigned flags) {
+        MockDebugIface* m = M();
+        if (!m || m->hwDumpNoContent) return VJ_DBG_ERR_STATE;
+        m->hwDumps++;
+        m->hwDumpFlags = flags;
+        const char* text = (flags & VJ_DBG_HWDUMP_JSON) ? "{\"meta\":{\"format_version\":1}}\n" : "[meta]\nformat_version 1\n";
+        const size_t n = std::strlen(text);
+        if (out && max) {
+            const size_t k = n < max - 1 ? n : max - 1;
+            std::memcpy(out, text, k);
+            out[k] = '\0';
+        }
+        return (int)n;
     }
 
     std::vector<uint8_t> dram_, cart_, bios_, butch_, regwin_;

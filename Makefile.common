@@ -77,6 +77,7 @@ SOURCES_C :=  \
 	$(CORE_DIR)/src/core/bus_profile.c \
 	$(CORE_DIR)/src/core/cheat.c \
 	$(CORE_DIR)/src/core/crc32.c \
+	$(CORE_DIR)/src/core/perf_advisor.c \
 	$(CORE_DIR)/src/core/perf_counters.c \
 	$(CORE_DIR)/src/core/perf_iface.c \
 	$(CORE_DIR)/src/core/crash_detect.c \
@@ -115,6 +116,7 @@ SOURCES_C :=  \
 	$(CORE_DIR)/src/debug/gdbstub.c \
 	$(CORE_DIR)/src/debug/gdbtarget.c \
 	$(CORE_DIR)/src/debug/vjdebug.c \
+	$(CORE_DIR)/src/debug/hwdump.c \
 	$(CORE_DIR)/src/debug/gdbsock.c
 
 # SIMD-accelerated blitter operations: select arch-specific implementation.

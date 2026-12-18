@@ -105,6 +105,9 @@ Build: `cc -O2 -Wall -std=c99 $(INCFLAGS) -o test_foo test_foo.c test/harness/ha
   shares for the measured frames, plus host `retro_run` ms under `host`. Defaults
   `virtualjaguar_dram_timing=measured` (bus numbers are zero without it), which is not the core
   default. `test/tools/vjbench_test.sh` (schema + determinism on yarc) runs in `make test`.
+  `--dump-hw N [--dump-hw-format json] [--dump-hw-out F]` adds a decoded hardware-state dump
+  (TOM/OP list/blitter/JERRY/IRQs/GPU/DSP/68K) once frame N has run, without changing the
+  emulation (`video_hash` identical); fields in `docs/hw-state-dump.md`.
 - `test/tools/corpus_ab_sweep.sh` — A/B two cores across a ROM corpus, comparing the **full**
   framebuffer hash stream: `corpus_ab_sweep.sh <base-core> <new-core> [rom-dir]`
   (`FRAMES`, `TMO`, `VJ_ROMS`). Use it before merging anything that touches rendering. Two guards,
@@ -276,6 +279,10 @@ heartbeat every 600 frames). Cost enabled: one indirect call + ~256-px hash/fram
   wait/spin loop (Super Burnout spins ~446k GPU ops/frame at one sampled PC — the #378 false
   positive; regression `test/tools/test_wedge_spin`).
 - `video_stall` — FB hash unchanged 300 frames while a processor runs.
+- `deadlock` — FB hash unchanged 300 frames AND no 68K/GPU/DSP progress (each stopped, issuing
+  nothing, in STOP, or polling within 64 bytes, and no polled value changing); no joypad reads, no
+  CD FIFO drain. One line names each processor's state, PC, cycle and frame, and the addresses a
+  poll loop reads. Details: [`docs/hw-hazards.md`](../hw-hazards.md).
 - `cd_seek_wedge` — FIFO drain frozen 300 frames while a processor runs AND the drive still owes
   data: a seek outstanding, or a transfer still open (BUTCH low byte bits 0+1 = master + FIFO IRQ
   armed, AND I2CNTRL bit 2 = FIFO data enabled); dumps the CD trace ring. A game ends a transfer
