@@ -11,7 +11,10 @@
  * also when it shares a pump pass with a step, or follows a packet the
  * client abandoned part-way, but not when the 0x03 is data of a binary
  * X packet (not even when that X packet stalls: a stale binary frame is
- * dropped without an interrupt) -- and that a step of a 68K in STOP (which
+ * dropped without an interrupt), while a fresh '$' behind an abandoned X
+ * frame ends it there so a ^C between them halts -- and that an app's
+ * halt_next under a client's ^C is not lost when another stop answers
+ * the ^C -- and that a step of a 68K in STOP (which
  * never reaches its instruction hook) is still answered. A 'P' of the
  * GPU's and the DSP's FLAGS re-selects the register bank (REGPAGE) and
  * sets the N/C/Z the RISC branches on, and a 'G' that changes REGPAGE
@@ -84,6 +87,7 @@ typedef struct {
 
 #define APP_OP_BREAK_SET   1
 #define APP_OP_BREAK_CLEAR 2
+#define APP_OP_HALT_NEXT   3
 
 static const struct vj_debug_iface *g_if;
 static step_ctx *g_ctx;
@@ -180,25 +184,67 @@ static int wait_stop(step_ctx *c, const char *resume, char *out, int outMax)
 }
 
 /* No packet (a stray stop reply, say) arrives within ms milliseconds.
- * Returns 1 when the line stayed quiet; otherwise copies what came into
- * out and returns 0. */
+ * Returns 1 only when the wait ran out with no packet started; anything
+ * else -- a packet, a broken or truncated one, the socket closing, a
+ * receive or select error -- returns 0 with what came (or what went
+ * wrong) in out. Bytes outside a packet (acks) do not count. */
 static int expect_silence(step_ctx *c, int ms, char *out, int outMax)
 {
-    fd_set rd;
-    struct timeval tv;
+    struct timeval end, now;
     int i;
 
     out[0] = '\0';
-    for (i = 0; i < c->rxlen; i++)
-        if (c->rx[i] == '$')
-            return recv_packet(c, out, outMax) < 0;
-    FD_ZERO(&rd);
-    FD_SET(c->fd, &rd);
-    tv.tv_sec  = ms / 1000;
-    tv.tv_usec = (ms % 1000) * 1000;
-    if (select(c->fd + 1, &rd, NULL, NULL, &tv) <= 0)
-        return 1;
-    return recv_packet(c, out, outMax) < 0;
+    gettimeofday(&end, NULL);
+    end.tv_sec  += ms / 1000;
+    end.tv_usec += (ms % 1000) * 1000;
+    if (end.tv_usec >= 1000000) { end.tv_sec++; end.tv_usec -= 1000000; }
+    for (;;) {
+        fd_set rd;
+        struct timeval tv;
+        long left;
+        int sel;
+        ssize_t n;
+
+        for (i = 0; i < c->rxlen; i++)
+            if (c->rx[i] == '$') {
+                /* Not silence, whether or not it decodes (a partial one
+                 * is bounded by the socket's receive timeout). */
+                if (recv_packet(c, out, outMax) < 0)
+                    snprintf(out, (size_t)outMax, "(broken or truncated packet)");
+                return 0;
+            }
+        gettimeofday(&now, NULL);
+        left = (end.tv_sec - now.tv_sec) * 1000000L + (end.tv_usec - now.tv_usec);
+        if (left <= 0)
+            return 1;
+        tv.tv_sec  = left / 1000000L;
+        tv.tv_usec = left % 1000000L;
+        FD_ZERO(&rd);
+        FD_SET(c->fd, &rd);
+        sel = select(c->fd + 1, &rd, NULL, NULL, &tv);
+        if (sel == 0)
+            return 1;
+        if (sel < 0) {
+            if (errno == EINTR)
+                continue;
+            snprintf(out, (size_t)outMax, "(select error)");
+            return 0;
+        }
+        if (c->rxlen >= (int)sizeof(c->rx)) {
+            snprintf(out, (size_t)outMax, "(receive buffer full)");
+            return 0;
+        }
+        n = recv(c->fd, c->rx + c->rxlen, sizeof(c->rx) - (size_t)c->rxlen, 0);
+        if (n == 0) {
+            snprintf(out, (size_t)outMax, "(connection closed)");
+            return 0;
+        }
+        if (n < 0) {
+            snprintf(out, (size_t)outMax, "(receive error)");
+            return 0;
+        }
+        c->rxlen += (int)n;
+    }
 }
 
 /* Every raw byte (acks included) that arrives within ms milliseconds,
@@ -613,6 +659,32 @@ static void session(step_ctx *c)
     n = cmd(c, "p20", r, sizeof(r));
     check(c, n > 0 && strcmp(r, "00f03006") == 0, "GPU s of jr T,* stays put", r);
 
+    /* The app's halt_next of the 68K, then a client ^C on top of it (the
+     * ^C arms the same 68K one-shot) that loses the race to a GPU step:
+     * the step's stop answers the client, but the app's halt is still
+     * owed -- the next 'c' halts the 68K as a user halt. */
+    check(c, app_call(c, APP_OP_HALT_NEXT, VJ_DBG_TARGET_M68K) == 0,
+          "app halt_next(68K) while halted in the GPU", "");
+    {
+        static const char stepThenIntr[] = "$s#73\x03";
+        if (send(c->fd, stepThenIntr, sizeof(stepThenIntr) - 1, 0) !=
+            (ssize_t)(sizeof(stepThenIntr) - 1))
+            c->failed++;
+    }
+    n = wait_stop(c, NULL, r, sizeof(r));
+    check(c, n > 0 && strncmp(r, "T05", 3) == 0,
+          "GPU step wins the race with ^C over the app's halt_next (T05)", r);
+    r[0] = '\0';
+    n = wait_stop(c, "c", r, sizeof(r));
+    check(c, n > 0 && strncmp(r, "T05", 3) == 0,
+          "the app's halt_next is not lost with the client's ^C: c halts (T05)", r);
+    check(c, app_halt_reason(c) == VJ_DBG_STOP_USER,
+          "and the app sees it as its user halt", "");
+    /* Back to halted in the GPU, as the race below needs. */
+    n = wait_stop(c, "s", r, sizeof(r));
+    n = cmd(c, "p20", r, sizeof(r));
+    check(c, n > 0 && strcmp(r, "00f03006") == 0, "GPU halted on its jr T,* again", r);
+
     /* A ^C that loses the race to another stop (here the GPU step it was
      * sent right behind) is answered by that stop: its 68K one-shot must
      * not stay armed and fire later as a stop nobody asked for. */
@@ -790,6 +862,41 @@ static void session(step_ctx *c)
         n = wait_stop(c, NULL, r, sizeof(r));
         check(c, n > 0 && strncmp(r, "T02", 3) == 0,
               "a ^C straight after a stale drop (no packet first) halts with T02", r);
+
+        /* An X write abandoned part-way, then a ^C and a fresh packet
+         * before the line has been quiet for the bound: the raw '$' (never
+         * data: RSP escapes it) shows the X frame was abandoned, so it is
+         * dropped there, its 0x03 taken for the ^C it was, and the fresh
+         * packet is answered -- not all three swallowed as one frame with
+         * a bad checksum. */
+        {
+            int k, sawP = 0, stop = 0;
+            char stopR[64];
+
+            if (send_packet(c, "c") < 0)
+                c->failed++;
+            usleep(100000);
+            send(c->fd, "$X2000,4:\x01\x02", 11, 0);   /* never finished */
+            usleep(50000);
+            send(c->fd, "\x03", 1, 0);
+            usleep(50000);
+            if (send_packet(c, "p11") < 0)
+                c->failed++;
+            stopR[0] = '\0';
+            for (k = 0; k < 4 && !(stop && sawP); k++) {
+                n = recv_packet(c, r, sizeof(r));
+                if (n < 0)
+                    break;
+                if (r[0] == 'T' || r[0] == 'S') {
+                    stop = 1;
+                    snprintf(stopR, sizeof(stopR), "%s", r);
+                } else if (strcmp(r, "0000101a") == 0)
+                    sawP = 1;
+            }
+            check(c, stop && strncmp(stopR, "T02", 3) == 0,
+                  "a ^C between an abandoned X write and a fresh packet halts with T02", stopR);
+            check(c, sawP, "and the fresh packet behind it is answered", r);
+        }
 
         /* The late tail of a stale frame that ends in its '#' (checksum
          * digits never sent), with a fresh packet behind it in the same
@@ -980,6 +1087,10 @@ static int host_pump(void *user, int target, unsigned pc)
             c->appResult = g_if->break_set(VJ_DBG_TARGET_M68K, c->appAddr);
         else if (c->appOp == APP_OP_BREAK_CLEAR)
             c->appResult = g_if->break_clear(VJ_DBG_TARGET_M68K, c->appAddr);
+        else if (c->appOp == APP_OP_HALT_NEXT) {
+            g_if->halt_next((int)c->appAddr);
+            c->appResult = 0;
+        }
         c->appOp = 0;
         __sync_synchronize();
         c->appDone = 1;

@@ -165,7 +165,10 @@ packet (Ctrl-C) does the same with `T02` (also when it follows a `?` whose
 halt has not landed yet); one that arrives while halted is stale and dropped.
 A `0x03` inside a packet's frame is a Ctrl-C only when the packet is
 abandoned: inside a frame whose checksum holds, or an unfinished binary packet
-(`X` and the like), it is data. Both arm the 68K's one-shot, so the halt is on an
+(`X` and the like), it is data -- unless a raw `$` (never data: RSP escapes it)
+follows before the frame's `#`: that frame was abandoned for a new packet, so it
+is dropped there, any `0x03` in it is a Ctrl-C, and the new packet is parsed.
+Both arm the 68K's one-shot, so the halt is on an
 instruction boundary exactly like a breakpoint and a following `stepi` really
 executes one instruction. A 68K in `STOP` with interrupts masked never reaches
 its hook, so after two `GDBTargetServicePoll()` calls without the one-shot
@@ -182,7 +185,8 @@ So one-shots armed on the client's behalf (its step, `^C` or `?`) are disarmed
 as each stop reply goes out; left armed, they would halt the machine again after
 the client's next `c` with a stop reply it never asked for. One-shots armed for
 anyone else (the `gdb_wait` boot halt, `monitor halt`, the debug host's step)
-are kept.
+are kept, also when the client armed its own over one (a `^C` on top of the
+app's `halt_next`): that stop reply puts the app's one-shot back.
 
 ### `monitor` commands
 
