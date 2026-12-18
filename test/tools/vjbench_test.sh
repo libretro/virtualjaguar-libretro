@@ -18,6 +18,7 @@
 #       a window that ends after the run's last frame are refused without
 #       touching anything, and a trace the core could not write,
 #       or could not finish writing (a file that fills up), fails the run.
+#       A VJ_INSTR_TRACE inherited from the caller never reaches the core.
 #
 # Works with a plain `make` core and with a TEST_EXPORTS=1 core.
 #
@@ -301,6 +302,23 @@ for CASE in "rom:$WORK/rom.j64:$WORK/rom.j64" \
         exit 1
     fi
 done
+
+# vjbench controls the trace only through its own flags: a VJ_INSTR_TRACE
+# (and companions) inherited from the caller is cleared, not handed to the
+# core unchecked.  Here it names the ROM, which must come through intact.
+cp "$ROM" "$WORK/rom.j64"
+if ! VJ_INSTR_TRACE="$WORK/rom.j64" VJ_INSTR_TRACE_CPU=gpu \
+        VJ_INSTR_TRACE_FRAMES=1:1 "$BENCH" "$CORE" "$WORK/rom.j64" \
+        --warmup 2 --frames 3 > "$WORK/inh.json" 2> "$WORK/inh.err"; then
+    echo "FAIL: vjbench failed with an inherited VJ_INSTR_TRACE" >&2
+    cat "$WORK/inh.err" >&2
+    exit 1
+fi
+if [ "$(cksum < "$WORK/rom.j64")" != "$ROMSUM" ] \
+        || [ -e "$WORK/rom.j64.part" ] || grep -q instr_trace "$WORK/inh.json"; then
+    echo "FAIL: an inherited VJ_INSTR_TRACE reached the core" >&2
+    exit 1
+fi
 
 # The same for a trace path that names the caller's VJ_BUS_PROFILE (itself
 # or through its .part file): refused, and the profile already there is

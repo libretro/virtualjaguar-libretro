@@ -67,6 +67,10 @@ test/tools/vjbench ./virtualjaguar_libretro.so game.j64 \
 | `--instr-trace-frames S:N` | `N` frames from frame `S` (default: the first measured frame, `warmup+1:1`). The window must end by the run's last frame, `warmup + frames`; one that ends later is refused |
 
 The JSON report then has `"instr_trace":{"file":...,"cpu":...,"frames":"S:N","rows":N}`.
+`vjbench` sets the trace only through these flags: it clears any
+`VJ_INSTR_TRACE`, `VJ_INSTR_TRACE_CPU`, `VJ_INSTR_TRACE_FRAMES` or
+`VJ_INSTR_TRACE_PLAIN_ONLY` it inherits before the core loads, so an
+exported path can never reach the core without the checks above.
 `vjbench` sets `virtualjaguar_dram_timing=measured` by default, so the
 `mem` column is filled there.
 

@@ -23,7 +23,9 @@
  * --instr-trace FILE turns on the core's instruction trace
  * (docs/instruction-trace.md) through VJ_INSTR_TRACE*, by default for the
  * first measured frame and both RISCs, and reports the file and its row
- * count under "instr_trace".
+ * count under "instr_trace".  Those variables are vjbench's to set: any
+ * the caller exported are cleared before the core loads, so the trace is
+ * on only with --instr-trace, and only at a path vjbench has checked.
  *
  * Needs only the retro_* ABI: works with a plain `make` core and with a
  * TEST_EXPORTS=1 core alike.
@@ -691,6 +693,21 @@ int main(int argc, char **argv)
         }
         hargv[hargc++] = argv[a - 1];
         hargv[hargc++] = argv[a];
+    }
+
+    /* The instruction trace is vjbench's to set, through --instr-trace*
+     * only: a VJ_INSTR_TRACE inherited from the caller would reach the
+     * core without the path checks below and could replace the ROM or
+     * another file of the run.  Clear it (and the settings that go with
+     * it) before the core loads; --instr-trace sets them again. */
+    if (unsetenv("VJ_INSTR_TRACE") != 0
+        || unsetenv("VJ_INSTR_TRACE_CPU") != 0
+        || unsetenv("VJ_INSTR_TRACE_FRAMES") != 0
+        || unsetenv("VJ_INSTR_TRACE_PLAIN_ONLY") != 0)
+    {
+        fprintf(stderr, "vjbench: cannot clear VJ_INSTR_TRACE from the "
+                        "environment\n");
+        { rc = 1; goto done; }
     }
 
     /* The bus profile path must be in the environment before the core
