@@ -711,7 +711,9 @@ void CrashDetectPollNote(struct CrashDetectSpin *s, uint32_t pc,
 
    if (s->state != CD_DL_SPIN)
       return;
-   d = (pc > s->anchor) ? pc - s->anchor : s->anchor - pc;
+   /* Against the loop's sampled code, not the anchor alone: the anchor is
+    * the streak's first sample, which may be one end of the loop. */
+   d = (pc < s->lo) ? s->lo - pc : (pc > s->hi) ? pc - s->hi : 0;
    if (d > DL_SPIN_SPAN)
       return;               /* not the loop: an interrupt handler, say */
    for (i = 0; i < s->poll_n; i++)
@@ -788,7 +790,7 @@ int CrashDetectSpinFrame(struct CrashDetectSpin *s, int running, int issued,
       }
       dl_poll_clear(s);
       s->state = state;
-      s->anchor = pc;
+      s->anchor = s->lo = s->hi = pc;
       s->streak++;
       return 1;
    }
@@ -797,7 +799,7 @@ int CrashDetectSpinFrame(struct CrashDetectSpin *s, int running, int issued,
    if (s->state != CD_DL_SPIN || s->streak == 0)
    {
       s->state = CD_DL_SPIN;
-      s->anchor = pc;
+      s->anchor = s->lo = s->hi = pc;
       s->streak = 1;
       s->outside = 0;
       dl_poll_clear(s);
@@ -810,13 +812,17 @@ int CrashDetectSpinFrame(struct CrashDetectSpin *s, int running, int issued,
       if (s->outside * 4 > s->streak)
       {
          s->state = CD_DL_PROGRESS;
-         s->anchor = pc;
+         s->anchor = s->lo = s->hi = pc;
          s->streak = 0;
          s->outside = 0;
          dl_poll_clear(s);
          return 0;
       }
    }
+   else if (pc < s->lo)
+      s->lo = pc;
+   else if (pc > s->hi)
+      s->hi = pc;
    s->streak++;
    return 1;
 }
