@@ -201,6 +201,42 @@ static int expect_silence(step_ctx *c, int ms, char *out, int outMax)
     return recv_packet(c, out, outMax) < 0;
 }
 
+/* Every raw byte (acks included) that arrives within ms milliseconds,
+ * NUL-terminated into out. Returns how many came. */
+static int raw_collect(step_ctx *c, int ms, char *out, int outMax)
+{
+    int got = 0;
+    struct timeval end, now;
+
+    gettimeofday(&end, NULL);
+    end.tv_sec  += ms / 1000;
+    end.tv_usec += (ms % 1000) * 1000;
+    if (end.tv_usec >= 1000000) { end.tv_sec++; end.tv_usec -= 1000000; }
+    for (;;) {
+        fd_set rd;
+        struct timeval tv;
+        long left;
+        ssize_t n;
+
+        gettimeofday(&now, NULL);
+        left = (end.tv_sec - now.tv_sec) * 1000000L + (end.tv_usec - now.tv_usec);
+        if (left <= 0 || got >= outMax - 1)
+            break;
+        tv.tv_sec  = left / 1000000L;
+        tv.tv_usec = left % 1000000L;
+        FD_ZERO(&rd);
+        FD_SET(c->fd, &rd);
+        if (select(c->fd + 1, &rd, NULL, NULL, &tv) <= 0)
+            break;
+        n = recv(c->fd, out + got, (size_t)(outMax - 1 - got), 0);
+        if (n <= 0)
+            break;
+        got += (int)n;
+    }
+    out[got] = '\0';
+    return got;
+}
+
 static void check(step_ctx *c, int ok, const char *what, const char *got)
 {
     if (ok) {
@@ -739,29 +775,60 @@ static void session(step_ctx *c)
         check(c, n > 0 && strncmp(r, "T02", 3) == 0,
               "a ^C after the stale frame halts with T02", r);
 
+        /* A ^C sent straight after a stale binary frame was dropped,
+         * with no packet in between, halts the running machine: nothing
+         * after the drop is taken for the rest of that frame. */
+        if (send_packet(c, "c") < 0)
+            c->failed++;
+        usleep(100000);
+        send(c->fd, "$X2000,4:\x01\x02", 11, 0);   /* never finished */
+        usleep(50000);
+        send(c->fd, "\x03", 1, 0);
+        check(c, expect_silence(c, 3500, r, sizeof(r)),
+              "a second abandoned X write's 0x03 is no ^C either", r);
+        send(c->fd, "\x03", 1, 0);
+        n = wait_stop(c, NULL, r, sizeof(r));
+        check(c, n > 0 && strncmp(r, "T02", 3) == 0,
+              "a ^C straight after a stale drop (no packet first) halts with T02", r);
+
+        /* The late tail of a stale frame that ends in its '#' (checksum
+         * digits never sent), with a fresh packet behind it in the same
+         * read: the fresh packet is answered whole. */
+        {
+            char late[32];
+
+            send(c->fd, "$X2000,4:\x03", 10, 0);   /* stalls past the bound */
+            usleep(3500000);
+            snprintf(late, sizeof(late), "\x01\x02#$p11#%02x", cksum("p11", 3));
+            send(c->fd, late, strlen(late), 0);
+            n = recv_packet(c, r, sizeof(r));
+            check(c, n > 0 && strcmp(r, "0000101a") == 0,
+                  "a stale X tail ending in '#' does not eat the packet behind it", r);
+        }
+
         /* A binary packet that pauses past that bound right after a raw
          * 0x03 data byte, then sends the rest (another raw 0x03 and the
-         * checksum): the stalled frame is dropped as stale and its tail
-         * skipped, so neither 0x03 interrupts the running machine. */
+         * checksum), while halted -- where a client sends its memory
+         * writes: the stalled frame is dropped as stale and the 0x03s of
+         * its tail are stale ^Cs (halted, nothing resumed), so no stop
+         * reply comes and the next packet is answered. (Were the machine
+         * running, that tail's 0x03 would halt it: the stub's accepted
+         * trade-off, see GDBPumpOnce().) */
         {
             static const char spay[] = "X2000,2:\x03\x03";
             char stail[8];
 
             snprintf(stail, sizeof(stail), "\x03#%02x",
                      cksum(spay, sizeof(spay) - 1));
-            if (send_packet(c, "c") < 0)
-                c->failed++;
-            usleep(100000);
             send(c->fd, "$", 1, 0);
             send(c->fd, spay, sizeof(spay) - 2, 0);   /* up to the first 0x03 */
             usleep(3500000);
             send(c->fd, stail, strlen(stail), 0);
             check(c, expect_silence(c, 1000, r, sizeof(r)),
-                  "an X write paused past the bound after a 0x03 brings no stop reply", r);
-            send(c->fd, "\x03", 1, 0);
-            n = wait_stop(c, NULL, r, sizeof(r));
-            check(c, n > 0 && strncmp(r, "T02", 3) == 0,
-                  "a ^C after the paused X write's tail halts with T02", r);
+                  "halted: an X write paused past the bound after a 0x03 brings no stop reply", r);
+            n = cmd(c, "p11", r, sizeof(r));
+            check(c, n > 0 && strcmp(r, "0000101a") == 0,
+                  "and the next packet is answered", r);
         }
     }
 
@@ -777,6 +844,23 @@ static void session(step_ctx *c)
         return;
     }
     send(c->fd, "+", 1, 0);
+    /* Ack mode, machine running: a COMPLETE binary frame holding a raw
+     * 0x03 whose checksum is wrong is a corrupt packet, not a ^C -- it
+     * gets '-' (retransmit) and the machine keeps running. */
+    {
+        static const char bad[] = "$X2000,1:\x03#00";
+        char raw[64];
+        int got;
+
+        if (cksum("X2000,1:\x03", 9) == 0)
+            c->failed++;
+        send(c->fd, bad, sizeof(bad) - 1, 0);
+        got = raw_collect(c, 1000, raw, (int)sizeof(raw));
+        check(c, got == 1 && raw[0] == '-',
+              "a complete X frame with 0x03 and a bad checksum gets '-'", raw);
+        check(c, memchr(raw, '$', (size_t)(got > 0 ? got : 0)) == NULL,
+              "and no stop reply (it is no ^C)", raw);
+    }
     n = cmd(c, "qSupported:multiprocess+", r, sizeof(r));
     n = cmd(c, "QStartNoAckMode", r, sizeof(r));
     check(c, n > 0 && strcmp(r, "OK") == 0, "second client negotiates no-ack", r);
