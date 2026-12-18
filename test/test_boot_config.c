@@ -31,6 +31,7 @@
 #include <dirent.h>
 
 #include "../libretro-common/include/libretro.h"
+#include "../src/core/hotspot.h"
 
 /* ------------------------------------------------------------------ */
 /* Minimal test runner                                                 */
@@ -272,14 +273,6 @@ TEST(strategy_names)
  * fetched from: when a boot-strategy hook redirects the PC (a trap such
  * as the CD boot handoff), the instruction runs at the destination, so
  * that is the PC counted, and the trap PC is not. */
-struct HotspotConfigMirror {     /* must match struct HotspotConfig */
-    int         out_mask;
-    const char *json_path;
-    uint32_t    frames;
-    uint32_t    skip;
-    uint32_t    top_n;
-};
-
 #define HS_TRAP_PC 0x00802000u
 #define HS_DEST_PC 0x00004000u
 #define HS_REG_PC  16            /* M68K_REG_PC */
@@ -298,16 +291,16 @@ static bool redirect_hook(uint32_t pc)
 
 TEST(hotspot_68k_pc_after_hook_redirect)
 {
-    int (*p_hotspot_configure)(const struct HotspotConfigMirror *, void *);
+    int (*p_hotspot_configure)(const struct HotspotConfig *, hotspot_log_t);
     void (*p_hotspot_shutdown)(void);
     uint64_t (*p_hotspot_count)(int, uint32_t, uint64_t *);
     void (*p_M68KInstructionHook)(void);
     const CDBootStrategy *saved;
     CDBootStrategy fake;
-    struct HotspotConfigMirror hc;
+    struct HotspotConfig hc;
     uint64_t at_trap, at_dest;
 
-    p_hotspot_configure = (int (*)(const struct HotspotConfigMirror *, void *))
+    p_hotspot_configure = (int (*)(const struct HotspotConfig *, hotspot_log_t))
         dlsym(g_handle, "hotspot_configure");
     p_hotspot_shutdown = (void (*)(void))dlsym(g_handle, "hotspot_shutdown");
     p_hotspot_count = (uint64_t (*)(int, uint32_t, uint64_t *))
@@ -319,7 +312,7 @@ TEST(hotspot_68k_pc_after_hook_redirect)
         FAIL("core lacks the hot-spot / 68K hook symbols (TEST_EXPORTS=1 build?)");
 
     memset(&hc, 0, sizeof(hc));
-    hc.out_mask = 1;             /* HOTSPOT_OUT_LOG, no log function */
+    hc.out_mask = HOTSPOT_OUT_LOG;   /* no log function */
     ASSERT(p_hotspot_configure(&hc, NULL) == 1);
 
     memset(&fake, 0, sizeof(fake));
