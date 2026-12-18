@@ -68,6 +68,13 @@ the window measures those instead of the game.
 Without `--out`, stdout carries the JSON object and nothing else; the core's
 log lines go to stderr.
 
+`--out` through a link: a link to a regular file, or a dangling one, is
+written through a temp file renamed beside the file it reaches, so a failed
+run leaves that file as it was.  A link to `/dev/stdout`, a FIFO or another
+device is written directly at the end, and only if it still reaches the file
+checked before the run.  A link to a directory fails (exit 1) before any
+report is replaced.
+
 **Exit status:** 0 with the JSON on success.  1 with a message on stderr and
 no JSON when the core or the ROM does not load, the run cannot be measured,
 or `--dump-hw` cannot be served (a core without the dump, a frame past the

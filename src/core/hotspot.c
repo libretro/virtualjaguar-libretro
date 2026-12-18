@@ -38,6 +38,8 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <errno.h>
+#else
+#include <errno.h>
 #endif
 
 int hotspotActive  = 0;
@@ -546,20 +548,25 @@ static int hs_install_tmp(void)
    /* Elsewhere rename() may refuse to replace.  Move the old report aside
     * rather than deleting it, so a failure can put it back.  The name it
     * moves to is one nothing opens under: a file of the user's there is
-    * never removed or replaced. */
+    * never removed or replaced.  A name counts as free only when renaming
+    * it to itself fails with ENOENT: nothing is opened (a FIFO there
+    * cannot block the write), and a file that exists but cannot be read,
+    * or any other answer, counts as taken (Qodo on #1337).  A name taken
+    * between this check and the move is still safe where rename() will
+    * not replace, which is why this path is taken at all. */
    char old_path[HS_PATH_MAX + 32];
    unsigned tries;
-   FILE *probe;
 
    if (rename(json_tmp, json_path) == 0)
       return 1;
    for (tries = 0; tries < 16; tries++)
    {
       sprintf(old_path, "%s.%u.old", json_path, tries);
-      probe = fopen(old_path, "rb");
-      if (!probe)
+#ifdef ENOENT
+      errno = 0;
+      if (rename(old_path, old_path) != 0 && errno == ENOENT)
          break;
-      fclose(probe);
+#endif
    }
    if (tries == 16)
       return 0;

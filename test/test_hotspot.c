@@ -433,6 +433,10 @@ int main(void)
          * one the user already has. */
         const char *dirpath = "test_hotspot.stdio.json";
         const char *keep = "test_hotspot.stdio.json.old";
+        /* The first numbered name is a FIFO: probing it by opening it
+         * would block the write (Qodo on #1337). */
+        const char *fifo = "test_hotspot.stdio.json.0.old";
+        struct stat fst;
         char *v;
         FILE *f;
 
@@ -446,6 +450,8 @@ int main(void)
             fputs("keep", f);
             fclose(f);
         }
+        remove(fifo);
+        check(mkfifo(fifo, 0600) == 0, "stdio: make a FIFO at <report>.0.old");
         memset(&hc, 0, sizeof(hc));
         hc.out_mask  = HOTSPOT_OUT_JSON;
         hc.json_path = dirpath;
@@ -460,10 +466,13 @@ int main(void)
         check(doc && strstr(doc, "\"index\":1") != NULL,
               "stdio: report put in place");
         free(doc);
+        check(stat(fifo, &fst) == 0 && S_ISFIFO(fst.st_mode),
+              "stdio: FIFO at <report>.0.old left alone, not opened");
         hotspot_shutdown();
         remove(dirpath);
         rmdir(dirpath);
         remove(keep);
+        remove(fifo);
     }
 #endif
 

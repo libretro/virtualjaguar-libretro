@@ -794,6 +794,40 @@ static int parent_dir(const char *path, char *dir, size_t size)
     return 1;
 }
 
+#ifndef _WIN32
+/* The --out that is not a regular file, opened for the last write as the
+ * file checked before the run (dev and ino from stat()).  A name changed
+ * since, such as a FIFO swapped for a link to the ROM, is refused before
+ * anything is cut or written: the open has no O_TRUNC, and only the
+ * checked file, when stdout's file reached through /dev/stdout is a
+ * regular one, is emptied (Qodo on #1337). */
+static FILE *open_checked_out(const char *path, dev_t dev, ino_t ino)
+{
+    struct stat st;
+    FILE *f;
+    int fd = open(path, O_WRONLY | O_NOCTTY);
+
+    if (fd < 0)
+        return NULL;
+    if (fstat(fd, &st) != 0 || st.st_dev != dev || st.st_ino != ino)
+    {
+        fprintf(stderr, "vjbench: '%s' is not the file checked before "
+                        "the run; nothing written to it\n", path);
+        close(fd);
+        return NULL;
+    }
+    if (S_ISREG(st.st_mode) && ftruncate(fd, 0) != 0)
+    {
+        close(fd);
+        return NULL;
+    }
+    f = fdopen(fd, "w");
+    if (!f)
+        close(fd);
+    return f;
+}
+#endif
+
 /* Copy what was written to the temp file `src` into `dst`, which is
  * closed unless it is stdout.  Returns 1 when every byte was written. */
 static int copy_stream(FILE *src, FILE *dst)
@@ -1069,6 +1103,10 @@ static int special_dir(const char *path)
     {
         hit = !strcmp(r, "/dev") || !strncmp(r, "/dev/", 5)
               || !strcmp(r, "/proc") || !strncmp(r, "/proc/", 6);
+        /* /dev/shm holds ordinary files (a tmpfs), replaced like any
+         * other (Qodo on #1337). */
+        if (!strcmp(r, "/dev/shm") || !strncmp(r, "/dev/shm/", 9))
+            hit = 0;
         free(r);
     }
     /* Only where /proc is a mount of its own: else every directory on
@@ -1108,8 +1146,8 @@ static int link_target(const char *path, char *buf, size_t cap,
     for (depth = 0;; depth++)
     {
         if (special && !*special
-            && (!strncmp(cur, "/dev/", 5) || !strncmp(cur, "/proc/", 6)
-                || special_dir(cur)))
+            && ((!strncmp(cur, "/dev/", 5) && strncmp(cur, "/dev/shm/", 9))
+                || !strncmp(cur, "/proc/", 6) || special_dir(cur)))
             *special = 1;
         if (lstat(cur, &st) != 0 || !S_ISLNK(st.st_mode))
             break;
@@ -1457,6 +1495,8 @@ int main(int argc, char **argv)
     char out_link[1024];
     const char *out_dest = NULL, *fault = NULL;
     int out_direct = 0, out_linked = 0, out_special = 0;
+    dev_t out_dev = 0;
+    ino_t out_ino = 0;
     int num_other = 0, k;
     int want_advisor = 0, own_advisor = 0;
     const char *env_advisor;
@@ -2700,24 +2740,36 @@ int main(int argc, char **argv)
      * or fail where no temp file can be made next to it.  A link to an
      * existing regular file (not one reached through /dev or /proc) is
      * staged beside that file and renamed over it, like a plain --out,
-     * so a failed write never leaves it truncated. */
+     * so a failed write never leaves it truncated; so is a dangling link,
+     * whose file the rename makes.  A link to a directory is refused
+     * here, before any report is published (Codex on #1337). */
     if (out_path)
     {
-        struct stat st;
+        struct stat st, sf;
         mode_t mask;
+        int have = 0;
 
         out = NULL;
         out_dest = out_path;
-        if (out_linked > 0 && !out_special && stat(out_path, &st) == 0
-            && S_ISREG(st.st_mode))
+        errno = 0;
+        if (stat(out_path, &sf) == 0)
+            have = 1;
+        if (out_linked > 0 && !out_special
+            && (have ? S_ISREG(sf.st_mode) : errno == ENOENT))
             out_dest = out_link;
-        if (out_dest == out_path && lstat(out_path, &st) == 0
+        if (out_dest == out_path && have && !S_ISDIR(sf.st_mode)
+                && lstat(out_path, &st) == 0
                 && !S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode))
         {
             out = tmpfile();
             out_direct = 1;
+            out_dev = sf.st_dev;
+            out_ino = sf.st_ino;
         }
-        else if (!(stat(out_dest, &st) == 0 && S_ISDIR(st.st_mode))
+        /* Never a temp file renamed over the link itself: a link left
+         * here (one whose end under /dev or /proc is missing) fails. */
+        else if (!(out_linked > 0 && out_dest == out_path)
+                && !(stat(out_dest, &st) == 0 && S_ISDIR(st.st_mode))
                 && (size_t)snprintf(out_tmp, sizeof(out_tmp),
                                     "%s.vjbench-XXXXXX", out_dest)
                        < sizeof(out_tmp)
@@ -2883,7 +2935,8 @@ int main(int argc, char **argv)
      * stdout or the --out that is not a regular file. */
     if (!out_path || out_direct)
     {
-        FILE *dst = out_path ? fopen(out_path, "w") : stdout;
+        FILE *dst = out_path ? open_checked_out(out_path, out_dev, out_ino)
+                             : stdout;
 
         if (!dst || !copy_stream(out, dst)
             || (fault && !strcmp(fault, "out")))

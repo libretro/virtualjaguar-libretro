@@ -61,6 +61,10 @@
 #       trace (or its .part file) naming a timeline file, and --out (also
 #       through a link), the hot-spot report or a timeline file naming a
 #       VJ_BUS_TRACE the caller set, are refused with nothing touched.
+#   (t) an --out link to a directory fails with the hot-spot report kept;
+#       a dangling --out link stays a link and its file is made; a link
+#       to a regular file in /dev/shm keeps that file whole when the last
+#       write fails.
 #
 # Works with a plain `make` core and with a TEST_EXPORTS=1 core.
 #
@@ -1515,6 +1519,56 @@ s_refused "a timeline naming VJ_BUS_TRACE" "$S/trace.txt" \
 if [ ! -L "$S/out-link.json" ]; then
     echo "FAIL: a refused run replaced the --out link" >&2
     exit 1
+fi
+
+# (t) --out through a link: one to a directory fails before any report
+# is published (Codex on #1337); a dangling one makes its file through a
+# rename beside it; one to a regular file under /dev/shm is staged like
+# any other, so a failed last write leaves it whole (Qodo on #1337).
+T="$WORK/t"
+mkdir -p "$T/d"
+printf 'keep' > "$T/hs.json"
+ln -s d "$T/out-dir.json"
+rc=0
+VJ_HOTSPOT_PROFILE="$T/hs.json" \
+    "$BENCH" "$CORE" "$ROM" "${ARGS[@]}" --out "$T/out-dir.json" \
+    > /dev/null 2> "$T/dir.err" || rc=$?
+if [ "$rc" -eq 0 ] || [ "$(cat "$T/hs.json")" != keep ] \
+        || [ ! -L "$T/out-dir.json" ] || [ -n "$(ls -A "$T/d")" ]; then
+    echo "FAIL: an --out link to a directory changed a report (rc=$rc)" >&2
+    cat "$T/dir.err" >&2
+    exit 1
+fi
+ln -s new.json "$T/out-new.json"
+"$BENCH" "$CORE" "$ROM" "${ARGS[@]}" --out "$T/out-new.json" \
+    > /dev/null 2> "$T/new.err" || {
+    echo "FAIL: vjbench --out through a dangling link exited non-zero" >&2
+    cat "$T/new.err" >&2
+    exit 1
+}
+if [ ! -L "$T/out-new.json" ] \
+        || ! python3 -c 'import json,sys; json.load(open(sys.argv[1]))' \
+             "$T/new.json"; then
+    echo "FAIL: a dangling --out link was replaced, or its file not made" >&2
+    exit 1
+fi
+if [ -d /dev/shm ] && SHM=$(mktemp -d /dev/shm/vjbench-test.XXXXXX); then
+    printf 'old' > "$SHM/target.json"
+    ln -s "$SHM/target.json" "$T/out-shm.json"
+    if VJBENCH_TEST_FAIL_PUBLISH=out \
+            "$BENCH" "$CORE" "$ROM" "${ARGS[@]}" --out "$T/out-shm.json" \
+            > /dev/null 2> "$T/shm.err"; then
+        echo "FAIL: vjbench exited 0 when its JSON could not be written" >&2
+        rm -rf "$SHM"
+        exit 1
+    fi
+    if [ "$(cat "$SHM/target.json")" != old ] \
+            || [ "$(ls -A "$SHM")" != target.json ]; then
+        echo "FAIL: a failed write through a /dev/shm link cut its file" >&2
+        rm -rf "$SHM"
+        exit 1
+    fi
+    rm -rf "$SHM"
 fi
 
 echo "vjbench_test: PASS"
