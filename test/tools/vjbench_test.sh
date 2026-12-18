@@ -15,7 +15,8 @@
 #       the documented format, is byte-identical across two runs, and
 #       turning it on changes no emulated number in the JSON;
 #   (f) a --bus-trace-out that is another file of the run (the bus
-#       profile, --out, the ROM), also spelled another way, or that is a
+#       profile, --out or a dangling --out link to it, the ROM, a BIOS
+#       image in --system-dir), also spelled another way, or that is a
 #       directory, is refused, and nothing is removed;
 #   (g) a trace path that is not UTF-8 still gives JSON that parses, and
 #       its "file" gives the path's bytes back (surrogateescape);
@@ -390,7 +391,14 @@ printf 'keep' > "$WORK/keep.json"
 # A profile an earlier run left, named another way (it must still be there
 # when the paths are compared), and one that does not exist yet.
 printf 'stale' > "$WORK/prof.txt"
-for CASE in profile profile-alias profile-alias-new out rom; do
+# A BIOS image in the system directory (the core loads it from there),
+# and an --out link that points at the trace path, not written yet.
+mkdir -p "$WORK/sys/jaguar"
+printf 'bios' > "$WORK/sys/jagboot.rom"
+printf 'bios' > "$WORK/sys/jaguar/boot.rom"
+ln -s "$WORK/linked.json" "$WORK/out-link.json"
+for CASE in profile profile-alias profile-alias-new out rom bios bios-sub \
+        out-link; do
     case "$CASE" in
         profile) EXTRA=(--bus-trace-out "$WORK/same.txt")
                  export VJ_BUS_PROFILE="$WORK/same.txt" ;;
@@ -403,6 +411,12 @@ for CASE in profile profile-alias profile-alias-new out rom; do
         out)     EXTRA=(--bus-trace-out "$WORK/keep.json"
                         --out "$WORK/./keep.json") ;;
         rom)     EXTRA=(--bus-trace-out "$WORK/./rom-copy.j64") ;;
+        bios)    EXTRA=(--system-dir "$WORK/sys"
+                        --bus-trace-out "$WORK/sys/jagboot.rom") ;;
+        bios-sub) EXTRA=(--system-dir "$WORK/./sys"
+                         --bus-trace-out "$WORK/sys/jaguar/boot.rom") ;;
+        out-link) EXTRA=(--bus-trace-out "$WORK/linked.json"
+                         --out "$WORK/out-link.json") ;;
     esac
     if "$BENCH" "$CORE" "$WORK/rom-copy.j64" --frames 3 --warmup 0 \
             --bus-trace 10 "${EXTRA[@]}" > "$WORK/clash.json" \
@@ -420,7 +434,9 @@ done
 if ! cmp -s "$ROM" "$WORK/rom-copy.j64" \
         || [ "$(cat "$WORK/keep.json")" != keep ] \
         || [ "$(cat "$WORK/prof.txt")" != stale ] \
-        || [ -e "$WORK/new-prof.txt" ]; then
+        || [ -e "$WORK/new-prof.txt" ] || [ -e "$WORK/linked.json" ] \
+        || [ "$(cat "$WORK/sys/jagboot.rom")" != bios ] \
+        || [ "$(cat "$WORK/sys/jaguar/boot.rom")" != bios ]; then
     echo "FAIL: a refused trace path still removed or wrote a file" >&2
     exit 1
 fi

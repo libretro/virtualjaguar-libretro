@@ -623,6 +623,94 @@ static int same_path(const char *a, const char *b)
     return same_dir_entry(a, b);
 }
 
+/* Where a write through `path` lands when it is a symbolic link, the
+ * links followed (at most 8), into buf: 1, or 0 when `path` is not a
+ * link.  The target need not exist: a dangling --out link still names
+ * the file the JSON is written to. */
+static int link_target(const char *path, char *buf, size_t cap)
+{
+    char cur[1024], tgt[1024], dir[1024];
+    struct stat st;
+    ssize_t n;
+    size_t dl;
+    int depth, linked = 0;
+
+    if (strlen(path) >= sizeof(cur))
+        return 0;
+    strcpy(cur, path);
+    for (depth = 0; depth < 8; depth++)
+    {
+        if (lstat(cur, &st) != 0 || !S_ISLNK(st.st_mode))
+            break;
+        n = readlink(cur, tgt, sizeof(tgt) - 1);
+        if (n <= 0)
+            break;
+        tgt[n] = '\0';
+        if (tgt[0] == '/')
+            strcpy(cur, tgt);
+        else
+        {
+            dir_part(cur, dir, sizeof(dir));
+            dl = strlen(dir);
+            if (dl + 1 + (size_t)n >= sizeof(cur))
+                break;
+            memcpy(cur, dir, dl);
+            cur[dl] = '/';
+            memcpy(cur + dl + 1, tgt, (size_t)n + 1);
+        }
+        linked = 1;
+    }
+    if (!linked || strlen(cur) >= cap)
+        return 0;
+    strcpy(buf, cur);
+    return 1;
+}
+
+/* Whether the trace path names `other`, also through a link `other` is
+ * (which may point at a trace file not written yet). */
+static int trace_clash(const char *trace, const char *other)
+{
+    char tgt[1024];
+
+    if (same_path(trace, other))
+        return 1;
+    return other && link_target(other, tgt, sizeof(tgt))
+           && same_path(trace, tgt);
+}
+
+/* Whether `path` is an existing entry in directory `dir` or below it:
+ * the core reads its BIOS images from the system directory and named
+ * sub-directories of it, so the trace must not replace one there.  The
+ * directories are compared by device and inode, walking up with "..". */
+static int existing_under_dir(const char *path, const char *dir)
+{
+    char cur[1024];
+    struct stat st, sd, sc, sp;
+    size_t len;
+    int depth;
+
+    if (!path || !dir || !dir[0] || lstat(path, &st) != 0
+        || stat(dir, &sd) != 0)
+        return 0;
+    dir_part(path, cur, sizeof(cur));
+    if (stat(cur, &sc) != 0)
+        return 0;
+    for (depth = 0; depth < 64; depth++)
+    {
+        if (sc.st_dev == sd.st_dev && sc.st_ino == sd.st_ino)
+            return 1;
+        len = strlen(cur);
+        if (len + 4 > sizeof(cur))
+            return 0;
+        memcpy(cur + len, "/..", 4);
+        if (stat(cur, &sp) != 0
+            || (sp.st_dev == sc.st_dev && sp.st_ino == sc.st_ino))
+            return 0;   /* the root */
+        sc = sp;
+    }
+    return 0;
+}
+
 /* The trace file's access lines (everything that is not a # comment),
  * and whether its closing "# end:" line says the count was reached.
  * Returns -1 when the file cannot be read. */
@@ -753,6 +841,7 @@ int main(int argc, char **argv)
     long trace_lines = 0;
     int trace_complete = 0;
     const char *dump_path = NULL;
+    const char *system_dir = NULL;
     const char *tmpdir;
     char profile_path[1024];
     char core_name[128], core_version[128];
@@ -846,6 +935,8 @@ int main(int argc, char **argv)
         if ((!strcmp(arg, "--load-state") || !strcmp(arg, "--system-dir"))
             && num_other < (int)(sizeof(other_files) / sizeof(other_files[0])))
             other_files[num_other++] = val;
+        if (!strcmp(arg, "--system-dir"))
+            system_dir = val;
         if (!strcmp(arg, "--bus-trace"))
         {
             /* The core checks the grammar and says no by writing no
@@ -984,12 +1075,15 @@ int main(int argc, char **argv)
         }
         /* Removed below and written by the core: refuse a path that is
          * also the bus profile (the core would write both to one file),
-         * the JSON output, the core, the ROM or another input. */
+         * the JSON output (also through a link to it), the core, the
+         * ROM, another input, or a file already in the system directory
+         * (a BIOS image the core loads from there). */
         for (k = 0; k < num_other; k++)
-            if (same_path(trace_out, other_files[k]))
+            if (trace_clash(trace_out, other_files[k]))
                 break;
-        if (k < num_other || same_path(trace_out, profile_path)
-            || same_path(trace_out, out_path))
+        if (k < num_other || trace_clash(trace_out, profile_path)
+            || trace_clash(trace_out, out_path)
+            || existing_under_dir(trace_out, system_dir))
         {
             fprintf(stderr, "vjbench: the bus trace path '%s' is also "
                             "another file of this run\n", trace_out);
