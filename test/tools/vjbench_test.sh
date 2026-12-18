@@ -1214,8 +1214,12 @@ fi
 # A failed setenv() for a timeline variable must stop the run before the
 # core loads: otherwise the core reads what the caller's environment held
 # (here a stale CSV path, which it would write).  Linux only, and not
-# under ASan, whose runtime must come first in LD_PRELOAD.
-if [ "$(uname -s)" = Linux ] && ! ldd "$BENCH" 2>/dev/null | grep -qE 'libasan|libclang_rt\.asan'; then
+# under ASan, whose runtime must come first in LD_PRELOAD.  It needs a
+# compiler for the shim; a prebuilt vjbench without one skips only this.
+SHIM_CC="${CC:-cc}"
+if [ "$(uname -s)" = Linux ] && ! command -v "${SHIM_CC%% *}" >/dev/null 2>&1; then
+    echo "vjbench_test: no compiler (${SHIM_CC%% *}), setenv failure test skipped"
+elif [ "$(uname -s)" = Linux ] && ! ldd "$BENCH" 2>/dev/null | grep -qE 'libasan|libclang_rt\.asan'; then
     cat > "$WORK/nosetenv.c" <<'SHIM'
 #define _GNU_SOURCE
 #include <dlfcn.h>
