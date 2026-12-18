@@ -44,6 +44,7 @@ struct CrashDetectSpin
 {
    uint32_t anchor; unsigned streak; unsigned outside; int state;
    uint32_t poll_addr[CD_DL_POLL_MAX]; uint32_t poll_val[CD_DL_POLL_MAX];
+   uint8_t poll_size[CD_DL_POLL_MAX];
    unsigned poll_n; unsigned poll_more; int poll_changed;
 };
 #define M68K_REG_PC 16   /* src/m68000/m68kinterface.h */
@@ -65,12 +66,13 @@ static uint16_t (*jerry_read_word)(uint32_t, uint32_t);
 static uint8_t (*jerry_read_byte)(uint32_t, uint32_t);
 static uint8_t (*jaguar_read_byte)(uint32_t, uint32_t);
 static unsigned int (*m68k_read16)(unsigned int);
+static unsigned int (*m68k_read8)(unsigned int);
 static unsigned int (*m68k_disasm16)(unsigned int);
 static void (*tom_exec_halfline)(uint16_t, bool);
 static int (*tom_op_line_active)(void);
 static void (*gpu_set_flags)(uint32_t);
 static uint8_t *tom_ram;
-static void (*poll_note)(struct CrashDetectSpin *, uint32_t, uint32_t, uint32_t);
+static void (*poll_note)(struct CrashDetectSpin *, uint32_t, uint32_t, unsigned, uint32_t);
 static void (*cd_init)(void);
 static void (*cd_reset)(void);
 static void (*cd_tick)(const uint32_t *, unsigned, unsigned);
@@ -500,16 +502,16 @@ static void spin_cases(void)
    s.state = CD_DL_PROGRESS;
    spin_fn(&s, 1, 1, 0, 0x4000);
    spin_fn(&s, 1, 1, 0, 0x4004);
-   poll_note(&s, 0x4002, 0x1000, 7);
-   poll_note(&s, 0x4002, 0x1000, 7);
-   poll_note(&s, 0x9000, 0x2000, 1);   /* an interrupt handler's read */
+   poll_note(&s, 0x4002, 0x1000, 2, 7);
+   poll_note(&s, 0x4002, 0x1000, 2, 7);
+   poll_note(&s, 0x9000, 0x2000, 2, 1);   /* an interrupt handler's read */
    if (s.poll_n != 1 || s.poll_addr[0] != 0x1000 || s.poll_val[0] != 7 || s.poll_changed)
    {
       fprintf(stderr, "FAIL: poll note: n %u addr %X val %u changed %d\n",
               s.poll_n, (unsigned)s.poll_addr[0], (unsigned)s.poll_val[0], s.poll_changed);
       fails++;
    }
-   poll_note(&s, 0x4002, 0x1000, 8);
+   poll_note(&s, 0x4002, 0x1000, 2, 8);
    if (!s.poll_changed || s.poll_val[0] != 8)
    {
       fprintf(stderr, "FAIL: poll change not seen\n");
@@ -519,24 +521,24 @@ static void spin_cases(void)
     * names only four (#1318 review). */
    s.poll_changed = 0;
    for (i = 0; i < 3; i++)
-      poll_note(&s, 0x4002, 0x3000 + i * 4, 0);
-   poll_note(&s, 0x4002, 0x3100, 1);
-   poll_note(&s, 0x4002, 0x1000, 8);
+      poll_note(&s, 0x4002, 0x3000 + i * 4, 2, 0);
+   poll_note(&s, 0x4002, 0x3100, 2, 1);
+   poll_note(&s, 0x4002, 0x1000, 2, 8);
    for (i = 0; i < 3; i++)
-      poll_note(&s, 0x4002, 0x3000 + i * 4, 0);
+      poll_note(&s, 0x4002, 0x3000 + i * 4, 2, 0);
    if (s.poll_changed)
    {
       fprintf(stderr, "FAIL: poll change seen with no value changed\n");
       fails++;
    }
-   poll_note(&s, 0x4002, 0x3100, 2);
+   poll_note(&s, 0x4002, 0x3100, 2, 2);
    if (!s.poll_changed)
    {
       fprintf(stderr, "FAIL: change of the fifth polled address not seen\n");
       fails++;
    }
    for (i = 0; i < 40; i++)
-      poll_note(&s, 0x4002, 0x3000 + i * 4, 0);
+      poll_note(&s, 0x4002, 0x3000 + i * 4, 2, 0);
    /* 0x1000, 0x3100 and 0x3000.. already kept: 40 + 2 addresses */
    if (s.poll_n != CD_DL_POLL_MAX || s.poll_more != 1)
    {
@@ -545,7 +547,7 @@ static void spin_cases(void)
    }
    /* Past the table: a flag, not a count of reads (#1318 review, round 5). */
    for (i = 0; i < 10; i++)
-      poll_note(&s, 0x4002, 0x3100 + 0x400, 0);
+      poll_note(&s, 0x4002, 0x3100 + 0x400, 2, 0);
    if (s.poll_more != 1)
    {
       fprintf(stderr, "FAIL: repeated read past the table counted: more %u\n", s.poll_more);
@@ -562,7 +564,7 @@ static void spin_cases(void)
    /* Not spinning: nothing kept. */
    memset(&s, 0, sizeof(s));
    spin_fn(&s, 0, 0, 0, 0xF03000);
-   poll_note(&s, 0xF03000, 0x1000, 1);
+   poll_note(&s, 0xF03000, 0x1000, 2, 1);
    if (s.poll_n)
    {
       fprintf(stderr, "FAIL: poll kept while stopped\n");
@@ -629,18 +631,27 @@ static void want_fires(const char *name, unsigned want)
    }
 }
 
-/* The deadlock line, captured through the core's log callback. */
+/* The deadlock line, captured through the core's log callback, and how
+ * many were logged; and the hazard table's cap notice. */
 static char dl_line[1024];
+static unsigned dl_lines;
+static char cap_line[1024];
 
 static void capture_log(enum retro_log_level level, const char *fmt, ...)
 {
    va_list ap;
+   char line[1024];
    (void)level;
-   if (strncmp(fmt, "[CRASH-DETECT] deadlock", 23) != 0)
-      return;
    va_start(ap, fmt);
-   vsnprintf(dl_line, sizeof(dl_line), fmt, ap);
+   vsnprintf(line, sizeof(line), fmt, ap);
    va_end(ap);
+   if (strncmp(line, "[CRASH-DETECT] deadlock", 23) == 0)
+   {
+      memcpy(dl_line, line, sizeof(dl_line));
+      dl_lines++;
+   }
+   else if (strncmp(line, "[hazard] ", 9) == 0 && strstr(line, "places logged"))
+      memcpy(cap_line, line, sizeof(cap_line));
 }
 
 /* A loop reading more addresses than the table keeps (#1318 review,
@@ -751,6 +762,78 @@ static void deadlock_cases(void)
    cd_reset();
 }
 
+/* One loop reading the same unchanged word as a byte and as a word
+ * (#1318 review): $12 and $1234 are the same memory, not a value that
+ * moves, so the frozen loop is still reported. */
+static void mixed_width_case(void)
+{
+   static const uint32_t fb[64];
+   unsigned f;
+
+   (*main_ram)[0x1000] = 0x12;
+   (*main_ram)[0x1001] = 0x34;
+   m68k_set_reg(M68K_REG_PC, 0x4000);
+   cd_reset();
+   for (f = 0; f < 400; f++)
+   {
+      pc_queue[(*pc_qptr - 1) & 0x3FF] = 0x4000;
+      (void)m68k_read8(0x1000);
+      (void)m68k_read16(0x1000);
+      cd_tick(fb, 8, 8);
+   }
+   want_fires("byte and word reads of one unchanged address", 1);
+   cd_reset();
+}
+
+/* A second deadlock that reaches its window while the log throttle still
+ * holds from the first report (#1318 review) is reported once the
+ * throttle allows it, not dropped for as long as it lasts. */
+static void throttled_deadlock_case(void)
+{
+   *log_cb = capture_log;
+   dl_lines = 0;
+   (*main_ram)[0x1000] = 0x12;
+   (*main_ram)[0x1001] = 0x34;
+   m68k_set_reg(M68K_REG_PC, 0x4000);
+   cd_reset();
+   dl_frames(400, 0x1000, 0, 0, 1, 0, NULL);   /* first report, ~frame 300 */
+   dl_frames(1, 0x1000, 0, 0, 1, 1, NULL);     /* a pad read: progress */
+   dl_frames(700, 0x1000, 0, 0, 1, 0, NULL);   /* frozen again */
+   *log_cb = NULL;
+   if (dl_lines != 2)
+   {
+      fprintf(stderr, "FAIL: deadlock during the log throttle: %u line(s), want 2\n",
+              dl_lines);
+      fails++;
+   }
+   cd_reset();
+}
+
+/* The hazard table's cap notice names the processor, PC and cycle like
+ * every other [hazard] line (#1318 review). */
+static void cap_notice_case(void)
+{
+   unsigned i;
+
+   *log_cb = capture_log;
+   cap_line[0] = 0;
+   *hw_hazards = 1;
+   reset_fn();
+   for (i = 0; i <= 64; i++)
+   {
+      dsp_insn(0xF1B100 + i * 4);
+      risc_fn(DSP, 0x001000, 4, 1);
+      tick_fn();
+   }
+   *log_cb = NULL;
+   if (!strstr(cap_line, "[hazard] DSP $F1B200 cycle=") || !strstr(cap_line, "64 places logged"))
+   {
+      fprintf(stderr, "FAIL: hazard cap notice: %s\n", cap_line);
+      fails++;
+   }
+   reset_fn();
+}
+
 #define SYM(var, name) \
    do { *(void **)(&var) = dlsym(handle, name); \
         if (!var) { fprintf(stderr, "FAIL: %s not exported (build with TEST_EXPORTS=1)\n", name); return 1; } \
@@ -786,6 +869,7 @@ int main(int argc, char **argv)
    SYM(jerry_read_byte, "JERRYReadByte");
    SYM(jaguar_read_byte, "JaguarReadByte");
    SYM(m68k_read16, "m68k_read_memory_16");
+   SYM(m68k_read8, "m68k_read_memory_8");
    SYM(m68k_disasm16, "m68k_read_disassembler_16");
    SYM(tom_exec_halfline, "TOMExecHalfline");
    SYM(tom_op_line_active, "TOMOPLineActive");
@@ -816,6 +900,9 @@ int main(int argc, char **argv)
    spin_cases();
    deadlock_cases();
    poll_overflow_case();
+   mixed_width_case();
+   throttled_deadlock_case();
+   cap_notice_case();
    *hw_hazards = 0;
 
    if (fails)

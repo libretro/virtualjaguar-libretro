@@ -495,7 +495,9 @@ static void bus_hazard(uint32_t who, uint32_t pc, unsigned kind, const char *wha
    if (bh_seen_count == BH_SEEN_MAX)
    {
       bh_seen_count++;
-      LOG_WRN("[hazard] bus: %u places logged; further ones are not\n", BH_SEEN_MAX);
+      LOG_WRN("[hazard] %s $%06X cycle=%.0f: %u places logged; further ones "
+              "are not\n", bh_proc_name(who), (unsigned)(pc & PC_ALIAS_MASK),
+              emu_cycle(), BH_SEEN_MAX);
       return;
    }
    bh_seen[bh_seen_count++] = key;
@@ -702,7 +704,7 @@ static void dl_poll_clear(struct CrashDetectSpin *s)
 }
 
 void CrashDetectPollNote(struct CrashDetectSpin *s, uint32_t pc,
-                         uint32_t addr, uint32_t val)
+                         uint32_t addr, unsigned size, uint32_t val)
 {
    unsigned i;
    uint32_t d;
@@ -714,7 +716,9 @@ void CrashDetectPollNote(struct CrashDetectSpin *s, uint32_t pc,
       return;               /* not the loop: an interrupt handler, say */
    for (i = 0; i < s->poll_n; i++)
    {
-      if (s->poll_addr[i] == addr)
+      /* A byte and a word read of one address are two entries: $12 and
+       * $1234 are the same memory, not a value that moved. */
+      if (s->poll_addr[i] == addr && s->poll_size[i] == size)
       {
          if (s->poll_val[i] != val)
          {
@@ -727,6 +731,7 @@ void CrashDetectPollNote(struct CrashDetectSpin *s, uint32_t pc,
    if (s->poll_n < CD_DL_POLL_MAX)
    {
       s->poll_addr[s->poll_n] = addr;
+      s->poll_size[s->poll_n] = (uint8_t)size;
       s->poll_val[s->poll_n] = val;
       s->poll_n++;
    }
@@ -746,7 +751,7 @@ void CrashDetectPollRead(uint32_t who, uint32_t addr, unsigned size, uint32_t va
           * m68k_fetch_* / m68kFetchIn), so a data read next to the code
           * is kept. */
          pc = pcQueue[(pcQPtr - 1) & 0x3FF] & PC_ALIAS_MASK;
-         CrashDetectPollNote(&dl_m68k, pc, addr, val);
+         CrashDetectPollNote(&dl_m68k, pc, addr, size, val);
          break;
       case GPU:
       case DSP:
@@ -756,7 +761,7 @@ void CrashDetectPollRead(uint32_t who, uint32_t addr, unsigned size, uint32_t va
          pc = ((who == GPU) ? GPUGetPC() : DSPGetPC()) & PC_ALIAS_MASK;
          if (size == 2 && (addr == pc || addr == pc + 2))
             return;
-         CrashDetectPollNote((who == GPU) ? &dl_gpu : &dl_dsp, pc, addr, val);
+         CrashDetectPollNote((who == GPU) ? &dl_gpu : &dl_dsp, pc, addr, size, val);
          break;
       default:
          break;
@@ -976,11 +981,14 @@ static void deadlock_frame(const uint32_t *fb, uint32_t fb_hash_now,
       crashDetectPollWatch = 1;
    if (shortest < DEADLOCK_FRAMES || dl_fb_frames < DEADLOCK_FRAMES)
       return;
+   /* Held by the log throttle (an earlier report not long ago): not
+    * latched, so the report is made once the throttle allows it, if the
+    * deadlock lasts that long. */
+   if (!may_log(&last_log_deadlock))
+      return;
    dl_fired = 1;
    dl_fires++;
    crashDetectPollWatch = 0;   /* one report; stop watching until re-armed */
-   if (!may_log(&last_log_deadlock))
-      return;
 
    dl_describe(m68k_s, "68K", &dl_m68k, m68k_pc, 0, 0);
    dl_describe(gpu_s, "GPU", &dl_gpu, gpu_pc_now, 1, GPUGetFlags());

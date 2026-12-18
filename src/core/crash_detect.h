@@ -156,10 +156,12 @@ struct CrashDetectSpin
    int      state;      /* CD_DL_* of the last frame */
    /* What a CD_DL_SPIN loop reads (CrashDetectPollNote), recorded only in
     * the last frames before a report: the first CD_DL_POLL_MAX addresses
-    * and the last value each returned.  Every one of them is checked for
+    * (an address read at two widths is two entries) and the last value
+    * each returned.  Every one of them is checked for
     * a change; the report names the first CD_DL_POLL_SHOW. */
    uint32_t poll_addr[CD_DL_POLL_MAX];
    uint32_t poll_val[CD_DL_POLL_MAX];
+   uint8_t  poll_size[CD_DL_POLL_MAX]; /* bytes read: one entry per width */
    unsigned poll_n;     /* entries used */
    unsigned poll_more;  /* 1: an address past the table was read (not kept) */
    int      poll_changed; /* a recorded address returned a new value */
@@ -172,7 +174,7 @@ int CrashDetectSpinFrame(struct CrashDetectSpin *s, int running, int issued,
  * value is waiting on something that moves (a timer, a counter an
  * interrupt bumps), not deadlocked: poll_changed is set. */
 void CrashDetectPollNote(struct CrashDetectSpin *s, uint32_t pc,
-                         uint32_t addr, uint32_t val);
+                         uint32_t addr, unsigned size, uint32_t val);
 
 /* Nonzero while the deadlock report watches what the stuck processors
  * read (the last frames before it would fire).  The bus read paths in
@@ -181,8 +183,8 @@ void CrashDetectPollNote(struct CrashDetectSpin *s, uint32_t pc,
  * Diagnostic only; one branch on this global when clear. */
 extern int crashDetectPollWatch;
 void CrashDetectPollRead(uint32_t who, uint32_t addr, unsigned size, uint32_t val);
-/* Deadlock reports since the last CrashDetectReset (tests; counted before
- * the log throttle). */
+/* Deadlock reports logged since the last CrashDetectReset (tests).  One
+ * the log throttle holds back is not counted until it is logged. */
 unsigned CrashDetectDeadlockFires(void);
 
 /* Per-frame hook -- call once at the END of JaguarExecuteNew so all
