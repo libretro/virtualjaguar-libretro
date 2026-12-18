@@ -195,22 +195,56 @@ bool parseRow(std::string line, Row& r) {
     return true;
 }
 
+// The line ends, after `from`, with rmac's name and version: "RMAC 2.2.25 (Unix)".
+bool rmacVersionTail(const std::string& line, size_t from) {
+    size_t e = line.size();
+    while (e > from && line[e - 1] == ' ') e--;
+    if (e <= from || line[e - 1] != ')') return false;
+    const size_t open = line.rfind(" (", e - 1);
+    if (open == std::string::npos || open < from) return false;
+    // "RMAC d.d.d" right before " ("
+    size_t v = open;
+    int parts = 0;
+    while (v > from) {
+        size_t d = v;
+        while (d > from && line[d - 1] >= '0' && line[d - 1] <= '9') d--;
+        if (d == v) return false;
+        parts++;
+        v = d;
+        if (v > from && line[v - 1] == '.') {
+            v--;
+            continue;
+        }
+        break;
+    }
+    return parts == 3 && v >= from + 5 && line.compare(v - 5, 5, "RMAC ") == 0;
+}
+
 // The page header: "<title><file>  Page N  <time> <date>  RMAC x.y.z (platform)", which rmac writes as "%-40s%-20s Page"
 // (listing.c).  `field` is everything before " Page " (title and file).  A title that fits its 40 columns leaves the file
 // at column 40, padded to 20 columns, so " Page " is at column 60, or right after a longer name: `file` is then read from
 // column 40 (a name with spaces stays whole) and `exact` is set.  A longer title pushes the file right and runs into it
 // with no space between, so nothing says where the file starts: `file` is only the last word, a guess, and `exact` is
 // clear.  False for any other line.
+//
+// Only a line with the header's own shape is one: " Page " no earlier than column 60 (the title and file columns are
+// at least that wide), the page number right after it, and the line ending with the assembler's name and version,
+// "RMAC 2.2.25 (Unix)", or naming the "Macro Assembler" after the number.  A source line that only mentions a page of
+// RMAC is not.
 bool parseHeader(const std::string& line, std::string& field, std::string& file, bool& exact) {
-    const size_t page = line.find(" Page ");
+    constexpr size_t kTitleCols = 40, kNameCols = 20;
+    const size_t page = line.find(" Page ", kTitleCols + kNameCols);
     if (page == std::string::npos) return false;
-    if (line.find("RMAC ", page) == std::string::npos && line.find("Macro Assembler", page) == std::string::npos) return false;
+    size_t num = page + 6;
+    const size_t digits = num;
+    while (num < line.size() && line[num] >= '0' && line[num] <= '9') num++;
+    if (num == digits || (num < line.size() && line[num] != ' ')) return false;
+    if (!rmacVersionTail(line, num) && line.find("Macro Assembler", num) == std::string::npos) return false;
     size_t end = page;
     while (end > 0 && line[end - 1] == ' ') end--;
     size_t first = 0;
     while (first < end && line[first] == ' ') first++;
     field = line.substr(first, end - first);
-    constexpr size_t kTitleCols = 40, kNameCols = 20;
     exact = end > kTitleCols && line[kTitleCols - 1] == ' ' && line[kTitleCols] != ' ' &&
             (page == kTitleCols + kNameCols || (page > kTitleCols + kNameCols && end == page));
     if (exact) {
@@ -365,7 +399,7 @@ size_t SourceListing::codeBytes() const {
     return n;
 }
 
-ListingParse SourceListing::parse(const char* text, size_t size, const std::string& name) {
+ListingParse SourceListing::parse(const char* text, size_t size, const std::string& name, size_t maxLines) {
     clear();
     if (!text || !size) return ListingParse::NotListing;
 
@@ -584,6 +618,10 @@ ListingParse SourceListing::parse(const char* text, size_t size, const std::stri
                 pendingInclude = inc;
                 pendingLine = sl.line;
             }
+        }
+        if (lines_.size() >= maxLines) {
+            clear();
+            return ListingParse::TooLarge;
         }
         sl.file = file;
         sl.tag = r.tag;
@@ -889,6 +927,7 @@ void ListingStore::load() {
         if (r == ListingParse::Ok) adopted(pickedPath_);
         else if (!readable) setStatus("Could not read " + baseName(pickedPath_), true);
         else if (r == ListingParse::NoCode) setStatus(baseName(pickedPath_) + " lists no code", true);
+        else if (r == ListingParse::TooLarge) setStatus(baseName(pickedPath_) + " has too many lines to load", true);
         else setStatus(baseName(pickedPath_) + " is not an rmac listing (rmac -l)", true);
         if (r != ListingParse::Ok) listing_.clear();
         return;

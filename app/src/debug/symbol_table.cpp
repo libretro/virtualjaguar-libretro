@@ -227,9 +227,12 @@ bool parseListLine(std::string line, Symbol& s, bool& skip) {
     const bool assigned = line.find('=') != std::string::npos;   // "name = value"
     for (char& c : line)
         if (c == '=' || c == ',' || c == '\t' || c == '\r' || c == '\f') c = ' ';
+    // No entry has more than three words, so a fourth is enough to refuse the line: the rest of a malformed line (a
+    // whole file of words on one line) is never copied.
+    constexpr size_t kMaxWords = 3;
     std::vector<std::string> tok;
     size_t i = 0;
-    while (i < line.size()) {
+    while (i < line.size() && tok.size() <= kMaxWords) {
         while (i < line.size() && line[i] == ' ') i++;
         size_t j = i;
         while (j < line.size() && line[j] != ' ') j++;
@@ -240,6 +243,7 @@ bool parseListLine(std::string line, Symbol& s, bool& skip) {
         skip = true;
         return true;
     }
+    if (tok.size() > kMaxWords) return false;
     // "name:" and "name equ value" / "name set value"
     bool labelled = false;
     if (tok.size() >= 1 && tok[0].size() > 1 && tok[0].back() == ':') {

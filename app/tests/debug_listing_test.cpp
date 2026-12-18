@@ -481,6 +481,45 @@ static void testNotListings() {
     CHECK(parse(l, "    1  00000000  4E7                    rts\n", "x.lst") == ListingParse::NotListing);
 }
 
+// Qodo: a source line that mentions a page of RMAC is no page header: it stays a line, and the row after it is not
+// skipped as a subtitle.  Only the header's own shape (" Page N" from column 60, ending "RMAC x.y.z (platform)") is one.
+static void testHeaderLookalikes() {
+    const std::string text = row(1, 0x00, "4E71", ' ', "\tnop") +
+                             row(0, -1, "", '@', "\t; Page 2 of the RMAC manual") +
+                             row(2, 0x02, "4E71", ' ', "\tnop") +
+                             row(0, -1, "", '@', "\t; the header of each listing page reads Page 3 then RMAC 2") +
+                             row(3, 0x04, "4E75", ' ', "\trts") +
+                             row(0, -1, "", '@', "\t; a header ends Page 4    RMAC 2.2.25 (Unix)") +
+                             row(4, 0x06, "4E75", ' ', "\trts");
+    SourceListing l;
+    CHECK(parse(l, text, "x.prn") == ListingParse::Ok && l.lines().size() == 7 && l.codes().size() == 4);
+    CHECK(whereLoc(l, 0x02) == "x.s:2" && whereLoc(l, 0x04) == "x.s:3" && whereLoc(l, 0x06) == "x.s:4");
+    CHECK(l.lines().size() == 7 && l.lines()[1].text == "        ; Page 2 of the RMAC manual" && l.lines()[1].expanded);
+    // the real header still is one, page after page
+    SourceListing p;
+    CHECK(parse(p, page("game.s", 1) + text + page("game.s", 2) + row(5, 0x08, "4E71", ' ', "\tnop"), "out.lst") ==
+          ListingParse::Ok);
+    CHECK(p.lines().size() == 8 && p.files().size() == 1 && p.files()[0] == "game.s" && whereLoc(p, 0x08) == "game.s:5");
+}
+
+// Qodo: every row whose location does not follow the last costs a line, a code and a run of its own, so a listing of
+// tiny rows is capped: past the cap it is refused whole, not kept in part.
+static void testLineCap() {
+    std::string text;
+    for (unsigned i = 0; i < 101; i++) text += row(i + 1, (long)i * 4, "4E71", ' ', "");
+    SourceListing l;
+    CHECK(l.parse(text.data(), text.size(), "x.lst", 100) == ListingParse::TooLarge && l.empty() && l.lines().empty() &&
+          l.runs().empty() && l.files().empty());
+    const size_t oneRow = text.size() / 101;
+    CHECK(l.parse(text.data(), text.size() - oneRow, "x.lst", 100) == ListingParse::Ok && l.lines().size() == 100 &&
+          l.runs().size() == 100);
+    // a row's further bytes add to its line, not a line of their own
+    const std::string cont =
+        row(1, 0x00, "4E714E714E714E714E71", ' ', "\tdcb.w\t10,$4E71") + row(0, 0x0A, "4E714E714E714E714E71", ' ', "");
+    CHECK(l.parse(cont.data(), cont.size(), "x.lst", 1) == ListingParse::Ok && l.lines().size() == 1 && l.codeBytes() == 20);
+    CHECK(SourceListing::kMaxLines == (1u << 20));
+}
+
 // ---- code found by its bytes -----------------------------------------------------------------------------------------
 
 struct Machine {
@@ -800,6 +839,8 @@ int main() {
     testNotListings();
     testIncludes();
     testHeaderTitles();
+    testHeaderLookalikes();
+    testLineCap();
     testManyIncludes();
     testSameNamedIncludes();
     testMatch();

@@ -392,6 +392,17 @@ static void testSymbolList() {
     CHECK(list(many, v) == SymbolParse::NotExecutable && v.empty());
     many.resize(many.size() - 4);
     CHECK(list(many, v) == SymbolParse::Ok && v.size() == (1u << 20));
+
+    // Qodo: one malformed line of a million words is refused after its fourth word, not copied word by word; the
+    // lines around it still load, and a comment line of many words is still a comment
+    std::string wide = "00802000 before\n";
+    wide.reserve(wide.size() + 2000000 + 32);
+    for (int i = 0; i < 1000000; i++) wide += "a ";
+    wide += "\n00802002 after\n00802004 last\n; a comment of more than three words\n";
+    CHECK(list(wide, v) == SymbolParse::Ok && v.size() == 3);
+    CHECK(has(v, "before", 0x802000, SymbolKind::Text) && has(v, "after", 0x802002, SymbolKind::Text) &&
+          has(v, "last", 0x802004, SymbolKind::Text));
+    CHECK(list("00802000 T main extra\n", v) == SymbolParse::NotExecutable && v.empty());
 }
 
 int main() {

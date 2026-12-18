@@ -94,12 +94,19 @@ enum class ListingParse {
     Ok,          // lines and code
     NotListing,  // no line has the listing's columns
     NoCode,      // a listing, but nothing in it emitted a byte (only equates, or a listing of a data-less file)
+    TooLarge,    // more source lines than SourceListing::kMaxLines: refused, nothing kept
 };
 
 class SourceListing {
 public:
+    // At most this many source lines are kept.  Each costs several times its few bytes of text (the line, its code and
+    // a run of its own when its location does not follow the last), so a listing of a million tiny rows within the file
+    // cap is refused rather than loaded; a Jaguar program, macro expansions and all, lists far fewer.
+    static constexpr size_t kMaxLines = 1u << 20;
+
     // `name` is the listing's own path: its stem names the source when no page header does.  Replaces everything.
-    ListingParse parse(const char* text, size_t size, const std::string& name);
+    // `maxLines`: the cap on source lines (kMaxLines; a test passes a small one).
+    ListingParse parse(const char* text, size_t size, const std::string& name, size_t maxLines = kMaxLines);
     void clear();
 
     // Each file by the path its include named ('\' read as '/', no leading "./"); the first by the listing's name or
