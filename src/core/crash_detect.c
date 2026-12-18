@@ -769,6 +769,13 @@ void CrashDetectPollRead(uint32_t who, uint32_t addr, unsigned size, uint32_t va
          pc = ((who == GPU) ? GPUGetPC() : DSPGetPC()) & PC_ALIAS_MASK;
          if (size == 2 && (addr == pc || addr == pc + 2))
             return;
+         /* IMASK set: the interrupt handler is running.  Its read is not
+          * the loop's, however close the two sit (the handlers start
+          * local RAM, often just before the main code), so a counter it
+          * bumps does not pass for the loop's moving value (Qodo on
+          * #1335). */
+         if (((who == GPU) ? GPUGetFlags() : DSPGetFlags()) & 0x08)
+            return;
          CrashDetectPollNote((who == GPU) ? &dl_gpu : &dl_dsp, pc, addr, size, val);
          break;
       default:

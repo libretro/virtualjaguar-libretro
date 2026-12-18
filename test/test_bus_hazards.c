@@ -62,6 +62,7 @@ static void (*gpu_set_pc)(uint32_t);
 static void (*dsp_set_flags)(uint32_t);
 static uint32_t *hw_hazards;
 static uint32_t *dsp_ops;
+static uint32_t *gpu_ops;
 static uint32_t *joy_reads;
 static uint16_t (*jerry_read_word)(uint32_t, uint32_t);
 static uint8_t (*jerry_read_byte)(uint32_t, uint32_t);
@@ -831,6 +832,57 @@ static void long_loop_case(void)
    cd_reset();
 }
 
+/* A GPU loop at $F03100 whose interrupt handler, 16 bytes away, reads a
+ * counter it bumps (Qodo on #1335).  With IMASK set the read is the
+ * handler's, not the loop's, and does not hide the deadlock; the same
+ * read made by the loop itself is a healthy wait. */
+static unsigned risc_irq_frames(int in_handler)
+{
+   static const uint32_t fb[64];
+   unsigned f;
+
+   (*main_ram)[0x1000] = 0x12;
+   (*main_ram)[0x1001] = 0x34;
+   m68k_set_reg(M68K_REG_PC, 0x4000);
+   gpu_set_flags(0);
+   gpu_write_long(0xF02114, 1, M68K);          /* GPUGO */
+   cd_reset();
+   for (f = 0; f < 400; f++)
+   {
+      gpu_set_pc(0xF03110);
+      if (in_handler)
+         gpu_set_flags(0x08);                  /* IMASK */
+      (void)jaguar_read_long(0x1000, GPU);
+      (*main_ram)[0x1001]++;
+      gpu_set_flags(0);
+      gpu_set_pc(0xF03100);                    /* frame end */
+      (*gpu_ops)++;
+      cd_tick(fb, 8, 8);
+   }
+   f = cd_fires();
+   gpu_write_long(0xF02114, 0, M68K);
+   cd_reset();
+   return f;
+}
+
+static void risc_irq_read_case(void)
+{
+   unsigned n;
+
+   n = risc_irq_frames(1);
+   if (n != 1)
+   {
+      fprintf(stderr, "FAIL: GPU handler read hid a deadlock: %u reports\n", n);
+      fails++;
+   }
+   n = risc_irq_frames(0);
+   if (n != 0)
+   {
+      fprintf(stderr, "FAIL: GPU loop's moving read reported: %u reports\n", n);
+      fails++;
+   }
+}
+
 /* A second deadlock that reaches its window while the log throttle still
  * holds from the first report (#1318 review) is reported once the
  * throttle allows it, not dropped for as long as it lasts. */
@@ -910,6 +962,7 @@ int main(int argc, char **argv)
    SYM(dsp_set_flags, "DSPSetFlags");
    SYM(hw_hazards, "hwHazards");
    SYM(dsp_ops, "dsp_exec_opcode_count");
+   SYM(gpu_ops, "gpu_exec_opcode_count");
    SYM(joy_reads, "joystickReadCount");
    SYM(jerry_read_word, "JERRYReadWord");
    SYM(jerry_read_byte, "JERRYReadByte");
@@ -948,6 +1001,7 @@ int main(int argc, char **argv)
    poll_overflow_case();
    mixed_width_case();
    long_loop_case();
+   risc_irq_read_case();
    throttled_deadlock_case();
    cap_notice_case();
    *hw_hazards = 0;
