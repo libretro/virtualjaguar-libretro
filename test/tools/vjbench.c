@@ -795,6 +795,57 @@ static int parent_dir(const char *path, char *dir, size_t size)
 }
 
 #ifndef _WIN32
+/* The descriptor that a name such as /dev/stdout, /dev/fd/N or
+ * /proc/self/fd/N stands for, or -1 for any other name. */
+static int fd_of_name(const char *p)
+{
+    const char *n = NULL;
+    char *end;
+    long v;
+
+    if (!strcmp(p, "/dev/stdin"))
+        return 0;
+    if (!strcmp(p, "/dev/stdout"))
+        return 1;
+    if (!strcmp(p, "/dev/stderr"))
+        return 2;
+    if (!strncmp(p, "/dev/fd/", 8))
+        n = p + 8;
+    else if (!strncmp(p, "/proc/self/fd/", 14))
+        n = p + 14;
+    if (!n || *n < '0' || *n > '9')
+        return -1;
+    errno = 0;
+    v = strtol(n, &end, 10);
+    if (errno || *end || v > 65535)
+        return -1;
+    return (int)v;
+}
+
+/* The file a direct --out write reaches, as open_checked_out() will see
+ * it.  Where the name (or the end of its links) is a descriptor's, that
+ * is the descriptor's own file: on macOS, stat() of /dev/fd/N describes
+ * the fdesc node, not the file open() reaches, so the two never matched
+ * and every --out to /dev/stdout was refused (#1338). */
+static int out_identity(const char *path, const char *end_of_links,
+                        const struct stat *named, dev_t *dev, ino_t *ino)
+{
+    struct stat sd;
+    int fd = end_of_links ? fd_of_name(end_of_links) : -1;
+
+    if (fd < 0)
+        fd = fd_of_name(path);
+    if (fd >= 0 && fstat(fd, &sd) == 0)
+    {
+        *dev = sd.st_dev;
+        *ino = sd.st_ino;
+        return 1;
+    }
+    *dev = named->st_dev;
+    *ino = named->st_ino;
+    return 0;
+}
+
 /* The --out that is not a regular file, opened for the last write as the
  * file checked before the run (dev and ino from stat()).  A name changed
  * since, such as a FIFO swapped for a link to the ROM, is refused before
@@ -803,6 +854,8 @@ static int parent_dir(const char *path, char *dir, size_t size)
  * regular one, is emptied (Qodo on #1337). */
 static FILE *open_checked_out(const char *path, dev_t dev, ino_t ino)
 {
+    /* dev and ino come from out_identity(): for a descriptor's name the
+     * descriptor's own file, which open() here reaches too. */
     struct stat st;
     FILE *f;
     int fd = open(path, O_WRONLY | O_NOCTTY);
@@ -2769,14 +2822,18 @@ int main(int argc, char **argv)
         if (out_linked > 0 && !out_special
             && (have ? S_ISREG(sf.st_mode) : errno == ENOENT))
             out_dest = out_link;
+        /* A descriptor's own name (/dev/fd/1) is written through too:
+         * macOS lists it as the file it reaches, maybe a regular one, but
+         * a temp file beside it cannot be made, nor renamed over it. */
         if (out_dest == out_path && have && !S_ISDIR(sf.st_mode)
-                && lstat(out_path, &st) == 0
-                && !S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode))
+                && ((lstat(out_path, &st) == 0
+                     && !S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode))
+                    || fd_of_name(out_path) >= 0))
         {
             out = tmpfile();
             out_direct = 1;
-            out_dev = sf.st_dev;
-            out_ino = sf.st_ino;
+            out_identity(out_path, out_linked > 0 ? out_link : NULL, &sf,
+                         &out_dev, &out_ino);
         }
         /* Never a temp file renamed over the link itself: a link left
          * here (one whose end under /dev or /proc is missing) fails. */
