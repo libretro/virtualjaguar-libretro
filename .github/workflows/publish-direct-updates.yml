@@ -1,6 +1,15 @@
 name: Publish direct update feeds
 
 on:
+  workflow_call:
+    inputs:
+      channel: {type: string, required: true}
+      build: {type: string, required: true}
+      display_version: {type: string, required: true}
+      macos_signature: {type: string, required: true}
+      windows_x64_signature: {type: string, required: true}
+      windows_arm64_signature: {type: string, required: true}
+      publish: {type: boolean, default: false}
   workflow_dispatch:
     inputs:
       channel:
@@ -103,7 +112,10 @@ jobs:
           if-no-files-found: error
 
   publish:
-    if: inputs.publish && github.ref == 'refs/heads/develop'
+    if: inputs.publish && (github.ref == 'refs/heads/develop' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')))
+    permissions:
+      contents: read
+      actions: write
     needs: [macos, windows]
     environment: direct-updates
     runs-on: ubuntu-latest
@@ -132,3 +144,7 @@ jobs:
           git -C publication -c user.name=github-actions -c user.email=github-actions@users.noreply.github.com \
             commit -m "Publish $CHANNEL update feeds for $BUILD"
           git -C publication push origin HEAD:feeds
+      - name: Refresh Pages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run pages.yml --ref develop

@@ -16,13 +16,29 @@ used by the direct builds. Keep private signing keys in the trusted signing
 environment. The `direct-updates` GitHub environment needs a
 `VJ_UPDATE_FEED_TOKEN` scoped to writing contents in the dedicated repository.
 
-In the website publisher, check out the dedicated repository's `feeds` branch
-into a separate directory and pass its `updates` directory to
-`python3 scripts/build_site.py --releases-from-github --update-feeds <checkout>/updates`.
-This serves the feeds under the existing `/updates/macos/` and
-`/updates/windows/` paths without making feed commits trigger app builds.
+Store the four corresponding Ed25519 private keys as unencrypted PKCS#8
+PEM secrets in that environment. Replace the public variable suffix
+`_KEY` with `_PEM` for the secret name. Restrict deployment to develop
+and release tags. The environment token needs Contents write on the
+update repository. Set `VJ_UPDATE_REPOSITORY` on the Pages publisher too.
 
-## Release procedure
+## Automatic publishing
+
+After qualifying native upgrades, set the repository variable
+`VJ_DIRECT_UPDATES_ENABLED=true`. A successful Release workflow on
+develop or a version tag calls `direct-updates.yml`. It builds the
+universal macOS app and both Windows installers, requires notarization
+and Azure signing, then publishes immutable downloads. The publisher
+downloads and verifies each public asset before advancing all three
+feeds together. Pages takes the XML files from the feeds branch.
+The release notes link the updater-enabled downloads.
+
+Retry failed jobs in the original run to reuse the signed artifacts.
+A retry with different bytes for an already published tag fails.
+Use the manual feed workflow below to recover an interrupted publication
+with the original detached signatures.
+
+## Manual publication and recovery
 
 1. Stage the separate direct packages, apply Developer ID and notarization
    or Authenticode, and sign the final distributable bytes with the appropriate
