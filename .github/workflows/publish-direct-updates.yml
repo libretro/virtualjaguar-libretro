@@ -1,6 +1,15 @@
 name: Publish direct update feeds
 
 on:
+  workflow_call:
+    inputs:
+      channel: {type: string, required: true}
+      build: {type: string, required: true}
+      display_version: {type: string, required: true}
+      macos_signature: {type: string, required: true}
+      windows_x64_signature: {type: string, required: true}
+      windows_arm64_signature: {type: string, required: true}
+      publish: {type: boolean, default: false}
   workflow_dispatch:
     inputs:
       channel:
@@ -103,7 +112,9 @@ jobs:
           if-no-files-found: error
 
   publish:
-    if: inputs.publish && github.ref == 'refs/heads/develop'
+    if: inputs.publish && (github.ref == 'refs/heads/develop' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')))
+    permissions:
+      contents: read
     needs: [macos, windows]
     environment: direct-updates
     runs-on: ubuntu-latest
@@ -132,3 +143,23 @@ jobs:
           git -C publication -c user.name=github-actions -c user.email=github-actions@users.noreply.github.com \
             commit -m "Publish $CHANNEL update feeds for $BUILD"
           git -C publication push origin HEAD:feeds
+      - name: Request an early refresh from the live site publisher
+        env:
+          GH_TOKEN: ${{ secrets.VJ_SITE_DISPATCH_TOKEN }}
+        run: |
+          if [[ -n "$GH_TOKEN" ]]; then
+            gh workflow run site-publish.yml -R Provenance-Emu/virtualjaguar-libretro --ref provenance ||
+              echo "::warning::Waiting for the hourly site publication"
+          fi
+      - name: Verify public appcasts match the validated XML
+        timeout-minutes: 90
+        run: |
+          set -euo pipefail
+          for path in "macos/$CHANNEL/appcast.xml" "windows/$CHANNEL-x64.xml" "windows/$CHANNEL-arm64.xml"; do
+            url="https://virtualjaguar.org/updates/$path"
+            echo "Waiting for $url"
+            until curl -fsSL --max-time 20 "$url" -o live.xml &&
+              cmp -s "publication/updates/$path" live.xml; do
+              sleep 20
+            done
+          done
