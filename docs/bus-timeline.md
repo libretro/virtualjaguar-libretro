@@ -31,9 +31,18 @@ For headless and CI runs, environment variables override the option:
 | Variable | Meaning |
 |---|---|
 | `VJ_BUS_TIMELINE_FRAME=N` | record frame `N` (1 = the first frame after the content loads) |
+| `VJ_BUS_TIMELINE_COUNT=executed` | count whole frames across state restores (default). Use `since_load` to restart at 1 after each restore |
 | `VJ_BUS_TIMELINE_CSV=path` | write it as CSV there |
 | `VJ_BUS_TIMELINE_JSON=path` | write it as JSON there |
 | `VJ_BUS_TIMELINE_LINES=A:B` | record only scanlines `A` to `B` (default all) |
+
+For a numbered capture, each whole frame this core instance executes counts,
+including speculative or replayed frames that the frontend may discard.
+For example, if the frontend restores a state after every two frames,
+frame 3 is the first whole frame after the first restore. With `since_load`,
+frame 3 would never arrive in that example. Neither mode counts a partial
+frame interrupted by a restore. Both discard pending bus charges on restore.
+Live recording still restarts at frame 1 after each restore.
 
 The frontend log names each file written, or says it could not be written.
 

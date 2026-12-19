@@ -1019,6 +1019,52 @@ int main(void)
           && f->busy[BUSTL_M68K] == 8 && well_formed(f),
           "state load: the next frame holds only its own charges");
 
+    /* Repeated restores between frames must not starve a numbered capture.
+     * Interrupt the target itself and retry it on the restored clock. */
+    req.capture_frame = 3;
+    bus_timeline_configure(&req, count_log);
+    for (i = 0; i < 2; i++)
+    {
+        BUSTL_BEGIN_FRAME();
+        clk_now += 300.0;
+        BUSTL_END_FRAME();
+        clk_now = 5000.0;
+        bus_timeline_state_loaded();
+    }
+    BUSTL_BEGIN_FRAME();
+    BUSTL_ACCESS(BUSTL_GPU, 500);
+    bus_timeline_state_loaded();
+    BUSTL_END_FRAME();                       /* partial frame, ignored */
+    BUSTL_BEGIN_FRAME();
+    BUSTL_HALFLINE(0);
+    BUSTL_ACCESS(BUSTL_M68K, 800);
+    clk_now += 300.0;
+    BUSTL_END_FRAME();
+    f = bus_timeline_last();
+    check(!busTimelineOn && f && f->frame == 3 && f->frame_clks == 300
+          && f->busy[BUSTL_GPU] == 0 && f->busy[BUSTL_M68K] == 8
+          && well_formed(f),
+          "state load: frame 3 completes across restores without stale charges");
+
+    /* Changing only the counting policy arms a fresh request. */
+    req.restart_on_load = 1;
+    bus_timeline_configure(&req, count_log);
+    for (i = 0; i < 4; i++)
+    {
+        if (i == 1)
+            bus_timeline_state_loaded();
+        BUSTL_BEGIN_FRAME();
+        clk_now += 300.0;
+        BUSTL_END_FRAME();
+        if (i == 2)
+            check(busTimelineOn && !bus_timeline_last(),
+                  "since_load: two whole frames since restore");
+    }
+    f = bus_timeline_last();
+    check(!busTimelineOn && f && f->frame == 3,
+          "since_load: captures the third frame after restore");
+    req.restart_on_load = 0;
+
     /* A finished frame-N capture stays finished: a load after it does not
      * record or write the files again. */
     bus_timeline_shutdown();

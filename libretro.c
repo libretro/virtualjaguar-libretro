@@ -3506,6 +3506,7 @@ static void bus_timeline_check_variables(void)
    struct retro_variable var;
    struct BusTlRequest req;
    const char *env_frame = getenv("VJ_BUS_TIMELINE_FRAME");
+   const char *env_count = getenv("VJ_BUS_TIMELINE_COUNT");
    const char *env_lines = getenv("VJ_BUS_TIMELINE_LINES");
    const char *dir = NULL;
    char csv[1024], json[1024], *end;
@@ -3522,6 +3523,7 @@ static void bus_timeline_check_variables(void)
       {
          req.on = 1;
          req.capture_frame = (uint32_t)v;
+         req.restart_on_load = env_count && !strcmp(env_count, "since_load");
          req.csv_path = getenv("VJ_BUS_TIMELINE_CSV");
          req.json_path = getenv("VJ_BUS_TIMELINE_JSON");
       }

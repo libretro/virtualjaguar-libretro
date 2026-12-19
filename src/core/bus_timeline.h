@@ -116,6 +116,7 @@ struct BusTlFrame
 struct BusTlRequest
 {
    int         on;
+   int         restart_on_load; /* restart the frame N count on restore */
    uint32_t    capture_frame;  /* 0: every frame (the newest is readable);
                                   N: frame N only, then recording stops     */
    uint32_t    first_line;     /* scanline range, inclusive                 */
@@ -153,7 +154,8 @@ void bus_timeline_shutdown(void);
 
 /* A savestate was just loaded: the clock jumped, so drop the frame in
  * progress, the waiting charges and the last captured frame, and record
- * again from the next whole frame (frame 1).  Both requests stay. */
+ * again from the next whole frame. Live numbering starts over. Numbered
+ * captures keep their progress unless restart_on_load is set. */
 void bus_timeline_state_loaded(void);
 
 /* The last captured frame, or NULL.  Valid until the next capture or
