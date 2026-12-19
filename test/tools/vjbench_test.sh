@@ -1441,6 +1441,18 @@ fi
 # yet, is a usage error and writes nothing there.
 cp "$ROM" "$WORK/l-rom.j64"
 cp "$ROM" "$WORK/l-rom-orig.j64"
+# Opening /dev/stdout duplicates fd 1 on Darwin. Use append redirection
+# so the shell itself does not truncate the disposable input.
+if [ "$(uname -s)" = Darwin ]; then
+    rc=0
+    "$BENCH" "$CORE" "$WORK/l-rom.j64" "${ARGS[@]}" --out "$WORK/l-stdout" \
+        >> "$WORK/l-rom.j64" 2> "$WORK/l-fd-rom.err" || rc=$?
+    if [ "$rc" -ne 2 ] || ! cmp -s "$WORK/l-rom.j64" "$WORK/l-rom-orig.j64"; then
+        echo "FAIL: --out through stdout did not protect the input ROM" >&2
+        cat "$WORK/l-fd-rom.err" >&2
+        exit 1
+    fi
+fi
 ln -s l-rom.j64 "$WORK/l-rom-link.json"
 rc=0
 "$BENCH" "$CORE" "$WORK/l-rom.j64" "${ARGS[@]}" --out "$WORK/l-rom-link.json" \

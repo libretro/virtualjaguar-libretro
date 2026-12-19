@@ -90,6 +90,7 @@
 #endif
 
 #include <errno.h>
+#include <limits.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <stdint.h>
@@ -1179,6 +1180,52 @@ static int link_target(const char *path, char *buf, size_t cap,
     return 1;
 }
 
+#ifdef __APPLE__
+/* Darwin's /dev/fd/N stat has a synthetic device number. Opening the
+ * entry duplicates N, so compare against fstat(N) at publication. For
+ * regular files also give the input and BIOS checks the actual path.
+ * Resolve only the directory: realpath on the last component can return
+ * the redirected file's basename in place of the descriptor number. */
+static int darwin_out_fd(const char *path, char *target, size_t cap,
+                         dev_t *dev, ino_t *ino)
+{
+    char dir[1024], file[PATH_MAX], *parent, *end;
+    const char *name = strrchr(path, '/');
+    struct stat st, named;
+    long fd;
+    int match;
+
+    if (!name || !name[1])
+        return 0;
+    dir_part(path, dir, sizeof(dir));
+    parent = realpath(dir, NULL);
+    match = parent && !strcmp(parent, "/dev/fd");
+    free(parent);
+    if (!match)
+        return 0;
+    fd = strtol(name + 1, &end, 10);
+    if (*end || fd < 0 || fd > INT_MAX || fstat((int)fd, &st) != 0)
+        return -1;
+    if (S_ISREG(st.st_mode))
+    {
+        if (fcntl((int)fd, F_GETPATH, file) < 0 || strlen(file) >= cap
+            || stat(file, &named) != 0 || named.st_dev != st.st_dev
+            || named.st_ino != st.st_ino)
+            return -1;
+        strcpy(target, file);
+    }
+    else if (path != target)
+    {
+        if (strlen(path) >= cap)
+            return -1;
+        strcpy(target, path);
+    }
+    *dev = st.st_dev;
+    *ino = st.st_ino;
+    return 1;
+}
+#endif
+
 /* Whether the trace path names `other`, also through a link `other` is
  * (which may point at a trace file not written yet). */
 static int trace_clash(const char *trace, const char *other)
@@ -2137,9 +2184,23 @@ int main(int argc, char **argv)
      * output of the run (the instruction trace and the timeline files
      * included, which the run makes after this check).  A link whose end
      * cannot be worked out is refused too: it cannot be checked. */
-    if (out_path
-        && (out_linked = link_target(out_path, out_link, sizeof(out_link),
-                                     &out_special)) != 0)
+    if (out_path)
+        out_linked = link_target(out_path, out_link, sizeof(out_link),
+                                 &out_special);
+#ifdef __APPLE__
+    if (out_special && out_linked >= 0)
+    {
+        int descriptor = darwin_out_fd(out_linked ? out_link : out_path,
+                                       out_link, sizeof(out_link),
+                                       &out_dev, &out_ino);
+        if (descriptor)
+        {
+            out_linked = descriptor;
+            out_direct = descriptor > 0;
+        }
+    }
+#endif
+    if (out_linked != 0)
     {
         if (itrace_path)
             snprintf(itrace_part, sizeof(itrace_part), "%s%s", itrace_path,
@@ -2769,7 +2830,9 @@ int main(int argc, char **argv)
         if (out_linked > 0 && !out_special
             && (have ? S_ISREG(sf.st_mode) : errno == ENOENT))
             out_dest = out_link;
-        if (out_dest == out_path && have && !S_ISDIR(sf.st_mode)
+        if (out_direct)
+            out = tmpfile();  /* descriptor identity saved before the run */
+        else if (out_dest == out_path && have && !S_ISDIR(sf.st_mode)
                 && lstat(out_path, &st) == 0
                 && !S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode))
         {
