@@ -285,7 +285,7 @@ matrix.
 Pre-built libretro cores are attached to the GitHub release, built by `release.yml` (24
 targets). Each binary has a matching debug archive, and SHA256 checksums are in
 `SHA256SUMS.txt`. Every push to `develop` publishes a nightly pre-release:
-https://github.com/libretro/virtualjaguar-libretro/releases/tag/nightly
+https://github.com/libretro/virtualjaguar-libretro/releases/tag/nightly-build
 
 ## Maintainers
 

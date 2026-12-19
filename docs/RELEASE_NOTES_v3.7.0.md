@@ -363,8 +363,8 @@ Each binary has a matching `*-debug.tar.gz` with split debug symbols. SHA256 che
 are in `SHA256SUMS.txt`. The `jagcd-tools` bundles and `cue2cdi` binaries ship
 alongside.
 
-Every push to `develop` publishes a **nightly** pre-release (tag `nightly`) with the
-same assets: https://github.com/libretro/virtualjaguar-libretro/releases/tag/nightly
+Every push to `develop` publishes a **nightly** pre-release (tag `nightly-build`) with the
+same assets: https://github.com/libretro/virtualjaguar-libretro/releases/tag/nightly-build
 
 ---
 
