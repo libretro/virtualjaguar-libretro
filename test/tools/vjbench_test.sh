@@ -55,8 +55,9 @@
 #       video_hash: the timeline only observes);
 #   (r) --out naming something that is not a regular file is written
 #       directly, as before staging: a symlink (to a file, or to
-#       /dev/stdout) stays a symlink and its target gets the JSON, and a
-#       FIFO stays a FIFO and its reader gets the JSON.
+#       /dev/stdout) stays a symlink and its target gets the JSON, --out
+#       /dev/fd/1 reaches stdout, and a FIFO stays a FIFO and its reader
+#       gets the JSON.
 #   (s) the hot-spot report, the adviser's report and the instruction
 #       trace (or its .part file) naming a timeline file, and --out (also
 #       through a link), the hot-spot report or a timeline file naming a
@@ -835,6 +836,8 @@ cp "$ROM" "$WORK/hsin/rom.j64"
 printf 'bios' > "$WORK/hsin/sys/jagboot.rom"
 for hsin in rom bios; do
     case $hsin in
+        # HSX may be empty: bash 3.2 (macOS) calls "${HSX[@]}" unbound
+        # under set -u, which ended this script here on macOS CI.
         rom)  HSP="$WORK/hsin/rom.j64"; HSX=() ;;
         bios) HSP="$WORK/hsin/sys/jagboot.rom"
               HSX=(--system-dir "$WORK/hsin/sys") ;;
@@ -842,7 +845,7 @@ for hsin in rom bios; do
     cp "$HSP" "$WORK/hsin/before"
     rc=0
     VJ_HOTSPOT_PROFILE="$HSP" "$BENCH" "$CORE" "$WORK/hsin/rom.j64" \
-        "${ARGS[@]}" "${HSX[@]}" > "$WORK/hsin.json" 2> "$WORK/hsin.err" \
+        "${ARGS[@]}" ${HSX[@]+"${HSX[@]}"} > "$WORK/hsin.json" 2> "$WORK/hsin.err" \
         || rc=$?
     if [ "$rc" -ne 2 ] || ! cmp -s "$HSP" "$WORK/hsin/before" \
             || ! grep -q "is an input or another output" "$WORK/hsin.err"; then
@@ -1367,6 +1370,54 @@ if [ ! -L "$WORK/l-stdout" ] \
              "$WORK/l-stdout.json"; then
     echo "FAIL: --out to a /dev/stdout link did not reach stdout" >&2
     exit 1
+fi
+# --out /dev/fd/1 by name reaches stdout's file the same way.  On macOS,
+# stat() of /dev/fd/1 describes the descriptor node, not the file it
+# reaches, so the check before the last write compared the wrong file and
+# refused every --out to stdout (#1338).
+if [ -e /dev/fd/1 ]; then
+    "$BENCH" "$CORE" "$ROM" "${ARGS[@]}" --out /dev/fd/1 \
+        > "$WORK/fd1.json" 2> "$WORK/fd1.err" || {
+        echo "FAIL: vjbench --out /dev/fd/1 exited non-zero" >&2
+        cat "$WORK/fd1.err" >&2
+        exit 1
+    }
+    if ! python3 -c 'import json,sys; json.load(open(sys.argv[1]))' \
+             "$WORK/fd1.json" \
+            || ls "$WORK"/fd1.json.vjbench-* > /dev/null 2>&1; then
+        echo "FAIL: --out /dev/fd/1 did not reach stdout" >&2
+        exit 1
+    fi
+    # A descriptor open on the ROM, given as --out /dev/fd/3 or through a
+    # link to it, is refused with the ROM left whole: the checks follow
+    # the descriptor to its file, also where (macOS) /dev/fd/3 is a node
+    # of its own (Qodo on #1342).
+    cp "$ROM" "$WORK/fd-rom.j64"
+    ln -s /dev/fd/3 "$WORK/l-fd3"
+    ln -s /dev/fd "$WORK/fd-dir"
+    for fd_out in /dev/fd/3 "$WORK/l-fd3" "$WORK/fd-dir/3"; do
+        # On Darwin the duplicate shares fd 3's offset. The staged JSON
+        # must replace the prefix from byte zero, with no leading NULs.
+        {
+            printf 'prefix' >&3
+            "$BENCH" "$CORE" "$ROM" --warmup 5 --frames 10 --out "$fd_out"
+        } 3> "$WORK/fd-offset.json" 2> "$WORK/fd-offset.err" || {
+            echo "FAIL: --out $fd_out with a nonzero offset" >&2
+            cat "$WORK/fd-offset.err" >&2
+            exit 1
+        }
+        python3 -c 'import json,sys; json.load(open(sys.argv[1]))' \
+            "$WORK/fd-offset.json" || exit 1
+        rc=0
+        "$BENCH" "$CORE" "$WORK/fd-rom.j64" --warmup 5 --frames 10 \
+            --out "$fd_out" 3>> "$WORK/fd-rom.j64" \
+            > /dev/null 2> "$WORK/fd-rom.err" || rc=$?
+        if [ "$rc" -ne 2 ] || ! cmp -s "$ROM" "$WORK/fd-rom.j64"; then
+            echo "FAIL: --out $fd_out open on the ROM was not refused (rc=$rc)" >&2
+            cat "$WORK/fd-rom.err" >&2
+            exit 1
+        fi
+    done
 fi
 # A linked directory leading into /proc: --out <dir>/1 is stdout's file,
 # written through the descriptor, not replaced by a rename (Qodo on

@@ -90,7 +90,6 @@
 #endif
 
 #include <errno.h>
-#include <limits.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <stdint.h>
@@ -102,6 +101,7 @@
 #include <sys/stat.h>
 #ifndef _WIN32
 #include <fcntl.h>
+#include <sys/param.h>  /* MAXPATHLEN, for F_GETPATH on macOS */
 #endif
 #include "../harness/harness.h"
 #include "../../libretro-common/include/libretro.h"
@@ -796,8 +796,81 @@ static int parent_dir(const char *path, char *dir, size_t size)
 }
 
 #ifndef _WIN32
+/* The descriptor that a name such as /dev/stdout, /dev/fd/N or
+ * /proc/self/fd/N stands for, or -1 for any other name. */
+static int fd_of_name(const char *p)
+{
+    const char *n = NULL;
+    char *end;
+    long v;
+
+    if (!strcmp(p, "/dev/stdin"))
+        return 0;
+    if (!strcmp(p, "/dev/stdout"))
+        return 1;
+    if (!strcmp(p, "/dev/stderr"))
+        return 2;
+    if (!strncmp(p, "/dev/fd/", 8))
+        n = p + 8;
+    else if (!strncmp(p, "/proc/self/fd/", 14))
+        n = p + 14;
+#ifdef __APPLE__
+    else
+    {
+        /* A symlink to the directory leaves the final component (N)
+         * unchanged. Resolve only its parent: realpath on the full
+         * name can substitute the redirected file's basename for N. */
+        char dir[1024], *parent;
+
+        if (parent_dir(p, dir, sizeof(dir)))
+        {
+            parent = realpath(dir, NULL);
+            if (parent && !strcmp(parent, "/dev/fd"))
+            {
+                n = strrchr(p, '/');
+                n = n ? n + 1 : p;
+            }
+            free(parent);
+        }
+    }
+#endif
+    if (!n || *n < '0' || *n > '9')
+        return -1;
+    errno = 0;
+    v = strtol(n, &end, 10);
+    if (errno || *end || v > 65535)
+        return -1;
+    return (int)v;
+}
+
+/* The path of the file that descriptor fd has open, into buf: 1, or 0
+ * when it has none (a pipe, a terminal) or it cannot be found. */
+static int fd_path(int fd, char *buf, size_t cap)
+{
+#if defined(F_GETPATH) && defined(MAXPATHLEN)
+    char p[MAXPATHLEN];
+
+    if (fcntl(fd, F_GETPATH, p) == -1 || p[0] != '/' || strlen(p) >= cap)
+        return 0;
+    strcpy(buf, p);
+    return 1;
+#else
+    char lnk[64], p[1024];
+    ssize_t n;
+
+    sprintf(lnk, "/proc/self/fd/%d", fd);
+    n = readlink(lnk, p, sizeof(p) - 1);
+    if (n <= 0 || (size_t)n >= sizeof(p) - 1 || p[0] != '/'
+        || (size_t)n >= cap)
+        return 0;
+    p[n] = '\0';
+    strcpy(buf, p);
+    return 1;
+#endif
+}
+
 /* The --out that is not a regular file, opened for the last write as the
- * file checked before the run (dev and ino from stat()).  A name changed
+ * file checked before the run (fstat for descriptors, stat otherwise).  A name changed
  * since, such as a FIFO swapped for a link to the ROM, is refused before
  * anything is cut or written: the open has no O_TRUNC, and only the
  * checked file, when stdout's file reached through /dev/stdout is a
@@ -817,7 +890,10 @@ static FILE *open_checked_out(const char *path, dev_t dev, ino_t ino)
         close(fd);
         return NULL;
     }
-    if (S_ISREG(st.st_mode) && ftruncate(fd, 0) != 0)
+    /* Darwin duplicates the descriptor with its current offset.
+     * Truncating alone would leave a zero-filled gap before the JSON. */
+    if (S_ISREG(st.st_mode)
+        && (lseek(fd, 0, SEEK_SET) < 0 || ftruncate(fd, 0) != 0))
     {
         close(fd);
         return NULL;
@@ -1180,52 +1256,6 @@ static int link_target(const char *path, char *buf, size_t cap,
     return 1;
 }
 
-#ifdef __APPLE__
-/* Darwin's /dev/fd/N stat has a synthetic device number. Opening the
- * entry duplicates N, so compare against fstat(N) at publication. For
- * regular files also give the input and BIOS checks the actual path.
- * Resolve only the directory: realpath on the last component can return
- * the redirected file's basename in place of the descriptor number. */
-static int darwin_out_fd(const char *path, char *target, size_t cap,
-                         dev_t *dev, ino_t *ino)
-{
-    char dir[1024], file[PATH_MAX], *parent, *end;
-    const char *name = strrchr(path, '/');
-    struct stat st, named;
-    long fd;
-    int match;
-
-    if (!name || !name[1])
-        return 0;
-    dir_part(path, dir, sizeof(dir));
-    parent = realpath(dir, NULL);
-    match = parent && !strcmp(parent, "/dev/fd");
-    free(parent);
-    if (!match)
-        return 0;
-    fd = strtol(name + 1, &end, 10);
-    if (*end || fd < 0 || fd > INT_MAX || fstat((int)fd, &st) != 0)
-        return -1;
-    if (S_ISREG(st.st_mode))
-    {
-        if (fcntl((int)fd, F_GETPATH, file) < 0 || strlen(file) >= cap
-            || stat(file, &named) != 0 || named.st_dev != st.st_dev
-            || named.st_ino != st.st_ino)
-            return -1;
-        strcpy(target, file);
-    }
-    else if (path != target)
-    {
-        if (strlen(path) >= cap)
-            return -1;
-        strcpy(target, path);
-    }
-    *dev = st.st_dev;
-    *ino = st.st_ino;
-    return 1;
-}
-#endif
-
 /* Whether the trace path names `other`, also through a link `other` is
  * (which may point at a trace file not written yet). */
 static int trace_clash(const char *trace, const char *other)
@@ -1541,7 +1571,7 @@ int main(int argc, char **argv)
     const char *other_files[16];
     char out_link[1024];
     const char *out_dest = NULL, *fault = NULL;
-    int out_direct = 0, out_linked = 0, out_special = 0;
+    int out_direct = 0, out_linked = 0, out_special = 0, out_fd = -1;
     dev_t out_dev = 0;
     ino_t out_ino = 0;
     int num_other = 0, k;
@@ -2185,22 +2215,46 @@ int main(int argc, char **argv)
      * included, which the run makes after this check).  A link whose end
      * cannot be worked out is refused too: it cannot be checked. */
     if (out_path)
+    {
+        char fdp[1024];
+        struct stat fs;
+
         out_linked = link_target(out_path, out_link, sizeof(out_link),
                                  &out_special);
-#ifdef __APPLE__
-    if (out_special && out_linked >= 0)
-    {
-        int descriptor = darwin_out_fd(out_linked ? out_link : out_path,
-                                       out_link, sizeof(out_link),
-                                       &out_dev, &out_ino);
-        if (descriptor)
+        out_fd = fd_of_name(out_linked > 0 ? out_link : out_path);
+        if (out_fd < 0 && out_linked > 0)
+            out_fd = fd_of_name(out_path);
+        /* A descriptor's name (--out /dev/fd/3, or a link ending at one)
+         * ends, on macOS, at the fdesc node rather than the file: the
+         * checks below then use the path of the file the descriptor has
+         * open, and a regular file whose path cannot be found is refused
+         * (Qodo on #1342).  On Linux the links already end there. */
+        if (out_fd >= 0 && out_linked >= 0)
         {
-            out_linked = descriptor;
-            out_direct = descriptor > 0;
+            struct stat named;
+
+            if (fstat(out_fd, &fs) != 0)
+                out_linked = -1;
+            else
+            {
+                /* Pin the identity now, while checking for input aliases.
+                 * Never refresh it from a reused descriptor at publish. */
+                out_dev = fs.st_dev;
+                out_ino = fs.st_ino;
+                if (fd_path(out_fd, fdp, sizeof(fdp))
+                    && stat(fdp, &named) == 0 && named.st_dev == out_dev
+                    && named.st_ino == out_ino)
+                {
+                    strcpy(out_link, fdp);
+                    out_linked = 1;
+                    out_special = 1;
+                }
+                else if (S_ISREG(fs.st_mode))
+                    out_linked = -1;
+            }
         }
     }
-#endif
-    if (out_linked != 0)
+    if (out_path && out_linked != 0)
     {
         if (itrace_path)
             snprintf(itrace_part, sizeof(itrace_part), "%s%s", itrace_path,
@@ -2223,10 +2277,10 @@ int main(int argc, char **argv)
             || bios_clash(out_link, system_dir ? system_dir : "/tmp"))
         {
             if (out_linked < 0)
-                fprintf(stderr, "vjbench: --out '%s' is a link whose "
-                                "target cannot be worked out (more than 8 "
-                                "links, or unreadable): give it its own "
-                                "path\n", out_path);
+                fprintf(stderr, "vjbench: --out '%s' is a link (or a "
+                                "descriptor) whose file cannot be worked "
+                                "out (more than 8 links, or unreadable): "
+                                "give it its own path\n", out_path);
             else
                 fprintf(stderr, "vjbench: --out '%s' links to an input or "
                                 "another output of the run: give it its "
@@ -2830,16 +2884,21 @@ int main(int argc, char **argv)
         if (out_linked > 0 && !out_special
             && (have ? S_ISREG(sf.st_mode) : errno == ENOENT))
             out_dest = out_link;
-        if (out_direct)
-            out = tmpfile();  /* descriptor identity saved before the run */
-        else if (out_dest == out_path && have && !S_ISDIR(sf.st_mode)
-                && lstat(out_path, &st) == 0
-                && !S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode))
+        /* A descriptor's own name (/dev/fd/1) is written through too:
+         * macOS lists it as the file it reaches, maybe a regular one, but
+         * a temp file beside it cannot be made, nor renamed over it. */
+        if (out_dest == out_path && have && !S_ISDIR(sf.st_mode)
+                && ((lstat(out_path, &st) == 0
+                     && !S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode))
+                    || out_fd >= 0))
         {
             out = tmpfile();
             out_direct = 1;
-            out_dev = sf.st_dev;
-            out_ino = sf.st_ino;
+            if (out_fd < 0)
+            {
+                out_dev = sf.st_dev;
+                out_ino = sf.st_ino;
+            }
         }
         /* Never a temp file renamed over the link itself: a link left
          * here (one whose end under /dev or /proc is missing) fails. */
