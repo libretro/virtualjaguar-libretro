@@ -711,9 +711,17 @@ void CrashDetectPollNote(struct CrashDetectSpin *s, uint32_t pc,
 
    if (s->state != CD_DL_SPIN)
       return;
+   /* Near the anchor, as before, or near the loop's sampled code: the
+    * anchor is the streak's first sample, which may be one end of the
+    * loop.  Past the sampled code only half a window counts, so a
+    * handler just beyond a long loop is not taken for its read. */
    d = (pc > s->anchor) ? pc - s->anchor : s->anchor - pc;
    if (d > DL_SPIN_SPAN)
-      return;               /* not the loop: an interrupt handler, say */
+   {
+      d = (pc < s->lo) ? s->lo - pc : (pc > s->hi) ? pc - s->hi : 0;
+      if (d > DL_SPIN_SPAN / 2)
+         return;            /* not the loop: an interrupt handler, say */
+   }
    for (i = 0; i < s->poll_n; i++)
    {
       /* A byte and a word read of one address are two entries: $12 and
@@ -751,6 +759,11 @@ void CrashDetectPollRead(uint32_t who, uint32_t addr, unsigned size, uint32_t va
           * m68k_fetch_* / m68kFetchIn), so a data read next to the code
           * is kept. */
          pc = pcQueue[(pcQPtr - 1) & 0x3FF] & PC_ALIAS_MASK;
+         /* Above the loop's interrupt mask: an interrupt handler is
+          * running.  Its read is not the loop's even when the handler
+          * sits within reach of the loop's code (Qodo on #1335). */
+         if (((m68k_get_reg(NULL, M68K_REG_SR) >> 8) & 7) > dl_m68k.ipl)
+            return;
          CrashDetectPollNote(&dl_m68k, pc, addr, size, val);
          break;
       case GPU:
@@ -760,6 +773,17 @@ void CrashDetectPollRead(uint32_t who, uint32_t addr, unsigned size, uint32_t va
           * the cartridge-read hazard check. */
          pc = ((who == GPU) ? GPUGetPC() : DSPGetPC()) & PC_ALIAS_MASK;
          if (size == 2 && (addr == pc || addr == pc + 2))
+            return;
+         /* IMASK set: the interrupt handler is running.  Its read is not
+          * the loop's, however close the two sit (the handlers start
+          * local RAM, often just before the main code), so a counter it
+          * bumps does not pass for the loop's moving value (Qodo on
+          * #1335).  So is the read of the instruction still in flight
+          * behind the handler's own IMASK-clearing flags store: that store
+          * has not retired, so the slot is the handler's and runs masked. */
+         if (((who == GPU) ? GPUGetFlags() : DSPGetFlags()) & 0x08)
+            return;
+         if ((who == GPU) ? GPUIMaskClearPending() : DSPIMaskClearPending())
             return;
          CrashDetectPollNote((who == GPU) ? &dl_gpu : &dl_dsp, pc, addr, size, val);
          break;
@@ -788,7 +812,7 @@ int CrashDetectSpinFrame(struct CrashDetectSpin *s, int running, int issued,
       }
       dl_poll_clear(s);
       s->state = state;
-      s->anchor = pc;
+      s->anchor = s->lo = s->hi = pc;
       s->streak++;
       return 1;
    }
@@ -797,7 +821,7 @@ int CrashDetectSpinFrame(struct CrashDetectSpin *s, int running, int issued,
    if (s->state != CD_DL_SPIN || s->streak == 0)
    {
       s->state = CD_DL_SPIN;
-      s->anchor = pc;
+      s->anchor = s->lo = s->hi = pc;
       s->streak = 1;
       s->outside = 0;
       dl_poll_clear(s);
@@ -810,13 +834,17 @@ int CrashDetectSpinFrame(struct CrashDetectSpin *s, int running, int issued,
       if (s->outside * 4 > s->streak)
       {
          s->state = CD_DL_PROGRESS;
-         s->anchor = pc;
+         s->anchor = s->lo = s->hi = pc;
          s->streak = 0;
          s->outside = 0;
          dl_poll_clear(s);
          return 0;
       }
    }
+   else if (pc < s->lo)
+      s->lo = pc;
+   else if (pc > s->hi)
+      s->hi = pc;
    s->streak++;
    return 1;
 }
@@ -920,7 +948,7 @@ static void deadlock_frame(const uint32_t *fb, uint32_t fb_hash_now,
                            int dsp_issued)
 {
    int idle;
-   unsigned shortest;
+   unsigned shortest, ipl;
    uint32_t cd_starts, cd_dones, cd_drains;
    char m68k_s[DL_DESC_MAX], gpu_s[DL_DESC_MAX], dsp_s[DL_DESC_MAX];
 
@@ -934,7 +962,13 @@ static void deadlock_frame(const uint32_t *fb, uint32_t fb_hash_now,
    if (!fb)
       return;
 
+   ipl   = (m68k_get_reg(NULL, M68K_REG_SR) >> 8) & 7;
    idle  = CrashDetectSpinFrame(&dl_m68k, 1, 1, (int)m68k_is_stopped(), m68k_pc);
+   /* The loop's interrupt mask: the lowest at this streak's frame ends,
+    * so a frame that ended inside an interrupt handler does not raise
+    * it.  A new streak starts from this frame's. */
+   if (dl_m68k.streak <= 1 || ipl < dl_m68k.ipl)
+      dl_m68k.ipl = ipl;
    idle &= CrashDetectSpinFrame(&dl_gpu, gpu_running, gpu_issued, 0, gpu_pc_now);
    idle &= CrashDetectSpinFrame(&dl_dsp, dsp_running, dsp_issued, 0, dsp_pc_now);
 

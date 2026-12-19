@@ -1216,6 +1216,13 @@ uint32_t GPUGetFlags(void)
 		| (uint32_t)(gpu_flag_z ? 1 : 0);
 }
 
+/* See gpu.h.  gpuFlagsIRQPending is set only by a GPU store that cleared
+ * IMASK, and both are dropped when the store retires. */
+int GPUIMaskClearPending(void)
+{
+	return (gpuFlagsRetireDelay && gpuFlagsIRQPending) ? 1 : 0;
+}
+
 /* Write side of GPUGetFlags, added for the GDB stub (issue #652) and
  * used by the debug interface's set_reg.  Leaves the GPU in the state a
  * host write of the same value to G_FLAGS leaves it in, as far as the

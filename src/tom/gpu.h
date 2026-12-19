@@ -60,6 +60,10 @@ uint32_t GPUGetReg(int n);
 void GPUSetReg(int n, uint32_t v);
 void GPUSetPC(uint32_t pc);
 uint32_t GPUGetFlags(void);
+/* Nonzero while a G_FLAGS store the GPU made that cleared IMASK has not
+ * retired: the instruction in flight behind it still belongs to the
+ * interrupt handler and runs masked (see GPUWriteLong, G_FLAGS case). */
+int GPUIMaskClearPending(void);
 void GPUSetFlags(uint32_t v);
 uint32_t GPUGetControl(void);
 void GPUReleaseTimeslice(void);
