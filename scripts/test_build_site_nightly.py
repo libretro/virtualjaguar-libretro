@@ -217,6 +217,7 @@ class FullBuild(unittest.TestCase):
         for name, text in pages.items():
             with self.subTest(page=name):
                 self.assertNotIn(bs.NIGHTLY_TAG, text)
+                self.assertNotRegex(text, r"/releases/(?:tag|download)/nightly(?![\w.-])")
                 self.assertNotIn("<!-- nightly", text)
                 self.assertNotIn("<!-- no-nightly", text)
         stable = data["latest"]["assets"][0]["browser_download_url"]
@@ -230,6 +231,7 @@ class FullBuild(unittest.TestCase):
         self.assertNotIn("published at the moment", pages["download.html"])
         for name, text in pages.items():
             with self.subTest(page=name):
+                self.assertNotRegex(text, r"/releases/(?:tag|download)/nightly(?![\w.-])")
                 self.assertNotIn("<!-- nightly", text)
                 self.assertNotIn("<!-- no-nightly", text)
 

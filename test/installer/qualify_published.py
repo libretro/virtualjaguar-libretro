@@ -165,8 +165,8 @@ for selection in ['core', 'app', 'both']:
         run([exe, '--headless', '--frames', '300', '--expect-hash', 'e33e2c61', repo/'test/roms/yarc.j64'], selection+'-updated-launch')
 if windows:
     # Exercise the downloaded Inno installer too, not just the portable updater.
-    # By shape, not by tag: the file label is the tag only on `nightly`
-    # (v3.14.0 ships 3.14.0, the rolling `release-candidate` ships prerelease).
+    # Match the asset name. The nightly-build tag ships files labelled nightly,
+    # release-candidate ships prerelease, and v3.14.0 ships 3.14.0.
     asset = next(a for a in release['assets']
                  if a['name'].startswith('VirtualJaguar-') and a['name'].endswith('-windows-x64-setup.exe')
                  and not a['name'].endswith('-direct-setup.exe'))
