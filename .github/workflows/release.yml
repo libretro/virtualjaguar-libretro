@@ -1680,7 +1680,6 @@ jobs:
         (startsWith(github.ref, 'refs/tags/v') && needs.release.result == 'success'))
     permissions:
       contents: write
-      actions: write
       id-token: write
     uses: ./.github/workflows/direct-updates.yml
     secrets: inherit

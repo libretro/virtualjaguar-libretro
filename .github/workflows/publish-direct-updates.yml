@@ -115,7 +115,6 @@ jobs:
     if: inputs.publish && (github.ref == 'refs/heads/develop' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')))
     permissions:
       contents: read
-      actions: write
     needs: [macos, windows]
     environment: direct-updates
     runs-on: ubuntu-latest
@@ -144,12 +143,16 @@ jobs:
           git -C publication -c user.name=github-actions -c user.email=github-actions@users.noreply.github.com \
             commit -m "Publish $CHANNEL update feeds for $BUILD"
           git -C publication push origin HEAD:feeds
-      - name: Refresh Pages
+      - name: Request an early refresh from the live site publisher
         env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh workflow run pages.yml --ref develop
+          GH_TOKEN: ${{ secrets.VJ_SITE_DISPATCH_TOKEN }}
+        run: |
+          if [[ -n "$GH_TOKEN" ]]; then
+            gh workflow run site-publish.yml -R Provenance-Emu/virtualjaguar-libretro --ref provenance ||
+              echo "::warning::Waiting for the hourly site publication"
+          fi
       - name: Verify public appcasts match the validated XML
-        timeout-minutes: 15
+        timeout-minutes: 90
         run: |
           set -euo pipefail
           for path in "macos/$CHANNEL/appcast.xml" "windows/$CHANNEL-x64.xml" "windows/$CHANNEL-arm64.xml"; do

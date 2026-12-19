@@ -62,16 +62,8 @@ jobs:
       # nightly from the upstream repo by name (not github.repository, so it
       # also works from the Pages fork).  A failed fetch fails the run, so a
       # transient API error keeps the previous deployment.
-      - uses: actions/checkout@v7
-        if: vars.VJ_UPDATE_REPOSITORY != ''
-        with:
-          repository: ${{ vars.VJ_UPDATE_REPOSITORY }}
-          ref: feeds
-          path: publication
-          sparse-checkout: updates
-          persist-credentials: false
       - name: Build site
-        run: python3 scripts/build_site.py --releases-from-github --update-feeds publication/updates
+        run: python3 scripts/build_site.py --releases-from-github
         env:
           GH_TOKEN: ${{ github.token }}
       # build_site.py fails on bad input; this fails on bad output (missing

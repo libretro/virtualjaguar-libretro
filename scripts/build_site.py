@@ -49,6 +49,7 @@ import shutil
 import struct
 import zipfile
 import subprocess
+import tempfile
 import sys
 from pathlib import Path
 
@@ -2023,6 +2024,22 @@ def render_404(nav_items, ctx):
         '<meta name="robots" content="noindex">\n' % SITE_BASE, 1)
 
 
+def copy_update_feeds(source, out):
+    """Allow a channel to be unlaunched, but never deploy a partial set."""
+    for channel in ("stable", "nightly"):
+        paths = (f"macos/{channel}/appcast.xml",
+                 f"windows/{channel}-x64.xml", f"windows/{channel}-arm64.xml")
+        if not any((source / path).exists() for path in paths):
+            continue
+        for path in paths:
+            feed = source / path
+            if not feed.is_file() or feed.resolve() != source.parent.resolve() / source.name / path:
+                die(f"missing or symlinked update feed: {feed}")
+            target = out / "updates" / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(feed, target)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--out", default=str(ROOT / "_site"),
@@ -2147,18 +2164,15 @@ def main():
 
     # Static bits.
     if args.update_feeds:
-        # Copy only the fixed public feed paths from the publication branch.
-        for channel in ("stable", "nightly"):
-            for path in (
-                f"macos/{channel}/appcast.xml",
-                f"windows/{channel}-x64.xml",
-                f"windows/{channel}-arm64.xml",
-            ):
-                source = args.update_feeds / path
-                if source.is_file():
-                    target = out / "updates" / path
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(source, target)
+        copy_update_feeds(args.update_feeds, out)
+    elif args.releases_from_github:
+        # The live Pages fork runs this generator from develop with only
+        # --releases-from-github. Read all platforms at a single revision.
+        with tempfile.TemporaryDirectory() as checkout:
+            subprocess.run(["git", "clone", "--depth=1", "--branch", "feeds",
+                            "https://github.com/Provenance-Emu/virtualjaguar-updates.git",
+                            checkout], check=True, timeout=90)
+            copy_update_feeds(Path(checkout) / "updates", out)
 
     shutil.copy2(SITE_SRC / "style.css", out / "style.css")
     shutil.copy2(SITE_SRC / ICON_DIR / "favicon.ico", out / "favicon.ico")

@@ -27,8 +27,7 @@ jobs:
           WIN_NIGHTLY: ${{ vars.VJ_WINSPARKLE_NIGHTLY_KEY }}
         run: |
           set -euo pipefail
-          [[ "$REPOSITORY" =~ ^[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+$ ]]
-          [[ "${REPOSITORY,,}" != "${GITHUB_REPOSITORY,,}" ]]
+          [[ "$REPOSITORY" == "Provenance-Emu/virtualjaguar-updates" ]]
           for key in "$MAC_STABLE" "$MAC_NIGHTLY" "$WIN_STABLE" "$WIN_NIGHTLY"; do
             [[ "$key" =~ ^[A-Za-z0-9+/]{43}=$ ]]
           done
@@ -302,7 +301,6 @@ jobs:
     needs: [metadata, assets]
     permissions:
       contents: read
-      actions: write
     uses: ./.github/workflows/publish-direct-updates.yml
     secrets: inherit
     with:
