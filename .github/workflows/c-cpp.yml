@@ -530,6 +530,9 @@ jobs:
     steps:
     - uses: actions/checkout@v7
 
+    - name: Verify desktop update signatures and immutable retries with disposable keys
+      run: bash scripts/release/test-direct-assets.sh
+
     # src/core/version_fallback.h holds a deliberate copy of
     # CORE_BASE_VERSION for build systems that cannot run
     # scripts/gen-version-h.sh before compiling (the Provenance SwiftPM

@@ -29,6 +29,31 @@ def fixture():
     return json.loads(FIXTURE.read_text(encoding="utf-8"))
 
 
+class UpdateFeeds(unittest.TestCase):
+    def test_channels_are_published_as_complete_sets(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "feeds"
+            out = Path(tmp) / "site"
+            bs.copy_update_feeds(source, out)
+            self.assertFalse(out.exists())
+            for channel in ("nightly", "stable"):
+                paths = (f"macos/{channel}/appcast.xml",
+                         f"windows/{channel}-arm64.xml", f"windows/{channel}-x64.xml")
+                for path in paths:
+                    file = source / path
+                    file.parent.mkdir(parents=True, exist_ok=True)
+                    file.write_text(path)
+                bs.copy_update_feeds(source, out)
+                for path in paths:
+                    self.assertEqual((out / "updates" / path).read_text(), path)
+            file.unlink()
+            with mock.patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit):
+                bs.copy_update_feeds(source, out)
+            file.symlink_to(source / paths[0])
+            with mock.patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit):
+                bs.copy_update_feeds(source, out)
+
+
 class FakeResponse(io.BytesIO):
     def __enter__(self):
         return self
