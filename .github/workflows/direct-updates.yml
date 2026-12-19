@@ -63,6 +63,10 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: librashader-*-apple-darwin
+          path: librashader
       - name: Build both macOS architectures
         shell: bash
         run: |
@@ -72,10 +76,12 @@ jobs:
           build_channel="$CHANNEL"
           if [ "$CHANNEL" = stable ]; then build_channel=release; fi
           for arch in arm64 x86_64; do
+            case "$arch" in arm64) triple=aarch64-apple-darwin ;; *) triple=x86_64-apple-darwin ;; esac
             cmake -S app -B "build-direct-$arch" -DCMAKE_BUILD_TYPE=Release \
               -DCMAKE_OSX_ARCHITECTURES="$arch" -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0 \
               -DVJ_MAC_DIRECT_SPARKLE_SDK="$sdk" -DVJ_APP_SIGN_DEV_BUILD=OFF \
               -DVJ_APP_BUILD_TESTS=OFF -DVJ_APP_FETCH_LIBRASHADER=OFF \
+              -DVJ_LIBRASHADER_LIB="$PWD/librashader/librashader-$triple/librashader.dylib" \
               -DVJ_PACKAGE_VERSION="$VERSION" -DVJ_BUILD_CHANNEL="$build_channel"
             cmake --build "build-direct-$arch" --config Release --parallel 4
             cmake --install "build-direct-$arch" --config Release --prefix "$PWD/direct-$arch"
@@ -98,6 +104,7 @@ jobs:
       - name: Archive the stapled app
         run: |
           test "${{ steps.devid.outputs.notarized }}" = true
+          "dist/Virtual Jaguar.app/Contents/MacOS/virtualjaguar" --headless --frames 30 test/roms/yarc.j64
           ditto -c -k --keepParent "dist/Virtual Jaguar.app" "VirtualJaguar-$TAG-macos-universal-direct.zip"
       - uses: actions/upload-artifact@v7
         with:
@@ -150,6 +157,10 @@ jobs:
         with:
           msystem: ${{ matrix.msystem }}
           install: ${{ matrix.pkgs }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: librashader-${{ matrix.triple }}
+          path: librashader
       - name: Build direct Windows install tree
         run: |
           set -eu
@@ -157,12 +168,14 @@ jobs:
           if [[ "$channel" == stable ]]; then channel=release; fi
           cmake -S app -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DVJ_APP_WIN32_GUI=ON -DVJ_APP_BUILD_TESTS=OFF -DVJ_PACKAGE_VERSION="$VERSION" \
+            -DVJ_APP_FETCH_LIBRASHADER=OFF -DVJ_LIBRASHADER_LIB="$(cygpath -m "$PWD")/librashader/librashader.dll" \
             -DVJ_BUILD_CHANNEL="$channel" -DVJ_WINDOWS_DIRECT_UPDATES=ON \
             -DVJ_WINSPARKLE_FEED_BASE=https://virtualjaguar.org/updates/windows \
             -DVJ_WINSPARKLE_PUBLIC_KEY="$PUBLIC_KEY" -DVJ_WINSPARKLE_NIGHTLY_BUILD="$GITHUB_RUN_NUMBER" \
             ${{ matrix.cmake_extra }}
           cmake --build build -j4
           cmake --install build --prefix "$PWD/stage"
+          stage/bin/virtualjaguar.exe --headless --frames 30 test/roms/yarc.j64
           python app/packaging/windows/stage-software-gl.py stage
       - uses: actions/upload-artifact@v7
         with:
@@ -277,8 +290,8 @@ jobs:
         id: upload
         env:
           GH_TOKEN: ${{ secrets.VJ_UPDATE_FEED_TOKEN }}
-          MAC_KEY: ${{ secrets[format('VJ_SPARKLE_{0}_PEM', needs.metadata.outputs.channel)] }}
-          WIN_KEY: ${{ secrets[format('VJ_WINSPARKLE_{0}_PEM', needs.metadata.outputs.channel)] }}
+          MAC_KEY: ${{ secrets[format('VJ_SPARKLE_{0}_PEM', github.ref_type == 'tag' && 'STABLE' || 'NIGHTLY')] }}
+          WIN_KEY: ${{ secrets[format('VJ_WINSPARKLE_{0}_PEM', github.ref_type == 'tag' && 'STABLE' || 'NIGHTLY')] }}
           MAC_PUBLIC: ${{ github.ref_type == 'tag' && vars.VJ_SPARKLE_STABLE_KEY || vars.VJ_SPARKLE_NIGHTLY_KEY }}
           WIN_PUBLIC: ${{ github.ref_type == 'tag' && vars.VJ_WINSPARKLE_STABLE_KEY || vars.VJ_WINSPARKLE_NIGHTLY_KEY }}
           BUILD: ${{ needs.metadata.outputs.sequence }}

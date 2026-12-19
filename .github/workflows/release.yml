@@ -1677,7 +1677,7 @@ jobs:
       github.repository == 'libretro/virtualjaguar-libretro' &&
       vars.VJ_DIRECT_UPDATES_ENABLED == 'true' &&
       ((github.ref == 'refs/heads/develop' && needs.nightly.result == 'success') ||
-       (startsWith(github.ref, 'refs/tags/v') && needs.release.result == 'success'))
+        (startsWith(github.ref, 'refs/tags/v') && needs.release.result == 'success'))
     permissions:
       contents: write
       actions: write

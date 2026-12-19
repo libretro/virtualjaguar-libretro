@@ -31,7 +31,8 @@ universal macOS app and both Windows installers, requires notarization
 and Azure signing, then publishes immutable downloads. The publisher
 downloads and verifies each public asset before advancing all three
 feeds together. Pages takes the XML files from the feeds branch.
-The release notes link the updater-enabled downloads.
+The workflow waits up to 15 minutes for the public XML to match the
+validated feeds before adding download links to the release notes.
 
 Retry failed jobs in the original run to reuse the signed artifacts.
 A retry with different bytes for an already published tag fails.
