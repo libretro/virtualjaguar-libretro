@@ -37,6 +37,7 @@ static bus_timeline_log_t log_cb = NULL;
 /* The two requests: the option / environment one and the debugger's. */
 static int      opt_on = 0;
 static int      opt_done = 0;           /* its frame N is written: stay off */
+static int      opt_restart_on_load;
 static uint32_t opt_frame, opt_first, opt_last;
 static char     opt_csv[BUSTL_PATH_MAX];
 static char     opt_json[BUSTL_PATH_MAX];
@@ -856,13 +857,12 @@ void bus_timeline_begin_frame(void)
    need_start = 0;
    now = bustl_now(BUSTL_M68K);
    frame_start = now;
-   frame_no = 1;
    for (m = 0; m < BUSTL_MASTER_COUNT; m++)
       cursor[m] = now;
    bustl_reset_frame();
    npend = 0;
    pend_due = 0xFFFFFFFFu;
-   busTimelineActive = (eff_capture == 0 || eff_capture == 1);
+   busTimelineActive = (eff_capture == 0 || eff_capture == frame_no);
 }
 
 /* Charges joined under queue pressure that fall on both sides of the
@@ -1055,7 +1055,7 @@ static void bustl_stop(void)
    bustl_free();
 }
 
-static void bustl_restart(void);
+static void bustl_restart(uint32_t next_frame);
 
 /* Recompute what is in effect from the two requests. */
 static int bustl_apply(void)
@@ -1106,13 +1106,13 @@ static int bustl_apply(void)
    eff_capture = cap;
    eff_first = first;
    eff_last = last;
-   bustl_restart();
+   bustl_restart(1);
    return 1;
 }
 
 /* Record again from scratch: nothing captured, nothing waiting, and
- * frame 1 is the next whole frame. */
-static void bustl_restart(void)
+ * next_frame numbers the next whole frame. */
+static void bustl_restart(uint32_t next_frame)
 {
    int m;
    uint64_t now;
@@ -1122,9 +1122,9 @@ static void bustl_restart(void)
    frame_start = now;
    /* Nothing is recorded until bus_timeline_begin_frame(): the request
     * may come mid-frame (the debugger, halted inside one), and the rest
-    * of that frame is not a whole frame 1. */
+    * of that frame is not a whole frame. */
    need_start = 1;
-   frame_no = 1;
+   frame_no = next_frame;
    carry_line = 0;
    for (m = 0; m < BUSTL_MASTER_COUNT; m++)
    {
@@ -1178,12 +1178,14 @@ void bus_timeline_configure(const struct BusTlRequest *req,
    bustl_copy_path(csv, req->csv_path);
    bustl_copy_path(json, req->json_path);
    if (opt_on && opt_frame == req->capture_frame && opt_first == first
+       && opt_restart_on_load == req->restart_on_load
        && opt_last == last && strcmp(csv, opt_csv) == 0
        && strcmp(json, opt_json) == 0)
       return;
    opt_on = 1;
    opt_done = 0;
    opt_frame = req->capture_frame;
+   opt_restart_on_load = req->restart_on_load;
    opt_first = first;
    opt_last = last;
    snprintf(opt_csv, sizeof(opt_csv), "%s", csv);
@@ -1227,7 +1229,11 @@ void bus_timeline_state_loaded(void)
    /* Off, or its frame N already written (eff_valid stays set then, but
     * recording is off): nothing to restart. */
    if (eff_valid && busTimelineOn)
-      bustl_restart();
+   {
+      /* Only end_frame advances frame_no. A partial frame is retried
+       * even when we count speculative executions across restores. */
+      bustl_restart(eff_capture && !opt_restart_on_load ? frame_no : 1);
+   }
 }
 
 /* A percentage with two decimals, from integers: "%.2f" prints a comma
