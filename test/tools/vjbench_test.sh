@@ -1388,6 +1388,23 @@ if [ -e /dev/fd/1 ]; then
         echo "FAIL: --out /dev/fd/1 did not reach stdout" >&2
         exit 1
     fi
+    # A descriptor open on the ROM, given as --out /dev/fd/3 or through a
+    # link to it, is refused with the ROM left whole: the checks follow
+    # the descriptor to its file, also where (macOS) /dev/fd/3 is a node
+    # of its own (Qodo on #1342).
+    cp "$ROM" "$WORK/fd-rom.j64"
+    ln -s /dev/fd/3 "$WORK/l-fd3"
+    for fd_out in /dev/fd/3 "$WORK/l-fd3"; do
+        rc=0
+        "$BENCH" "$CORE" "$WORK/fd-rom.j64" --warmup 5 --frames 10 \
+            --out "$fd_out" 3>> "$WORK/fd-rom.j64" \
+            > /dev/null 2> "$WORK/fd-rom.err" || rc=$?
+        if [ "$rc" -ne 2 ] || ! cmp -s "$ROM" "$WORK/fd-rom.j64"; then
+            echo "FAIL: --out $fd_out open on the ROM was not refused (rc=$rc)" >&2
+            cat "$WORK/fd-rom.err" >&2
+            exit 1
+        fi
+    done
 fi
 # A linked directory leading into /proc: --out <dir>/1 is stdout's file,
 # written through the descriptor, not replaced by a rename (Qodo on

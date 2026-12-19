@@ -101,6 +101,7 @@
 #include <sys/stat.h>
 #ifndef _WIN32
 #include <fcntl.h>
+#include <sys/param.h>  /* MAXPATHLEN, for F_GETPATH on macOS */
 #endif
 #include "../harness/harness.h"
 #include "../../libretro-common/include/libretro.h"
@@ -822,28 +823,50 @@ static int fd_of_name(const char *p)
     return (int)v;
 }
 
+/* The path of the file that descriptor fd has open, into buf: 1, or 0
+ * when it has none (a pipe, a terminal) or it cannot be found. */
+static int fd_path(int fd, char *buf, size_t cap)
+{
+#if defined(F_GETPATH) && defined(MAXPATHLEN)
+    char p[MAXPATHLEN];
+
+    if (fcntl(fd, F_GETPATH, p) == -1 || p[0] != '/' || strlen(p) >= cap)
+        return 0;
+    strcpy(buf, p);
+    return 1;
+#else
+    char lnk[64], p[1024];
+    ssize_t n;
+
+    sprintf(lnk, "/proc/self/fd/%d", fd);
+    n = readlink(lnk, p, sizeof(p) - 1);
+    if (n <= 0 || (size_t)n >= sizeof(p) - 1 || p[0] != '/'
+        || (size_t)n >= cap)
+        return 0;
+    p[n] = '\0';
+    strcpy(buf, p);
+    return 1;
+#endif
+}
+
 /* The file a direct --out write reaches, as open_checked_out() will see
- * it.  Where the name (or the end of its links) is a descriptor's, that
- * is the descriptor's own file: on macOS, stat() of /dev/fd/N describes
- * the fdesc node, not the file open() reaches, so the two never matched
- * and every --out to /dev/stdout was refused (#1338). */
-static int out_identity(const char *path, const char *end_of_links,
-                        const struct stat *named, dev_t *dev, ino_t *ino)
+ * it.  For a descriptor's name (fd >= 0) that is the descriptor's own
+ * file: on macOS, stat() of /dev/fd/N describes the fdesc node, not the
+ * file open() reaches, so the two never matched and every --out to
+ * /dev/stdout was refused (#1338). */
+static void out_identity(int fd, const struct stat *named, dev_t *dev,
+                         ino_t *ino)
 {
     struct stat sd;
-    int fd = end_of_links ? fd_of_name(end_of_links) : -1;
 
-    if (fd < 0)
-        fd = fd_of_name(path);
     if (fd >= 0 && fstat(fd, &sd) == 0)
     {
         *dev = sd.st_dev;
         *ino = sd.st_ino;
-        return 1;
+        return;
     }
     *dev = named->st_dev;
     *ino = named->st_ino;
-    return 0;
 }
 
 /* The --out that is not a regular file, opened for the last write as the
@@ -1547,7 +1570,7 @@ int main(int argc, char **argv)
     const char *other_files[16];
     char out_link[1024];
     const char *out_dest = NULL, *fault = NULL;
-    int out_direct = 0, out_linked = 0, out_special = 0;
+    int out_direct = 0, out_linked = 0, out_special = 0, out_fd = -1;
     dev_t out_dev = 0;
     ino_t out_ino = 0;
     int num_other = 0, k;
@@ -2190,9 +2213,34 @@ int main(int argc, char **argv)
      * output of the run (the instruction trace and the timeline files
      * included, which the run makes after this check).  A link whose end
      * cannot be worked out is refused too: it cannot be checked. */
-    if (out_path
-        && (out_linked = link_target(out_path, out_link, sizeof(out_link),
-                                     &out_special)) != 0)
+    if (out_path)
+    {
+        char fdp[1024];
+        struct stat fs;
+
+        out_linked = link_target(out_path, out_link, sizeof(out_link),
+                                 &out_special);
+        out_fd = fd_of_name(out_linked > 0 ? out_link : out_path);
+        if (out_fd < 0 && out_linked > 0)
+            out_fd = fd_of_name(out_path);
+        /* A descriptor's name (--out /dev/fd/3, or a link ending at one)
+         * ends, on macOS, at the fdesc node rather than the file: the
+         * checks below then use the path of the file the descriptor has
+         * open, and a regular file whose path cannot be found is refused
+         * (Qodo on #1342).  On Linux the links already end there. */
+        if (out_fd >= 0 && out_linked >= 0)
+        {
+            if (fd_path(out_fd, fdp, sizeof(fdp)))
+            {
+                strcpy(out_link, fdp);
+                out_linked = 1;
+                out_special = 1;
+            }
+            else if (fstat(out_fd, &fs) == 0 && S_ISREG(fs.st_mode))
+                out_linked = -1;
+        }
+    }
+    if (out_path && out_linked != 0)
     {
         if (itrace_path)
             snprintf(itrace_part, sizeof(itrace_part), "%s%s", itrace_path,
@@ -2215,10 +2263,10 @@ int main(int argc, char **argv)
             || bios_clash(out_link, system_dir ? system_dir : "/tmp"))
         {
             if (out_linked < 0)
-                fprintf(stderr, "vjbench: --out '%s' is a link whose "
-                                "target cannot be worked out (more than 8 "
-                                "links, or unreadable): give it its own "
-                                "path\n", out_path);
+                fprintf(stderr, "vjbench: --out '%s' is a link (or a "
+                                "descriptor) whose file cannot be worked "
+                                "out (more than 8 links, or unreadable): "
+                                "give it its own path\n", out_path);
             else
                 fprintf(stderr, "vjbench: --out '%s' links to an input or "
                                 "another output of the run: give it its "
@@ -2832,8 +2880,7 @@ int main(int argc, char **argv)
         {
             out = tmpfile();
             out_direct = 1;
-            out_identity(out_path, out_linked > 0 ? out_link : NULL, &sf,
-                         &out_dev, &out_ino);
+            out_identity(out_fd, &sf, &out_dev, &out_ino);
         }
         /* Never a temp file renamed over the link itself: a link left
          * here (one whose end under /dev or /proc is missing) fails. */
