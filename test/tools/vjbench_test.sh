@@ -1394,7 +1394,20 @@ if [ -e /dev/fd/1 ]; then
     # of its own (Qodo on #1342).
     cp "$ROM" "$WORK/fd-rom.j64"
     ln -s /dev/fd/3 "$WORK/l-fd3"
-    for fd_out in /dev/fd/3 "$WORK/l-fd3"; do
+    ln -s /dev/fd "$WORK/fd-dir"
+    for fd_out in /dev/fd/3 "$WORK/l-fd3" "$WORK/fd-dir/3"; do
+        # On Darwin the duplicate shares fd 3's offset. The staged JSON
+        # must replace the prefix from byte zero, with no leading NULs.
+        {
+            printf 'prefix' >&3
+            "$BENCH" "$CORE" "$ROM" --warmup 5 --frames 10 --out "$fd_out"
+        } 3> "$WORK/fd-offset.json" 2> "$WORK/fd-offset.err" || {
+            echo "FAIL: --out $fd_out with a nonzero offset" >&2
+            cat "$WORK/fd-offset.err" >&2
+            exit 1
+        }
+        python3 -c 'import json,sys; json.load(open(sys.argv[1]))' \
+            "$WORK/fd-offset.json" || exit 1
         rc=0
         "$BENCH" "$CORE" "$WORK/fd-rom.j64" --warmup 5 --frames 10 \
             --out "$fd_out" 3>> "$WORK/fd-rom.j64" \
@@ -1479,6 +1492,18 @@ fi
 # yet, is a usage error and writes nothing there.
 cp "$ROM" "$WORK/l-rom.j64"
 cp "$ROM" "$WORK/l-rom-orig.j64"
+# Opening /dev/stdout duplicates fd 1 on Darwin. Use append redirection
+# so the shell itself does not truncate the disposable input.
+if [ "$(uname -s)" = Darwin ]; then
+    rc=0
+    "$BENCH" "$CORE" "$WORK/l-rom.j64" "${ARGS[@]}" --out "$WORK/l-stdout" \
+        >> "$WORK/l-rom.j64" 2> "$WORK/l-fd-rom.err" || rc=$?
+    if [ "$rc" -ne 2 ] || ! cmp -s "$WORK/l-rom.j64" "$WORK/l-rom-orig.j64"; then
+        echo "FAIL: --out through stdout did not protect the input ROM" >&2
+        cat "$WORK/l-fd-rom.err" >&2
+        exit 1
+    fi
+fi
 ln -s l-rom.j64 "$WORK/l-rom-link.json"
 rc=0
 "$BENCH" "$CORE" "$WORK/l-rom.j64" "${ARGS[@]}" --out "$WORK/l-rom-link.json" \

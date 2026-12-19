@@ -814,6 +814,26 @@ static int fd_of_name(const char *p)
         n = p + 8;
     else if (!strncmp(p, "/proc/self/fd/", 14))
         n = p + 14;
+#ifdef __APPLE__
+    else
+    {
+        /* A symlink to the directory leaves the final component (N)
+         * unchanged. Resolve only its parent: realpath on the full
+         * name can substitute the redirected file's basename for N. */
+        char dir[1024], *parent;
+
+        if (parent_dir(p, dir, sizeof(dir)))
+        {
+            parent = realpath(dir, NULL);
+            if (parent && !strcmp(parent, "/dev/fd"))
+            {
+                n = strrchr(p, '/');
+                n = n ? n + 1 : p;
+            }
+            free(parent);
+        }
+    }
+#endif
     if (!n || *n < '0' || *n > '9')
         return -1;
     errno = 0;
@@ -849,36 +869,14 @@ static int fd_path(int fd, char *buf, size_t cap)
 #endif
 }
 
-/* The file a direct --out write reaches, as open_checked_out() will see
- * it.  For a descriptor's name (fd >= 0) that is the descriptor's own
- * file: on macOS, stat() of /dev/fd/N describes the fdesc node, not the
- * file open() reaches, so the two never matched and every --out to
- * /dev/stdout was refused (#1338). */
-static void out_identity(int fd, const struct stat *named, dev_t *dev,
-                         ino_t *ino)
-{
-    struct stat sd;
-
-    if (fd >= 0 && fstat(fd, &sd) == 0)
-    {
-        *dev = sd.st_dev;
-        *ino = sd.st_ino;
-        return;
-    }
-    *dev = named->st_dev;
-    *ino = named->st_ino;
-}
-
 /* The --out that is not a regular file, opened for the last write as the
- * file checked before the run (dev and ino from stat()).  A name changed
+ * file checked before the run (fstat for descriptors, stat otherwise).  A name changed
  * since, such as a FIFO swapped for a link to the ROM, is refused before
  * anything is cut or written: the open has no O_TRUNC, and only the
  * checked file, when stdout's file reached through /dev/stdout is a
  * regular one, is emptied (Qodo on #1337). */
 static FILE *open_checked_out(const char *path, dev_t dev, ino_t ino)
 {
-    /* dev and ino come from out_identity(): for a descriptor's name the
-     * descriptor's own file, which open() here reaches too. */
     struct stat st;
     FILE *f;
     int fd = open(path, O_WRONLY | O_NOCTTY);
@@ -892,7 +890,10 @@ static FILE *open_checked_out(const char *path, dev_t dev, ino_t ino)
         close(fd);
         return NULL;
     }
-    if (S_ISREG(st.st_mode) && ftruncate(fd, 0) != 0)
+    /* Darwin duplicates the descriptor with its current offset.
+     * Truncating alone would leave a zero-filled gap before the JSON. */
+    if (S_ISREG(st.st_mode)
+        && (lseek(fd, 0, SEEK_SET) < 0 || ftruncate(fd, 0) != 0))
     {
         close(fd);
         return NULL;
@@ -2230,14 +2231,27 @@ int main(int argc, char **argv)
          * (Qodo on #1342).  On Linux the links already end there. */
         if (out_fd >= 0 && out_linked >= 0)
         {
-            if (fd_path(out_fd, fdp, sizeof(fdp)))
-            {
-                strcpy(out_link, fdp);
-                out_linked = 1;
-                out_special = 1;
-            }
-            else if (fstat(out_fd, &fs) == 0 && S_ISREG(fs.st_mode))
+            struct stat named;
+
+            if (fstat(out_fd, &fs) != 0)
                 out_linked = -1;
+            else
+            {
+                /* Pin the identity now, while checking for input aliases.
+                 * Never refresh it from a reused descriptor at publish. */
+                out_dev = fs.st_dev;
+                out_ino = fs.st_ino;
+                if (fd_path(out_fd, fdp, sizeof(fdp))
+                    && stat(fdp, &named) == 0 && named.st_dev == out_dev
+                    && named.st_ino == out_ino)
+                {
+                    strcpy(out_link, fdp);
+                    out_linked = 1;
+                    out_special = 1;
+                }
+                else if (S_ISREG(fs.st_mode))
+                    out_linked = -1;
+            }
         }
     }
     if (out_path && out_linked != 0)
@@ -2876,11 +2890,15 @@ int main(int argc, char **argv)
         if (out_dest == out_path && have && !S_ISDIR(sf.st_mode)
                 && ((lstat(out_path, &st) == 0
                      && !S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode))
-                    || fd_of_name(out_path) >= 0))
+                    || out_fd >= 0))
         {
             out = tmpfile();
             out_direct = 1;
-            out_identity(out_fd, &sf, &out_dev, &out_ino);
+            if (out_fd < 0)
+            {
+                out_dev = sf.st_dev;
+                out_ino = sf.st_ino;
+            }
         }
         /* Never a temp file renamed over the link itself: a link left
          * here (one whose end under /dev or /proc is missing) fails. */
