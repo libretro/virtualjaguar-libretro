@@ -46,8 +46,10 @@ struct CrashDetectSpin
    uint32_t poll_addr[CD_DL_POLL_MAX]; uint32_t poll_val[CD_DL_POLL_MAX];
    uint8_t poll_size[CD_DL_POLL_MAX];
    unsigned poll_n; unsigned poll_more; int poll_changed;
+   uint32_t lo, hi;
 };
 #define M68K_REG_PC 16   /* src/m68000/m68kinterface.h */
+#define M68K_REG_SR 17
 
 static void (*reset_fn)(void);
 static void (*risc_fn)(uint32_t, uint32_t, unsigned, int);
@@ -61,6 +63,7 @@ static void (*gpu_set_pc)(uint32_t);
 static void (*dsp_set_flags)(uint32_t);
 static uint32_t *hw_hazards;
 static uint32_t *dsp_ops;
+static uint32_t *gpu_ops;
 static uint32_t *joy_reads;
 static uint16_t (*jerry_read_word)(uint32_t, uint32_t);
 static uint8_t (*jerry_read_byte)(uint32_t, uint32_t);
@@ -82,6 +85,7 @@ static void (*m68k_set_reg)(int, unsigned int);
 static uint32_t *pc_queue;
 static uint32_t *pc_qptr;
 static uint8_t **main_ram;
+static unsigned (*m68k_get_reg)(void *, int);
 static uint32_t (*jaguar_read_long)(uint32_t, uint32_t);
 static void (*gpu_write_long)(uint32_t, uint32_t, uint32_t);
 static void (*gpu_write_word)(uint32_t, uint16_t, uint32_t);
@@ -785,6 +789,196 @@ static void mixed_width_case(void)
    cd_reset();
 }
 
+/* A loop longer than the window, first sampled at its start (#1318
+ * follow-up): frame ends land across $4000-$4040, the read of a counter
+ * an interrupt bumps sits at $4058, 88 bytes past the anchor.  The read
+ * is the loop's own, so the moving value is a healthy wait, not a
+ * deadlock.  A read far from every sample (an interrupt handler) is
+ * still not the loop's, and neither is one 64 bytes past the last sample
+ * ($4080, Qodo on #1335). */
+static void long_loop_case(void)
+{
+   static const uint32_t fb[64];
+   struct CrashDetectSpin s;
+   unsigned f;
+
+   memset(&s, 0, sizeof(s));
+   s.state = CD_DL_PROGRESS;
+   for (f = 0; f < 5; f++)
+      spin_fn(&s, 1, 1, 0, 0x4000 + f * 0x10);
+   poll_note(&s, 0x4058, 0x1000, 2, 7);
+   poll_note(&s, 0x9000, 0x2000, 2, 1);   /* an interrupt handler's read */
+   poll_note(&s, 0x4080, 0x3000, 2, 1);   /* a handler 64 bytes past it */
+   poll_note(&s, 0x4080, 0x3000, 2, 2);
+   poll_note(&s, 0x4058, 0x1000, 2, 8);
+   if (s.state != CD_DL_SPIN || s.poll_n != 1 || s.poll_addr[0] != 0x1000
+       || !s.poll_changed)
+   {
+      fprintf(stderr, "FAIL: long loop poll note: state %d n %u changed %d\n",
+              s.state, s.poll_n, s.poll_changed);
+      fails++;
+   }
+
+   (*main_ram)[0x1000] = 0x12;
+   (*main_ram)[0x1001] = 0x34;
+   cd_reset();
+   for (f = 0; f < 900; f++)
+   {
+      m68k_set_reg(M68K_REG_PC, 0x4000 + (f % 5) * 0x10);   /* frame end */
+      pc_queue[(*pc_qptr - 1) & 0x3FF] = 0x4058;            /* the read */
+      (void)m68k_read16(0x1000);
+      (*main_ram)[0x1001]++;
+      cd_tick(fb, 8, 8);
+   }
+   want_fires("long loop, moving value read past the anchor's window", 0);
+   cd_reset();
+}
+
+/* A 68000 loop over $4000-$4040 whose level-3 interrupt handler sits at
+ * $4060, 32 bytes past the last sample and so within reach of the loop's
+ * code, and reads a counter it bumps (Qodo on #1335).  Made at a higher
+ * interrupt mask than the loop's, the read is the handler's and does not
+ * hide the deadlock; the same read at the loop's own mask is a healthy
+ * wait. */
+static unsigned m68k_irq_frames(unsigned read_sr)
+{
+   static const uint32_t fb[64];
+   unsigned f, sr;
+
+   sr = m68k_get_reg(NULL, M68K_REG_SR);
+   (*main_ram)[0x1000] = 0x12;
+   (*main_ram)[0x1001] = 0x34;
+   cd_reset();
+   for (f = 0; f < 400; f++)
+   {
+      m68k_set_reg(M68K_REG_SR, 0x2000);
+      m68k_set_reg(M68K_REG_PC, 0x4000 + (f % 5) * 0x10);   /* frame end */
+      pc_queue[(*pc_qptr - 1) & 0x3FF] = 0x4060;            /* the read */
+      m68k_set_reg(M68K_REG_SR, read_sr);
+      (void)m68k_read16(0x1000);
+      (*main_ram)[0x1001]++;
+      m68k_set_reg(M68K_REG_SR, 0x2000);
+      cd_tick(fb, 8, 8);
+   }
+   f = cd_fires();
+   m68k_set_reg(M68K_REG_SR, sr);
+   cd_reset();
+   return f;
+}
+
+static void m68k_irq_read_case(void)
+{
+   unsigned n;
+
+   n = m68k_irq_frames(0x2300);
+   if (n != 1)
+   {
+      fprintf(stderr, "FAIL: 68K handler read near the loop hid a deadlock: %u reports\n", n);
+      fails++;
+   }
+   n = m68k_irq_frames(0x2000);
+   if (n != 0)
+   {
+      fprintf(stderr, "FAIL: 68K loop's moving read reported: %u reports\n", n);
+      fails++;
+   }
+}
+
+/* A GPU or DSP loop whose interrupt handler, 16 bytes away, reads a
+ * counter it bumps (Qodo on #1335).  The read is made by the loop itself
+ * (RISC_LOOP), by the handler with IMASK set (RISC_IMASK), or by the
+ * handler's instruction still in flight behind its own IMASK-clearing
+ * flags store, which has not retired (RISC_RETIRING).  Only the loop's
+ * moving read is a healthy wait. */
+enum { RISC_LOOP, RISC_IMASK, RISC_RETIRING };
+
+static unsigned risc_irq_frames(uint32_t who, int mode)
+{
+   static const uint32_t fb[64];
+   uint32_t base = (who == GPU) ? 0xF03100 : 0xF1B100;
+   uint32_t flags = (who == GPU) ? 0xF02100 : 0xF1A100;
+   unsigned f;
+
+   (*main_ram)[0x1000] = 0x12;
+   (*main_ram)[0x1001] = 0x34;
+   m68k_set_reg(M68K_REG_PC, 0x4000);
+   if (who == GPU)
+   {
+      gpu_set_flags(0);
+      gpu_write_long(0xF02114, 1, M68K);       /* GPUGO */
+   }
+   else
+   {
+      dsp_set_flags(0);
+      dsp_write_long(0xF1A114, 1, M68K);       /* DSPGO */
+   }
+   cd_reset();
+   for (f = 0; f < 400; f++)
+   {
+      if (who == GPU)
+      {
+         gpu_set_pc(base + 0x10);
+         if (mode != RISC_LOOP)
+            gpu_set_flags(0x08);               /* IMASK */
+         if (mode == RISC_RETIRING)
+            gpu_write_long(flags, 0, GPU);     /* the handler's own store */
+      }
+      else
+      {
+         dsp_set_pc(base + 0x10);
+         if (mode != RISC_LOOP)
+            dsp_set_flags(0x08);
+         if (mode == RISC_RETIRING)
+            dsp_write_long(flags, 0, DSP);
+      }
+      (void)jaguar_read_long(0x1000, who);
+      (*main_ram)[0x1001]++;
+      if (who == GPU)
+      {
+         gpu_write_long(flags, 0, M68K);        /* retired, IMASK clear */
+         gpu_set_pc(base);                      /* frame end */
+         (*gpu_ops)++;
+      }
+      else
+      {
+         dsp_write_long(flags, 0, M68K);
+         dsp_set_pc(base);
+         (*dsp_ops)++;
+      }
+      cd_tick(fb, 8, 8);
+   }
+   f = cd_fires();
+   if (who == GPU)
+      gpu_write_long(0xF02114, 0, M68K);
+   else
+      dsp_write_long(0xF1A114, 0, M68K);
+   cd_reset();
+   return f;
+}
+
+static void risc_irq_read_case(void)
+{
+   static const char *const name[] = { "GPU", "DSP" };
+   static const char *const what[] = { "loop's moving read reported",
+                                       "handler read hid a deadlock",
+                                       "read behind an unretired IMASK clear hid a deadlock" };
+   uint32_t who;
+   int mode;
+   unsigned n, want;
+
+   for (who = 0; who < 2; who++)
+      for (mode = RISC_LOOP; mode <= RISC_RETIRING; mode++)
+      {
+         n = risc_irq_frames(who ? DSP : GPU, mode);
+         want = (mode == RISC_LOOP) ? 0 : 1;
+         if (n != want)
+         {
+            fprintf(stderr, "FAIL: %s %s: %u reports\n", name[who], what[mode], n);
+            fails++;
+         }
+      }
+}
+
 /* A second deadlock that reaches its window while the log throttle still
  * holds from the first report (#1318 review) is reported once the
  * throttle allows it, not dropped for as long as it lasts. */
@@ -864,6 +1058,7 @@ int main(int argc, char **argv)
    SYM(dsp_set_flags, "DSPSetFlags");
    SYM(hw_hazards, "hwHazards");
    SYM(dsp_ops, "dsp_exec_opcode_count");
+   SYM(gpu_ops, "gpu_exec_opcode_count");
    SYM(joy_reads, "joystickReadCount");
    SYM(jerry_read_word, "JERRYReadWord");
    SYM(jerry_read_byte, "JERRYReadByte");
@@ -882,6 +1077,7 @@ int main(int argc, char **argv)
    SYM(cd_fires, "CrashDetectDeadlockFires");
    SYM(poll_watch, "crashDetectPollWatch");
    SYM(m68k_set_reg, "m68k_set_reg");
+   SYM(m68k_get_reg, "m68k_get_reg");
    SYM(pc_queue, "pcQueue");
    SYM(pc_qptr, "pcQPtr");
    SYM(main_ram, "jaguarMainRAM");
@@ -901,6 +1097,9 @@ int main(int argc, char **argv)
    deadlock_cases();
    poll_overflow_case();
    mixed_width_case();
+   long_loop_case();
+   m68k_irq_read_case();
+   risc_irq_read_case();
    throttled_deadlock_case();
    cap_notice_case();
    *hw_hazards = 0;

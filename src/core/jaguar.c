@@ -1311,6 +1311,31 @@ static uint16_t jaguar_read_word(uint32_t offset, uint32_t who)
    return jaguar_unknown_readword(offset, who);
 }
 
+/* The memory JaguarReadWord reads straight from an array -- main RAM, the
+ * cartridge (banked or not) and $E00000-$E3FFFF -- read the same way, with
+ * none of its hooks.  For the RISC hazard checks' lookahead at the next
+ * instruction (#1309), which must not touch emulation or the trace. */
+int JaguarPeekCodeWord(uint32_t offset, uint16_t *data)
+{
+   offset &= 0xFFFFFF;
+   if (offset < 0x800000)
+      *data = (uint16_t)((jaguarMainRAM[(offset+0) & 0x1FFFFF] << 8)
+                       | jaguarMainRAM[(offset+1) & 0x1FFFFF]);
+   else if (offset < 0xDFFF00)
+   {
+      offset -= 0x800000;
+      if (JGD_BANKING())
+         *data = (uint16_t)((JGDReadROM8(offset) << 8) | JGDReadROM8(offset + 1));
+      else
+         *data = (uint16_t)((jaguarMainROM[offset+0] << 8) | jaguarMainROM[offset+1]);
+   }
+   else if (offset >= 0xE00000 && offset <= 0xE3FFFE)
+      *data = (uint16_t)((jagMemSpace[offset + 0] << 8) | jagMemSpace[offset + 1]);
+   else
+      return 0;
+   return 1;
+}
+
 
 uint16_t JaguarReadWord(uint32_t offset, uint32_t who)
 {

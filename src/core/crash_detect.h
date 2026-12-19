@@ -165,14 +165,25 @@ struct CrashDetectSpin
    unsigned poll_n;     /* entries used */
    unsigned poll_more;  /* 1: an address past the table was read (not kept) */
    int      poll_changed; /* a recorded address returned a new value */
+   /* Lowest and highest frame-end PC of this streak inside the window:
+    * the loop's code seen so far.  A read is the loop's when its PC is
+    * within DL_SPIN_SPAN of the anchor, or within half that of this
+    * range, so a loop longer than the window first sampled at one end
+    * keeps its reads while a handler past it does not. */
+   uint32_t lo, hi;
+   /* 68000 only: the lowest interrupt mask (SR bits 8-10) seen at this
+    * streak's frame ends, the loop's own level.  A read made at a higher
+    * mask is an interrupt handler's, however close to the loop it sits. */
+   unsigned ipl;
 };
 int CrashDetectSpinFrame(struct CrashDetectSpin *s, int running, int issued,
                          int stopped_insn, uint32_t pc);
 /* A data read val = [addr] made at pc by the processor s tracks.  Kept
- * only while s is in CD_DL_SPIN and pc is inside its window (a read by an
- * interrupt handler is not the loop's).  A loop whose read returns a new
- * value is waiting on something that moves (a timer, a counter an
- * interrupt bumps), not deadlocked: poll_changed is set. */
+ * only while s is in CD_DL_SPIN and pc is near the loop's sampled code
+ * (see lo, hi; a read by an interrupt handler is not the loop's).  A
+ * loop whose read returns a new value is waiting on something that
+ * moves (a timer, a counter an interrupt bumps), not deadlocked:
+ * poll_changed is set. */
 void CrashDetectPollNote(struct CrashDetectSpin *s, uint32_t pc,
                          uint32_t addr, unsigned size, uint32_t val);
 

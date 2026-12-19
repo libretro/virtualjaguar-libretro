@@ -794,6 +794,68 @@ static int parent_dir(const char *path, char *dir, size_t size)
     return 1;
 }
 
+#ifndef _WIN32
+/* The --out that is not a regular file, opened for the last write as the
+ * file checked before the run (dev and ino from stat()).  A name changed
+ * since, such as a FIFO swapped for a link to the ROM, is refused before
+ * anything is cut or written: the open has no O_TRUNC, and only the
+ * checked file, when stdout's file reached through /dev/stdout is a
+ * regular one, is emptied (Qodo on #1337). */
+static FILE *open_checked_out(const char *path, dev_t dev, ino_t ino)
+{
+    struct stat st;
+    FILE *f;
+    int fd = open(path, O_WRONLY | O_NOCTTY);
+
+    if (fd < 0)
+        return NULL;
+    if (fstat(fd, &st) != 0 || st.st_dev != dev || st.st_ino != ino)
+    {
+        fprintf(stderr, "vjbench: '%s' is not the file checked before "
+                        "the run; nothing written to it\n", path);
+        close(fd);
+        return NULL;
+    }
+    if (S_ISREG(st.st_mode) && ftruncate(fd, 0) != 0)
+    {
+        close(fd);
+        return NULL;
+    }
+    f = fdopen(fd, "w");
+    if (!f)
+        close(fd);
+    return f;
+}
+#endif
+
+/* Copy what was written to the temp file `src` into `dst`, which is
+ * closed unless it is stdout.  Returns 1 when every byte was written. */
+static int copy_stream(FILE *src, FILE *dst)
+{
+    char buf[4096];
+    size_t got;
+    int ok;
+
+    rewind(src);
+    ok = 1;
+    while ((got = fread(buf, 1, sizeof(buf), src)) > 0)
+        if (fwrite(buf, 1, got, dst) != got)
+        {
+            ok = 0;
+            break;
+        }
+    if (ferror(src) || ferror(dst))
+        ok = 0;
+    if (dst == stdout)
+    {
+        if (fflush(dst) != 0)
+            ok = 0;
+    }
+    else if (fclose(dst) != 0)
+        ok = 0;
+    return ok;
+}
+
 /* 1 when paths `a` and `b` name the same file: the same text, the same
  * existing file (device and inode, so "./x" and "x" and links match), or,
  * when neither exists yet, the same name in the same directory. */
@@ -1024,11 +1086,51 @@ static int same_path(const char *a, const char *b)
     return same_dir_entry(a, b);
 }
 
+/* Whether the directory holding `path` is /dev or /proc, or under one,
+ * also when reached through a linked directory (/tmp/d/1 with /tmp/d a
+ * link to /proc/self/fd) or a bind mount of /proc: a name there is a
+ * device or a descriptor's file, not one to replace. */
+static int special_dir(const char *path)
+{
+    char dir[1024];
+    char *r;
+    struct stat sd, sp, sr;
+    int hit = 0;
+
+    dir_part(path, dir, sizeof(dir));
+    r = realpath(dir, NULL);
+    if (r)
+    {
+        hit = !strcmp(r, "/dev") || !strncmp(r, "/dev/", 5)
+              || !strcmp(r, "/proc") || !strncmp(r, "/proc/", 6);
+        /* /dev/shm holds ordinary files (a tmpfs), replaced like any
+         * other (Qodo on #1337). */
+        if (!strcmp(r, "/dev/shm") || !strncmp(r, "/dev/shm/", 9))
+            hit = 0;
+        free(r);
+    }
+    /* Only where /proc is a mount of its own: else every directory on
+     * the root file system would match. */
+    if (!hit && stat(dir, &sd) == 0 && stat("/proc", &sp) == 0
+        && stat("/", &sr) == 0 && sp.st_dev != sr.st_dev
+        && sd.st_dev == sp.st_dev)
+        hit = 1;
+    return hit;
+}
+
 /* Where a write through `path` lands when it is a symbolic link, the
- * links followed (at most 8), into buf: 1, or 0 when `path` is not a
- * link.  The target need not exist: a dangling --out link still names
- * the file the JSON is written to. */
-static int link_target(const char *path, char *buf, size_t cap)
+ * links followed (at most 8), into buf: 1, 0 when `path` is not a link,
+ * or -1 when it is one whose end cannot be worked out (a longer chain, a
+ * link that cannot be read, a path too long), which a caller that must
+ * know the destination treats as unsafe.  The target need not exist: a
+ * dangling --out link still names the file the JSON is written to.
+ * `special`, when given, is set when the path or a link on the way is
+ * under /dev or /proc (/dev/stdout, /proc/self/fd/N), whose end is a
+ * descriptor's file rather than a name to replace.  That is judged by
+ * where each one really sits (special_dir), not only by its spelling, so
+ * a linked directory leading into /proc counts too (Qodo on #1337). */
+static int link_target(const char *path, char *buf, size_t cap,
+                       int *special)
 {
     char cur[1024], tgt[1024], dir[1024];
     struct stat st;
@@ -1036,16 +1138,24 @@ static int link_target(const char *path, char *buf, size_t cap)
     size_t dl;
     int depth, linked = 0;
 
+    if (special)
+        *special = 0;
     if (strlen(path) >= sizeof(cur))
-        return 0;
+        return lstat(path, &st) == 0 && S_ISLNK(st.st_mode) ? -1 : 0;
     strcpy(cur, path);
-    for (depth = 0; depth < 8; depth++)
+    for (depth = 0;; depth++)
     {
+        if (special && !*special
+            && ((!strncmp(cur, "/dev/", 5) && strncmp(cur, "/dev/shm/", 9))
+                || !strncmp(cur, "/proc/", 6) || special_dir(cur)))
+            *special = 1;
         if (lstat(cur, &st) != 0 || !S_ISLNK(st.st_mode))
             break;
+        if (depth == 8)
+            return -1;
         n = readlink(cur, tgt, sizeof(tgt) - 1);
-        if (n <= 0)
-            break;
+        if (n <= 0 || (size_t)n >= sizeof(tgt) - 1)
+            return -1;
         tgt[n] = '\0';
         if (tgt[0] == '/')
             strcpy(cur, tgt);
@@ -1054,15 +1164,17 @@ static int link_target(const char *path, char *buf, size_t cap)
             dir_part(cur, dir, sizeof(dir));
             dl = strlen(dir);
             if (dl + 1 + (size_t)n >= sizeof(cur))
-                break;
+                return -1;
             memcpy(cur, dir, dl);
             cur[dl] = '/';
             memcpy(cur + dl + 1, tgt, (size_t)n + 1);
         }
         linked = 1;
     }
-    if (!linked || strlen(cur) >= cap)
+    if (!linked)
         return 0;
+    if (strlen(cur) >= cap)
+        return -1;
     strcpy(buf, cur);
     return 1;
 }
@@ -1075,7 +1187,7 @@ static int trace_clash(const char *trace, const char *other)
 
     if (same_path(trace, other))
         return 1;
-    return other && link_target(other, tgt, sizeof(tgt))
+    return other && link_target(other, tgt, sizeof(tgt), NULL) > 0
            && same_path(trace, tgt);
 }
 
@@ -1350,6 +1462,7 @@ int main(int argc, char **argv)
     char itrace_part[ITRACE_PATH_MAX + sizeof(ITRACE_PART_SUFFIX)];
     long itrace_rows = -1;
     const char *trace_spec = NULL, *trace_out = NULL, *env_trace;
+    const char *inh_trace = NULL;   /* a VJ_BUS_TRACE the core keeps */
     long trace_lines = 0;
     int trace_complete = 0;
     const char *dump_path = NULL;
@@ -1379,9 +1492,15 @@ int main(int argc, char **argv)
     /* Files the run reads or writes besides the trace: the trace path
      * must not name one (it is removed, then written by the core). */
     const char *other_files[16];
+    char out_link[1024];
+    const char *out_dest = NULL, *fault = NULL;
+    int out_direct = 0, out_linked = 0, out_special = 0;
+    dev_t out_dev = 0;
+    ino_t out_ino = 0;
     int num_other = 0, k;
     int want_advisor = 0, own_advisor = 0;
     const char *env_advisor;
+    const char *adv_env;
     FILE *out;
     int rc = 0;
 
@@ -1804,6 +1923,16 @@ int main(int argc, char **argv)
      * only once the run has succeeded (the temp sits beside it so the
      * rename stays on one filesystem): a run that fails leaves it as it
      * was. */
+    /* Without --bus-trace, a VJ_BUS_TRACE the caller set stays theirs
+     * and the core writes it: the run's other outputs must keep off it
+     * just as off one --bus-trace names. */
+    if (!trace_spec)
+    {
+        env_trace = getenv("VJ_BUS_TRACE");
+        if (env_trace && env_trace[0])
+            inh_trace = env_trace;
+    }
+
     env_hs = getenv("VJ_HOTSPOT_PROFILE");
     hs_path[0] = '\0';
     hs_dest[0] = '\0';
@@ -1829,6 +1958,31 @@ int main(int argc, char **argv)
         {
             fprintf(stderr, "vjbench: VJ_HOTSPOT_PROFILE '%s' is a "
                             "directory, not a file\n", hs_dest);
+            if (own_profile)
+                remove(profile_path);
+            rc = 2;
+            goto done;
+        }
+        /* The report replaces what is at its path once the run succeeds:
+         * it must not be the core, the ROM or another input, the bus
+         * profile, a VJ_ADVISOR report, a VJ_BUS_TRACE the caller set, a
+         * timeline file, a file already in the system
+         * directory, or a BIOS image the core loads from there (or from
+         * /tmp by default), also through a link. */
+        for (k = 0; k < num_other; k++)
+            if (trace_clash(hs_dest, other_files[k]))
+                break;
+        if (k < num_other || trace_clash(hs_dest, profile_path)
+            || trace_clash(hs_dest, getenv("VJ_ADVISOR"))
+            || trace_clash(hs_dest, inh_trace)
+            || (tl_csv && trace_clash(hs_dest, tl_csv))
+            || (tl_json && trace_clash(hs_dest, tl_json))
+            || existing_under_dir(hs_dest, system_dir)
+            || bios_clash(hs_dest, system_dir ? system_dir : "/tmp"))
+        {
+            fprintf(stderr, "vjbench: VJ_HOTSPOT_PROFILE '%s' is an input "
+                            "or another output of the run: give it its "
+                            "own path\n", hs_dest);
             if (own_profile)
                 remove(profile_path);
             rc = 2;
@@ -1906,6 +2060,8 @@ int main(int argc, char **argv)
             || trace_clash(trace_out, getenv("VJ_ADVISOR"))
             || (hs_dest[0] && trace_clash(trace_out, hs_dest))
             || trace_clash(trace_out, out_path)
+            || (tl_csv && trace_clash(trace_out, tl_csv))
+            || (tl_json && trace_clash(trace_out, tl_json))
             || (itrace_path && (trace_clash(trace_out, itrace_path)
                                 || trace_clash(trace_out, itrace_part)))
             || existing_under_dir(trace_out, system_dir)
@@ -1924,6 +2080,102 @@ int main(int argc, char **argv)
             fprintf(stderr, "vjbench: the bus trace path '%s' is not a "
                             "regular file\n", trace_out);
             goto fail;
+        }
+    }
+    /* The JSON written over the trace the caller asked for, or a timeline
+     * replacing it, would leave no trace and still exit 0. */
+    else if (inh_trace
+             && (trace_clash(inh_trace, out_path)
+                 || (want_dump && trace_clash(inh_trace, dump_path))
+                 || (tl_csv && trace_clash(inh_trace, tl_csv))
+                 || (tl_json && trace_clash(inh_trace, tl_json))))
+    {
+        fprintf(stderr, "vjbench: VJ_BUS_TRACE '%s' is also another file "
+                        "of this run\n", inh_trace);
+        if (own_profile)
+            remove(profile_path);
+        if (own_hs)
+            remove(hs_path);
+        rc = 2;
+        goto done;
+    }
+
+    /* The adviser's report replaces this file once the run succeeds:
+     * it must not be --out, the --dump-hw-out file, the bus profile,
+     * the hot-spot report, a VJ_BUS_TRACE the caller set, a timeline
+     * file, an input, a file in the system directory
+     * or a BIOS image the core loads, also through a link. */
+    adv_env = getenv("VJ_ADVISOR");
+    for (k = 0; adv_env && adv_env[0] && k < num_other; k++)
+        if (trace_clash(adv_env, other_files[k]))
+            break;
+    if (adv_env && adv_env[0]
+        && (k < num_other || trace_clash(adv_env, out_path)
+            || (want_dump && trace_clash(adv_env, dump_path))
+            || trace_clash(adv_env, profile_path)
+            || (hs_dest[0] && trace_clash(adv_env, hs_dest))
+            || trace_clash(adv_env, inh_trace)
+            || (tl_csv && trace_clash(adv_env, tl_csv))
+            || (tl_json && trace_clash(adv_env, tl_json))
+            || existing_under_dir(adv_env, system_dir)
+            || bios_clash(adv_env, system_dir ? system_dir : "/tmp")))
+    {
+        fprintf(stderr, "vjbench: VJ_ADVISOR '%s' is an input or "
+                        "another output of the run: give it its own "
+                        "path\n", adv_env);
+        if (own_profile)
+            remove(profile_path);
+        if (own_hs)
+            remove(hs_path);
+        rc = 2;
+        goto done;
+    }
+
+    /* An --out that is a link is written through, not replaced: what it
+     * points to, also when that does not exist yet, must not be an
+     * input, a BIOS image, a file in the system directory or another
+     * output of the run (the instruction trace and the timeline files
+     * included, which the run makes after this check).  A link whose end
+     * cannot be worked out is refused too: it cannot be checked. */
+    if (out_path
+        && (out_linked = link_target(out_path, out_link, sizeof(out_link),
+                                     &out_special)) != 0)
+    {
+        if (itrace_path)
+            snprintf(itrace_part, sizeof(itrace_part), "%s%s", itrace_path,
+                     ITRACE_PART_SUFFIX);
+        for (k = 0; k < num_other; k++)
+            if (out_linked > 0 && trace_clash(out_link, other_files[k]))
+                break;
+        if (out_linked < 0 || k < num_other
+            || trace_clash(out_link, profile_path)
+            || (want_dump && trace_clash(out_link, dump_path))
+            || (hs_dest[0] && trace_clash(out_link, hs_dest))
+            || (adv_env && adv_env[0] && trace_clash(out_link, adv_env))
+            || (trace_spec && trace_clash(out_link, trace_out))
+            || trace_clash(out_link, inh_trace)
+            || (itrace_path && (trace_clash(out_link, itrace_path)
+                                || trace_clash(out_link, itrace_part)))
+            || (tl_csv && trace_clash(out_link, tl_csv))
+            || (tl_json && trace_clash(out_link, tl_json))
+            || existing_under_dir(out_link, system_dir)
+            || bios_clash(out_link, system_dir ? system_dir : "/tmp"))
+        {
+            if (out_linked < 0)
+                fprintf(stderr, "vjbench: --out '%s' is a link whose "
+                                "target cannot be worked out (more than 8 "
+                                "links, or unreadable): give it its own "
+                                "path\n", out_path);
+            else
+                fprintf(stderr, "vjbench: --out '%s' links to an input or "
+                                "another output of the run: give it its "
+                                "own path\n", out_path);
+            if (own_profile)
+                remove(profile_path);
+            if (own_hs)
+                remove(hs_path);
+            rc = 2;
+            goto done;
         }
     }
 
@@ -2085,6 +2337,38 @@ int main(int argc, char **argv)
                     remove(profile_path);
                 { rc = 2; goto done; }
             }
+        }
+
+        /* Nor a BIOS image the core loads from the system directory (or
+         * from /tmp by default), any file already there, the hot-spot
+         * report, a VJ_BUS_TRACE the caller set, a timeline file, or
+         * another input given on the command line. */
+        for (k = 0; k < num_other; k++)
+            if (trace_clash(itrace_path, other_files[k])
+                || trace_clash(itrace_part, other_files[k]))
+                break;
+        if (k < num_other
+            || (hs_dest[0] && (trace_clash(itrace_path, hs_dest)
+                               || trace_clash(itrace_part, hs_dest)))
+            || trace_clash(itrace_path, inh_trace)
+            || trace_clash(itrace_part, inh_trace)
+            || (tl_csv && (trace_clash(itrace_path, tl_csv)
+                           || trace_clash(itrace_part, tl_csv)))
+            || (tl_json && (trace_clash(itrace_path, tl_json)
+                            || trace_clash(itrace_part, tl_json)))
+            || existing_under_dir(itrace_path, system_dir)
+            || existing_under_dir(itrace_part, system_dir)
+            || bios_clash(itrace_path, system_dir ? system_dir : "/tmp")
+            || bios_clash(itrace_part, system_dir ? system_dir : "/tmp"))
+        {
+            fprintf(stderr, "vjbench: --instr-trace '%s' is an input or "
+                            "another output of the run, or a BIOS image: "
+                            "give it its own path\n", itrace_path);
+            if (own_profile)
+                remove(profile_path);
+            if (own_hs)
+                remove(hs_path);
+            { rc = 2; goto done; }
         }
 
         /* Only a plain file can be replaced, and only a plain file tells
@@ -2462,16 +2746,44 @@ int main(int argc, char **argv)
     /* The JSON is staged in a temp file and reaches stdout, or replaces
      * --out, only once every step that can fail has succeeded, so a run
      * that exits 1 prints no result and leaves an earlier --out file as
-     * it was. */
+     * it was.  An --out that exists and is not a regular file (a symlink,
+     * /dev/stdout, /dev/null, a FIFO) is staged in an unnamed temp file
+     * and copied into it at the end instead: a rename would replace it,
+     * or fail where no temp file can be made next to it.  A link to an
+     * existing regular file (not one reached through /dev or /proc) is
+     * staged beside that file and renamed over it, like a plain --out,
+     * so a failed write never leaves it truncated; so is a dangling link,
+     * whose file the rename makes.  A link to a directory is refused
+     * here, before any report is published (Codex on #1337). */
     if (out_path)
     {
-        struct stat st;
+        struct stat st, sf;
         mode_t mask;
+        int have = 0;
 
         out = NULL;
-        if (!(stat(out_path, &st) == 0 && S_ISDIR(st.st_mode))
+        out_dest = out_path;
+        errno = 0;
+        if (stat(out_path, &sf) == 0)
+            have = 1;
+        if (out_linked > 0 && !out_special
+            && (have ? S_ISREG(sf.st_mode) : errno == ENOENT))
+            out_dest = out_link;
+        if (out_dest == out_path && have && !S_ISDIR(sf.st_mode)
+                && lstat(out_path, &st) == 0
+                && !S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode))
+        {
+            out = tmpfile();
+            out_direct = 1;
+            out_dev = sf.st_dev;
+            out_ino = sf.st_ino;
+        }
+        /* Never a temp file renamed over the link itself: a link left
+         * here (one whose end under /dev or /proc is missing) fails. */
+        else if (!(out_linked > 0 && out_dest == out_path)
+                && !(stat(out_dest, &st) == 0 && S_ISDIR(st.st_mode))
                 && (size_t)snprintf(out_tmp, sizeof(out_tmp),
-                                    "%s.vjbench-XXXXXX", out_path)
+                                    "%s.vjbench-XXXXXX", out_dest)
                        < sizeof(out_tmp)
                 && (fd = mkstemp(out_tmp)) >= 0)
         {
@@ -2584,25 +2896,26 @@ int main(int argc, char **argv)
             percentile(sorted, cfg.frames, 0.50),
             percentile(sorted, cfg.frames, 0.95), ms_worst,
             ms_sum > 0.0 ? (double)cfg.frames * 1000.0 / ms_sum : 0.0);
-    if (!out_path && (fflush(out) != 0 || ferror(out)))
+    if ((!out_path || out_direct) && (fflush(out) != 0 || ferror(out)))
     {
         fprintf(stderr, "vjbench: error writing the output\n");
         goto fail;
     }
-    if (out_path && fclose(out) != 0)
+    if (out_path && !out_direct && fclose(out) != 0)
     {
         fprintf(stderr, "vjbench: error writing '%s'\n", out_path);
         goto fail;
     }
     /* Only now, with the output written, does the caller's earlier
      * report give way to this run's. */
+    /* VJBENCH_TEST_FAIL_PUBLISH is for vjbench_test.sh only: it makes the
+     * hot-spot install fail, or with "out" the last write of the JSON, so
+     * the test can check what a failure leaves. */
+    fault = getenv("VJBENCH_TEST_FAIL_PUBLISH");
     if (own_hs)
     {
-        /* VJBENCH_TEST_FAIL_PUBLISH is for vjbench_test.sh only: it makes
-         * this step fail so the test can check what a failure leaves. */
-        const char *fault = getenv("VJBENCH_TEST_FAIL_PUBLISH");
-
-        if ((fault && fault[0]) || !install_file(hs_path, hs_dest))
+        if ((fault && fault[0] && strcmp(fault, "out"))
+            || !install_file(hs_path, hs_dest))
         {
             fprintf(stderr, "vjbench: cannot replace the hot-spot "
                             "report at '%s'\n", hs_dest);
@@ -2622,34 +2935,37 @@ int main(int argc, char **argv)
     /* The output last: a failure here keeps the earlier --out file. */
     if (own_out)
     {
-        if (!install_file(out_tmp, out_path))
+        if ((fault && !strcmp(fault, "out"))
+            || !install_file(out_tmp, out_dest))
         {
             fprintf(stderr, "vjbench: cannot write '%s'\n", out_path);
             goto fail;
         }
         own_out = 0;
     }
-    if (!out_path)
+    /* Every report is in place: only now does the staged JSON reach
+     * stdout or the --out that is not a regular file. */
+    if (!out_path || out_direct)
     {
-        char buf[4096];
-        size_t got;
-        int bad;
+        FILE *dst = out_path ? open_checked_out(out_path, out_dev, out_ino)
+                             : stdout;
 
-        rewind(out);
-        while ((got = fread(buf, 1, sizeof(buf), out)) > 0)
-            if (fwrite(buf, 1, got, stdout) != got)
-                break;
-        bad = ferror(out) || ferror(stdout);
-        fclose(out);
-        if (fflush(stdout) != 0 || bad)
+        if (!dst || !copy_stream(out, dst)
+            || (fault && !strcmp(fault, "out")))
         {
-            fprintf(stderr, "vjbench: error writing the output\n");
+            fprintf(stderr, "vjbench: error writing %s%s%s\n",
+                    out_path ? "'" : "the output",
+                    out_path ? out_path : "", out_path ? "'" : "");
             rc = 1;
         }
+        fclose(out);
+        out = NULL;
     }
     goto done;
 
 fail:
+    if (out_direct && out)
+        fclose(out);
     if (own_profile)
         remove(profile_path);
     if (own_hs)

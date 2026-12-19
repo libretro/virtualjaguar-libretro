@@ -190,9 +190,10 @@ static uint64_t gpu_reg_ready[32];     /* pending load/div result per reg */
 static uint8_t  gpu_reg_ready_ext[32];
 /* Hazard checks only (#1309, never read by the model): which bank a
  * pending result belongs to.  The model tracks register numbers, and a
- * G_FLAGS bank switch does not reset it, so at each switch the results
- * still pending are tagged with the bank they were issued in
- * (gpu_hz_bank_switch); an untagged pending result is the live bank's. */
+ * G_FLAGS bank switch does not reset it, so at each switch the checks see
+ * the results still pending are tagged with the bank they were issued in
+ * (gpu_hz_bank_switch, with the checks off too); an untagged pending
+ * result is the live bank's. */
 static uint64_t gpu_reg_ready_tag[32];      /* the gpu_reg_ready it tags */
 static uint8_t  gpu_reg_ready_tag_bank[32]; /* ...issued in bank 0 / 1 */
 static uint8_t  gpu_pipe_prev_dest = 0xFF; /* prev instr's ALU dest, 0xFF none */
@@ -916,6 +917,13 @@ static uint32_t  gpuHzRestoreVal;
 static uint8_t   gpuHzSlotRan;
 /* hwHazards as of the last GPUExec slice; 0xFF = none since reset. */
 static uint8_t   gpuHzMode = 0xFF;
+/* A divide in a taken jump's delay slot, pipeline model on: the model
+ * only scoreboards divides GPUExec dispatches itself, so the checks keep
+ * the slot's one here (register, in its bank, and when its quotient is
+ * due) until it is read, due, or the history is dropped.  Diagnostic
+ * only, like the bank tags. */
+static uint32_t *gpuHzSlotDiv;
+static uint64_t  gpuHzSlotDivDone;
 /* G_FLAGS has been written (any width, by anyone) since GPUReset. */
 static uint8_t   gpuFlagsWritten;
 static void gpu_hazard(uint32_t pc, unsigned kind, const char *fmt, ...);
@@ -1214,6 +1222,13 @@ uint32_t GPUGetFlags(void)
 		| ((uint32_t)(gpu_flag_n ? 1 : 0) << 2)
 		| ((uint32_t)(gpu_flag_c ? 1 : 0) << 1)
 		| (uint32_t)(gpu_flag_z ? 1 : 0);
+}
+
+/* See gpu.h.  gpuFlagsIRQPending is set only by a GPU store that cleared
+ * IMASK, and both are dropped when the store retires. */
+int GPUIMaskClearPending(void)
+{
+	return (gpuFlagsRetireDelay && gpuFlagsIRQPending) ? 1 : 0;
 }
 
 /* Write side of GPUGetFlags, added for the GDB stub (issue #652) and
@@ -1726,10 +1741,10 @@ void GPUUpdateRegisterBanks(void)
 
    /* Hazard checks (#1309): tag what the pipeline model still has pending
     * with the bank it was issued in.  Diagnostics only (nothing in
-    * emulation reads the tags), but kept whatever the option is set to:
-    * a result issued before the checks were turned on must still be
-    * attributed to its own bank.  A bank switch is rare, not per
-    * instruction. */
+    * emulation reads the tags).  Done with the checks off too, under the
+    * pipeline model only, so that turning them on later knows the bank of
+    * every result still pending, also of one issued after the switch (32
+    * compares a switch). */
    if (gpu_reg != was && vjs.gpuPipelineTiming)
       gpu_hz_bank_switch(was == gpu_reg_bank_1);
 }
@@ -2012,7 +2027,10 @@ static void gpu_hz_pre(uint32_t pc, uint32_t index)
          kind = gpuHzPrevKind;
       else if (vjs.gpuPipelineTiming && gpu_reg_ready[p2] > gpu_pipe_clock
                && gpu_hz_ready_live(p2))
-         kind = gpu_reg_ready_ext[p2] ? 2 : 4;
+         kind = 4;   /* not right after it: #811 does not cover it */
+      else if (vjs.gpuPipelineTiming && gpuHzSlotDiv == &gpu_reg[p2]
+               && gpuHzSlotDivDone > gpu_pipe_clock)
+         kind = 4;   /* a delay slot's divide, see gpuHzSlotDiv */
       switch (kind)
       {
          case 1:
@@ -2054,6 +2072,14 @@ static void gpu_hz_pre(uint32_t pc, uint32_t index)
             break;
       }
    }
+
+   /* An instruction that reads the slot divide's register waits for the
+    * quotient (the scoreboard holds reads), so nothing is pending after
+    * it. */
+   if (gpuHzSlotDiv
+       && (((gpu_pipe_flags[index] & 1) && gpuHzSlotDiv == &gpu_reg[p1])
+           || ((gpu_pipe_flags[index] & 2) && gpuHzSlotDiv == &gpu_reg[p2])))
+      gpuHzSlotDiv = NULL;
 
    if (index == 54)
    {
@@ -2140,8 +2166,11 @@ static void gpu_hz_post(uint32_t index)
  * the register of the divide just run, so the divide's fix-up is owed?
  * Only then does GPUExec run it past the slice budget (hzDivArmed); an
  * unrelated instruction is left to the next slice.  The same test as
- * gpu_hz_pre's case 3.  Code outside local RAM is not read here: assume
- * it is owed. */
+ * gpu_hz_pre's case 3.  Code outside local RAM is read without side
+ * effects (JaguarPeekCodeWord); where that cannot be done (I/O space,
+ * the CD registers) the next instruction is run anyway, whatever it is:
+ * left to the next slice, a state saved in between would lose the
+ * divide's history (it is not in the state) and the fix-up with it. */
 static int gpu_hz_div_owed(void)
 {
    uint32_t off, n, p1, p2;
@@ -2149,10 +2178,13 @@ static int gpu_hz_div_owed(void)
 
    if (gpuHzPrevKind != 3 || hwHazards != HAZARDS_STRICT)
       return 0;
-   if (gpu_pc < GPU_WORK_RAM_BASE || gpu_pc >= GPU_WORK_RAM_BASE + 0x1000 - 1)
+   if (gpu_pc >= GPU_WORK_RAM_BASE && gpu_pc < GPU_WORK_RAM_BASE + 0x1000 - 1)
+   {
+      off = gpu_pc - GPU_WORK_RAM_BASE;
+      op  = ((uint16_t)gpu_ram_8[off] << 8) | (uint16_t)gpu_ram_8[off + 1];
+   }
+   else if (!JaguarPeekCodeWord(gpu_pc, &op))
       return 1;
-   off = gpu_pc - GPU_WORK_RAM_BASE;
-   op  = ((uint16_t)gpu_ram_8[off] << 8) | (uint16_t)gpu_ram_8[off + 1];
    n   = op >> 10;
    p1  = (op >> 5) & 0x1F;
    p2  = op & 0x1F;
@@ -2172,6 +2204,7 @@ static void gpu_hz_break(void)
    gpuHzMmultWrote   = 0;
    gpuHzMmultWritePc = 0;
    gpuHzSlotRan      = 0;
+   gpuHzSlotDiv      = NULL;
 }
 
 /* Clear the per-instruction state (reset, state load). */
@@ -2196,12 +2229,24 @@ static void gpu_hz_slot_pre(uint32_t pc, uint32_t index)
 
 /* ...and has run it: what the slot leaves pending is what the branch
  * target sees, so the jump's own gpu_hz_post keeps it. */
-static void gpu_hz_slot_post(uint32_t index)
+static void gpu_hz_slot_post(uint32_t index, uint32_t branch)
 {
    if (hwHazards == HAZARDS_OFF)
       return;
    gpu_hz_post(index);
    gpuHzSlotRan = 1;
+   if (index == 21 && vjs.gpuPipelineTiming)
+   {
+      /* The clock moves only once the branch is done: the branch's own
+       * tick and the waits charged so far (the slot divide's own wait
+       * for its operands included) come before the divide issues; the
+       * refill after the slot does not. */
+      gpuHzSlotDiv     = &gpu_reg[gpu_opcode_second_parameter];
+      gpuHzSlotDivDone = gpu_pipe_clock + gpu_opcode_cycles[branch]
+                       + gpu_opcode_cycles[index]
+                       + (uint64_t)gpu_bus_stall + gpu_pipe_core_stall
+                       + GPU_PIPE_DIV_TICKS;
+   }
 }
 
 /* A taken branch's delay slot is about to run.  JTRM v8 p.140: "A jump
@@ -3747,6 +3792,10 @@ void GPUExec(int32_t cycles)
          gpuFlagsRetireDelay--;
          if (gpuFlagsRetireDelay == 0)
             GPUFlagsRetire();
+         /* An interrupt it vectored dropped the history: the move the
+          * divide was waiting for is no longer next (#1309). */
+         if (hzDivArmed)
+            hzDivArmed = gpu_hz_div_owed();
       }
 
       /* Idle-loop fast-forward (issue #569, GPU port).  A taken `jr`
@@ -4002,7 +4051,7 @@ INLINE static void gpu_opcode_jump(void)
             GPUPipeCheckUse(ds_index);
          executeOpcode(ds_index);
       }
-      gpu_hz_slot_post(ds_index);
+      gpu_hz_slot_post(ds_index, 52);   /* JUMP */
       gpu_exec_delay_slots++;
       if (vjs.gpuPipelineTiming)
       {
@@ -4079,7 +4128,7 @@ INLINE static void gpu_opcode_jr(void)
             GPUPipeCheckUse(ds_index);
          executeOpcode(ds_index);
       }
-      gpu_hz_slot_post(ds_index);
+      gpu_hz_slot_post(ds_index, 53);   /* JR */
       gpu_exec_delay_slots++;
       if (vjs.gpuPipelineTiming)
       {

@@ -16,6 +16,11 @@
  * in place leaves what was at the path alone; with glibc or on macOS, a
  * request whose tables could not be allocated can be retried.
  *
+ * Built a second time with HOTSPOT_TEST_STDIO_FILES (test/test_hotspot_stdio)
+ * to run hotspot.c's plain-stdio file fallback (consoles): there, putting
+ * the report in place never deletes a file of the user's named
+ * <report>.old.
+ *
  * Links hotspot.c directly (like test_bus_profile).
  */
 #if defined(__unix__) || defined(__APPLE__)
@@ -119,7 +124,7 @@ static void end_frames(int n)
         HOTSPOT_END_FRAME();
 }
 
-#ifdef HS_TEST_POSIX
+#if defined(HS_TEST_POSIX) && !defined(HOTSPOT_TEST_STDIO_FILES)
 /* Regular files (not symlinks) in "." whose name starts with prefix. */
 static int count_files(const char *prefix)
 {
@@ -420,7 +425,58 @@ int main(void)
     hotspot_shutdown();
 #endif
 
-#ifdef HS_TEST_POSIX
+#if defined(HS_TEST_POSIX) && defined(HOTSPOT_TEST_STDIO_FILES)
+    {
+        /* The stdio fallback moves what is at the path aside when rename()
+         * will not replace it (here an empty directory, as on Linux
+         * rename() replaces a file).  The name it moves it to must not be
+         * one the user already has. */
+        const char *dirpath = "test_hotspot.stdio.json";
+        const char *keep = "test_hotspot.stdio.json.old";
+        /* The first numbered name is a FIFO: probing it by opening it
+         * would block the write (Qodo on #1337). */
+        const char *fifo = "test_hotspot.stdio.json.0.old";
+        struct stat fst;
+        char *v;
+        FILE *f;
+
+        hotspot_shutdown();
+        remove(dirpath);
+        rmdir(dirpath);
+        check(mkdir(dirpath, 0755) == 0, "stdio: make directory at report path");
+        f = fopen(keep, "w");
+        if (f)
+        {
+            fputs("keep", f);
+            fclose(f);
+        }
+        remove(fifo);
+        check(mkfifo(fifo, 0600) == 0, "stdio: make a FIFO at <report>.0.old");
+        memset(&hc, 0, sizeof(hc));
+        hc.out_mask  = HOTSPOT_OUT_JSON;
+        hc.json_path = dirpath;
+        hc.frames    = 1;
+        check(hotspot_configure(&hc, count_log) == 1, "stdio: configure");
+        HOTSPOT_RISC_PC(HOTSPOT_GPU, 0xF03000, 0);
+        end_frames(1);
+        v = slurp(keep);
+        check(v && !strcmp(v, "keep"), "stdio: user's <report>.old left alone");
+        free(v);
+        doc = slurp(dirpath);
+        check(doc && strstr(doc, "\"index\":1") != NULL,
+              "stdio: report put in place");
+        free(doc);
+        check(stat(fifo, &fst) == 0 && S_ISFIFO(fst.st_mode),
+              "stdio: FIFO at <report>.0.old left alone, not opened");
+        hotspot_shutdown();
+        remove(dirpath);
+        rmdir(dirpath);
+        remove(keep);
+        remove(fifo);
+    }
+#endif
+
+#if defined(HS_TEST_POSIX) && !defined(HOTSPOT_TEST_STDIO_FILES)
     {
         const char *victim = "test_hotspot.victim";
         const char *dirpath = "test_hotspot.dir.json";
