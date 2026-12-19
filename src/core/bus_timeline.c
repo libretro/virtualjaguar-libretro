@@ -1224,8 +1224,9 @@ void bus_timeline_shutdown(void)
 
 void bus_timeline_state_loaded(void)
 {
-   /* Off, or its frame N already written: nothing to restart. */
-   if (eff_valid)
+   /* Off, or its frame N already written (eff_valid stays set then, but
+    * recording is off): nothing to restart. */
+   if (eff_valid && busTimelineOn)
       bustl_restart();
 }
 

@@ -392,6 +392,8 @@ for BAD in "--frames 12abc" "--frames" "--press" "--load-state" \
            "--timeline-frame 5 --timeline-csv" \
            "--timeline-frame 5 --timeline-json $WORK/x.json --timeline-lines 9:3" \
            "--timeline-frame 5 --timeline-json $WORK/x.json --timeline-lines 9" \
+           "--timeline-frame 5 --timeline-json $WORK/x.json --timeline-lines 1024:1024" \
+           "--timeline-frame 5 --timeline-json $WORK/x.json --timeline-lines 0:1024" \
            "--timeline-frame 5 --timeline-csv $WORK/x.tl --timeline-json $WORK/x.tl" \
            "--timeline-frame 5 --timeline-csv $WORK/x.tl --timeline-json $WORK/./x.tl" \
            "--timeline-frame 5 --timeline-csv $WORK/x.tl --dump-hw 5 --dump-hw-out $WORK/./x.tl" \
@@ -1291,6 +1293,49 @@ if [ "$rc" -ne 2 ] || [ -s "$WORK/long.json" ] \
     echo "FAIL: a too-long VJ_ADVISOR path was not refused (rc=$rc)" >&2
     cat "$WORK/long.err" >&2
     exit 1
+fi
+
+# A failed setenv() for a timeline variable must stop the run before the
+# core loads: otherwise the core reads what the caller's environment held
+# (here a stale CSV path, which it would write).  Linux only, and not
+# under ASan, whose runtime must come first in LD_PRELOAD.  It needs a
+# compiler for the shim; a prebuilt vjbench without one skips only this.
+SHIM_CC="${CC:-cc}"
+if [ "$(uname -s)" = Linux ] && ! command -v "${SHIM_CC%% *}" >/dev/null 2>&1; then
+    echo "vjbench_test: no compiler (${SHIM_CC%% *}), setenv failure test skipped"
+elif [ "$(uname -s)" = Linux ] && ! ldd "$BENCH" 2>/dev/null | grep -qE 'libasan|libclang_rt\.asan'; then
+    cat > "$WORK/nosetenv.c" <<'SHIM'
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <errno.h>
+#include <string.h>
+int setenv(const char *name, const char *value, int overwrite)
+{
+    int (*real)(const char *, const char *, int);
+    if (strncmp(name, "VJ_BUS_TIMELINE_", 16) == 0)
+    {
+        errno = ENOMEM;
+        return -1;
+    }
+    *(void **)&real = dlsym(RTLD_NEXT, "setenv");
+    return real(name, value, overwrite);
+}
+SHIM
+    ${CC:-cc} -shared -fPIC -o "$WORK/nosetenv.so" "$WORK/nosetenv.c" -ldl
+    if VJ_BUS_TIMELINE_FRAME=5 VJ_BUS_TIMELINE_CSV="$WORK/stale.csv" \
+       LD_PRELOAD="$WORK/nosetenv.so" \
+       "$BENCH" "$CORE" "$ROM" --frames 10 --timeline-frame 5 \
+       --timeline-csv "$WORK/se.csv" > "$WORK/se.json" 2> "$WORK/se.err"; then
+        echo "FAIL: vjbench ran with its timeline environment unset" >&2
+        exit 1
+    fi
+    if [ -e "$WORK/stale.csv" ] || [ -e "$WORK/se.csv" ] \
+       || [ -s "$WORK/se.json" ] \
+       || ! grep -q "cannot set the bus timeline environment" "$WORK/se.err"; then
+        echo "FAIL: a failed setenv did not stop vjbench before the run" >&2
+        cat "$WORK/se.err" >&2
+        exit 1
+    fi
 fi
 
 # (r) --out that is not a regular file is written through, not replaced by
