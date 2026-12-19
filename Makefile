@@ -1355,7 +1355,7 @@ $(CORE_DIR)/libretro.o: $(VERSION_H)
 
 clean:
 	rm -f $(TARGET) $(TARGET_NRO) $(OBJECTS) $(BUILD_CONFIG_STAMP) $(LEGACY_LINK_MODE_STAMP) \
-		test/test_cheat test/test_event_queue test/test_blitter_simd test/test_bus_profile test/test_bus_trace test/test_perf_advisor test/test_bus_timeline test/test_hotspot \
+		test/test_cheat test/test_event_queue test/test_blitter_simd test/test_bus_profile test/test_bus_trace test/test_perf_advisor test/test_bus_timeline test/test_hotspot test/test_hotspot_stdio \
 		test/test_instr_trace test/test_instr_trace_core \
 		test/test_dsp_mac40 test/test_m68k_ops test/test_m68k_irq_ssp test/test_m68k_prefetch test/test_gpu_ops test/test_gpu_interleave test/test_mmult test/test_tom_readback test/test_jerry_readback \
 		test/test_dsp_ops test/test_dsp_unit test/test_hle_bios \
@@ -1435,7 +1435,7 @@ test: export VJ_EXPECT_BUILD := $(shell ./scripts/build-id.sh)
 # invocations get different values.
 test: EEPROM_GEN_TOOL := /tmp/vj_gen_eeprom_test_rom_$(shell echo $$PPID)
 test: EEPROM_FIXTURE := /tmp/vj_eeprom_lifecycle_$(shell echo $$PPID).j64
-test: test/test_dram_timing test/test_bus_profile test/test_bus_trace test/test_perf_advisor test/test_bus_timeline test/test_hotspot test/test_instr_trace test/test_instr_trace_core test/test_almanac_timing test/tools/vjbench test/tools/vjagent test/test_cheat test/test_event_queue test/test_jlink test/test_jlink_tcp test/test_jlink_discover test/test_voicechat test/test_jlink_netpacket test/test_voicemodem_netpacket test/test_voice_netpacket test/test_uart_loopback test/test_jlink_negotiate test/test_blitter_simd test/test_dsp_mac40 test/test_titledb test/test_titlehook test/test_biosdb test/tools/test_gdbstub_proto \
+test: test/test_dram_timing test/test_bus_profile test/test_bus_trace test/test_perf_advisor test/test_bus_timeline test/test_hotspot test/test_hotspot_stdio test/test_instr_trace test/test_instr_trace_core test/test_almanac_timing test/tools/vjbench test/tools/vjagent test/test_cheat test/test_event_queue test/test_jlink test/test_jlink_tcp test/test_jlink_discover test/test_voicechat test/test_jlink_netpacket test/test_voicemodem_netpacket test/test_voice_netpacket test/test_uart_loopback test/test_jlink_negotiate test/test_blitter_simd test/test_dsp_mac40 test/test_titledb test/test_titlehook test/test_biosdb test/tools/test_gdbstub_proto \
 		$(TARGET) test/test_m68k_ops test/test_m68k_irq_ssp test/test_m68k_prefetch test/test_gpu_ops test/test_gpu_interleave test/test_mmult test/test_tom_readback test/test_jerry_readback test/test_dsp_ops \
 		test/test_dsp_unit test/test_hle_bios test/test_subsystem_init \
 		test/test_subsystem_timeline test/test_irq_cascade test/test_boot_patterns \
@@ -1484,6 +1484,7 @@ test: test/test_dram_timing test/test_bus_profile test/test_bus_trace test/test_
 	./test/test_perf_advisor
 	./test/test_bus_timeline
 	./test/test_hotspot
+	./test/test_hotspot_stdio
 	./test/test_almanac_timing
 	./test/test_cheat
 	./test/test_event_queue
@@ -2764,6 +2765,10 @@ test/test_perf_advisor: test/test_perf_advisor.c src/core/perf_advisor.c src/cor
 
 test/test_hotspot: test/test_hotspot.c src/core/hotspot.c src/core/hotspot.h
 	$(CC) -O2 -Wall -std=c99 -o $@ test/test_hotspot.c src/core/hotspot.c
+
+# The same test against hotspot.c's plain-stdio file fallback (consoles).
+test/test_hotspot_stdio: test/test_hotspot.c src/core/hotspot.c src/core/hotspot.h
+	$(CC) -O2 -Wall -std=c99 -DHOTSPOT_TEST_STDIO_FILES -o $@ test/test_hotspot.c src/core/hotspot.c
 
 test/test_almanac_timing: test/test_almanac_timing.c test/almanac_timing.h src/core/bus_arbiter.c src/core/bus_arbiter.h src/core/bus_profile.c src/core/bus_profile.h src/core/bus_trace.c src/core/bus_trace.h src/core/event.h src/core/jaguar.h $(BUS_TIMELINE_SRC)
 	$(CC) -O2 -Wall -std=c99 $(INCFLAGS) -o $@ test/test_almanac_timing.c src/core/bus_arbiter.c src/core/bus_profile.c src/core/bus_trace.c $(BUS_TIMELINE_SRC)

@@ -68,6 +68,13 @@ the window measures those instead of the game.
 Without `--out`, stdout carries the JSON object and nothing else; the core's
 log lines go to stderr.
 
+`--out` through a link: a link to a regular file, or a dangling one, is
+written through a temp file renamed beside the file it reaches, so a failed
+run leaves that file as it was.  A link to `/dev/stdout`, a FIFO or another
+device is written directly at the end, and only if it still reaches the file
+checked before the run.  A link to a directory fails (exit 1) before any
+report is replaced.
+
 **Exit status:** 0 with the JSON on success.  1 with a message on stderr and
 no JSON when the core or the ROM does not load, the run cannot be measured,
 or `--dump-hw` cannot be served (a core without the dump, a frame past the
@@ -268,7 +275,12 @@ The time the tool itself spends hashing each frame is subtracted.
   leaves the file in place, with all frames in it, warmup included.
   Otherwise it uses a temporary file and removes it.
 - Without `--bus-trace`, a `VJ_BUS_TRACE` already in the environment still
-  makes the core trace, but `bus_trace` reads `null`.
+  makes the core trace, but `bus_trace` reads `null`.  The run's other
+  outputs keep off that file: `--out` (also through a link),
+  `--dump-hw-out`, a timeline file, the hot-spot or adviser report or the
+  instruction trace naming it is a usage error (exit 2) before the run
+  starts.  The hot-spot report, the adviser's report and the instruction
+  trace (or its `.part` file) must not name a timeline file either.
 - In the same way, if `VJ_ADVISOR` is already set, `--advisor` is implied
   and the report is left in that file.  The adviser writes to a temporary
   file beside it, which replaces it only when the run succeeds: a failed

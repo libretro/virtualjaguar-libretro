@@ -21,7 +21,8 @@
 #   (h) without --out, a run whose report cannot be installed prints
 #       nothing, exits non-zero and keeps the earlier report; with --out
 #       it also keeps the earlier --out file;
-#   (i) an overlong VJ_HOTSPOT_PROFILE is a usage error (exit 2).
+#   (i) an overlong VJ_HOTSPOT_PROFILE is a usage error (exit 2), and so
+#       is one that names the ROM or a BIOS image in --system-dir.
 #   (j) --dump-hw (docs/hw-state-dump.md) leaves the emulation alone: the
 #       report, video_hash included, is byte-identical (host cut) with and
 #       without a dump, and the JSON dump parses with every section in it;
@@ -42,8 +43,9 @@
 #   (p) --instr-trace writes a CSV for the first measured frame and reports
 #       its row count under "instr_trace" (docs/instruction-trace.md); a
 #       path the core cannot take, one that is not a plain file, one that
-#       (or whose .part file) is an input or another output of the run, and
-#       a window that ends after the run's last frame are refused without
+#       (or whose .part file) is an input, a BIOS image or another output
+#       of the run, and a window that ends after the run's last frame
+#       are refused without
 #       touching anything, and a trace the core could not write,
 #       or could not finish writing (a file that fills up), fails the run.
 #       A VJ_INSTR_TRACE (or _MAX) inherited from the caller never reaches
@@ -51,6 +53,18 @@
 #   (q) --timeline-frame writes the bus timeline as CSV and JSON, and the
 #       run is otherwise byte-identical to one without it (same
 #       video_hash: the timeline only observes);
+#   (r) --out naming something that is not a regular file is written
+#       directly, as before staging: a symlink (to a file, or to
+#       /dev/stdout) stays a symlink and its target gets the JSON, and a
+#       FIFO stays a FIFO and its reader gets the JSON.
+#   (s) the hot-spot report, the adviser's report and the instruction
+#       trace (or its .part file) naming a timeline file, and --out (also
+#       through a link), the hot-spot report or a timeline file naming a
+#       VJ_BUS_TRACE the caller set, are refused with nothing touched.
+#   (t) an --out link to a directory fails with the hot-spot report kept;
+#       a dangling --out link stays a link and its file is made; a link
+#       to a regular file in /dev/shm keeps that file whole when the last
+#       write fails.
 #
 # Works with a plain `make` core and with a TEST_EXPORTS=1 core.
 #
@@ -812,6 +826,30 @@ if bench.get("hotspots") != report:
     sys.exit("FAIL: VJ_HOTSPOT_PROFILE file and \"hotspots\" disagree")
 PY
 
+# (f2) A VJ_HOTSPOT_PROFILE that is the ROM, or a BIOS image in
+# --system-dir, is refused (exit 2) and the file is left as it was.
+mkdir -p "$WORK/hsin/sys"
+cp "$ROM" "$WORK/hsin/rom.j64"
+printf 'bios' > "$WORK/hsin/sys/jagboot.rom"
+for hsin in rom bios; do
+    case $hsin in
+        rom)  HSP="$WORK/hsin/rom.j64"; HSX=() ;;
+        bios) HSP="$WORK/hsin/sys/jagboot.rom"
+              HSX=(--system-dir "$WORK/hsin/sys") ;;
+    esac
+    cp "$HSP" "$WORK/hsin/before"
+    rc=0
+    VJ_HOTSPOT_PROFILE="$HSP" "$BENCH" "$CORE" "$WORK/hsin/rom.j64" \
+        "${ARGS[@]}" "${HSX[@]}" > "$WORK/hsin.json" 2> "$WORK/hsin.err" \
+        || rc=$?
+    if [ "$rc" -ne 2 ] || ! cmp -s "$HSP" "$WORK/hsin/before" \
+            || ! grep -q "is an input or another output" "$WORK/hsin.err"; then
+        echo "FAIL: VJ_HOTSPOT_PROFILE naming the $hsin was not refused (rc=$rc)" >&2
+        cat "$WORK/hsin.err" >&2
+        exit 1
+    fi
+done
+
 # (g) The earlier report survives a run that measured fine but whose --out
 # cannot be written: the report is installed only after the output.
 printf '{"earlier":true}\n' > "$WORK/hs/report.json"
@@ -1139,6 +1177,21 @@ if ! grep -q "is not a plain file" "$WORK/fifo.err" || [ ! -p "$WORK/fifo.csv" ]
     exit 1
 fi
 
+# A trace path that is a BIOS image in --system-dir is refused (exit 2)
+# and the image is left as it was.
+mkdir -p "$WORK/itsys"
+printf 'bios' > "$WORK/itsys/jagboot.rom"
+rc=0
+"$BENCH" "$CORE" "$ROM" --frames 3 --system-dir "$WORK/itsys" \
+    --instr-trace "$WORK/itsys/jagboot.rom" > "$WORK/itsys.json" \
+    2> "$WORK/itsys.err" || rc=$?
+if [ "$rc" -ne 2 ] || [ "$(cat "$WORK/itsys/jagboot.rom")" != bios ] \
+        || ! grep -q "or a BIOS image" "$WORK/itsys.err"; then
+    echo "FAIL: an --instr-trace naming a BIOS image was not refused (rc=$rc)" >&2
+    cat "$WORK/itsys.err" >&2
+    exit 1
+fi
+
 # A report left at VJ_ADVISOR by an earlier run survives a run that fails
 # (here: no core), and no temp file is left beside it.
 mkdir "$WORK/adv"
@@ -1196,6 +1249,37 @@ if [ "$(ls -A "$WORK/adv")" != "report.jsonl" ]; then
     exit 1
 fi
 
+# A VJ_ADVISOR that is --out, the bus profile or the ROM is refused
+# (exit 2) and the file is left as it was.
+mkdir -p "$WORK/advin"
+cp "$ROM" "$WORK/advin/rom.j64"
+printf 'keep' > "$WORK/advin/out.json"
+printf 'keep' > "$WORK/advin/prof.json"
+for advin in out prof rom; do
+    case $advin in
+        out)  ADP="$WORK/advin/out.json" ;;
+        prof) ADP="$WORK/advin/prof.json" ;;
+        rom)  ADP="$WORK/advin/rom.j64" ;;
+    esac
+    cp "$ADP" "$WORK/advin/before"
+    rc=0
+    VJ_ADVISOR="$ADP" VJ_BUS_PROFILE="$WORK/advin/prof.json" \
+        "$BENCH" "$CORE" "$WORK/advin/rom.j64" --frames 5 \
+        --out "$WORK/advin/out.json" > "$WORK/advin.json" \
+        2> "$WORK/advin.err" || rc=$?
+    if [ "$rc" -ne 2 ] || ! cmp -s "$ADP" "$WORK/advin/before" \
+            || ! grep -q "VJ_ADVISOR .* is an input or another output" \
+                "$WORK/advin.err"; then
+        echo "FAIL: VJ_ADVISOR naming the $advin file was not refused (rc=$rc)" >&2
+        cat "$WORK/advin.err" >&2
+        exit 1
+    fi
+    if ls -A "$WORK/advin" | grep -q '\.vjbench-'; then
+        echo "FAIL: temp files left after a refused VJ_ADVISOR ($advin)" >&2
+        exit 1
+    fi
+done
+
 # A VJ_ADVISOR path too long for the temp file beside it is refused
 # (exit 2, no JSON), never silently swapped for another destination.
 LONGP="$WORK/adv/$(printf 'x%.0s' $(seq 1 1010))"
@@ -1207,6 +1291,284 @@ if [ "$rc" -ne 2 ] || [ -s "$WORK/long.json" ] \
     echo "FAIL: a too-long VJ_ADVISOR path was not refused (rc=$rc)" >&2
     cat "$WORK/long.err" >&2
     exit 1
+fi
+
+# (r) --out that is not a regular file is written through, not replaced by
+# a renamed temp file (which fails in a directory like /dev, and as root
+# replaces the device node or symlink).
+printf 'old' > "$WORK/l-target.json"
+ln -s l-target.json "$WORK/l-link.json"
+"$BENCH" "$CORE" "$ROM" "${ARGS[@]}" --out "$WORK/l-link.json" \
+    > "$WORK/l-link.stdout" 2> "$WORK/l-link.err" || {
+    echo "FAIL: vjbench --out through a symlink exited non-zero" >&2
+    cat "$WORK/l-link.err" >&2
+    exit 1
+}
+if [ ! -L "$WORK/l-link.json" ] \
+        || ! python3 -c 'import json,sys; json.load(open(sys.argv[1]))' \
+             "$WORK/l-target.json"; then
+    echo "FAIL: --out replaced a symlink instead of writing its target" >&2
+    exit 1
+fi
+ln -s /dev/stdout "$WORK/l-stdout"
+"$BENCH" "$CORE" "$ROM" "${ARGS[@]}" --out "$WORK/l-stdout" \
+    > "$WORK/l-stdout.json" 2> "$WORK/l-stdout.err" || {
+    echo "FAIL: vjbench --out to a /dev/stdout link exited non-zero" >&2
+    cat "$WORK/l-stdout.err" >&2
+    exit 1
+}
+if [ ! -L "$WORK/l-stdout" ] \
+        || ! python3 -c 'import json,sys; json.load(open(sys.argv[1]))' \
+             "$WORK/l-stdout.json"; then
+    echo "FAIL: --out to a /dev/stdout link did not reach stdout" >&2
+    exit 1
+fi
+# A linked directory leading into /proc: --out <dir>/1 is stdout's file,
+# written through the descriptor, not replaced by a rename (Qodo on
+# #1337).  Linux only: /proc/self/fd.
+if [ -d /proc/self/fd ]; then
+    ln -s /proc/self/fd "$WORK/l-fddir"
+    : > "$WORK/l-fd.json"
+    ino0=$(ls -i "$WORK/l-fd.json" | awk '{print $1}')
+    "$BENCH" "$CORE" "$ROM" "${ARGS[@]}" --out "$WORK/l-fddir/1" \
+        > "$WORK/l-fd.json" 2> "$WORK/l-fd.err" || {
+        echo "FAIL: vjbench --out through a link to /proc/self/fd exited non-zero" >&2
+        cat "$WORK/l-fd.err" >&2
+        exit 1
+    }
+    ino1=$(ls -i "$WORK/l-fd.json" | awk '{print $1}')
+    if [ "$ino0" != "$ino1" ] \
+            || ! python3 -c 'import json,sys; json.load(open(sys.argv[1]))' \
+                 "$WORK/l-fd.json"; then
+        echo "FAIL: --out through a link to /proc/self/fd replaced stdout's file" >&2
+        exit 1
+    fi
+fi
+mkfifo "$WORK/l-fifo"
+# The reader gives up after 120 s, so a run that never opens the FIFO
+# cannot hang the suite.  A watchdog rather than timeout(1), which macOS
+# does not ship (Qodo on #1337).
+cat "$WORK/l-fifo" > "$WORK/l-fifo.json" &
+reader=$!
+( sleep 120; kill "$reader" 2>/dev/null ) &
+watchdog=$!
+rc=0
+"$BENCH" "$CORE" "$ROM" "${ARGS[@]}" --out "$WORK/l-fifo" \
+    > "$WORK/l-fifo.stdout" 2> "$WORK/l-fifo.err" || rc=$?
+if [ "$rc" -ne 0 ] || [ ! -p "$WORK/l-fifo" ]; then
+    kill "$reader" "$watchdog" 2>/dev/null || true
+    echo "FAIL: --out to a FIFO: exit $rc, or the FIFO was replaced" >&2
+    cat "$WORK/l-fifo.err" >&2
+    exit 1
+fi
+wait "$reader" || true
+kill "$watchdog" 2>/dev/null || true
+wait "$watchdog" 2>/dev/null || true
+if ! python3 -c 'import json,sys; json.load(open(sys.argv[1]))' \
+        "$WORK/l-fifo.json"; then
+    echo "FAIL: the FIFO's reader did not get the JSON" >&2
+    exit 1
+fi
+# A run that fails after the JSON is made leaves what a non-regular --out
+# points to as it was, and sends nothing to a /dev/stdout link.
+printf 'old' > "$WORK/l-target.json"
+if VJBENCH_TEST_FAIL_PUBLISH=1 VJ_HOTSPOT_PROFILE="$WORK/l-hs.json" \
+        "$BENCH" "$CORE" "$ROM" "${ARGS[@]}" --out "$WORK/l-link.json" \
+        > /dev/null 2> "$WORK/l-fail.err"; then
+    echo "FAIL: vjbench exited 0 when its report could not be installed" >&2
+    exit 1
+fi
+if [ "$(cat "$WORK/l-target.json")" != old ]; then
+    echo "FAIL: a failed run wrote through an --out symlink" >&2
+    exit 1
+fi
+if VJBENCH_TEST_FAIL_PUBLISH=1 VJ_HOTSPOT_PROFILE="$WORK/l-hs.json" \
+        "$BENCH" "$CORE" "$ROM" "${ARGS[@]}" --out "$WORK/l-stdout" \
+        > "$WORK/l-fail.json" 2> "$WORK/l-fail.err"; then
+    echo "FAIL: vjbench exited 0 when its report could not be installed" >&2
+    exit 1
+fi
+if [ -s "$WORK/l-fail.json" ]; then
+    echo "FAIL: a failed run printed a result through a /dev/stdout link" >&2
+    exit 1
+fi
+# An --out link to an input, or to the hot-spot report that does not exist
+# yet, is a usage error and writes nothing there.
+cp "$ROM" "$WORK/l-rom.j64"
+cp "$ROM" "$WORK/l-rom-orig.j64"
+ln -s l-rom.j64 "$WORK/l-rom-link.json"
+rc=0
+"$BENCH" "$CORE" "$WORK/l-rom.j64" "${ARGS[@]}" --out "$WORK/l-rom-link.json" \
+    > /dev/null 2> "$WORK/l-rom.err" || rc=$?
+if [ "$rc" -ne 2 ] || ! cmp -s "$WORK/l-rom.j64" "$WORK/l-rom-orig.j64"; then
+    echo "FAIL: --out linking to the ROM was not refused (rc=$rc)" >&2
+    cat "$WORK/l-rom.err" >&2
+    exit 1
+fi
+ln -s l-hs-new.json "$WORK/l-hs-link.json"
+rc=0
+VJ_HOTSPOT_PROFILE="$WORK/l-hs-new.json" \
+    "$BENCH" "$CORE" "$ROM" "${ARGS[@]}" --out "$WORK/l-hs-link.json" \
+    > /dev/null 2> "$WORK/l-hs.err" || rc=$?
+if [ "$rc" -ne 2 ] || [ -e "$WORK/l-hs-new.json" ]; then
+    echo "FAIL: --out linking to the hot-spot report was not refused (rc=$rc)" >&2
+    cat "$WORK/l-hs.err" >&2
+    exit 1
+fi
+# A dangling --out link to the instruction trace or a timeline file, which
+# the run makes after the checks, is refused too and writes neither.
+for out_case in itrace tlcsv tljson; do
+    rm -f "$WORK/l-$out_case.out" "$WORK/l-$out_case.json"
+    ln -s "l-$out_case.out" "$WORK/l-$out_case.json"
+    case $out_case in
+        itrace) extra=(--instr-trace "$WORK/l-$out_case.out") ;;
+        tlcsv) extra=(--timeline-frame 5 --timeline-csv "$WORK/l-$out_case.out") ;;
+        tljson) extra=(--timeline-frame 5 --timeline-json "$WORK/l-$out_case.out") ;;
+    esac
+    rc=0
+    "$BENCH" "$CORE" "$ROM" --warmup 5 --frames 10 "${extra[@]}" \
+        --out "$WORK/l-$out_case.json" > /dev/null 2> "$WORK/l-$out_case.err" \
+        || rc=$?
+    if [ "$rc" -ne 2 ] || [ -e "$WORK/l-$out_case.out" ]; then
+        echo "FAIL: --out linking to the $out_case output was not refused (rc=$rc)" >&2
+        cat "$WORK/l-$out_case.err" >&2
+        exit 1
+    fi
+done
+# A chain of more links than are followed is refused, not checked by the
+# link it stops at: here its end is the hot-spot report, made later.
+prev="l-hs-deep.json"
+for i in 1 2 3 4 5 6 7 8 9 10; do
+    ln -s "$prev" "$WORK/l-chain$i"
+    prev="l-chain$i"
+done
+rc=0
+VJ_HOTSPOT_PROFILE="$WORK/l-hs-deep.json" \
+    "$BENCH" "$CORE" "$ROM" "${ARGS[@]}" --out "$WORK/l-chain10" \
+    > /dev/null 2> "$WORK/l-chain.err" || rc=$?
+if [ "$rc" -ne 2 ] || [ -e "$WORK/l-hs-deep.json" ] \
+        || ! grep -q "cannot be worked out" "$WORK/l-chain.err"; then
+    echo "FAIL: an --out chain of 10 links was not refused (rc=$rc)" >&2
+    cat "$WORK/l-chain.err" >&2
+    exit 1
+fi
+# A link to a regular file is replaced through a temp file beside the file
+# it reaches, so a failed last write leaves that file whole.
+printf 'old' > "$WORK/l-target.json"
+if VJBENCH_TEST_FAIL_PUBLISH=out \
+        "$BENCH" "$CORE" "$ROM" "${ARGS[@]}" --out "$WORK/l-link.json" \
+        > /dev/null 2> "$WORK/l-outfail.err"; then
+    echo "FAIL: vjbench exited 0 when its JSON could not be written" >&2
+    exit 1
+fi
+if [ ! -L "$WORK/l-link.json" ] || [ "$(cat "$WORK/l-target.json")" != old ]; then
+    echo "FAIL: a failed last write through an --out link changed its target" >&2
+    exit 1
+fi
+if ls -A "$WORK" | grep -q '\.vjbench-'; then
+    echo "FAIL: temp files left beside a non-regular --out" >&2
+    exit 1
+fi
+
+# (s) outputs that would replace a timeline file, or a bus trace the
+# caller set through VJ_BUS_TRACE (which the core writes without
+# --bus-trace), are refused before anything is written.
+S="$WORK/s"
+mkdir -p "$S"
+s_refused() {   # name, file that must keep "keep", then the command
+    local name="$1" keep="$2" rc=0
+    shift 2
+    "$@" > "$S/out.json" 2> "$S/err" || rc=$?
+    if [ "$rc" -ne 2 ] || [ "$(cat "$keep")" != keep ]; then
+        echo "FAIL: $name was not refused, or changed a file (rc=$rc)" >&2
+        cat "$S/err" >&2
+        exit 1
+    fi
+}
+for TL in csv json; do
+    printf 'keep' > "$S/t.$TL"
+    s_refused "VJ_HOTSPOT_PROFILE naming the timeline $TL" "$S/t.$TL" \
+        env VJ_HOTSPOT_PROFILE="$S/t.$TL" "$BENCH" "$CORE" "$ROM" \
+        --frames 10 --timeline-frame 5 "--timeline-$TL" "$S/t.$TL"
+    s_refused "VJ_ADVISOR naming the timeline $TL" "$S/t.$TL" \
+        env VJ_ADVISOR="$S/./t.$TL" "$BENCH" "$CORE" "$ROM" \
+        --frames 10 --timeline-frame 5 "--timeline-$TL" "$S/t.$TL"
+    s_refused "--instr-trace naming the timeline $TL" "$S/t.$TL" \
+        "$BENCH" "$CORE" "$ROM" --frames 10 --timeline-frame 5 \
+        "--timeline-$TL" "$S/t.$TL" --instr-trace "$S/t.$TL"
+    printf 'keep' > "$S/u.$TL.part"
+    s_refused "--instr-trace whose .part is the timeline $TL" "$S/u.$TL.part" \
+        "$BENCH" "$CORE" "$ROM" --frames 10 --timeline-frame 5 \
+        "--timeline-$TL" "$S/u.$TL.part" --instr-trace "$S/u.$TL"
+done
+printf 'keep' > "$S/trace.txt"
+ln -sf trace.txt "$S/out-link.json"
+s_refused "--out linked to VJ_BUS_TRACE" "$S/trace.txt" \
+    env VJ_BUS_TRACE="$S/trace.txt" VJ_BUS_TRACE_SPEC=10 \
+    "$BENCH" "$CORE" "$ROM" --frames 3 --out "$S/out-link.json"
+s_refused "--out naming VJ_BUS_TRACE" "$S/trace.txt" \
+    env VJ_BUS_TRACE="$S/trace.txt" VJ_BUS_TRACE_SPEC=10 \
+    "$BENCH" "$CORE" "$ROM" --frames 3 --out "$S/./trace.txt"
+s_refused "VJ_HOTSPOT_PROFILE naming VJ_BUS_TRACE" "$S/trace.txt" \
+    env VJ_BUS_TRACE="$S/trace.txt" VJ_BUS_TRACE_SPEC=10 \
+    VJ_HOTSPOT_PROFILE="$S/trace.txt" "$BENCH" "$CORE" "$ROM" --frames 3
+s_refused "a timeline naming VJ_BUS_TRACE" "$S/trace.txt" \
+    env VJ_BUS_TRACE="$S/trace.txt" VJ_BUS_TRACE_SPEC=10 \
+    "$BENCH" "$CORE" "$ROM" --frames 10 --timeline-frame 5 \
+    --timeline-csv "$S/trace.txt"
+if [ ! -L "$S/out-link.json" ]; then
+    echo "FAIL: a refused run replaced the --out link" >&2
+    exit 1
+fi
+
+# (t) --out through a link: one to a directory fails before any report
+# is published (Codex on #1337); a dangling one makes its file through a
+# rename beside it; one to a regular file under /dev/shm is staged like
+# any other, so a failed last write leaves it whole (Qodo on #1337).
+T="$WORK/t"
+mkdir -p "$T/d"
+printf 'keep' > "$T/hs.json"
+ln -s d "$T/out-dir.json"
+rc=0
+VJ_HOTSPOT_PROFILE="$T/hs.json" \
+    "$BENCH" "$CORE" "$ROM" "${ARGS[@]}" --out "$T/out-dir.json" \
+    > /dev/null 2> "$T/dir.err" || rc=$?
+if [ "$rc" -eq 0 ] || [ "$(cat "$T/hs.json")" != keep ] \
+        || [ ! -L "$T/out-dir.json" ] || [ -n "$(ls -A "$T/d")" ]; then
+    echo "FAIL: an --out link to a directory changed a report (rc=$rc)" >&2
+    cat "$T/dir.err" >&2
+    exit 1
+fi
+ln -s new.json "$T/out-new.json"
+"$BENCH" "$CORE" "$ROM" "${ARGS[@]}" --out "$T/out-new.json" \
+    > /dev/null 2> "$T/new.err" || {
+    echo "FAIL: vjbench --out through a dangling link exited non-zero" >&2
+    cat "$T/new.err" >&2
+    exit 1
+}
+if [ ! -L "$T/out-new.json" ] \
+        || ! python3 -c 'import json,sys; json.load(open(sys.argv[1]))' \
+             "$T/new.json"; then
+    echo "FAIL: a dangling --out link was replaced, or its file not made" >&2
+    exit 1
+fi
+if [ -d /dev/shm ] && SHM=$(mktemp -d /dev/shm/vjbench-test.XXXXXX); then
+    printf 'old' > "$SHM/target.json"
+    ln -s "$SHM/target.json" "$T/out-shm.json"
+    if VJBENCH_TEST_FAIL_PUBLISH=out \
+            "$BENCH" "$CORE" "$ROM" "${ARGS[@]}" --out "$T/out-shm.json" \
+            > /dev/null 2> "$T/shm.err"; then
+        echo "FAIL: vjbench exited 0 when its JSON could not be written" >&2
+        rm -rf "$SHM"
+        exit 1
+    fi
+    if [ "$(cat "$SHM/target.json")" != old ] \
+            || [ "$(ls -A "$SHM")" != target.json ]; then
+        echo "FAIL: a failed write through a /dev/shm link cut its file" >&2
+        rm -rf "$SHM"
+        exit 1
+    fi
+    rm -rf "$SHM"
 fi
 
 echo "vjbench_test: PASS"
