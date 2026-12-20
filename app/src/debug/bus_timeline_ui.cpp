@@ -235,7 +235,7 @@ void busTimelineToolDraw(CoreHost& host) {
                 ui::coloredWrapped(ui::vec4(ui::pal().warning),
                                    "DRAM Timing is off. Most bus activity will read as idle.");
                 const bool pinned = host.optionOverridden(dramTiming) || host.optionLocked(dramTiming);
-                const bool halted = session.halted() || (!host.threaded() && host.inFrame());
+                const bool halted = session.halted();
                 ImGui::BeginDisabled(pinned || halted);
                 if (ImGui::Button("Enable measured DRAM timing"))
                     host.setOptionValue(dramTiming, "measured");
