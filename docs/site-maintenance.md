@@ -6,7 +6,7 @@ dependencies, no hand-maintained compatibility tables.
 
 ## Where the site is hosted, and why
 
-The site is GitHub Pages on the **Provenance-Emu fork** with the verified
+The site is GitHub Pages on the **libretro/virtualjaguar-libretro repository** with the verified
 custom domain `virtualjaguar.org`.
 
 The old address, `jaguar.provenance-emu.com`, redirects to the same path on
@@ -14,12 +14,10 @@ The old address, `jaguar.provenance-emu.com`, redirects to the same path on
 (v3.16.0 and earlier) still request the old host for the Sparkle update
 feed, box-art thumbnails and the community cheat store.
 
-It is not served from the `libretro` org repo because that org's Pages
-configuration redirects every project site to
-`www.libretro.com/<repo>/`, a host libretro serves elsewhere and which
-returns 404 for these paths. Only a libretro org owner can change that.
-If it is ever fixed, migrating is one variable: `SITE_BASE` in
-`scripts/build_site.py`, overridable at build time with `VJ_SITE_BASE`.
+Scheduled builds run every six hours. GitHub starts them on the default
+branch, `master`, but the workflow checks out `develop` for the site content.
+This keeps the published site current between releases. The canonical host
+comes from `SITE_BASE` in `scripts/build_site.py`, overridable at build time with `VJ_SITE_BASE`.
 Every absolute URL the site emits -- canonical, og:url, sitemap loc,
 robots -- derives from that single string, so they cannot drift apart.
 

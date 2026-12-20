@@ -115,11 +115,14 @@ jobs:
     if: inputs.publish && (github.ref == 'refs/heads/develop' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')))
     permissions:
       contents: read
+      actions: write  # dispatch this repository’s Pages workflow
     needs: [macos, windows]
     environment: direct-updates
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
           pattern: feed-*
@@ -145,12 +148,8 @@ jobs:
           git -C publication push origin HEAD:feeds
       - name: Request an early refresh from the live site publisher
         env:
-          GH_TOKEN: ${{ secrets.VJ_SITE_DISPATCH_TOKEN }}
-        run: |
-          if [[ -n "$GH_TOKEN" ]]; then
-            gh workflow run site-publish.yml -R Provenance-Emu/virtualjaguar-libretro --ref provenance ||
-              echo "::warning::Waiting for the hourly site publication"
-          fi
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run pages.yml --repo "$GITHUB_REPOSITORY" --ref develop
       - name: Verify public appcasts match the validated XML
         timeout-minutes: 90
         run: |

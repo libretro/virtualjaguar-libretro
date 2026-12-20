@@ -59,6 +59,9 @@ jobs:
       # date instead of publishing four identical, wrong timestamps.
       - uses: actions/checkout@v7
         with:
+          # Scheduled runs start on master, which can predate the live site.
+          # Keep push builds pinned to their exact commit.
+          ref: ${{ github.ref == 'refs/heads/master' && 'refs/heads/develop' || github.sha }}
           fetch-depth: 0
       # Direct download links: the generator reads releases/latest and the
       # nightly from the upstream repo by name (not github.repository, so it
