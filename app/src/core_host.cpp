@@ -789,6 +789,8 @@ bool CoreHost::env(unsigned cmd, void* data) {
 // see no change and never hide those rows again.  The first startSession then clears and re-pushes everything.
 void CoreHost::probeOptions() {
     if (noteOffOwner("probeOptions") || initialized_ || loaded_ || !defs_.empty()) return;
+    // Nightly update checks need the linked version even in an empty library.
+    retro_get_system_info(&sysInfo_);
     probing_ = true;
     retro_set_environment(envCb);
     if (updateDisplayCb_) updateDisplayCb_();

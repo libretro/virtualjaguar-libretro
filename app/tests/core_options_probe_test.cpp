@@ -76,6 +76,7 @@ int main(int argc, char** argv) {
     // ---- part 1: no game ---------------------------------------------------------------------------------------------------------
     CHECK(h.optionDefs().empty() && h.optionCategories().empty() && h.optionPushes() == 0);
     h.probeOptions();
+    CHECK(h.coreVersion()[0] != 0);
     CHECK(h.optionDefs().size() >= 100);
     CHECK(h.optionCategories().size() == 10);
     CHECK(!h.isLoaded());
