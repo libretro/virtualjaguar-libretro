@@ -270,7 +270,7 @@ These are hard rules, inherited from how the site was built:
 
 ## Jaguar blog articles
 
-The live build reads https://joemattiello.dev/blog/jaguar.json on each deployment,
+The live build reads blog/jaguar.json directly from JoeMatt/joematt.github.io (gh-pages) on each deployment,
 including the six-hour schedule. Publish the feed before enabling this import.
 A failed fetch or invalid article stops deployment and leaves the previous site up.
 Offline builds use site/jaguar.json. Refresh this fixture from the public feed

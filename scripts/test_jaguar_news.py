@@ -26,7 +26,7 @@ class NewsTest(unittest.TestCase):
         response = fetch.return_value.__enter__.return_value
         response.read.return_value = json.dumps([self.item]).encode()
         self.assertEqual(news.load(None, True), [self.item])
-        fetch.assert_called_once_with(news.BLOG + "jaguar.json", timeout=20)
+        fetch.assert_called_once_with(news.FEED, timeout=20)
         response.read.return_value = b" " * (4 * 1024 * 1024 + 1)
         with self.assertRaises(ValueError):
             news.load(None, True)

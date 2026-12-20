@@ -8,6 +8,8 @@ from urllib.parse import urljoin, urlsplit
 from urllib.request import urlopen
 
 BLOG = "https://joemattiello.dev/blog/"
+# Read the deployed artifact directly. The custom domain rejects urllib requests.
+FEED = "https://raw.githubusercontent.com/JoeMatt/joematt.github.io/gh-pages/blog/jaguar.json"
 TAGS = set("a p ul ol li strong em code pre blockquote h2 h3 h4 table thead tbody tr th td div br".split())
 
 
@@ -81,7 +83,7 @@ def render(body, posts):
 
 def load(snapshot, live):
     if live:
-        with urlopen(BLOG + "jaguar.json", timeout=20) as response:
+        with urlopen(FEED, timeout=20) as response:
             data = response.read(4 * 1024 * 1024 + 1)
             if len(data) > 4 * 1024 * 1024:
                 raise ValueError("Jaguar feed exceeds 4 MiB")
