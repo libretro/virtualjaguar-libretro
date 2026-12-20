@@ -1,3 +1,4 @@
+import os
 import unittest
 from unittest.mock import patch
 from pathlib import Path
@@ -21,6 +22,7 @@ class NewsTest(unittest.TestCase):
         self.assertNotIn('onclick', result)
 
     @patch("jaguar_news.urlopen")
+    @patch.dict(os.environ, {"GH_TOKEN": "test-token"})
     def test_live_feed(self, fetch):
         import json
         response = fetch.return_value.__enter__.return_value
@@ -29,6 +31,10 @@ class NewsTest(unittest.TestCase):
         response.read.side_effect = [history, json.dumps([self.item]).encode(),
                                      history, b" " * (4 * 1024 * 1024 + 1)]
         self.assertEqual(news.load(None, True), ([self.item], "2026-02-04"))
+        request = fetch.call_args_list[0].args[0]
+        self.assertEqual(request.full_url, news.HISTORY)
+        self.assertEqual(request.get_header("Authorization"), "Bearer test-token")
+        self.assertNotIn("Authorization", request.headers)
         fetch.assert_called_with(news.FEED.format(revision["sha"]), timeout=20)
         with self.assertRaises(ValueError):
             news.load(None, True)

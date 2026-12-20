@@ -3,9 +3,10 @@ import datetime
 import html
 from html.parser import HTMLParser
 import json
+import os
 import re
 from urllib.parse import urljoin, urlsplit
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 
 BLOG = "https://joemattiello.dev/blog/"
 # Read the deployed artifact directly. The custom domain rejects urllib requests.
@@ -93,7 +94,13 @@ def load(snapshot, live):
     if live:
         # Pin the content to the commit used for lastmod, including edits
         # to older posts that retain their original publication dates.
-        with urlopen(HISTORY, timeout=20) as history:
+        request = Request(HISTORY)
+        token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
+        if token:
+            # Hosted runners share anonymous limits. Authenticate only the API
+            # request, never a redirect or the public raw feed download.
+            request.add_unredirected_header("Authorization", "Bearer " + token)
+        with urlopen(request, timeout=20) as history:
             commit = json.load(history)[0]
         sha = commit["sha"]
         if not re.fullmatch("[0-9a-f]{40}", sha):
