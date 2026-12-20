@@ -241,7 +241,9 @@ class FullBuild(unittest.TestCase):
         pages = self.build(data)
         for name, text in pages.items():
             with self.subTest(page=name):
-                self.assertNotIn(bs.NIGHTLY_TAG, text)
+                # Historical posts can name the tag even without a live build.
+                self.assertNotIn(bs.NIGHTLY_TAG, text.replace(
+                    "<code>" + bs.NIGHTLY_TAG + "</code>", ""))
                 self.assertNotRegex(text, r"/releases/(?:tag|download)/nightly(?![\w.-])")
                 self.assertNotIn("<!-- nightly", text)
                 self.assertNotIn("<!-- no-nightly", text)
