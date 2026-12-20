@@ -1,15 +1,6 @@
-name: Publish direct update feeds
+name: Verify direct update feeds
 
 on:
-  workflow_call:
-    inputs:
-      channel: {type: string, required: true}
-      build: {type: string, required: true}
-      display_version: {type: string, required: true}
-      macos_signature: {type: string, required: true}
-      windows_x64_signature: {type: string, required: true}
-      windows_arm64_signature: {type: string, required: true}
-      publish: {type: boolean, default: false}
   workflow_dispatch:
     inputs:
       channel:
@@ -36,10 +27,6 @@ on:
         description: Base64 Ed25519 signature of the final Windows ARM64 installer
         type: string
         required: true
-      publish:
-        description: Publish the validated feeds (off stages reviewable artifacts only)
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -110,55 +97,3 @@ jobs:
           name: feed-windows-${{ matrix.arch }}
           path: candidates/windows-${{ matrix.arch }}.xml
           if-no-files-found: error
-
-  publish:
-    if: inputs.publish && (github.ref == 'refs/heads/develop' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')))
-    permissions:
-      contents: read
-      actions: write  # dispatch this repository’s Pages workflow
-    needs: [macos, windows]
-    environment: direct-updates
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@v8
-        with:
-          pattern: feed-*
-          path: candidates
-          merge-multiple: true
-      - uses: actions/checkout@v7
-        with:
-          repository: ${{ vars.VJ_UPDATE_REPOSITORY }}
-          ref: feeds
-          token: ${{ secrets.VJ_UPDATE_FEED_TOKEN }}
-          path: publication
-      - name: Advance feeds in one commit
-        shell: bash
-        run: |
-          set -euo pipefail
-          python3 scripts/release/stage-update-feeds.py "$CHANNEL" "$ASSET_REPO" candidates publication
-          git -C publication add updates
-          if git -C publication diff --cached --quiet; then
-            exit 0
-          fi
-          git -C publication -c user.name=github-actions -c user.email=github-actions@users.noreply.github.com \
-            commit -m "Publish $CHANNEL update feeds for $BUILD"
-          git -C publication push origin HEAD:feeds
-      - name: Request an early refresh from the live site publisher
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh workflow run pages.yml --repo "$GITHUB_REPOSITORY" --ref develop
-      - name: Verify public appcasts match the validated XML
-        timeout-minutes: 90
-        run: |
-          set -euo pipefail
-          for path in "macos/$CHANNEL/appcast.xml" "windows/$CHANNEL-x64.xml" "windows/$CHANNEL-arm64.xml"; do
-            url="https://virtualjaguar.org/updates/$path"
-            echo "Waiting for $url"
-            until curl -fsSL --max-time 20 "$url" -o live.xml &&
-              cmp -s "publication/updates/$path" live.xml; do
-              sleep 20
-            done
-          done
