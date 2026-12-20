@@ -1590,7 +1590,7 @@ void App::haltedFrame() {
     presentViewports();
     swapWindow();
     updateTitle();
-    if (!wantSync()) SDL_DelayNS(8000000);   // no swap-interval pacing: do not spin while stopped
+    if (!wantSync() || (SDL_GetWindowFlags(window_) & SDL_WINDOW_HIDDEN)) SDL_DelayNS(8000000);   // no swap-interval pacing: do not spin while stopped
 }
 
 const char* App::viewportsNote() const {
@@ -3374,7 +3374,10 @@ int App::runInteractive(const CliArgs& a) {
             latch_.noteWaitEnd(latchedAtNs_);
         } else {
             syncSwapInterval();
-            if (!pacer_.swapSync) {
+            // A hidden window can return immediately even with vsync enabled.
+            const bool hiddenSwap = swapNs < LateLatch::kBlockedNs &&
+                                    (SDL_GetWindowFlags(window_) & SDL_WINDOW_HIDDEN);
+            if (!pacer_.swapSync || hiddenSwap) {
                 // No swap-interval pacing: sleep until the next emulated frame is due -- never when the core is behind.
                 double period = 1.0 / std::max(1.0, host.fps());
                 double wait = (host.isLoaded() && !paused) ? pacer_.sleepFor(t - lastTick_, period) : 0.008;
