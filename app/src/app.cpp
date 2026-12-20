@@ -4,9 +4,7 @@
 #ifdef VJ_WINDOWS_DIRECT_UPDATES
 #include "platform/winsparkle_updates.h"
 #endif
-#ifdef _WIN32
-#include "platform/windows_portable_updates.h"
-#endif
+#include "desktop_updates.h"
 #include "build_channel.h"
 #include "gl_context.h"
 #include "startup_screen.h"
@@ -280,6 +278,7 @@ void App::applySettingsFromConfig() {
     homeLibrary = cfg.getBool("ui.home_library", true);
     autosaveSram = cfg.getBool("saves.autosave", true);
     trayIcon = cfg.getBool("ui.tray", false);
+    closeToTray = cfg.getBool("ui.close_to_tray", false);
     keepAwake = cfg.getBool("ui.keep_awake", true);
     windowsOutside = cfg.getBool("ui.viewports", viewports::defaultEnabled());
     showInWindowMenu = cfg.getBool("ui.menubar_in_window", false);
@@ -367,6 +366,7 @@ void App::saveConfig() {
     if (tvSetting == tv::TvSetting::Manual && !tvFromCli_) cfg.setBool("ui.tv_manual_on", tvMode.active());
     cfg.setBool("saves.autosave", autosaveSram);
     cfg.setBool("ui.tray", trayIcon);
+    cfg.setBool("ui.close_to_tray", closeToTray);
     cfg.setBool("ui.keep_awake", keepAwake);
     cfg.setBool("ui.viewports", windowsOutside);
     cfg.setBool("ui.menubar_in_window", showInWindowMenu);
@@ -421,6 +421,8 @@ bool App::initSdl(const CliArgs& a) {
     // The identifier is the freedesktop / bundle / AppUserModel id: SDL turns it into the Wayland app_id and
     // the X11 WM_CLASS, which is how a desktop matches the window to io.github.libretro.VirtualJaguar.desktop
     // (icon, grouping, "pin to dock").  It must equal the id in app/packaging.
+    // The window-close handler owns this decision so a tray hide does not also enqueue Quit.
+    SDL_SetHint(SDL_HINT_QUIT_ON_LAST_WINDOW_CLOSE, "0");
     SDL_SetAppMetadata("Virtual Jaguar", VJ_APP_VERSION, "io.github.libretro.VirtualJaguar");
     SDL_SetAppMetadataProperty(SDL_PROP_APP_METADATA_CREATOR_STRING, "Virtual Jaguar contributors");
     SDL_SetAppMetadataProperty(SDL_PROP_APP_METADATA_COPYRIGHT_STRING, "GPL-3.0-or-later");
@@ -617,9 +619,7 @@ void App::shutdown() {
 #ifdef VJ_WINDOWS_DIRECT_UPDATES
     windows_updates::stop();
 #endif
-#ifdef _WIN32
-    windows_portable_updates::stop();
-#endif
+    desktop_updates::stop();
     contentServers.stop();
     beginQuit();   // a hosted halt ends within one pump wait; the auto-save and the unload below need the core out of it
     // Quitting: keep where the game was -- but never wait on a core that is still halted after beginQuit's bounded wait, and
@@ -1086,6 +1086,7 @@ void App::emuRunOneFrame() {
         FrameExchange::Slot& s = frames.writeBuffer();
         s.frame.width = f.width;
         s.frame.height = f.height;
+        s.frame.pixelScale = f.pixelScale;
         s.frame.serial = f.serial;
         s.frame.pixels.assign(f.pixels.begin(), f.pixels.end());
         s.aspect = host.aspect();
@@ -2632,7 +2633,14 @@ void App::handleEvent(const SDL_Event& e, bool headless) {
     if (input.handleEvent(e)) return;
     switch (e.type) {
     case SDL_EVENT_QUIT:
+        quit = true;
+        break;
     case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
+        if (!headless && closeToTray && platform::trayActive() && window_ &&
+            e.window.windowID == SDL_GetWindowID(window_)) {
+            if (fullscreen) setFullscreen(false);
+            if (SDL_HideWindow(window_)) break;
+        }
         quit = true;
         break;
     case SDL_EVENT_DROP_POSITION:
@@ -3166,12 +3174,7 @@ int App::runInteractive(const CliArgs& a) {
         windows_updates::setCanInstall(!host.isLoaded());
         windows_updates::tick();
 #endif
-#ifdef _WIN32
-        if (paths.portable) {
-            const auto updateNotice = windows_portable_updates::poll();
-            if (!updateNotice.empty()) toast(updateNotice, 8.0);
-        }
-#endif
+        desktop_updates::frame(*this);
         if (perf.frameBegin()) {
             int pw = 0, ph = 0;
             SDL_GetWindowSizeInPixels(window_, &pw, &ph);

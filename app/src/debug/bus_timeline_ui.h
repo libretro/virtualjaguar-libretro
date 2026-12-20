@@ -3,7 +3,7 @@
 // details on hover and each master's share of the range.  Logic in bus_timeline_feed.*; docs/bus-timeline.md.
 //
 //   busTimelineToolInit(session)   once: registers the Tools entry "bustimeline"
-//   busTimelineToolDraw()          the window; the provider added by addDebugTools() calls it every UI frame
+//   busTimelineToolDraw(host)      the window; the provider added by addDebugTools() calls it every UI frame
 //
 // The core records only while the window is open (and the tools are enabled).  The frame comes from a published view
 // buffer; the window never calls the core's interface.
@@ -11,9 +11,10 @@
 
 namespace vj {
 
+class CoreHost;
 class DebugSession;
 
 void busTimelineToolInit(DebugSession& session);
-void busTimelineToolDraw();
+void busTimelineToolDraw(CoreHost& host);
 
 }  // namespace vj

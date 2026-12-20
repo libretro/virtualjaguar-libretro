@@ -176,7 +176,7 @@ void addDebugTools(App& app) {
     d.addProvider({[](DebugSession& s) { blitterToolInit(s); },
                    [](DebugSession&) { blitterToolDraw(); }});
     d.addProvider({[](DebugSession& s) { busTimelineToolInit(s); },
-                   [](DebugSession&) { busTimelineToolDraw(); }});
+                   [&app](DebugSession&) { busTimelineToolDraw(app.host); }});
     // The Textures window reads paths.instance (settled by now) and opens file dialogs on the main window.
     d.addProvider({[&app](DebugSession& s) { textureToolInit(s, app.host, app.paths, [&app] { return app.window(); }); },
                    [](DebugSession&) { textureToolDraw(); }});

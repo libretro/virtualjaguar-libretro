@@ -227,7 +227,14 @@ void drawDesktopSettings(App& app) {
             app.toast("No system tray is available on this desktop", 4.0, 2);
         }
     }
-    ui::hint("Pause, reset, recent games and quit from the tray, and a way back to the window. Off by default.");
+    if (platform::trayActive()) {
+#if defined(__APPLE__)
+        const char* closeLabel = "Hide to menu bar when closing the main window";
+#else
+        const char* closeLabel = "Hide to tray when closing the main window";
+#endif
+        if (ImGui::Checkbox(closeLabel, &app.closeToTray)) app.saveConfig();
+    }
     if (platform::nativeMenuActive()) {
         ImGui::Checkbox("Show the menu bar inside the window", &app.showInWindowMenu);
         ui::hint("Keep the menu bar at the top of the window as well as the one at the top of the screen. Both work "

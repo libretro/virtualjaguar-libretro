@@ -3,6 +3,7 @@
 #include "bios.h"
 #include "m3u.h"
 #include "paths.h"
+#include "tom.h"
 #include "typed_options.h"
 
 #include <vfs/vfs_implementation.h>
@@ -163,6 +164,7 @@ void CoreHost::videoCb(const void* data, unsigned w, unsigned h, size_t pitch) {
     Frame& f = s.frame_;
     f.width = w;
     f.height = h;
+    f.pixelScale = std::max(1u, s.avInfo_.geometry.max_width / TOM_MAX_VIDEO_WIDTH);
     f.pixels.resize((size_t)w * h);
     const unsigned char* src = (const unsigned char*)data;
     for (unsigned y = 0; y < h; y++)

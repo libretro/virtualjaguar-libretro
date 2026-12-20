@@ -462,6 +462,7 @@ set(VJ_APP_SOURCES
     src/debug/file_watch.cpp
     src/debug/dev_boot.cpp
     src/desktop.cpp
+    src/desktop_updates.cpp
     src/tv_script.cpp
     src/platform/commands.cpp
     src/platform/events.cpp
