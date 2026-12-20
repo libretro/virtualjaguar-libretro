@@ -267,3 +267,11 @@ These are hard rules, inherited from how the site was built:
 - Screenshots must be real captures produced by the test tooling, presented
   with honest framing (e.g. the true-color difference panel states its 64×
   amplification).
+
+## Jaguar blog articles
+
+The live build reads blog/jaguar.json directly from JoeMatt/joematt.github.io (gh-pages) on each deployment,
+including the six-hour schedule. Publish the feed before enabling this import.
+A failed fetch or invalid article stops deployment and leaves the previous site up.
+Offline builds use site/jaguar.json. Refresh this fixture from the public feed
+and update the backfill test when deliberately refreshing the sample.

@@ -41,6 +41,7 @@ that is a hard rule, see docs/site-maintenance.md.
 """
 
 import argparse
+import jaguar_news
 import datetime
 import html
 import json
@@ -2216,6 +2217,10 @@ def main():
         if leftover:
             die("unresolved placeholder %s in site/pages/%s"
                 % (leftover.group(0), p))
+        if p == "news.html":
+            posts, feed_date = jaguar_news.load(SITE_SRC / "jaguar.json", args.releases_from_github)
+            body, news_date = jaguar_news.render(body, posts)
+            body = normalize_dashes(body)
         page = layout(p, meta, body, nav_items, ctx)
         leftover = re.search(r"\{\{[A-Z_]+\}\}", page)
         if leftover:
@@ -2229,8 +2234,12 @@ def main():
             deps.append(MATRIX_MD)
         if p == "index.html":
             deps.extend(sorted(NOTES_DIR.glob("RELEASE_NOTES_v*.md")))
-        sitemap_entries.append(
-            (page_url(p), last_modified(deps, build_date, shallow)))
+        if p == "news.html":
+            deps.extend([SITE_SRC / "jaguar.json", Path(jaguar_news.__file__)])
+        modified = last_modified(deps, build_date, shallow)
+        if p == "news.html":
+            modified = max(modified, news_date, feed_date)
+        sitemap_entries.append((page_url(p), modified))
         print("wrote %s" % (out / p))
 
     (out / "sitemap.xml").write_text(render_sitemap(sitemap_entries),
