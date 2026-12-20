@@ -20,10 +20,13 @@ Store the four corresponding Ed25519 private keys as unencrypted PKCS#8
 PEM secrets in that environment. Replace the public variable suffix
 `_KEY` with `_PEM` for the secret name. Restrict deployment to develop
 and release tags. The environment token needs Contents write on the
-update repository. The live Pages fork runs the generator hourly with
-`--releases-from-github`, which fetches the public feeds branch directly.
-For immediate refreshes, optionally set `VJ_SITE_DISPATCH_TOKEN` in the
-environment with Actions write on `Provenance-Emu/virtualjaguar-libretro`.
+update repository. After the feeds advance, the publish job dispatches
+`pages.yml` on `develop` in `libretro/virtualjaguar-libretro` with the
+built-in workflow token. Both reusable workflow callers pass through
+Actions write for this dispatch. A retry also dispatches when the feeds
+are already committed. The six-hour schedule alone can exceed the
+90-minute verification window. The generator fetches the public feeds
+branch directly with `--releases-from-github`.
 
 ## Automatic publishing
 

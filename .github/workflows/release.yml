@@ -1681,5 +1681,6 @@ jobs:
     permissions:
       contents: write
       id-token: write
+      actions: write  # pass through to the Pages dispatch after feed publication
     uses: ./.github/workflows/direct-updates.yml
     secrets: inherit

@@ -139,6 +139,14 @@ cannot republish an earlier release's URLs. Use the same source for a manual dep
 gh workflow run pages.yml --repo libretro/virtualjaguar-libretro --ref develop
 ```
 
+The direct-update publisher dispatches the same workflow and branch after
+publishing feeds. Check the domain assignment before changing the target:
+
+```bash
+gh api repos/libretro/virtualjaguar-libretro/pages --jq .cname  # virtualjaguar.org
+gh api repos/Provenance-Emu/virtualjaguar-libretro/pages --jq .cname  # jaguar.provenance-emu.com
+```
+
 Verify the public canonical URL, sitemap and robots file after deployment:
 
 ```bash

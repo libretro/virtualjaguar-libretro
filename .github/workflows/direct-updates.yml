@@ -301,6 +301,7 @@ jobs:
     needs: [metadata, assets]
     permissions:
       contents: read
+      actions: write
     uses: ./.github/workflows/publish-direct-updates.yml
     secrets: inherit
     with:
