@@ -91,18 +91,19 @@ std::string check(bool nightly, const std::string& coreVersion, bool manual)
     }
     if (!hasZip) return manual ? "The selected channel has no desktop ZIP for this platform." : "";
 
-    if (nightly && std::string_view(kBuildChannel) == "nightly") {
+    if (nightly) {
         neuro::Json ref;
         if (!getJson("git/ref/tags/nightly-build", ref)) return manual ? kCheckError : "";
         const std::string& sha = ref["object"]["sha"].asString();
         const auto separator = coreVersion.find(' ');
         if (sha.size() != 40 || separator == std::string::npos)
             return manual ? kCheckError : "";
-        const auto commit = std::string_view(coreVersion).substr(separator + 1);
+        auto commit = std::string_view(coreVersion).substr(separator + 1);
+        commit = commit.substr(0, commit.find(' '));  // optional build timestamp
         if (commit.size() < 7 || commit.find_first_not_of("0123456789abcdef") != std::string_view::npos)
             return manual ? kCheckError : "";
         if (std::string_view(sha).substr(0, commit.size()) == commit)
-            return manual ? "You already have the current nightly build." : "";
+            return manual ? "Your build matches the current nightly commit." : "";
     }
     return nightly ? "A Virtual Jaguar nightly is available. See Settings > Interface > Updates."
                    : "Virtual Jaguar " + label + " is available. See Settings > Interface > Updates.";
@@ -138,13 +139,17 @@ bool start(const App& app, bool manual)
 {
     if (!available(app) || busy()) return false;
     cancelled.store(false);
-    nextCheck = SDL_GetTicks() + kDayMs;
-    attempted = true;
     try {
         pending = std::async(std::launch::async, check, nightlyChannel(app),
                              std::string(app.host.coreVersion()), manual);
+        if (!manual) {
+            attempted = true;
+            nextCheck = SDL_GetTicks() + kDayMs;
+        }
         return true;
     } catch (const std::system_error&) {
+        // Retry failed worker creation without spinning on every UI frame.
+        if (!manual) nextCheck = SDL_GetTicks() + 60000;
         return false;
     }
 }
@@ -166,7 +171,7 @@ void frame(App& app)
     const auto message = poll();
     if (!message.empty()) app.toast(message, 8.0);
     const int mode = app.cfg.getInt("updates.check_mode", 0);
-    if ((mode == 1 && !attempted) || (mode == 2 && SDL_GetTicks() >= nextCheck)) {
+    if (((mode == 1 && !attempted) || mode == 2) && SDL_GetTicks() >= nextCheck) {
         start(app, false);
     }
 }

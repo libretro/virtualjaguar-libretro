@@ -164,6 +164,8 @@ void CoreHost::videoCb(const void* data, unsigned w, unsigned h, size_t pitch) {
     Frame& f = s.frame_;
     f.width = w;
     f.height = h;
+    // retro_get_system_av_info scales the cap by shadowHiresN, the same
+    // multiplier retro_run applies to both axes even on narrower frames.
     f.pixelScale = std::max(1u, s.avInfo_.geometry.max_width / TOM_MAX_VIDEO_WIDTH);
     f.pixels.resize((size_t)w * h);
     const unsigned char* src = (const unsigned char*)data;
