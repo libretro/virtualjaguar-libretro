@@ -286,6 +286,12 @@ run_suite() {
   command cp -R "$NEW" "$RC1"; build_release "$RC1/download/release-candidate" prerelease rc-one
   command cp -R "$NEW" "$RC2"; build_release "$RC2/download/release-candidate" prerelease rc-two
   H3="$T/h-rc-$$"; AD3="$T/apps-rc-$$"
+  vj "$SH" "$RC1" "$H3" --app --channel prerelease --dry-run --app-dest "$AD3"
+  check_has "retired prerelease tag maps to release-candidate" "$OUT" "/download/release-candidate/"
+  for alias in stable release; do
+    vj "$SH" "$NEW" "$H3" --app --channel "$alias" --dry-run --app-dest "$AD3"
+    check_has "$alias maps to latest" "$OUT" "/latest/download/"
+  done
   vj "$SH" "$RC1" "$H3" --app --channel release-candidate --yes --app-dest "$AD3"
   check_rc "candidate install exit 0" "$RC" 0 "$OUT"
   vj "$SH" "$RC1" "$H3" --app --channel release-candidate --yes --app-dest "$AD3"
@@ -434,6 +440,21 @@ CURL
   check_rc "--no-verify installs despite the bad signature" "$RC" 0 "$OUT"
   check_has "--no-verify says so" "$OUT" "signature check skipped (--no-verify)"
   check_has "--no-verify keeps the checksum check" "$OUT" "SHA-256 matches SHA256SUMS.txt"
+  # A core-only refresh leaves the last app and its signed manifest in place.
+  partial="$SIGNED/download/nightly-build"
+  command cp "$partial/SHA256SUMS.txt" "$partial/$af.sums"
+  command cp "$partial/SHA256SUMS.txt.minisig" "$partial/$af.sums.minisig"
+  command cp "$OLD/download/nightly-build/SHA256SUMS.txt" "$partial/SHA256SUMS.txt"
+  vj "$SH" "$SIGNED" "$H5" --app --channel nightly --yes --app-dest "$AD5"
+  check_rc "retained nightly app installs with a signed manifest" "$RC" 0 "$OUT"
+  check_has "reports the retained build" "$OUT" "last signed nightly"
+  printf 'BAD\n' > "$partial/$af.sums.minisig"
+  vj "$SH" "$SIGNED" "$H5" --app --channel nightly --dry-run --app-dest "$AD5"
+  check_rc "reject a bad retained signature" "$RC" 1 "$OUT"
+  command rm -f "$partial/$af.sums.minisig"
+  vj "$SH" "$SIGNED" "$H5" --app --channel nightly --dry-run --app-dest "$AD5"
+  check_rc "never trust a retained package without a signature" "$RC" 3 "$OUT"
+  command cp "$partial/$af.sums" "$partial/SHA256SUMS.txt"
   # No pinned key -> the attestation path through gh.
   PUBKEY=""
   for mode in ok auth bad; do
