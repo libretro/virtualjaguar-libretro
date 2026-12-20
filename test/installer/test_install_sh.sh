@@ -451,6 +451,14 @@ CURL
   vj "$SH" "$PARTIAL" "$H5" --app --channel nightly --yes --app-dest "$AD5"
   check_rc "retained nightly app installs with a signed manifest" "$RC" 0 "$OUT"
   check_has "reports the retained build" "$OUT" "last signed nightly"
+  if [ "$OS" = Linux ] && { ! command -v dpkg >/dev/null 2>&1 || [ "$(dpkg --print-architecture)" = "$da" ]; }; then
+    deb="virtualjaguar_nightly_$da.deb"
+    command cp "$partial/$af.sums" "$partial/$deb.sums"
+    command cp "$partial/$af.sums.minisig" "$partial/$deb.sums.minisig"
+    vj "$SH" "$PARTIAL" "$H5" --app --channel nightly --app-format deb --dry-run --app-dest "$AD5"
+    check_rc "retained Debian package resolves" "$RC" 0 "$OUT"
+    check_has "retained Debian package matches architecture" "$OUT" "$deb"
+  fi
   printf 'tampered' >> "$partial/$af"
   vj "$SH" "$PARTIAL" "$H5" --app --channel nightly --yes --force --app-dest "$AD5"
   check_rc "reject a modified retained archive" "$RC" 1 "$OUT"

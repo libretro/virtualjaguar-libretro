@@ -944,7 +944,7 @@ retained_nightly() {
     curl -fsSL --retry 3 -o "$WORK/$ext" "$(release_url "$AASSET.$ext")" 2>/dev/null || return 1
   done
   minisign -Vm "$WORK/sums" -x "$WORK/sums.minisig" -P "$MINISIGN_PUBKEY" -q >/dev/null 2>&1 ||
-    die "Retained nightly signature verification failed. Nothing was installed."
+    die "Retained nightly signature verification failed. The app was left unchanged."
   command mv -f "$WORK/sums" "$WORK/SHA256SUMS.txt" || die "Cannot read retained checksums."
   sums_hash "$AASSET" >/dev/null || die "Retained manifest does not cover $AASSET."
   note "The current build lacks this app. Using the last signed nightly for this platform."
