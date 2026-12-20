@@ -4,9 +4,7 @@
 #ifdef VJ_WINDOWS_DIRECT_UPDATES
 #include "platform/winsparkle_updates.h"
 #endif
-#ifdef _WIN32
-#include "platform/windows_portable_updates.h"
-#endif
+#include "desktop_updates.h"
 #include "build_channel.h"
 #include "gl_context.h"
 #include "startup_screen.h"
@@ -280,6 +278,7 @@ void App::applySettingsFromConfig() {
     homeLibrary = cfg.getBool("ui.home_library", true);
     autosaveSram = cfg.getBool("saves.autosave", true);
     trayIcon = cfg.getBool("ui.tray", false);
+    closeToTray = cfg.getBool("ui.close_to_tray", false);
     keepAwake = cfg.getBool("ui.keep_awake", true);
     windowsOutside = cfg.getBool("ui.viewports", viewports::defaultEnabled());
     showInWindowMenu = cfg.getBool("ui.menubar_in_window", false);
@@ -367,6 +366,7 @@ void App::saveConfig() {
     if (tvSetting == tv::TvSetting::Manual && !tvFromCli_) cfg.setBool("ui.tv_manual_on", tvMode.active());
     cfg.setBool("saves.autosave", autosaveSram);
     cfg.setBool("ui.tray", trayIcon);
+    cfg.setBool("ui.close_to_tray", closeToTray);
     cfg.setBool("ui.keep_awake", keepAwake);
     cfg.setBool("ui.viewports", windowsOutside);
     cfg.setBool("ui.menubar_in_window", showInWindowMenu);
@@ -421,6 +421,8 @@ bool App::initSdl(const CliArgs& a) {
     // The identifier is the freedesktop / bundle / AppUserModel id: SDL turns it into the Wayland app_id and
     // the X11 WM_CLASS, which is how a desktop matches the window to io.github.libretro.VirtualJaguar.desktop
     // (icon, grouping, "pin to dock").  It must equal the id in app/packaging.
+    // The window-close handler owns this decision so a tray hide does not also enqueue Quit.
+    SDL_SetHint(SDL_HINT_QUIT_ON_LAST_WINDOW_CLOSE, "0");
     SDL_SetAppMetadata("Virtual Jaguar", VJ_APP_VERSION, "io.github.libretro.VirtualJaguar");
     SDL_SetAppMetadataProperty(SDL_PROP_APP_METADATA_CREATOR_STRING, "Virtual Jaguar contributors");
     SDL_SetAppMetadataProperty(SDL_PROP_APP_METADATA_COPYRIGHT_STRING, "GPL-3.0-or-later");
@@ -565,6 +567,18 @@ bool App::initImGui() {
     return true;
 }
 
+bool App::canHideToTray() const {
+    return !headless_ && window_ && closeToTray && platform::trayActive();
+}
+
+void App::closeMainWindow() {
+    if (canHideToTray()) {
+        if (fullscreen) setFullscreen(false);
+        if (SDL_HideWindow(window_)) return;
+    }
+    quit = true;
+}
+
 // No core calls or game shader: also safe from the startup load's emu wait hook,
 // before the interactive loop has begun any ImGui frame.
 bool App::startupFrame(const char* status) {
@@ -579,7 +593,7 @@ bool App::startupFrame(const char* status) {
     while (SDL_PeepEvents(&e, 1, SDL_GETEVENT, SDL_EVENT_QUIT, SDL_EVENT_QUIT) > 0) quit = true;
     while (SDL_PeepEvents(&e, 1, SDL_GETEVENT, SDL_EVENT_WINDOW_CLOSE_REQUESTED,
                          SDL_EVENT_WINDOW_CLOSE_REQUESTED) > 0) {
-        if (e.window.windowID == SDL_GetWindowID(window_)) quit = true;
+        if (e.window.windowID == SDL_GetWindowID(window_)) closeMainWindow();
     }
     if (quit) return true; // cancellation is not a graphics failure
     ImGui_ImplOpenGL3_NewFrame();
@@ -617,9 +631,7 @@ void App::shutdown() {
 #ifdef VJ_WINDOWS_DIRECT_UPDATES
     windows_updates::stop();
 #endif
-#ifdef _WIN32
-    windows_portable_updates::stop();
-#endif
+    desktop_updates::stop();
     contentServers.stop();
     beginQuit();   // a hosted halt ends within one pump wait; the auto-save and the unload below need the core out of it
     // Quitting: keep where the game was -- but never wait on a core that is still halted after beginQuit's bounded wait, and
@@ -975,7 +987,7 @@ void App::busyFrame(double waited, unsigned tick) {
     // Closing the window or quitting during the wait asks the operation to stop; the event itself stays queued for the loop.
     // Only the main window's close: a detached tool window's belongs to ImGui.
     bool closing = SDL_HasEvent(SDL_EVENT_QUIT);
-    if (!closing) {
+    if (!closing && !canHideToTray()) {
         SDL_Event ce[8];
         const int n = SDL_PeepEvents(ce, 8, SDL_PEEKEVENT, SDL_EVENT_WINDOW_CLOSE_REQUESTED, SDL_EVENT_WINDOW_CLOSE_REQUESTED);
         for (int i = 0; i < n; i++) closing = closing || ce[i].window.windowID == SDL_GetWindowID(window_);
@@ -1086,6 +1098,7 @@ void App::emuRunOneFrame() {
         FrameExchange::Slot& s = frames.writeBuffer();
         s.frame.width = f.width;
         s.frame.height = f.height;
+        s.frame.pixelScale = f.pixelScale;
         s.frame.serial = f.serial;
         s.frame.pixels.assign(f.pixels.begin(), f.pixels.end());
         s.aspect = host.aspect();
@@ -1589,7 +1602,8 @@ const char* App::viewportsNote() const {
 // NewFrame().  ImGui hands windows back to the main window (and closes the extra OS windows) when it goes off.
 void App::applyViewports() {
     if (!imguiUp_ || headless_) return;
-    const bool want = viewports::decide(windowsOutside, SDL_GetCurrentVideoDriver(), fullscreen).active;
+    const bool want = !(SDL_GetWindowFlags(window_) & SDL_WINDOW_HIDDEN) &&
+                      viewports::decide(windowsOutside, SDL_GetCurrentVideoDriver(), fullscreen).active;
     if (want == viewportsOn_) return;
     ImGuiIO& io = ImGui::GetIO();
     if (want) io.ConfigFlags |= ImGuiConfigFlags_ViewportsEnable;
@@ -2632,8 +2646,11 @@ void App::handleEvent(const SDL_Event& e, bool headless) {
     if (input.handleEvent(e)) return;
     switch (e.type) {
     case SDL_EVENT_QUIT:
-    case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
         quit = true;
+        break;
+    case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
+        if (headless || !window_) quit = true;
+        else if (e.window.windowID == SDL_GetWindowID(window_)) closeMainWindow();
         break;
     case SDL_EVENT_DROP_POSITION:
         dropX_ = e.drop.x;
@@ -3166,12 +3183,7 @@ int App::runInteractive(const CliArgs& a) {
         windows_updates::setCanInstall(!host.isLoaded());
         windows_updates::tick();
 #endif
-#ifdef _WIN32
-        if (paths.portable) {
-            const auto updateNotice = windows_portable_updates::poll();
-            if (!updateNotice.empty()) toast(updateNotice, 8.0);
-        }
-#endif
+        desktop_updates::frame(*this);
         if (perf.frameBegin()) {
             int pw = 0, ph = 0;
             SDL_GetWindowSizeInPixels(window_, &pw, &ph);

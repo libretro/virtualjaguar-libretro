@@ -1057,6 +1057,16 @@ add compiles a no-op, so adding a platform feature never touches the others.
 | Screensaver / display sleep | allowed in the library and while paused, blocked while a game runs | same | same (through the portal inside Flatpak) |
 | Show in Finder / Explorer | File > Show in Finder | - | opens the folder |
 
+With the tray icon enabled, **Settings > Interface > Desktop** can hide the main window to the tray or
+macOS menu bar on close. Use **Show Virtual Jaguar** to reopen it and **Quit** to exit.
+
+GitHub macOS ZIP and Windows portable installs can choose **Release** or **Nightly** under
+**Settings > Interface > Updates**. Checks can run manually, at startup, or at startup and daily
+while the app is open. Use **View downloads** to get the selected build. On macOS, the shell
+installer's `--auto-update daily` or `--auto-update weekly` can apply updates through a launch
+agent while the app is closed. Homebrew uses the same ZIP and can display these notices.
+Use Homebrew to upgrade a cask installation.
+
 **One model, many surfaces.** `src/platform/commands.cpp` builds the menus (File, Emulation, View,
 Achievements, Netplay, Window, Help, the tray and the Dock menu) from a snapshot of the app state, and
 every click is posted as an SDL user event and run by the main loop (`App::runNativeCommand`), never

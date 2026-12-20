@@ -438,7 +438,7 @@ void drawOutline(const OpObject& o, const ObjectsContext& ctx, const OpScreenGeo
     float sx = ctx.picW / (float)ctx.frameW, sy = ctx.picH / (float)ctx.frameH;
     ImVec2 a(ctx.picX + r.x * sx, ctx.picY + r.y * sy);
     ImVec2 b(a.x + std::max(1.0f, r.w * sx), a.y + std::max(1.0f, r.h * sy));
-    ImDrawList* dl = ImGui::GetBackgroundDrawList();
+    ImDrawList* dl = ImGui::GetBackgroundDrawList(ImGui::GetMainViewport());
     dl->PushClipRect(ImVec2(ctx.picX, ctx.picY), ImVec2(ctx.picX + ctx.picW, ctx.picY + ctx.picH), true);
     dl->AddRect(a, b, col, 0.0f, 0, 2.0f);
     if (label) {
@@ -476,12 +476,14 @@ void showObjectPreview(DebugSession& s, const OpObject& obj, const OpRenderOptio
 void drawObjectsTool(App& app) {
     ObjectsContext ctx;
     const PicRect& pic = app.input.picture();
-    ctx.picX = pic.x;
-    ctx.picY = pic.y;
+    const ImVec2 viewportOrigin = ImGui::GetMainViewport()->Pos;
+    ctx.picX = pic.x + viewportOrigin.x;
+    ctx.picY = pic.y + viewportOrigin.y;
     ctx.picW = pic.w;
     ctx.picH = pic.h;
-    ctx.frameW = app.video.frameWidth();
-    ctx.frameH = app.video.frameHeight();
+    // Object positions are in native TOM pixels, even when the core renders at 2x.
+    ctx.frameW = app.video.frameWidth() / app.video.framePixelScale();
+    ctx.frameH = app.video.frameHeight() / app.video.framePixelScale();
     ctx.emulationRunning = !app.paused && !app.debug.halted();
     // Inline, never while the session is attached: a frame run from inside this draw hook that then halts would start a
     // second ImGui frame (App::haltedFrame) inside the current one.  Threaded, the emulation thread runs the frame and

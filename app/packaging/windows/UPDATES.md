@@ -55,11 +55,11 @@ Settings > Interface offers “Check for updates automatically”, off by
 default. A loaded or opening game blocks installation. Only the primary
 interactive instance runs WinSparkle.
 
-The stable portable ZIP checks the ordinary release metadata on request
-and reports whether a newer ZIP exists for its architecture. “View Stable
-Downloads” opens the release page. The nightly portable ZIP offers “View
-Nightly Downloads” because the rolling ZIP has no comparable build number.
-Both leave installation and data management to the user. The Store,
+The portable ZIP checks GitHub release metadata for the channel selected
+in Settings > Interface > Updates. The nightly check uses the running
+core's commit and the rolling nightly tag. Checks can run manually, on
+startup, or on startup and daily while the app is open. “View downloads”
+opens the selected release page for installation. The Store,
 Steam, WinGet and Homebrew builds use their distributor's update flow.
 
 In the shared release workflow, keep direct builds and ordinary package

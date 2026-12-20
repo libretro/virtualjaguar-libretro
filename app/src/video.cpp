@@ -91,6 +91,7 @@ void VideoOut::upload(const Frame& f) {
         glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, (GLsizei)f.width, (GLsizei)f.height,
                         GL_BGRA, GL_UNSIGNED_BYTE, f.pixels.data());
     }
+    pixelScale_ = f.pixelScale;
     serial_ = f.serial;
     emuFrames_++;
 }

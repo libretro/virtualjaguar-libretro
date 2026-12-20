@@ -12,6 +12,7 @@ struct Frame {
     unsigned height = 0;
     std::vector<uint32_t> pixels;
     uint64_t serial = 0;  // bumps every time new pixels arrive (a NULL "dupe" frame does not)
+    unsigned pixelScale = 1;  // framebuffer pixels per native TOM pixel
 };
 
 }  // namespace vj

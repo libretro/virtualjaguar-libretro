@@ -3,6 +3,7 @@
 
 #include "bus_timeline_feed.h"
 #include "debug_session.h"
+#include "core_host.h"
 #include "ui_util.h"
 #include "window_chrome.h"
 
@@ -207,7 +208,7 @@ void busTimelineToolInit(DebugSession& session) {
     });
 }
 
-void busTimelineToolDraw() {
+void busTimelineToolDraw(CoreHost& host) {
     if (!g.session) return;
     DebugSession& session = *g.session;
     if (!g.open) {
@@ -223,12 +224,26 @@ void busTimelineToolDraw() {
     g.feed.setRecording(session, shown && session.enabled(), (unsigned)g.firstLine, (unsigned)g.lastLine);
     if (shown) {
         ui::hint("Who owned the main bus when, in the newest frame: one row per master. Every span is a charge the "
-                 "DRAM Timing model makes, so set DRAM Timing to measured (or enabled) or the rows read idle. Rows "
-                 "overlap: the core bills masters, it does not serialise them.");
+                 "DRAM Timing model records. The core bills masters independently, so their rows can overlap.");
         if (!session.enabled()) {
             g.feed.release(session);
             ui::coloredWrapped(ui::vec4(ui::pal().warning), session.disabledReason().c_str());
         } else {
+            constexpr char dramTiming[] = "virtualjaguar_dram_timing";
+            const auto timing = host.optionValueFor(dramTiming, "disabled");
+            if (timing != "enabled" && timing != "measured") {
+                ui::coloredWrapped(ui::vec4(ui::pal().warning),
+                                   "DRAM Timing is off. Most bus activity will read as idle.");
+                const bool pinned = host.optionOverridden(dramTiming) || host.optionLocked(dramTiming);
+                const bool halted = session.halted() || (!host.threaded() && host.inFrame());
+                ImGui::BeginDisabled(pinned || halted);
+                if (ImGui::Button("Enable measured DRAM timing"))
+                    host.setOptionValue(dramTiming, "measured");
+                ImGui::EndDisabled();
+                if (pinned) ui::hint("DRAM timing is locked or overridden for this session.");
+                else if (halted) ui::hint("Resume emulation before changing DRAM timing.");
+                else ui::hint("This saves measured timing for this and future games. Change it under Core > Accuracy.");
+            }
             // The range: whole scanlines, 0..1023 (VC / 2).
             ImGui::SetNextItemWidth(ui::em(9.0f));
             int range[2] = {g.firstLine, g.lastLine};

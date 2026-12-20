@@ -3,6 +3,7 @@
 #include "bios.h"
 #include "m3u.h"
 #include "paths.h"
+#include "tom.h"
 #include "typed_options.h"
 
 #include <vfs/vfs_implementation.h>
@@ -163,6 +164,9 @@ void CoreHost::videoCb(const void* data, unsigned w, unsigned h, size_t pitch) {
     Frame& f = s.frame_;
     f.width = w;
     f.height = h;
+    // retro_get_system_av_info scales the cap by shadowHiresN, the same
+    // multiplier retro_run applies to both axes even on narrower frames.
+    f.pixelScale = std::max(1u, s.avInfo_.geometry.max_width / TOM_MAX_VIDEO_WIDTH);
     f.pixels.resize((size_t)w * h);
     const unsigned char* src = (const unsigned char*)data;
     for (unsigned y = 0; y < h; y++)
@@ -785,6 +789,8 @@ bool CoreHost::env(unsigned cmd, void* data) {
 // see no change and never hide those rows again.  The first startSession then clears and re-pushes everything.
 void CoreHost::probeOptions() {
     if (noteOffOwner("probeOptions") || initialized_ || loaded_ || !defs_.empty()) return;
+    // Nightly update checks need the linked version even in an empty library.
+    retro_get_system_info(&sysInfo_);
     probing_ = true;
     retro_set_environment(envCb);
     if (updateDisplayCb_) updateDisplayCb_();
