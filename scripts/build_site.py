@@ -2218,7 +2218,7 @@ def main():
             die("unresolved placeholder %s in site/pages/%s"
                 % (leftover.group(0), p))
         if p == "news.html":
-            posts = jaguar_news.load(SITE_SRC / "jaguar.json", args.releases_from_github)
+            posts, feed_date = jaguar_news.load(SITE_SRC / "jaguar.json", args.releases_from_github)
             body, news_date = jaguar_news.render(body, posts)
             body = normalize_dashes(body)
         page = layout(p, meta, body, nav_items, ctx)
@@ -2238,7 +2238,7 @@ def main():
             deps.extend([SITE_SRC / "jaguar.json", Path(jaguar_news.__file__)])
         modified = last_modified(deps, build_date, shallow)
         if p == "news.html":
-            modified = max(modified, news_date)
+            modified = max(modified, news_date, feed_date)
         sitemap_entries.append((page_url(p), modified))
         print("wrote %s" % (out / p))
 

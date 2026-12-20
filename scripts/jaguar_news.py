@@ -9,7 +9,9 @@ from urllib.request import urlopen
 
 BLOG = "https://joemattiello.dev/blog/"
 # Read the deployed artifact directly. The custom domain rejects urllib requests.
-FEED = "https://raw.githubusercontent.com/JoeMatt/joematt.github.io/gh-pages/blog/jaguar.json"
+HISTORY = ("https://api.github.com/repos/JoeMatt/joematt.github.io/commits"
+           "?sha=gh-pages&path=blog/jaguar.json&per_page=1")
+FEED = "https://raw.githubusercontent.com/JoeMatt/joematt.github.io/{}/blog/jaguar.json"
 TAGS = set("a p ul ol li strong em code pre blockquote h2 h3 h4 table thead tbody tr th td div br".split())
 
 
@@ -35,6 +37,12 @@ class Article(HTMLParser):
             extra = ' href="%s"' % html.escape(href, quote=True)
         self.parts.append("<%s%s>" % (tag, extra))
         self.stack.append(tag)
+
+    def handle_startendtag(self, tag, attrs):
+        if tag == "br":
+            self.handle_starttag(tag, attrs)
+        else:
+            super().handle_startendtag(tag, attrs)
 
     def handle_endtag(self, tag):
         if not self.stack or self.stack.pop() != tag:
@@ -83,9 +91,17 @@ def render(body, posts):
 
 def load(snapshot, live):
     if live:
-        with urlopen(FEED, timeout=20) as response:
+        # Pin the content to the commit used for lastmod, including edits
+        # to older posts that retain their original publication dates.
+        with urlopen(HISTORY, timeout=20) as history:
+            commit = json.load(history)[0]
+        sha = commit["sha"]
+        if not re.fullmatch("[0-9a-f]{40}", sha):
+            raise ValueError("Invalid feed revision")
+        day = datetime.date.fromisoformat(commit["commit"]["committer"]["date"][:10])
+        with urlopen(FEED.format(sha), timeout=20) as response:
             data = response.read(4 * 1024 * 1024 + 1)
             if len(data) > 4 * 1024 * 1024:
                 raise ValueError("Jaguar feed exceeds 4 MiB")
-            return json.loads(data)
-    return json.loads(snapshot.read_text(encoding="utf-8"))
+            return json.loads(data), day.isoformat()
+    return json.loads(snapshot.read_text(encoding="utf-8")), ""
