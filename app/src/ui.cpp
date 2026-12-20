@@ -306,6 +306,9 @@ void drawInterfaceTab(App& app) {
 #endif
     if (desktop_updates::available(app)) {
         ImGui::SeparatorText("Updates");
+#ifdef __APPLE__
+        ui::hint("Checks only notify you. If you installed with Homebrew, use Homebrew to upgrade.");
+#endif
         int channel = desktop_updates::nightlyChannel(app) ? 1 : 0;
         int mode = std::clamp(app.cfg.getInt("updates.check_mode", 0), 0, 2);
         ImGui::BeginDisabled(desktop_updates::busy());

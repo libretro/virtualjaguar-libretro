@@ -862,6 +862,14 @@ app_detect() {
   INST_KIND=""; INST_PATH=""; INST_VER=""
   case "$(uname -s)" in
     Darwin)
+      # A second copy in /Applications must not mask the bundle we installed.
+      # Explicit destinations still win. Probe the recorded bundle on disk.
+      if [ -z "$APP_DEST" ] && [ "$(rcpt_get kind)" = app ]; then
+        _recorded=$(rcpt_get path)
+        case "$_recorded" in
+          /*/"$MAC_APP_NAME") app_probe_mac "$(dirname "$_recorded")" ;;
+        esac
+      fi
       if [ -n "$APP_DEST" ]; then app_probe_mac "$APP_DEST"
       else app_probe_mac /Applications; app_probe_mac "$HOME/Applications"; fi
       ;;
@@ -885,7 +893,7 @@ app_detect() {
 }
 
 # Is the app something THIS script installed (so unattended runs may update it)?
-app_has_receipt() { [ -r "$RCPT" ] && [ -n "$INST_KIND" ] && [ "$(rcpt_get kind)" = "$INST_KIND" ]; }
+app_has_receipt() { [ "$(rcpt_get path)" = "$INST_PATH" ] && [ -r "$RCPT" ] && [ -n "$INST_KIND" ] && [ "$(rcpt_get kind)" = "$INST_KIND" ]; }
 
 # Strip a Debian revision / leading v so "4.0.0-1" and "v4.0.0" compare to "4.0.0".
 norm_ver() { _x=${1#v}; printf '%s' "${_x%%-*}"; }
@@ -978,7 +986,7 @@ app_install() {
       note "Skipping automatic update: the installer no longer owns this app."
       return 0
     fi
-    if pgrep -xq virtualjaguar 2>/dev/null; then
+    if pgrep -x virtualjaguar >/dev/null 2>&1; then
       note "Virtual Jaguar is running. The scheduled update will try again later."
       return 0
     fi
@@ -1103,7 +1111,7 @@ app_install_mac() {
 
   if [ ! -d "$ADIR" ]; then mkdir -p "$ADIR" || die "could not create $ADIR"; fi
   [ -w "$ADIR" ] || die "$ADIR is not writable.  Re-run with --app-dest \"\$HOME/Applications\"."
-  if pgrep -xq virtualjaguar 2>/dev/null; then
+  if pgrep -x virtualjaguar >/dev/null 2>&1; then
     if [ "${VJ_SCHEDULED_UPDATE:-0}" = 1 ]; then
       note "Virtual Jaguar started during the download. The scheduled update will try again later."
       return 0

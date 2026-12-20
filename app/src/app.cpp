@@ -567,6 +567,18 @@ bool App::initImGui() {
     return true;
 }
 
+bool App::canHideToTray() const {
+    return !headless_ && window_ && closeToTray && platform::trayActive();
+}
+
+void App::closeMainWindow() {
+    if (canHideToTray()) {
+        if (fullscreen) setFullscreen(false);
+        if (SDL_HideWindow(window_)) return;
+    }
+    quit = true;
+}
+
 // No core calls or game shader: also safe from the startup load's emu wait hook,
 // before the interactive loop has begun any ImGui frame.
 bool App::startupFrame(const char* status) {
@@ -581,7 +593,7 @@ bool App::startupFrame(const char* status) {
     while (SDL_PeepEvents(&e, 1, SDL_GETEVENT, SDL_EVENT_QUIT, SDL_EVENT_QUIT) > 0) quit = true;
     while (SDL_PeepEvents(&e, 1, SDL_GETEVENT, SDL_EVENT_WINDOW_CLOSE_REQUESTED,
                          SDL_EVENT_WINDOW_CLOSE_REQUESTED) > 0) {
-        if (e.window.windowID == SDL_GetWindowID(window_)) quit = true;
+        if (e.window.windowID == SDL_GetWindowID(window_)) closeMainWindow();
     }
     if (quit) return true; // cancellation is not a graphics failure
     ImGui_ImplOpenGL3_NewFrame();
@@ -975,7 +987,7 @@ void App::busyFrame(double waited, unsigned tick) {
     // Closing the window or quitting during the wait asks the operation to stop; the event itself stays queued for the loop.
     // Only the main window's close: a detached tool window's belongs to ImGui.
     bool closing = SDL_HasEvent(SDL_EVENT_QUIT);
-    if (!closing) {
+    if (!closing && !canHideToTray()) {
         SDL_Event ce[8];
         const int n = SDL_PeepEvents(ce, 8, SDL_PEEKEVENT, SDL_EVENT_WINDOW_CLOSE_REQUESTED, SDL_EVENT_WINDOW_CLOSE_REQUESTED);
         for (int i = 0; i < n; i++) closing = closing || ce[i].window.windowID == SDL_GetWindowID(window_);
@@ -1590,7 +1602,8 @@ const char* App::viewportsNote() const {
 // NewFrame().  ImGui hands windows back to the main window (and closes the extra OS windows) when it goes off.
 void App::applyViewports() {
     if (!imguiUp_ || headless_) return;
-    const bool want = viewports::decide(windowsOutside, SDL_GetCurrentVideoDriver(), fullscreen).active;
+    const bool want = !(SDL_GetWindowFlags(window_) & SDL_WINDOW_HIDDEN) &&
+                      viewports::decide(windowsOutside, SDL_GetCurrentVideoDriver(), fullscreen).active;
     if (want == viewportsOn_) return;
     ImGuiIO& io = ImGui::GetIO();
     if (want) io.ConfigFlags |= ImGuiConfigFlags_ViewportsEnable;
@@ -2636,12 +2649,8 @@ void App::handleEvent(const SDL_Event& e, bool headless) {
         quit = true;
         break;
     case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
-        if (!headless && closeToTray && platform::trayActive() && window_ &&
-            e.window.windowID == SDL_GetWindowID(window_)) {
-            if (fullscreen) setFullscreen(false);
-            if (SDL_HideWindow(window_)) break;
-        }
-        quit = true;
+        if (headless || !window_) quit = true;
+        else if (e.window.windowID == SDL_GetWindowID(window_)) closeMainWindow();
         break;
     case SDL_EVENT_DROP_POSITION:
         dropX_ = e.drop.x;

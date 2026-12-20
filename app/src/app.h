@@ -564,6 +564,8 @@ public:
     // ---- native-OS integration (desktop.cpp; platform/platform.h) -------------------------
     void runNativeCommand(platform::Cmd cmd, int arg);   // a native menu / tray click, from the event loop
     void presentViewports();                             // draws + presents the extra OS windows (after the main draw data)
+    bool canHideToTray() const;
+    void closeMainWindow();
     bool fromExtraWindow(const SDL_Event& e) const;
     void applyViewports();                               // ImGui multi-viewport mode to match windowsOutside + the situation (per frame)
     bool viewportsActive() const { return viewportsOn_; }

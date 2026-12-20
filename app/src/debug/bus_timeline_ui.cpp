@@ -230,12 +230,19 @@ void busTimelineToolDraw(CoreHost& host) {
             ui::coloredWrapped(ui::vec4(ui::pal().warning), session.disabledReason().c_str());
         } else {
             constexpr char dramTiming[] = "virtualjaguar_dram_timing";
-            if (host.optionValueFor(dramTiming, "disabled") == "disabled") {
+            const auto timing = host.optionValueFor(dramTiming, "disabled");
+            if (timing != "enabled" && timing != "measured") {
                 ui::coloredWrapped(ui::vec4(ui::pal().warning),
                                    "DRAM Timing is off. Most bus activity will read as idle.");
+                const bool pinned = host.optionOverridden(dramTiming) || host.optionLocked(dramTiming);
+                const bool halted = session.halted() || (!host.threaded() && host.inFrame());
+                ImGui::BeginDisabled(pinned || halted);
                 if (ImGui::Button("Enable measured DRAM timing"))
                     host.setOptionValue(dramTiming, "measured");
-                ui::hint("This changes how the running game is timed. You can turn it off under Core > Accuracy.");
+                ImGui::EndDisabled();
+                if (pinned) ui::hint("DRAM timing is locked or overridden for this session.");
+                else if (halted) ui::hint("Resume emulation before changing DRAM timing.");
+                else ui::hint("This saves measured timing for this and future games. Change it under Core > Accuracy.");
             }
             // The range: whole scanlines, 0..1023 (VC / 2).
             ImGui::SetNextItemWidth(ui::em(9.0f));

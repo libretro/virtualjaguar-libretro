@@ -386,6 +386,13 @@ CURL
     OUT=$(env HOME="$HUP" PATH="$FB:$PATH" VJ_SCHEDULED_UPDATE=1 VJ_INSTALL_NO_TTY=1 \
           sh "$SCRIPT" --app --yes --channel nightly --app-dest "$ADUP" 2>&1 </dev/null)
     check_has "scheduled updater defers while Virtual Jaguar is running" "$OUT" "Virtual Jaguar is running"
+    mkdir -p "$HUP/Applications/Virtual Jaguar.app"
+    OUT=$(env HOME="$HUP" PATH="$FB:$PATH" VJ_SCHEDULED_UPDATE=1 VJ_INSTALL_NO_TTY=1 \
+          sh "$SCRIPT" --app --yes --channel nightly 2>&1 </dev/null)
+    check_has "receipt selects the owned bundle before default locations" "$OUT" "Virtual Jaguar is running"
+    OUT=$(env HOME="$HUP" PATH="$FB:$PATH" VJ_SCHEDULED_UPDATE=1 VJ_INSTALL_NO_TTY=1 \
+          sh "$SCRIPT" --app --yes --app-dest "$HUP/Applications" 2>&1 </dev/null)
+    check_has "explicit unrelated destination is left alone" "$OUT" "no longer owns"
     vj "$SH" "$NEW" "$HUP" --auto-update off
     check_rc "remove the launch agent" "$RC" 0 "$OUT"
     check_true "launch agent plist removed" test ! -e "$PLIST"

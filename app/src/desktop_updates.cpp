@@ -142,7 +142,8 @@ bool start(const App& app, bool manual)
     try {
         pending = std::async(std::launch::async, check, nightlyChannel(app),
                              std::string(app.host.coreVersion()), manual);
-        if (!manual) {
+        // A manual check can satisfy a due check without delaying a future one.
+        if (!manual || SDL_GetTicks() >= nextCheck) {
             attempted = true;
             nextCheck = SDL_GetTicks() + kDayMs;
         }

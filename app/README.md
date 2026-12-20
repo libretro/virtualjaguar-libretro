@@ -1064,7 +1064,8 @@ GitHub macOS ZIP and Windows portable installs can choose **Release** or **Night
 **Settings > Interface > Updates**. Checks can run manually, at startup, or at startup and daily
 while the app is open. Use **View downloads** to get the selected build. On macOS, the shell
 installer's `--auto-update daily` or `--auto-update weekly` can apply updates through a launch
-agent while the app is closed.
+agent while the app is closed. Homebrew uses the same ZIP and can display these notices.
+Use Homebrew to upgrade a cask installation.
 
 **One model, many surfaces.** `src/platform/commands.cpp` builds the menus (File, Emulation, View,
 Achievements, Netplay, Window, Help, the tray and the Dock menu) from a snapshot of the app state, and
