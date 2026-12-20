@@ -1393,8 +1393,8 @@ jobs:
           if [[ -s SHA256SUMS.txt.minisig ]]; then
             for asset in VirtualJaguar-nightly-macos-universal.zip VirtualJaguar-nightly-linux-*.AppImage virtualjaguar_nightly_*.deb; do
               [[ -f "$asset" ]] || continue
-              cp SHA256SUMS.txt "$asset.sums"
-              cp SHA256SUMS.txt.minisig "$asset.sums.minisig"
+              command cp -f SHA256SUMS.txt "$asset.sums"
+              command cp -f SHA256SUMS.txt.minisig "$asset.sums.minisig"
             done
           fi
 
