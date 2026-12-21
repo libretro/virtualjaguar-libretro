@@ -18,8 +18,8 @@ jobs:
       github.repository == 'libretro/virtualjaguar-libretro' &&
       github.ref == 'refs/heads/master' &&
       (github.event_name == 'workflow_dispatch' ||
-       (github.event.workflow_run.conclusion == 'success' &&
-        (github.event.workflow_run.head_branch == 'develop' || github.event.workflow_run.head_branch == 'master')))
+        (github.event.workflow_run.conclusion == 'success' &&
+          (github.event.workflow_run.head_branch == 'develop' || github.event.workflow_run.head_branch == 'master')))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
