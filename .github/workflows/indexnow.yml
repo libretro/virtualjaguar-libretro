@@ -1,0 +1,34 @@
+name: Notify IndexNow
+on:
+  workflow_run:
+    workflows: ["Deploy Pages"]
+    types: [completed]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: indexnow-public-site
+  cancel-in-progress: false
+
+jobs:
+  notify:
+    if: >-
+      github.repository == 'libretro/virtualjaguar-libretro' &&
+      github.ref == 'refs/heads/master' &&
+      (github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - uses: actions/cache@v6
+        with:
+          path: .indexnow/pages.json
+          key: indexnow-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: indexnow-v1-
+      - run: python3 scripts/test_indexnow.py
+      - run: python3 scripts/indexnow.py
