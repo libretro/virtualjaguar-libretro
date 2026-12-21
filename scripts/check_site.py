@@ -31,7 +31,7 @@ import sys
 import xml.etree.ElementTree as ET
 from html.parser import HTMLParser
 from pathlib import Path
-from urllib.parse import urldefrag
+from urllib.parse import unquote, urldefrag, urljoin
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from build_site import ALL_PAGES, SITE_BASE, SITE_NAME, page_url, png_size  # noqa: E402
@@ -467,9 +467,14 @@ def main():
 
     for name, pp in parsed.items():
         for href in pp.links:
-            target, fragment = urldefrag(href)
-            if fragment and (target or name) in parsed:
-                check(fragment in parsed[target or name].ids,
+            # News pages set <base href="../">, including for fragment links.
+            base = SITE_BASE if name.startswith("news/") else page_url(name)
+            url, fragment = urldefrag(urljoin(base, href))
+            if not fragment or not url.startswith(SITE_BASE):
+                continue
+            target = unquote(url[len(SITE_BASE):].split("?", 1)[0]) or "index.html"
+            if target in parsed:
+                check(unquote(fragment) in parsed[target].ids,
                       "%s: missing anchor %s" % (name, href))
 
     titles = dict((n, p.title.strip()) for n, p in parsed.items())
