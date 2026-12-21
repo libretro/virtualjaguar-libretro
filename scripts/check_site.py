@@ -34,7 +34,7 @@ from pathlib import Path
 from urllib.parse import urldefrag
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from build_site import ALL_PAGES, SITE_BASE, page_url, png_size  # noqa: E402
+from build_site import ALL_PAGES, SITE_BASE, SITE_NAME, page_url, png_size  # noqa: E402
 
 # Substrings that must never appear: analytics, tag managers, CDNs, web fonts.
 FORBIDDEN = ("googletagmanager", "google-analytics", "gtag(", "plausible.io",
@@ -453,6 +453,7 @@ def main():
     check(articles, "no news articles generated")
     names = ALL_PAGES + articles
     try:
+        check(not DASH_RE.search((out / "news.xml").read_text(encoding="utf-8")), "news.xml: invalid dash")
         items = ET.parse(out / "news.xml").findall("./channel/item")
         links = [item.findtext("link") for item in items]
         check(len(links) == len(articles) and set(links) == {page_url(p) for p in articles},
@@ -479,7 +480,7 @@ def main():
           "duplicate meta descriptions across pages")
     for name, title in titles.items():
         if name != "index.html":
-            check(title.endswith("Virtual Jaguar libretro"),
+            check(title.endswith(" | " + SITE_NAME),
                   "%s: title %r should end with the site name" % (name, title))
 
     check_sitemap(out, names)

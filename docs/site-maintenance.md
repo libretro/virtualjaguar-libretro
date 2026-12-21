@@ -96,7 +96,7 @@ All of this is generated in `scripts/build_site.py`; **never hand-write meta
 tags into a page fragment** — that is how tags drift apart page to page.
 
 - Per-page `<title>` and `<meta name="description">` come from the fragment's
-  metadata comments. Subpage titles read `Page — Virtual Jaguar libretro`.
+  metadata comments. Subpage titles read `Page | Virtual Jaguar`.
 - `<link rel="canonical">`, `og:url` and the sitemap `<loc>` are all built from
   `page_url()` so they are byte-identical per page. The home page canonical is
   the directory form (`…/virtualjaguar-libretro/`), subpages are
@@ -118,7 +118,7 @@ tags into a page fragment** — that is how tags drift apart page to page.
   via `json.dumps()` of a dict, so it is valid JSON by construction.
   **No `aggregateRating`/`review`** — we have no such data and will not invent
   any.
-- **sitemap.xml**: one `<url>` per page. `lastmod` is the newest
+- **sitemap.xml**: one `<url>` per page. Articles use the publication date because the feed lacks per-story edit dates. For other pages `lastmod` is the newest
   `git log -1 --format=%cs` across the page's fragment, `style.css`,
   `build_site.py`, and (for the compatibility page) `docs/cd-boot-matrix.md`.
   On a **shallow clone** `git log -1 -- <path>` returns the checkout commit for

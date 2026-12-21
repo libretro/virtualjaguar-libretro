@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import re
 import xml.etree.ElementTree as ET
+from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
 BASE = "https://virtualjaguar.org/"
@@ -37,6 +38,7 @@ def snapshot():
 
 
 def changes(previous, current):
+    # IndexNow also accepts deleted pages from the previous verified snapshot.
     return sorted(url for url in previous.keys() | current.keys()
                   if previous.get(url) != current.get(url) and url.startswith(BASE))
 
@@ -47,7 +49,7 @@ def main():
     urls = changes(previous, current)
     print("Changed URLs:", len(urls))
     if urls:
-        body = json.dumps(dict(host="virtualjaguar.org", key=KEY, urlList=urls)).encode()
+        body = json.dumps(dict(host=urlsplit(BASE).hostname, key=KEY, urlList=urls)).encode()
         req = Request("https://api.indexnow.org/indexnow", data=body,
                       headers={"Content-Type": "application/json; charset=utf-8"})
         with urlopen(req, timeout=30) as response:

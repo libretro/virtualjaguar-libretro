@@ -2239,7 +2239,7 @@ def main():
             body, articles, rss = jaguar_news.render(body, posts, SITE_BASE)
             body = normalize_dashes(body)
             (out / "news").mkdir()
-            (out / "news.xml").write_bytes(rss)
+            (out / "news.xml").write_text(normalize_dashes(rss.decode("utf-8")), encoding="utf-8")
         page = layout(p, meta, body, nav_items, ctx)
         leftover = re.search(r"\{\{[A-Z_]+\}\}", page)
         if leftover:
@@ -2264,7 +2264,7 @@ def main():
                 story = layout(name, article_meta, content, nav_items, ctx)
                 (out / name).write_text(story, encoding="utf-8")
                 llms_pages.append((name, article_meta, content))
-                day = max(modified, article_meta["date"], feed_date if article_meta["source"] else "")
+                day = article_meta["date"]  # No per-story edit timestamp in the feed.
                 sitemap_entries.append((page_url(name), day))
             modified = max(modified, feed_date, *(m["date"] for m, _ in articles.values()))
         sitemap_entries.append((page_url(p), modified))

@@ -50,6 +50,14 @@ class NewsTest(unittest.TestCase):
             result = pages["news/one.html"][1]
             self.assertIn("<p>a<br>b</p>", result)
 
+    def test_local_fields(self):
+        for field in ['id="local"', 'datetime', '<h2>', 'win-body', '2026-01-01']:
+            with self.assertRaisesRegex(ValueError, "local story #1"):
+                news.stories(self.local.replace(field, ""), [self.item])
+        local = self.local.replace(' id=', ' lang="en" id=').replace('Local', 'Two\nlines')
+        _, pages, _ = news.render(local, [self.item], self.base)
+        self.assertEqual(pages["news/local.html"][0]["title"], "Two lines | Virtual Jaguar")
+
     def test_invalid_input(self):
         for body in ['<script>alert(1)</script>', '<a href="javascript:evil()">x</a>', '<p>missing end']:
             with self.assertRaises(ValueError):

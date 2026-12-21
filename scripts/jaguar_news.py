@@ -62,14 +62,27 @@ def stories(body, posts):
     if not marker or not posts:
         raise ValueError("Missing local news or empty Jaguar feed")
     entries = {}
-    for item in local.split(marker):
-        slug = re.search(r'^ id="([a-z0-9-]+)"', item)[1]
+    for number, item in enumerate(local.split(marker), 1):
+        label = f"local story #{number}"
+
+        def field(pattern, name):
+            match = re.search(pattern, item, re.S)
+            if not match or not match[1].strip():
+                raise ValueError(f"Missing or invalid {name} in {label}")
+            return match[1].strip()
+
+        slug = field(r'^[^>]*?\sid="([a-z0-9-]+)"', "id")
+        label += " (" + slug + ")"
         if slug in entries:
-            raise ValueError("Duplicate local news slug")
-        date = re.search(r'<time datetime="([0-9-]+)"', item)[1]
-        title = html.unescape(re.search(r'<h2>(.*?)</h2>', item)[1])
-        content = re.search(r'<div class="win-body">(.*)</div>\s*</article>', item, re.S)[1]
-        entries[slug] = (datetime.date.fromisoformat(date).isoformat(), title, content, None)
+            raise ValueError("Duplicate " + label)
+        date = field(r'<time datetime="([0-9-]+)"', "date")
+        try:
+            date = datetime.date.fromisoformat(date).isoformat()
+        except ValueError as exc:
+            raise ValueError("Invalid date in " + label) from exc
+        title = " ".join(html.unescape(field(r'<h2>(.*?)</h2>', "heading")).split())
+        content = field(r'<div class="win-body">(.*)</div>\s*</article>', "body")
+        entries[slug] = (date, title, content, None)
     for post in posts:
         slug = post["slug"]
         if not re.fullmatch(r"[a-z0-9-]+", slug) or slug in entries:
@@ -107,7 +120,7 @@ def render(body, posts, site_base):
                      f'  <h2><a href="{name}">{headline}</a></h2>\n'
                      f'  <div class="win-body"><time datetime="{date}">{date}</time>'
                      f'<p>{html.escape(summary)}</p></div>\n</article>')
-        meta = dict(nav="News", title=title + " | Virtual Jaguar libretro",
+        meta = dict(nav="News", title=title + " | Virtual Jaguar",
                     description=summary or title, headline=title, date=date, source=source)
         pages[name] = (meta, f'<article class="news-story"><a href="news.html#{slug}">All news</a>'
                        f'<h1>{headline}</h1>{content}</article>')
