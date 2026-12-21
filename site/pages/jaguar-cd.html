@@ -29,7 +29,12 @@ starts discs without a separate BIOS file.</p>
     <p>Jaguar CD games use multiple sessions. Older conversions can lose the boundary between them.
     Try the original CUE first. If it boots, unpack the <code>jagcd-tools</code> archive from
     <a href="{{REPO}}/releases/latest">the release assets</a> and run the helper beside the bundled chdman.</p>
-    <pre><code>./jagcd-to-chd "Game (USA).cue"</code></pre>
+    <p>From the tools folder, replace the sample path with your CUE path. The helper writes a CHD
+    beside the CUE and can overwrite a file of the same name. Back up an existing conversion first.</p>
+    <p>Windows Command Prompt</p>
+    <pre><code>.\jagcd-to-chd.cmd "C:\Games\Game (USA).cue"</code></pre>
+    <p>macOS or Linux terminal</p>
+    <pre><code>./jagcd-to-chd "$HOME/Games/Game (USA).cue"</code></pre>
     <p>The helper converts the dump and checks the new file. Keep the original until you have verified playback.
     See the <a href="{{REPO}}/blob/develop/docs/jagcd-chd.md">CHD guide</a> for session and pregap warnings.</p>
     <h3>Works in HLE but fails with the retail BIOS</h3>
