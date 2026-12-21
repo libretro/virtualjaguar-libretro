@@ -193,6 +193,10 @@ def check_page(out, name):
 
     check(pp.ld, "%s: no JSON-LD block" % name)
     want = "SoftwareApplication" if name == "index.html" else "BreadcrumbList"
+    if name.startswith("news/"):
+        want = "BlogPosting"
+        check('<base href="../">' in text, name + ": missing news base")
+        check(pp.meta.get("og:type") == "article", name + ": missing article metadata")
     for blob in pp.ld:
         try:
             data = json.loads(blob)
@@ -214,6 +218,9 @@ def check_page(out, name):
             check("aggregateRating" not in data and "review" not in data,
                   "%s: JSON-LD carries rating/review data we do not have"
                   % name)
+        elif want == "BlogPosting":
+            check(data.get("url") == url and data.get("headline") and data.get("datePublished"),
+                  name + ": incomplete article metadata")
         else:
             items = data.get("itemListElement", [])
             check(len(items) == 2,
@@ -266,7 +273,7 @@ def check_page(out, name):
     return pp
 
 
-def check_sitemap(out):
+def check_sitemap(out, names):
     path = out / "sitemap.xml"
     if not check(path.is_file(), "missing sitemap.xml"):
         return
@@ -283,7 +290,7 @@ def check_sitemap(out):
         lastmod = u.findtext(ns + "lastmod")
         check(lastmod and re.match(r"^\d{4}-\d{2}-\d{2}$", lastmod),
               "sitemap lastmod %r is not YYYY-MM-DD" % lastmod)
-    check(set(locs) == set(page_url(p) for p in ALL_PAGES),
+    check(set(locs) == set(page_url(p) for p in names),
           "sitemap URLs %r do not match the generated pages" % sorted(locs))
 
 
@@ -297,7 +304,7 @@ def check_robots(out):
           "robots.txt has no absolute 'Sitemap:' line")
 
 
-def check_llms(out):
+def check_llms(out, names):
     for name in ("llms.txt", "llms-full.txt"):
         path = out / name
         if not check(path.is_file(), "missing " + name):
@@ -305,7 +312,7 @@ def check_llms(out):
         body = path.read_text(encoding="utf-8")
         check(body.startswith("# "), name + " does not open with an H1")
         check(not DASH_RE.search(body), name + " contains an em or en dash")
-        for p in ALL_PAGES:
+        for p in names:
             check(page_url(p) in body, "%s does not list %s" % (name, page_url(p)))
 
 
@@ -437,7 +444,17 @@ def main():
         return 2
 
     parsed = {}
-    for name in ALL_PAGES:
+    articles = sorted("news/" + f.name for f in (out / "news").glob("*.html"))
+    check(articles, "no news articles generated")
+    names = ALL_PAGES + articles
+    try:
+        items = ET.parse(out / "news.xml").findall("./channel/item")
+        links = [item.findtext("link") for item in items]
+        check(len(links) == len(articles) and set(links) == {page_url(p) for p in articles},
+              "RSS items must match published news pages")
+    except (ET.ParseError, OSError) as exc:
+        FAILS.append("news.xml: " + str(exc))
+    for name in names:
         pp = check_page(out, name)
         if pp is not None:
             parsed[name] = pp
@@ -453,9 +470,9 @@ def main():
             check(title.endswith("Virtual Jaguar libretro"),
                   "%s: title %r should end with the site name" % (name, title))
 
-    check_sitemap(out)
+    check_sitemap(out, names)
     check_robots(out)
-    check_llms(out)
+    check_llms(out, names)
     check_404(out)
     for problem in check_cheats(out):
         check(False, problem)

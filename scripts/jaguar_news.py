@@ -1,5 +1,7 @@
 """Render published posts from the portfolio into the Virtual Jaguar news page."""
 import datetime
+from email.utils import format_datetime
+import xml.etree.ElementTree as ET
 import html
 from html.parser import HTMLParser
 import json
@@ -54,40 +56,71 @@ class Article(HTMLParser):
         self.parts.append(html.escape(data, quote=False))
 
 
-def render(body, posts):
+def stories(body, posts):
+    """Collect local news and sanitized blog copies in publication order."""
     intro, marker, local = body.partition('<article class="win"')
     if not marker or not posts:
         raise ValueError("Missing local news or empty Jaguar feed")
-    entries = []
+    entries = {}
     for item in local.split(marker):
-        day = re.search(r'<time datetime="([0-9-]+)"', item)[1]
-        entries.append((datetime.date.fromisoformat(day).isoformat(), marker + item))
-    seen = set()
+        slug = re.search(r'^ id="([a-z0-9-]+)"', item)[1]
+        if slug in entries:
+            raise ValueError("Duplicate local news slug")
+        date = re.search(r'<time datetime="([0-9-]+)"', item)[1]
+        title = html.unescape(re.search(r'<h2>(.*?)</h2>', item)[1])
+        content = re.search(r'<div class="win-body">(.*)</div>\s*</article>', item, re.S)[1]
+        entries[slug] = (datetime.date.fromisoformat(date).isoformat(), title, content, None)
     for post in posts:
         slug = post["slug"]
-        if not re.fullmatch(r"[a-z0-9-]+", slug) or slug in seen:
+        if not re.fullmatch(r"[a-z0-9-]+", slug) or slug in entries:
             raise ValueError("Invalid or duplicate blog slug")
-        seen.add(slug)
         url = BLOG + slug + "/"
         date = datetime.date.fromisoformat(post["date"]).isoformat()
-        title = html.escape(post["title"])
         article = Article(url)
         article.feed(post["body"])
         article.close()
-        if article.stack or not article.parts or not title:
+        if article.stack or not article.parts or not post["title"].strip():
             raise ValueError("Incomplete article: " + slug)
-        entries.append((date, f'''<article class="win" id="{slug}">
-  <h2><a href="#{slug}">{title}</a></h2>
-  <div class="win-body">
-    <p><time datetime="{date}">{date}</time> &middot; Joe Mattiello &middot;
-       <a href="{url}">Original post on joemattiello.dev</a></p>
-    <details class="fold"><summary>Read article</summary>
-      {''.join(article.parts)}
-    </details>
-  </div>
-</article>'''))
-    entries.sort(key=lambda e: e[0], reverse=True)
-    return intro + "\n\n".join(entry for _, entry in entries), entries[0][0]
+        content = (f'<p><time datetime="{date}">{date}</time> &middot; Joe Mattiello &middot; '
+                   f'<a href="{url}">Original post on joemattiello.dev</a></p>\n'
+                   + ''.join(article.parts))
+        entries[slug] = (date, post["title"], content, url)
+    return intro, sorted(entries.items(), key=lambda pair: pair[1][0], reverse=True)
+
+
+def render(body, posts, site_base):
+    intro, entries = stories(body, posts)
+    cards = [intro]
+    pages = {}
+    channel = ET.Element("channel")
+    ET.SubElement(channel, "title").text = "Virtual Jaguar News"
+    ET.SubElement(channel, "link").text = site_base + "news.html"
+    ET.SubElement(channel, "description").text = "Virtual Jaguar development and releases"
+    for slug, (date, title, content, source) in entries:
+        name = f"news/{slug}.html"
+        headline = html.escape(title)
+        text = html.unescape(re.sub(r"<[^>]+>", " ", content.split("</p>", 1)[-1]))
+        summary = " ".join(text.split())
+        if len(summary) > 175:
+            summary = summary[:175].rsplit(" ", 1)[0] + "..."
+        cards.append(f'<article class="win" id="{slug}">\n'
+                     f'  <h2><a href="{name}">{headline}</a></h2>\n'
+                     f'  <div class="win-body"><time datetime="{date}">{date}</time>'
+                     f'<p>{html.escape(summary)}</p></div>\n</article>')
+        meta = dict(nav="News", title=title + " | Virtual Jaguar libretro",
+                    description=summary or title, headline=title, date=date, source=source)
+        pages[name] = (meta, f'<article class="news-story"><a href="news.html#{slug}">All news</a>'
+                       f'<h1>{headline}</h1>{content}</article>')
+        item = ET.SubElement(channel, "item")
+        ET.SubElement(item, "title").text = title
+        ET.SubElement(item, "description").text = summary or title
+        ET.SubElement(item, "link").text = site_base + name
+        ET.SubElement(item, "guid").text = site_base + name
+        day = datetime.datetime.fromisoformat(date).replace(tzinfo=datetime.timezone.utc)
+        ET.SubElement(item, "pubDate").text = format_datetime(day, usegmt=True)
+    rss = ET.Element("rss", version="2.0")
+    rss.append(channel)
+    return "\n".join(cards), pages, ET.tostring(rss, encoding="utf-8", xml_declaration=True)
 
 
 def load(snapshot, live):

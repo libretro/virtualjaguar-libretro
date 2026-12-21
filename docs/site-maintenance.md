@@ -273,3 +273,14 @@ including the six-hour schedule. Publish the feed before enabling this import.
 A failed fetch or invalid article stops deployment and leaves the previous site up.
 Offline builds use site/jaguar.json. Refresh this fixture from the public feed
 and update the backfill test when deliberately refreshing the sample.
+
+## Guides and news URLs
+
+Keep setup guides in GUIDES in scripts/build_site.py and link them from
+the relevant landing pages. Each local article in site/pages/news.html
+needs a stable unique id, heading, byline with an ISO date and win-body.
+Blog slugs share this namespace. All stories get a news/<slug>.html
+permalink, a self-canonical URL, BlogPosting metadata, and a news.xml
+RSS entry. Imported articles credit and link to the original via isBasedOn.
+Keep old news.html fragment IDs on the corresponding cards. The generated
+base element resolves site links and assets from the parent of news/.

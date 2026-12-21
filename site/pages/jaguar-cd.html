@@ -1,0 +1,39 @@
+<!-- title: Atari Jaguar CD emulator and disc setup | Virtual Jaguar libretro -->
+<!-- nav: Jaguar CD -->
+<!-- description: Play Jaguar CD games in Virtual Jaguar. Learn which file to open, how to check multi-session CHDs and how to fix missing tracks or boot problems. -->
+
+<h1>Play Atari Jaguar CD games</h1>
+<p class="lede">Virtual Jaguar runs Jaguar CD games in the <a href="app.html">desktop app</a>
+and in <a href="retroarch.html">RetroArch</a>. The default high-level emulation (HLE)
+starts discs without a separate BIOS file.</p>
+<section class="win">
+  <h2>Open a disc image</h2>
+  <div class="win-body">
+    <ol>
+      <li><a href="download.html">Install Virtual Jaguar</a>. Keep the files from your disc dump together in one folder.</li>
+      <li>Open the disc in the app or choose <strong>Load Content</strong> in RetroArch.
+      For a set of BIN files, select the <code>.cue</code> sheet. It tells the emulator which tracks to read and in what order.</li>
+      <li>For a DiscJuggler dump, open the <code>.cdi</code> directly. For a compressed dump, open the <code>.chd</code>.
+      A single ISO lacks the track layout the core needs.</li>
+    </ol>
+    <figure class="guide-shot"><a href="assets/app_library_cd.png"><img src="assets/app_library_cd.png" width="1280" height="860" loading="lazy" alt="Jaguar CD library with disc badges on Blue Lightning, Myst and other titles"></a>
+    <figcaption>The Jaguar CD tab separates discs from cartridges in the desktop library.</figcaption></figure>
+  </div>
+</section>
+<section class="win">
+  <h2>When a disc fails to boot</h2>
+  <div class="win-body">
+    <h3>Missing track or silent audio</h3>
+    <p>Open the CUE sheet in a text editor. Check each FILE line against the actual BIN filename, including capitalization. Moving just the CUE leaves the audio behind.</p>
+    <h3>CHD missing session information</h3>
+    <p>Jaguar CD games use multiple sessions. Older conversions can lose the boundary between them.
+    Try the original CUE first. If it boots, unpack the <code>jagcd-tools</code> archive from
+    <a href="{{REPO}}/releases/latest">the release assets</a> and run the helper beside the bundled chdman.</p>
+    <pre><code>./jagcd-to-chd "Game (USA).cue"</code></pre>
+    <p>The helper converts the dump and checks the new file. Keep the original until you have verified playback.
+    See the <a href="{{REPO}}/blob/develop/docs/jagcd-chd.md">CHD guide</a> for session and pregap warnings.</p>
+    <h3>Works in HLE but fails with the retail BIOS</h3>
+    <p>A dump with silent pregaps can lack audio used during disc authentication. Return to HLE and compare the
+    <a href="compatibility.html">tested disc results</a>. A successful boot alone does not establish that every level plays correctly.</p>
+  </div>
+</section>
