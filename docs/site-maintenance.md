@@ -96,7 +96,7 @@ All of this is generated in `scripts/build_site.py`; **never hand-write meta
 tags into a page fragment** — that is how tags drift apart page to page.
 
 - Per-page `<title>` and `<meta name="description">` come from the fragment's
-  metadata comments. Subpage titles read `Page — Virtual Jaguar libretro`.
+  metadata comments. Subpage titles read `Page | Virtual Jaguar`.
 - `<link rel="canonical">`, `og:url` and the sitemap `<loc>` are all built from
   `page_url()` so they are byte-identical per page. The home page canonical is
   the directory form (`…/virtualjaguar-libretro/`), subpages are
@@ -118,7 +118,7 @@ tags into a page fragment** — that is how tags drift apart page to page.
   via `json.dumps()` of a dict, so it is valid JSON by construction.
   **No `aggregateRating`/`review`** — we have no such data and will not invent
   any.
-- **sitemap.xml**: one `<url>` per page. `lastmod` is the newest
+- **sitemap.xml**: one `<url>` per page. Articles use the publication date because the feed lacks per-story edit dates. For other pages `lastmod` is the newest
   `git log -1 --format=%cs` across the page's fragment, `style.css`,
   `build_site.py`, and (for the compatibility page) `docs/cd-boot-matrix.md`.
   On a **shallow clone** `git log -1 -- <path>` returns the checkout commit for
@@ -273,3 +273,23 @@ including the six-hour schedule. Publish the feed before enabling this import.
 A failed fetch or invalid article stops deployment and leaves the previous site up.
 Offline builds use site/jaguar.json. Refresh this fixture from the public feed
 and update the backfill test when deliberately refreshing the sample.
+
+## Guides and news URLs
+
+Keep setup guides in GUIDES in scripts/build_site.py and link them from
+the relevant landing pages. Each local article in site/pages/news.html
+needs a stable unique id, heading, byline with an ISO date and win-body.
+Blog slugs share this namespace. All stories get a news/<slug>.html
+permalink, a self-canonical URL, BlogPosting metadata, and a news.xml
+RSS entry. Imported articles credit and link to the original via isBasedOn.
+Keep old news.html fragment IDs on the corresponding cards. The generated
+base element resolves site links and assets from the parent of news/.
+
+## IndexNow
+
+After a successful Pages run the default branch runs indexnow.yml. It reads the
+public key file, sitemap and canonical pages over HTTPS. A cache compares page
+hashes with the last accepted submission. On cache loss it submits all sitemap
+URLs. Failed submissions leave the previous cache intact. Run Notify IndexNow
+on master to retry. Keep scripts/indexnow.py and its public key aligned across
+master and develop. Search Console remains separate.

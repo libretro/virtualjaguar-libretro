@@ -1,0 +1,47 @@
+<!-- title: Virtual Jaguar libretro core setup for RetroArch | Virtual Jaguar -->
+<!-- nav: RetroArch -->
+<!-- description: Install the Virtual Jaguar libretro core in RetroArch, load a Jaguar cartridge or CD, configure controls and troubleshoot missing core or content entries. -->
+
+<h1>Virtual Jaguar in RetroArch</h1>
+<p class="lede">The Virtual Jaguar libretro core adds Atari Jaguar and Jaguar CD support to RetroArch.
+If you prefer a single download with a built-in game library, choose the <a href="app.html">standalone app</a>.</p>
+<section class="win">
+  <h2>Install the core</h2>
+  <div class="win-body">
+    <ol>
+      <li>Open RetroArch and choose <strong>Online Updater &gt; Core Downloader</strong>.</li>
+      <li>Select <strong>Atari - Jaguar (Virtual Jaguar)</strong> and wait for the download to finish.</li>
+      <li>Return to the main menu and choose <strong>Load Core</strong>, then Virtual Jaguar.</li>
+    </ol>
+    <p>If your build lacks the downloader and supports manual installation, find the cores directory under
+    <strong>Settings &gt; Directory &gt; Cores</strong>. Copy the <a href="download.html">core for your platform and CPU</a>
+    there. Use the library ending in <code>.dll</code>, <code>.dylib</code> or <code>.so</code> on desktop.</p>
+    <p>For a manual install, open <strong>Tools and info file</strong> for the same release on the
+    <a href="download.html">download page</a>. Copy <code>virtualjaguar_libretro.info</code> to the folder
+    shown under <strong>Settings &gt; Directory &gt; Core Info</strong>. Restart RetroArch so it can
+    suggest Virtual Jaguar for compatible games.</p>
+  </div>
+</section>
+<section class="win">
+  <h2>Load your first game</h2>
+  <div class="win-body">
+    <p>Choose <strong>Load Content</strong> and browse to your game. A cartridge dump such as <code>.j64</code> or
+    <code>.jag</code> is a simple first test. If RetroArch asks for a core, select Virtual Jaguar.
+    The default settings need no external BIOS.</p>
+    <p>For discs, open the <code>.cue</code>, <code>.cdi</code> or multi-session <code>.chd</code> file.
+    See <a href="jaguar-cd.html">Jaguar CD setup</a> for track and conversion issues.</p>
+    <p>If a playlist scan misses a game, try loading it directly. If the core is missing from the suggested list,
+    update the core info files in Online Updater or check the manual info file location above.</p>
+  </div>
+</section>
+<section class="win">
+  <h2>Map the Jaguar keypad</h2>
+  <div class="win-body">
+    <p>With a game running, open <strong>Quick Menu &gt; Controls &gt; Port 1 Controls</strong>.
+    Match the keypad actions your game uses to spare buttons. Under <strong>Manage Remap Files</strong>,
+    save a game remap to keep that layout specific to this title.</p>
+    <p>Start with the defaults under <strong>Quick Menu &gt; Core Options</strong>.
+    Compare one setting at a time against the <a href="compatibility.html">compatibility list</a>.
+    The <a href="{{DOCS_URL}}">Libretro manual</a> lists supported devices and core options.</p>
+  </div>
+</section>

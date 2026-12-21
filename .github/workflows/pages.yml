@@ -18,6 +18,7 @@ on:
       - 'tools/cheat-import/**'
       - 'scripts/build_site.py'
       - 'scripts/jaguar_news.py'
+      - 'scripts/indexnow.py'
       - 'scripts/test_jaguar_news.py'
       - 'scripts/check_site.py'
       - 'scripts/check_downloads.py'
