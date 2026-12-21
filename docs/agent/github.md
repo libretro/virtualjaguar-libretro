@@ -128,35 +128,36 @@ Key setup: `app/packaging/README.md`, "Signed checksums" / "Signed AppImages".
 Savestate version policy: one bump per release (all in-flight changes share the version);
 develop breakage OK.
 
-## The website is NOT published by this repo's `pages.yml`
+## Publishing virtualjaguar.org
 
-Live site: **https://jaguar.provenance-emu.com/**, built from `site/pages/*.html` +
-`scripts/build_site.py` on **`develop`**.
-
-**A green `Deploy Pages` run here is NOT evidence the site updated.** The libretro org's Pages
-config redirects every project site to `www.libretro.com/<repo>/`, which 404s — so this repo's
-`pages.yml` deploys, reports success, and publishes to a dead path.
-
-Real publisher: **`Publish site` (workflow id `329140069`) on the
-`Provenance-Emu/virtualjaguar-libretro` fork**, branch `provenance`. Checks out
-`libretro/…@develop` (`fetch-depth: 0` — generator derives sitemap `lastmod` from per-file git
-dates, refuses a shallow clone), builds, deploys to the fork's Pages with the verified domain.
-Trigger: cron `17 * * * *` (hourly) + `workflow_dispatch`. A change merged to `develop` goes live
-up to an hour later. Publish immediately:
+GitHub Pages serves **https://virtualjaguar.org/** from this repository.
+The Pages workflow builds site pushes from the triggering commit on `develop`.
+Scheduled runs start on `master` and explicitly check out `develop` so they
+cannot republish an earlier release's URLs. Use the same source for a manual deploy:
 
 ```bash
-gh workflow run 329140069 --repo Provenance-Emu/virtualjaguar-libretro --ref provenance
+gh workflow run pages.yml --repo libretro/virtualjaguar-libretro --ref develop
 ```
 
-Verify against the live domain, not workflow status:
+The IndexNow listener runs on master after successful develop or master
+deployments. A missing cache initializes the baseline by submitting all current
+pages. Later runs include changed pages and removals from the previous snapshot.
+Check the domain assignment before changing the target.
 
 ```bash
-curl -sI https://jaguar.provenance-emu.com/ | grep -i last-modified
+gh api repos/libretro/virtualjaguar-libretro/pages --jq .cname  # virtualjaguar.org
+gh api repos/Provenance-Emu/virtualjaguar-libretro/pages --jq .cname  # jaguar.provenance-emu.com
 ```
 
-That timestamp tracks the fork's last publish; if it predates your `develop` commit the site is
-stale. Responses carry `cache-control: max-age=600` — polling past ~10 min with unchanged
-`last-modified` means content is old, not cached. Local preview: `python3 scripts/build_site.py`
+Verify the public canonical URL, sitemap and robots file after deployment:
+
+```bash
+curl -fsSL https://virtualjaguar.org/ | grep 'rel="canonical"'
+curl -fsSL https://virtualjaguar.org/sitemap.xml | grep '<loc>'
+curl -fsSL https://virtualjaguar.org/robots.txt | grep '^Sitemap:'
+```
+
+Local preview from a develop checkout: `python3 scripts/build_site.py`
 → `_site/`; `scripts/check_site.py` asserts canonical/`og:url`/sitemap/robots agree with
 `SITE_BASE` (override `VJ_SITE_BASE`).
 
