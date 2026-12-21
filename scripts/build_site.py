@@ -1853,6 +1853,8 @@ def head_meta(page_name, meta, ctx):
         % ICON_DIR,
     ]
     if page_name == "index.html":
+        if url == "https://virtualjaguar.org/":
+            out.append('<meta name="msvalidate.01" content="EA83B7256B8ED720242B844ED1FD7BF5" />')
         data = software_application_ld(ctx["version"], share["url"], desc)
     elif "headline" in meta:
         data = {"@context": "https://schema.org", "@type": "BlogPosting",
