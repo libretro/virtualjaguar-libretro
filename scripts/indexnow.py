@@ -1,5 +1,6 @@
 """Notify IndexNow of live Virtual Jaguar sitemap changes after deployment."""
 import hashlib
+from html.parser import HTMLParser
 import json
 from pathlib import Path
 import re
@@ -19,6 +20,27 @@ def read(url):
         return response.read()
 
 
+class Canonicals(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.in_head = False
+        self.urls = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "head":
+            self.in_head = True
+        if tag == "body":
+            self.in_head = False
+        if self.in_head and tag == "link":
+            fields = dict(attrs)
+            if "canonical" in (fields.get("rel") or "").lower().split():
+                self.urls.append(fields.get("href"))
+
+    def handle_endtag(self, tag):
+        if tag == "head":
+            self.in_head = False
+
+
 def snapshot():
     if read(BASE + KEY + ".txt").decode().strip() != KEY:
         raise ValueError("Public IndexNow proof does not match")
@@ -31,7 +53,10 @@ def snapshot():
         if not re.fullmatch(re.escape(BASE) + r"(?:(?:news/)?[a-z0-9-]+\.html)?", url):
             raise ValueError("Unexpected sitemap URL")
         content = read(url)
-        if f'rel="canonical" href="{url}"'.encode() not in content:
+        parser = Canonicals()
+        parser.feed(content.decode("utf-8"))
+        parser.close()
+        if parser.urls != [url]:
             raise ValueError("Unexpected canonical URL for " + url)
         current[url] = hashlib.sha256(content).hexdigest()
     return current

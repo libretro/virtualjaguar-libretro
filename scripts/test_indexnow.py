@@ -17,11 +17,14 @@ class Notifications(unittest.TestCase):
     @patch("indexnow.read")
     def test_public_pages(self, read):
         sitemap = f'<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>{ix.BASE}</loc></url></urlset>'
-        read.side_effect = [ix.KEY.encode(), sitemap.encode(), f'rel="canonical" href="{ix.BASE}"'.encode()]
+        link = f'<link href="{ix.BASE}" rel="canonical">'
+        read.side_effect = [ix.KEY.encode(), sitemap.encode(), f"<head>{link}</head>".encode()]
         self.assertEqual(list(ix.snapshot()), [ix.BASE])
-        read.side_effect = [ix.KEY.encode(), sitemap.encode(), b"stale"]
-        with self.assertRaises(ValueError):
-            ix.snapshot()
+        for stale in ["stale", f"<head><!--{link}--></head>", f"<body>{link}</body>",
+                      f"<head>{link}{link}</head>"]:
+            read.side_effect = [ix.KEY.encode(), sitemap.encode(), stale.encode()]
+            with self.assertRaises(ValueError):
+                ix.snapshot()
 
 
 if __name__ == "__main__":
