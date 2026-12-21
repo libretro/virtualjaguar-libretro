@@ -268,50 +268,56 @@ jobs:
           path: out/*-direct-setup.exe
           if-no-files-found: error
 
-  assets:
+  feeds:
     needs: [metadata, mac, installers]
+    permissions:
+      contents: read
+      actions: write
     runs-on: ubuntu-latest
-    environment: direct-updates
-    outputs:
-      mac: ${{ steps.upload.outputs.mac }}
-      x64: ${{ steps.upload.outputs.x64 }}
-      arm64: ${{ steps.upload.outputs.arm64 }}
+    timeout-minutes: 155
+    env:
+      BUILD: ${{ needs.metadata.outputs.sequence }}
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v8
+      - name: Signal that the three native packages are ready
+        run: echo "$GITHUB_SHA" > ready.txt
+      - uses: actions/upload-artifact@v7
         with:
-          pattern: desktop-direct-*
-          merge-multiple: true
-          path: assets
-      - name: Sign the final bytes and publish immutable downloads
-        id: upload
-        env:
-          GH_TOKEN: ${{ secrets.VJ_UPDATE_FEED_TOKEN }}
-          MAC_KEY: ${{ secrets[format('VJ_SPARKLE_{0}_PEM', github.ref_type == 'tag' && 'STABLE' || 'NIGHTLY')] }}
-          WIN_KEY: ${{ secrets[format('VJ_WINSPARKLE_{0}_PEM', github.ref_type == 'tag' && 'STABLE' || 'NIGHTLY')] }}
-          MAC_PUBLIC: ${{ github.ref_type == 'tag' && vars.VJ_SPARKLE_STABLE_KEY || vars.VJ_SPARKLE_NIGHTLY_KEY }}
-          WIN_PUBLIC: ${{ github.ref_type == 'tag' && vars.VJ_WINSPARKLE_STABLE_KEY || vars.VJ_WINSPARKLE_NIGHTLY_KEY }}
-          BUILD: ${{ needs.metadata.outputs.sequence }}
-          TAG: ${{ needs.metadata.outputs.tag }}
-        run: bash scripts/release/direct-assets.sh
-
-  feeds:
-    needs: [metadata, assets]
-    permissions:
-      contents: read
-      actions: write
-    uses: ./.github/workflows/publish-direct-updates.yml
-    secrets: inherit
-    with:
-      channel: ${{ needs.metadata.outputs.channel }}
-      build: ${{ needs.metadata.outputs.sequence }}
-      display_version: ${{ needs.metadata.outputs.version }}
-      macos_signature: ${{ needs.assets.outputs.mac }}
-      windows_x64_signature: ${{ needs.assets.outputs.x64 }}
-      windows_arm64_signature: ${{ needs.assets.outputs.arm64 }}
-      publish: true
+          name: direct-ready
+          overwrite: true
+          path: ready.txt
+          if-no-files-found: error
+      - name: Wait for the protected publisher to verify and commit all three feeds
+        timeout-minutes: 60
+        run: |
+          set -euo pipefail
+          while :; do
+            sha=$(gh api "repos/$REPOSITORY/commits/feeds" --jq .sha)
+            url="https://raw.githubusercontent.com/$REPOSITORY/$sha"
+            if [[ "$(curl -fsSL --max-time 20 "$url/published/$CHANNEL" || true)" == "$GITHUB_RUN_ID" ]]; then break; fi
+            sleep 60
+          done
+          mkdir candidates
+          curl -fsSL "$url/updates/macos/$CHANNEL/appcast.xml" -o candidates/macos.xml
+          for arch in x64 arm64; do
+            curl -fsSL "$url/updates/windows/$CHANNEL-$arch.xml" -o "candidates/windows-$arch.xml"
+          done
+          python3 scripts/release/stage-update-feeds.py "$CHANNEL" "$REPOSITORY" candidates publication
+          grep -Fq "VirtualJaguar-$CHANNEL-$BUILD-windows-x64-direct-setup.exe" candidates/windows-x64.xml
+      - name: Refresh the site and check the live XML
+        timeout-minutes: 90
+        run: |
+          set -euo pipefail
+          gh workflow run pages.yml --repo "$GITHUB_REPOSITORY" --ref develop
+          for path in "macos/$CHANNEL/appcast.xml" "windows/$CHANNEL-x64.xml" "windows/$CHANNEL-arm64.xml"; do
+            until curl -fsSL --max-time 20 "https://virtualjaguar.org/updates/$path" -o live.xml &&
+              cmp -s "publication/updates/$path" live.xml; do
+              sleep 20
+            done
+          done
 
   downloads:
     needs: [metadata, feeds]
