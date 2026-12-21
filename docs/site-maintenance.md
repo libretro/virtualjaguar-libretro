@@ -284,3 +284,12 @@ permalink, a self-canonical URL, BlogPosting metadata, and a news.xml
 RSS entry. Imported articles credit and link to the original via isBasedOn.
 Keep old news.html fragment IDs on the corresponding cards. The generated
 base element resolves site links and assets from the parent of news/.
+
+## IndexNow
+
+After a successful Pages run the default branch runs indexnow.yml. It reads the
+public key file, sitemap and canonical pages over HTTPS. A cache compares page
+hashes with the last accepted submission. On cache loss it submits all sitemap
+URLs. Failed submissions leave the previous cache intact. Run Notify IndexNow
+on master to retry. Keep scripts/indexnow.py and its public key aligned across
+master and develop. Search Console remains separate.

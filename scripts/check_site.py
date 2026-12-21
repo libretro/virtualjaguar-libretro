@@ -67,6 +67,7 @@ def check(cond, msg):
 class PageParser(HTMLParser):
     def __init__(self):
         HTMLParser.__init__(self, convert_charrefs=True)
+        self.ids = set()
         self.h1 = 0
         self.imgs = []
         self.links = []
@@ -81,6 +82,8 @@ class PageParser(HTMLParser):
 
     def handle_starttag(self, tag, attrs):
         a = dict(attrs)
+        if a.get("id"):
+            self.ids.add(a["id"])
         if tag == "html":
             self.lang = a.get("lang")
         elif tag == "h1":
@@ -210,6 +213,8 @@ def check_page(out, name):
         if want == "SoftwareApplication":
             check(re.match(r"^\d+\.\d+\.\d+", data.get("softwareVersion", "")),
                   "%s: softwareVersion %r" % (name, data.get("softwareVersion")))
+            check(data.get("publisher", {}).get("url") == SITE_BASE,
+                  "%s: incorrect project URL" % name)
             check(data.get("isAccessibleForFree") is True,
                   "%s: isAccessibleForFree is not true" % name)
             check("gpl-3.0" in data.get("license", ""),
@@ -458,6 +463,13 @@ def main():
         pp = check_page(out, name)
         if pp is not None:
             parsed[name] = pp
+
+    for name, pp in parsed.items():
+        for href in pp.links:
+            target, fragment = urldefrag(href)
+            if fragment and (target or name) in parsed:
+                check(fragment in parsed[target or name].ids,
+                      "%s: missing anchor %s" % (name, href))
 
     titles = dict((n, p.title.strip()) for n, p in parsed.items())
     descs = dict((n, p.meta.get("description")) for n, p in parsed.items())

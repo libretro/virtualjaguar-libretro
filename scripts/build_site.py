@@ -42,6 +42,7 @@ that is a hard rule, see docs/site-maintenance.md.
 
 import argparse
 import jaguar_news
+import indexnow
 import datetime
 import html
 import json
@@ -104,12 +105,8 @@ def nightly_blocks(text, absent):
 # the <link rel=canonical>, og:url and the sitemap <loc> must come out
 # byte-identical -- a mismatch between those three is the classic own-goal.
 #
-# Default: virtualjaguar.org, GitHub Pages on the Provenance-Emu fork
-# with a verified custom domain (the old jaguar.provenance-emu.com host
-# redirects there).  The libretro org's own Pages routing sends
-# this repo's site to www.libretro.com/virtualjaguar-libretro/, which that
-# host does not serve (404) and only a libretro org owner can fix; if that
-# ever changes, migrate by flipping VJ_SITE_BASE.  Keep the trailing slash.
+# GitHub Pages publishes the libretro repository at virtualjaguar.org.
+# Set VJ_SITE_BASE for previews. Keep the trailing slash.
 import os as _os
 SITE_BASE = _os.environ.get(
     "VJ_SITE_BASE", "https://virtualjaguar.org/")
@@ -124,9 +121,8 @@ LIBRETRO_DOCS = "https://docs.libretro.com/library/virtual_jaguar/"
 LIBRETRO_DOCS_OPTIONS = LIBRETRO_DOCS + "#core-options"
 
 # The Provenance family of emulator sites this showcase is published
-# alongside (virtualjaguar.org is hosted by Provenance).  Source of
+# alongside.  Source of
 # truth: provenance-emu.github.io/data/family.yml.  Keep in sync by hand.
-PROVENANCE_ORG_ID = "https://provenance-emu.com/#organization"
 FAMILY = [
     ("Provenance", "https://provenance-emu.com/",
      "Multi-system retro emulator for iOS, tvOS and macOS"),
@@ -184,7 +180,8 @@ PAGES = ["index.html", "download.html", "app.html", "compatibility.html",
 # Legal pages: built, in the sitemap and checked like any other page, but kept
 # out of the primary nav -- they are linked from the footer instead.
 LEGAL_PAGES = ["privacy.html", "terms.html"]
-GUIDES = ["jaguar-cd.html", "retroarch.html"]
+GUIDES = ["getting-started.html", "jaguar-cd.html", "retroarch.html",
+          "windows.html", "mac.html", "linux.html", "faq.html", "history.html"]
 ALL_PAGES = PAGES + GUIDES + LEGAL_PAGES
 
 EXPECTED_HEADER = ["Title", "Mode", "Score", "Stage", "Watchdog", "PC evidence"]
@@ -1771,7 +1768,9 @@ def software_application_ld(version, share_url, description):
         "@context": "https://schema.org",
         "@type": "SoftwareApplication",
         "name": SITE_NAME,
-        "alternateName": "virtualjaguar_libretro",
+        "alternateName": ["Virtual Jaguar libretro", "virtualjaguar_libretro"],
+        "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"},
+        "sameAs": [REPO_URL, LIBRETRO_DOCS],
         "description": description,
         "applicationCategory": "GameApplication",
         "applicationSubCategory": "Emulator",
@@ -1791,13 +1790,12 @@ def software_application_ld(version, share_url, description):
             "name": "Virtual Jaguar core documentation (docs.libretro.com)",
             "url": LIBRETRO_DOCS,
         },
-        # The showcase site is published by Provenance; the Organization node
-        # itself lives on provenance-emu.com and is referenced by @id.
         "publisher": {
             "@type": "Organization",
-            "@id": PROVENANCE_ORG_ID,
-            "name": "Provenance",
-            "url": "https://provenance-emu.com/",
+            "@id": SITE_BASE + "#project",
+            "name": "Virtual Jaguar",
+            "url": SITE_BASE,
+            "sameAs": [REPO_URL],
         },
     }
 
@@ -1909,6 +1907,9 @@ def layout(page_name, meta, body, nav_items, ctx):
 <footer class="site-footer"><div class="inner">
   <p>
     Virtual Jaguar. GPLv3.
+    <a href="getting-started.html">Getting started</a> &middot;
+    <a href="faq.html">FAQ</a> &middot;
+    <a href="history.html">History</a> &middot;
     <a href="jaguar-cd.html">Jaguar CD</a> &middot;
     <a href="retroarch.html">RetroArch</a> &middot;
     <a href="news.xml">RSS</a> &middot;
@@ -2208,6 +2209,7 @@ def main():
     if cheats_src.is_dir():
         shutil.copytree(cheats_src, out / "cheats")
     (out / ".nojekyll").write_text("")
+    (out / (indexnow.KEY + ".txt")).write_text(indexnow.KEY, encoding="ascii")
 
     nav_items = []
     frags = {}
