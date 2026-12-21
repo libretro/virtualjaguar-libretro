@@ -78,7 +78,7 @@ jobs:
             case "$arch" in arm64) triple=aarch64-apple-darwin ;; *) triple=x86_64-apple-darwin ;; esac
             cmake -S app -B "build-direct-$arch" -DCMAKE_BUILD_TYPE=Release \
               -DCMAKE_OSX_ARCHITECTURES="$arch" -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0 \
-              -DVJ_MAC_DIRECT_SPARKLE_SDK="$sdk" -DVJ_APP_SIGN_DEV_BUILD=OFF \
+              -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON -DVJ_MAC_DIRECT_SPARKLE_SDK="$sdk" -DVJ_APP_SIGN_DEV_BUILD=OFF \
               -DVJ_APP_BUILD_TESTS=OFF -DVJ_APP_FETCH_LIBRASHADER=OFF \
               -DVJ_LIBRASHADER_LIB="$PWD/librashader/librashader-$triple/librashader.dylib" \
               -DVJ_PACKAGE_VERSION="$VERSION" -DVJ_BUILD_CHANNEL="$build_channel"
@@ -86,7 +86,6 @@ jobs:
             cmake --install "build-direct-$arch" --config Release --prefix "$PWD/direct-$arch"
           done
           bash "$packaging/make-universal.sh" direct-arm64 direct-x86_64 direct-universal
-          mkdir dist
           bash "$packaging/sparkle-app.sh" direct-universal "dist/Virtual Jaguar.app" "$VERSION" "$CHANNEL" "$SEQUENCE" 12.0 "$sdk" "$PUBLIC_KEY"
       - name: Developer ID sign, notarize and staple the app
         id: devid
