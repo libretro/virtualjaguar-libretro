@@ -21,7 +21,8 @@ class Notifications(unittest.TestCase):
         read.side_effect = [ix.KEY.encode(), sitemap.encode(), f"<head>{link}</head>".encode()]
         self.assertEqual(list(ix.snapshot()), [ix.BASE])
         for stale in ["stale", f"<head><!--{link}--></head>", f"<body>{link}</body>",
-                      f"<head>{link}{link}</head>"]:
+                      f"<head>{link}{link}</head>", f"<body><head>{link}</head></body>",
+                      f"<head></head><head>{link}</head>"]:
             read.side_effect = [ix.KEY.encode(), sitemap.encode(), stale.encode()]
             with self.assertRaises(ValueError):
                 ix.snapshot()

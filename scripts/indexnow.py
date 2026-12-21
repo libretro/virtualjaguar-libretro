@@ -25,12 +25,16 @@ class Canonicals(HTMLParser):
         super().__init__()
         self.in_head = False
         self.urls = []
+        self.head_finished = False
 
     def handle_starttag(self, tag, attrs):
         if tag == "head":
+            if self.in_head or self.head_finished:
+                raise ValueError("Unexpected second or misplaced head")
             self.in_head = True
         if tag == "body":
             self.in_head = False
+            self.head_finished = True
         if self.in_head and tag == "link":
             fields = dict(attrs)
             if "canonical" in (fields.get("rel") or "").lower().split():
@@ -39,6 +43,7 @@ class Canonicals(HTMLParser):
     def handle_endtag(self, tag):
         if tag == "head":
             self.in_head = False
+            self.head_finished = True
 
 
 def snapshot():
