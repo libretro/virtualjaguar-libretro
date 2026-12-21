@@ -213,7 +213,7 @@ Virtual Jaguar -- installer / updater for the RetroArch core and the app.
   https://github.com/libretro/virtualjaguar-libretro
 
   --what core|app|both             what to install or update (--core --app --both)
-  --channel latest|nightly|<tag>   which build (default: latest)
+  --channel latest|nightly|prerelease|<tag>   which build (stable/release = latest)
   --dest <dir>                     core: install here, skip frontend discovery
   --app-dest <dir>                 app: Applications dir (macOS) / bin dir (Linux)
   --app-format zip|appimage|deb   app package (default: zip / appimage)
@@ -273,7 +273,8 @@ trap 'command rm -rf "$WORK"' EXIT INT TERM
 release_url() {
   # release_url <file> -> URL of that file on the selected channel
   case "$CHANNEL" in
-    latest)  printf '%s/latest/download/%s' "$BASE" "$1" ;;
+    latest|stable|release) printf '%s/latest/download/%s' "$BASE" "$1" ;;
+    prerelease) printf '%s/download/release-candidate/%s' "$BASE" "$1" ;;
     nightly) printf '%s/download/%s/%s' "$BASE" "$NIGHTLY_TAG" "$1" ;;
     *)       printf '%s/download/%s/%s' "$BASE" "$CHANNEL" "$1" ;;
   esac
@@ -930,13 +931,37 @@ linux_app_arch() {
   return 0
 }
 
+# A rolling core update can leave an earlier desktop package attached.
+# Only accept that exact nightly filename under its own signed manifest.
+# app_install runs in a subshell after the core, so this cannot change
+# which checksum list the core uses. Never roll back a scheduled install.
+retained_nightly() {
+  case "$CHANNEL" in nightly|"$NIGHTLY_TAG") ;; *) return 1 ;; esac
+  [ "${VJ_SCHEDULED_UPDATE:-0}" != 1 ] || return 1
+  [ -n "$MINISIGN_PUBKEY" ] && command -v minisign >/dev/null 2>&1 || return 1
+  AASSET="${PRE}nightly${SUF}"
+  for ext in sums sums.minisig; do
+    curl -fsSL --retry 3 -o "$WORK/$ext" "$(release_url "$AASSET.$ext")" 2>/dev/null || return 1
+  done
+  minisign -Vm "$WORK/sums" -x "$WORK/sums.minisig" -P "$MINISIGN_PUBKEY" -q >/dev/null 2>&1 ||
+    die "Retained nightly signature verification failed. The app was left unchanged."
+  command mv -f "$WORK/sums" "$WORK/SHA256SUMS.txt" || die "Cannot read retained checksums."
+  sums_hash "$AASSET" >/dev/null || die "Retained manifest does not cover $AASSET."
+  note "The current build lacks this app. Using the last signed nightly for this platform."
+}
+
 app_no_build() {
   # app_no_build <why> -- the graceful "nothing to install" exit
   say ""
   say "  ${B}No app build is published for this channel yet.${R}"
   say "  $1"
-  say "  The standalone app ships from v4.0.  To get the core now:  $SELF --core"
-  [ "$CHANNEL" = nightly ] || say "  Try the nightly channel:  $SELF --app --channel nightly"
+  case "$CHANNEL" in
+    nightly|"$NIGHTLY_TAG")
+      say "  Retry after the next app build or use --channel latest for stable."
+      say "  Manual recovery of a retained nightly requires minisign."
+      return 3 ;;
+  esac
+  say "  Try the nightly channel:  $SELF --app --channel nightly"
   return 3
 }
 
@@ -1002,8 +1027,8 @@ app_install() {
     return 3
   fi
   check_sums_provenance
-  AASSET=$(sums_find "$PRE" "$SUF") || {
-    app_no_build "The '$CHANNEL' release has no file named ${PRE}*${SUF}."
+  AASSET=$(sums_find "$PRE" "$SUF") || retained_nightly || {
+    app_no_build "The '$CHANNEL' checksum list has no entry for ${PRE}*${SUF}."
     return 3
   }
   AHASH=$(sums_hash "$AASSET") || die "SHA256SUMS.txt is malformed (no hash for $AASSET)."
@@ -1408,7 +1433,7 @@ if [ -z "$WHAT" ]; then
     [ -n "$INST_KIND" ] && _def=3
     step "What do you want to install?"
     say "  1) the RetroArch core      ${D}for RetroArch, RetroPie, Lakka ...${R}"
-    say "  2) the Virtual Jaguar app  ${D}standalone, no RetroArch needed (from v4.0)${R}"
+    say "  2) the Virtual Jaguar app  ${D}standalone, no RetroArch needed${R}"
     say "  3) both"
     [ -n "$INST_KIND" ] && note "app found: $INST_PATH ${INST_VER:+(version $INST_VER)}"
     case "$(ask '  Number' "$_def")" in

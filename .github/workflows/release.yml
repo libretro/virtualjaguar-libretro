@@ -1383,6 +1383,21 @@ jobs:
           echo "body_file=$BODY_FILE" >> "$GITHUB_OUTPUT"
           echo "short_sha=$SHORT_SHA" >> "$GITHUB_OUTPUT"
 
+      # --clobber leaves older packages attached when a platform fails.
+      # Keep a copy of each installed package's original signed list beside
+      # it so install.sh can still verify it after a core-only refresh.
+      - name: Keep signed nightly checksums with desktop packages
+        if: github.ref == 'refs/heads/develop'
+        run: |
+          cd release
+          if [[ -s SHA256SUMS.txt.minisig ]]; then
+            for asset in VirtualJaguar-nightly-macos-universal.zip VirtualJaguar-nightly-linux-*.AppImage virtualjaguar_nightly_*.deb; do
+              [[ -f "$asset" ]] || continue
+              command cp -f SHA256SUMS.txt "$asset.sums"
+              command cp -f SHA256SUMS.txt.minisig "$asset.sums.minisig"
+            done
+          fi
+
       - name: Move the rolling tag
         # Moves the tag when it exists, creates it on a lane's first run, and
         # reports each failure for what it was (the script has the cases;
