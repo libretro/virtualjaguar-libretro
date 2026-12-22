@@ -4,6 +4,19 @@ import indexnow as ix
 
 
 class Notifications(unittest.TestCase):
+    @patch("indexnow.urlopen")
+    def test_public_request_identity(self, open_url):
+        response = open_url.return_value.__enter__.return_value
+        response.url = ix.BASE
+        response.read.return_value = b"published"
+        self.assertEqual(ix.read(ix.BASE), b"published")
+        request = open_url.call_args.args[0]
+        self.assertEqual(request.full_url, ix.BASE)
+        self.assertIn("VirtualJaguar-SitePublishCheck", request.get_header("User-agent"))
+        response.url = ix.BASE + "index.html"
+        with self.assertRaises(ValueError):
+            ix.read(ix.BASE)
+
     def test_proof_key(self):
         self.assertRegex(ix.KEY, r"^[0-9a-f]{32}$")
 
@@ -17,6 +30,16 @@ class Notifications(unittest.TestCase):
         with self.assertRaises(ix.HTTPError):
             ix.retry(ix.stable_snapshot)
         self.assertEqual(sleep.call_count, 2)
+
+    def test_edge_script_variation(self):
+        beacon = b'<script type="module" src="https://static.cloudflareinsights.com/beacon.min.js/v1"></script>'
+        params = b'<script>window.__CF$cv$params={r:1}</script>'
+        page = b'<main>News</main>'
+        first = page + beacon + b'\n' + params
+        second = page + params.replace(b'1', b'2') + beacon + b'\n'
+        self.assertEqual(ix.page_digest(first), ix.page_digest(second))
+        self.assertNotEqual(ix.page_digest(first), ix.page_digest(second.replace(b'News', b'App')))
+        self.assertNotEqual(ix.page_digest(first), ix.page_digest(second + b'<script>app()</script>'))
 
     def test_delta(self):
         prior = {ix.BASE: "a", ix.BASE + "old.html": "b", "https://other.com/": "c"}
