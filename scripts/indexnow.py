@@ -16,7 +16,9 @@ STATE = Path(".indexnow/pages.json")
 
 
 def read(url):
-    with urlopen(url, timeout=20) as response:
+    # Cloudflare rejects the default Python-urllib agent on the public site.
+    request = Request(url, headers={"User-Agent": f"VirtualJaguar-SitePublishCheck/1.0 (+{BASE})"})
+    with urlopen(request, timeout=20) as response:
         if response.url != url:
             raise ValueError("Unexpected redirect for " + url)
         return response.read()
@@ -50,6 +52,15 @@ class Canonicals(HTMLParser):
             self.head_finished = True
 
 
+def page_digest(content):
+    # Cloudflare varies both the script order and request identifiers. Only
+    # normalize injected scripts for comparison, after validating the raw HTML.
+    content = re.sub(
+        rb'<script(?:>window\.__CF\$cv\$params=|[^>]* src="https://static\.cloudflareinsights\.com/beacon\.min\.js[^"]*"[^>]*>)'
+        rb'.*?</script>\n?', b'', content, flags=re.DOTALL)
+    return hashlib.sha256(content).hexdigest()
+
+
 def snapshot():
     if read(BASE + KEY + ".txt").decode().strip() != KEY:
         raise ValueError("Public IndexNow proof does not match")
@@ -70,7 +81,7 @@ def snapshot():
         parser.close()
         if not parser.head_finished or parser.urls != [url]:
             raise ValueError("Unexpected canonical URL for " + url)
-        current[url] = hashlib.sha256(content).hexdigest()
+        current[url] = page_digest(content)
     return current
 
 
