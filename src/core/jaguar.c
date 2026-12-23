@@ -1791,7 +1791,7 @@ void JaguarReset(void)
     * boot (up to a field).  A savestate load restores its own value
     * after this. */
    busArbiter.m68k_pending_stall = 0;
-   busArbiter.m68k_irq_prio = 0;
+   bus_arbiter_irq_reset();
 
    /* CD boot strategies (HLE/BIOS) hold per-run state (auth-bypass
     * installed flag, boot-stub-injected flag, HLE active flag, etc.)
@@ -2380,7 +2380,7 @@ static void M68KExecuteWithStalls(uint32_t cycles)
     * zero and this branch never runs, so pure-default behavior is
     * unchanged. */
    /* Measured mode, CPU interrupt outstanding: from TOM's request until
-    * the handler writes INT2 the 68K is at "CPU under interrupt" bus
+    * the handler has written INT2 and returned the 68K is at "CPU under interrupt" bus
     * priority, above the GPU and the blitter (JTRM bus priority list),
     * so what a blit or RISC traffic is owed does not hold it off: the
     * handler runs now and the debt is paid after it.  This is what keeps

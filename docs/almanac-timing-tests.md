@@ -100,7 +100,7 @@ a check.
 | `tom_dram_store` | 4.2 | 6 enabled, 27 measured | the emulator charges a store like a load |
 | `tom_cart_load` | 24.4 (5-clock Skunkboard) | 6 enabled, 27 measured | GPU long load from the cartridge; the measured mode is 11% over, one point outside the tolerance |
 | `op_line_320x16bpp` | about 260 a line | not driven | the line total needs the object list walk in `op.c`, which the test does not link |
-| `bus_priority` | refresh > OP > Jerry > 68000 in an interrupt > Tom > blitter > 68000 | not driven | the arbiter has no priority table to query; the order is applied in `jaguar.c` and `blitter_mmio.c` |
+| `bus_priority` | refresh > OP > Jerry > 68000 in an interrupt > Tom > blitter > 68000 | not driven | the arbiter has no priority table to query; the order is applied in `jaguar.c` and `blitter_mmio.c`. The interrupt rank lasts until the handler's RTE, as measured (`test_irq_cascade`, cascade 7) |
 
 The GPU rows were the large ones: the measured mode charged a GPU access to
 DRAM or ROM 55 clocks (`gpu_pct` 1100), more than twice the published figure

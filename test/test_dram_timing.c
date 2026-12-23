@@ -331,6 +331,13 @@ int main(void)
             busArbiter.m68k_irq_prio = 0;
             bus_arbiter_measured_state_load(blob);
             check(busArbiter.m68k_irq_prio == 1, "BAM1: load restores the interrupt priority flag");
+            busArbiter.m68k_irq_handler = M68K_HANDLER_RESUMED;
+            bus_arbiter_measured_state_save(blob);
+            bus_arbiter_irq_reset();
+            bus_arbiter_measured_state_load(blob);
+            check(busArbiter.m68k_irq_prio == 1
+                  && busArbiter.m68k_irq_handler == M68K_HANDLER_RESUMED,
+                  "BAM1: load restores a handler that has written INT2");
             blob[12] = 0;
             bus_arbiter_measured_state_load(blob);
             check(busArbiter.m68k_irq_prio == 0, "BAM1: a clear flag loads clear");
