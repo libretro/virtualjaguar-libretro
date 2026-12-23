@@ -536,6 +536,9 @@ void bus_arbiter_irq_request(void)
 
 void bus_arbiter_irq_enter(void)
 {
+    /* Raised here too: a request that arrived in the previous handler
+     * before its INT2 lost its priority to that handler's RTE. */
+    busArbiter.m68k_irq_prio = 1;
     busArbiter.m68k_irq_handler = M68K_HANDLER_RUNNING;
 }
 

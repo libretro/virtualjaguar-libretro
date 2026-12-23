@@ -348,6 +348,26 @@ int main(void)
                   "BAM1: a state without the chunk loads with no interrupt outstanding");
         }
 
+        /* CPU interrupt priority: a second request that lands inside a
+         * handler, before its INT2 write, still gets its own priority. */
+        bus_arbiter_irq_reset();
+        bus_arbiter_irq_request();
+        bus_arbiter_irq_enter();
+        bus_arbiter_irq_request();
+        bus_arbiter_irq_resume();
+        check(busArbiter.m68k_irq_prio == 1, "irq priority: INT2 in a handler keeps it");
+        bus_arbiter_irq_mask(7);
+        check(busArbiter.m68k_irq_prio == 1, "irq priority: a raised mask keeps it");
+        bus_arbiter_irq_mask(0);
+        check(busArbiter.m68k_irq_prio == 0, "irq priority: the RTE ends it");
+        bus_arbiter_irq_enter();
+        check(busArbiter.m68k_irq_prio == 1,
+              "irq priority: the second request's handler has it");
+        bus_arbiter_irq_resume();
+        bus_arbiter_irq_mask(0);
+        check(busArbiter.m68k_irq_prio == 0, "irq priority: and gives it back");
+        bus_arbiter_irq_reset();
+
         bus_arbiter_set_measured(0);
         busArbiter.m68k_sysclk_carry = 0;
         off = bus_arbiter_m68k_access(0x00802000, 100, 100);
