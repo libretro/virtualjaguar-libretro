@@ -448,7 +448,8 @@ s.close()
 # the 68000's next instruction.  That halt takes the instruction's halt check,
 # so an until / a breakpoint at the same address must stop there and then
 # (frame 30), not on the next pass a frame later.  yarc: halted on the GPU's
-# idle loop at frame 30, the 68000's next instruction is $803374 (an rte).
+# idle loop at frame 30, the 68000's next instruction is $802186 (main
+# code, just after the interrupt handler returned).
 for iface in ({}, {"VJAGENT_TEST_OLD_IFACE": "1"}):
     for how in ("until", "break"):
         s = Session(os.path.join(work, "stale.jsonl"), env_extra=iface)
@@ -457,14 +458,14 @@ for iface in ({}, {"VJAGENT_TEST_OLD_IFACE": "1"}):
         s.cmd("continue")
         d = s.cmd("step m68k")
         expect(d["stop"] == "breakpoint" and d["target"] == "gpu"
-               and d["steps"] == 0 and d["pc"]["m68k"] == "803374",
+               and d["steps"] == 0 and d["pc"]["m68k"] == "802186",
                "a step the GPU's breakpoint interrupts: %r" % d)
         s.cmd("break clear")
         if how == "until":
-            d = s.cmd("until m68k 803374 3")
+            d = s.cmd("until m68k 802186 3")
             expect(d["reached"] is True, "%r until after an abandoned step: %r" % (iface, d))
         else:
-            s.cmd("break m68k 803374")
+            s.cmd("break m68k 802186")
             d = s.cmd("continue 3")
         expect(d["stop"] == "breakpoint" and d["target"] == "m68k"
                and d["frame"] == 30 and d["frames_run"] == 0,

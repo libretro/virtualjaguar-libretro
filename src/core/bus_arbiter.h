@@ -213,8 +213,15 @@ struct BusArbiter {
     uint32_t risc_accum_x100;
     uint8_t m68k_kind;
     /* TOM has a CPU interrupt outstanding: set when it raises its request
-     * to the 68K, cleared by the handler's write to INT2 ($F000E2, "CPU
-     * interrupt resume").  Between the two the 68K runs at "CPU under
+     * to the 68K, cleared once the handler has both written INT2
+     * ($F000E2, "CPU interrupt resume") and returned.  The write alone is
+     * not enough: on the console the blitter waits until the RTE either
+     * way (Budfolk's Almanac, hardware/registers.html, INT1 and INT2), and
+     * BattleSphere's handler writes INT2 first and does its work after.
+     * An INT2 write outside a handler clears it at once.  (INT2 does give
+     * the GPU its priority back; the few clocks of GPU traffic the handler
+     * then owes wait for the RTE as well rather than being split out.)
+     * While it is set the 68K runs at "CPU under
      * interrupt" bus priority, which outranks the GPU and the blitter at
      * their normal priority (JTRM bus priority list; refresh, the OP and
      * the DSP still outrank it).  Kept up to date in every mode, used
@@ -222,13 +229,34 @@ struct BusArbiter {
      * the 68K off while this is set (M68KExecuteWithStalls).  State:
      * last byte of the "BAM1" chunk. */
     uint8_t m68k_irq_prio;
+    /* Where the 68K is in that handler: M68K_HANDLER_*.  Same byte of the
+     * chunk. */
+    uint8_t m68k_irq_handler;
 };
+
+#define M68K_HANDLER_NONE     0   /* not in an interrupt handler */
+#define M68K_HANDLER_RUNNING  1   /* entered, INT2 not written since the
+                                   * last request */
+#define M68K_HANDLER_RESUMED  2   /* INT2 written, not returned yet */
+
+/* The level every Jaguar interrupt reaches the 68K at; the handler runs
+ * until SR's mask drops below it. */
+#define M68K_JAGUAR_IRQ_LEVEL 2
 
 extern struct BusArbiter busArbiter;
 
 enum { BUS_K_READ, BUS_K_FETCH, BUS_K_WRITE };
 
 void bus_arbiter_init(void);
+
+/* The CPU interrupt's bus priority, from request to return: TOM raises a
+ * request, the 68K enters the handler, the handler writes INT2, the 68K
+ * writes SR (RTE, MOVE to SR, STOP) with a new interrupt mask. */
+void bus_arbiter_irq_request(void);
+void bus_arbiter_irq_enter(void);
+void bus_arbiter_irq_resume(void);
+void bus_arbiter_irq_mask(int intmask);
+void bus_arbiter_irq_reset(void);
 
 /* Switch measured mode on or off: loads the calibrated constants, which
  * these environment variables override for calibration runs (measured
@@ -240,9 +268,10 @@ void bus_arbiter_init(void);
  * mode actually changes, so an unrelated option update keeps it. */
 void bus_arbiter_set_measured(int on);
 
-/* Measured-mode state (m68k_row, risc_accum_x100, m68k_irq_prio) as a
+/* Measured-mode state (m68k_row, risc_accum_x100, m68k_irq_prio
+ * and m68k_irq_handler) as a
  * trailing savestate chunk behind the magic "BAM1".  Load with a missing
- * or wrong magic (an older state) resets all three to idle. */
+ * or wrong magic (an older state) resets them all to idle. */
 size_t bus_arbiter_measured_state_size(void);
 size_t bus_arbiter_measured_state_save(uint8_t *buf);
 size_t bus_arbiter_measured_state_load(const uint8_t *buf);

@@ -111,6 +111,10 @@ Reading INT1 returns enable + pending status in the same bit positions.
 the corresponding bit in the high byte. INT2 must be written at the end of
 every CPU ISR to restore bus priorities.
 
+On the console the blitter still waits until the handler's RTE, whenever INT2
+was written ([Budfolk's Almanac](https://atari-jaguar.com/hardware/registers.html),
+measured). The Measured DRAM timing mode follows that.
+
 ---
 
 ## Colour Look-Up Table and Line Buffer

@@ -2349,10 +2349,10 @@ void TOMWriteByte(uint32_t offset, uint8_t data, uint32_t who)
       OPNotifyOBFWrite();
    if (offset == INT1)
       TOMClearPendingIRQs(data);
-   /* INT2, "CPU interrupt resume": the handler tells TOM it is done and
-    * normal bus priorities resume (bus_arbiter.h, m68k_irq_prio). */
+   /* INT2, "CPU interrupt resume": normal bus priorities resume, for the
+    * blitter once the handler returns (bus_arbiter.h, m68k_irq_prio). */
    if (offset == INT2 || offset == INT2 + 1)
-      busArbiter.m68k_irq_prio = 0;
+      bus_arbiter_irq_resume();
    if (offset == INT1 + 1)
    {
       /* CDDA-DIAG: INT1 bit 4 (C_JERENA) is the TOM-side gate for

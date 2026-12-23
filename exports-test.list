@@ -23,6 +23,7 @@ _jagMemSpace
 _FindRomIdentifier
 _FindVerifiedRomVariant
 _busArbiter
+_bus_arbiter_set_measured
 _hotspot*
 _busTrace*
 _bus_trace_*

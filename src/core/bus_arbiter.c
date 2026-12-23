@@ -85,7 +85,15 @@ static const uint8_t dram_refresh_table[4] = { 5, 4, 4, 3 };
 #define MEASURED_W_ROM_X100         1180
 #define MEASURED_W_MISS_X100        450
 #define MEASURED_RISC_DSP_X100      950
-#define MEASURED_DSP_PCT            1105
+/* The DSP's ROM/DRAM access likewise.  The console ran the probe's loop
+ * at 41 clocks a turn with one DRAM long load in it (the 68K running);
+ * the gateway takes one bus transaction at a time (dsp.c,
+ * DSPPipeMemAccess), so a turn is issue 2 + grant 2 + 37.  This was 1105
+ * (88 clocks a long) while the pipeline model let two loads share the
+ * bus, twice the real cost for code that waits for its data: a DSP mixing
+ * samples from DRAM ran out of time and dropped output samples
+ * (Cybermorph's music). */
+#define MEASURED_DSP_PCT            460
 
 void bus_arbiter_init(void)
 {
@@ -512,9 +520,50 @@ uint32_t bus_arbiter_refresh_clocks(uint32_t elapsed_sysclks)
     return clks;
 }
 
+void bus_arbiter_irq_reset(void)
+{
+    busArbiter.m68k_irq_prio = 0;
+    busArbiter.m68k_irq_handler = M68K_HANDLER_NONE;
+}
+
+void bus_arbiter_irq_request(void)
+{
+    busArbiter.m68k_irq_prio = 1;
+    /* A new request while the handler still runs needs its own INT2. */
+    if (busArbiter.m68k_irq_handler == M68K_HANDLER_RESUMED)
+        busArbiter.m68k_irq_handler = M68K_HANDLER_RUNNING;
+}
+
+void bus_arbiter_irq_enter(void)
+{
+    /* Raised here too: a request that arrived in the previous handler
+     * before its INT2 lost its priority to that handler's RTE. */
+    busArbiter.m68k_irq_prio = 1;
+    busArbiter.m68k_irq_handler = M68K_HANDLER_RUNNING;
+}
+
+void bus_arbiter_irq_resume(void)
+{
+    if (busArbiter.m68k_irq_handler == M68K_HANDLER_NONE)
+        busArbiter.m68k_irq_prio = 0;
+    else
+        busArbiter.m68k_irq_handler = M68K_HANDLER_RESUMED;
+}
+
+void bus_arbiter_irq_mask(int intmask)
+{
+    if (busArbiter.m68k_irq_handler == M68K_HANDLER_NONE
+        || intmask >= M68K_JAGUAR_IRQ_LEVEL)
+        return;
+    if (busArbiter.m68k_irq_handler == M68K_HANDLER_RESUMED)
+        busArbiter.m68k_irq_prio = 0;
+    busArbiter.m68k_irq_handler = M68K_HANDLER_NONE;
+}
+
 /* Measured-mode savestate chunk ("BAM1"): the DRAM row the 68K last
  * used, the GPU/DSP bus time gathered since the last halfline, and
- * whether a CPU interrupt is outstanding (m68k_irq_prio).  All three
+ * whether a CPU interrupt is outstanding (m68k_irq_prio, bit 0 of the last
+ * byte) and how far its handler is (m68k_irq_handler, bits 1-2).  They all
  * change the 68K's timing from the next slice on, so a rollback that left
  * them out replayed different timing (run-ahead, netplay).  Trailing and
  * magic-guarded like the other post-v16 chunks: an older state ends in
@@ -532,7 +581,8 @@ size_t bus_arbiter_measured_state_save(uint8_t *buf)
     memcpy(buf, &magic, 4);
     memcpy(buf + 4, &busArbiter.m68k_row, 4);
     memcpy(buf + 8, &busArbiter.risc_accum_x100, 4);
-    buf[12] = busArbiter.m68k_irq_prio;
+    buf[12] = (uint8_t)((busArbiter.m68k_irq_prio ? 1 : 0)
+                        | (busArbiter.m68k_irq_handler << 1));
     return 13u;
 }
 
@@ -544,13 +594,16 @@ size_t bus_arbiter_measured_state_load(const uint8_t *buf)
     {
         busArbiter.m68k_row = 0xFFFFFFFFu;
         busArbiter.risc_accum_x100 = 0;
-        busArbiter.m68k_irq_prio = 0;
+        bus_arbiter_irq_reset();
         return 4u;
     }
     memcpy(&busArbiter.m68k_row, buf + 4, 4);
     memcpy(&busArbiter.risc_accum_x100, buf + 8, 4);
     /* A chunk written before this byte existed is followed by the
      * state's zero-filled tail: it reads as "no interrupt outstanding". */
-    busArbiter.m68k_irq_prio = buf[12] ? 1 : 0;
+    busArbiter.m68k_irq_prio = buf[12] & 1;
+    busArbiter.m68k_irq_handler = (buf[12] >> 1) & 3;
+    if (busArbiter.m68k_irq_handler > M68K_HANDLER_RESUMED)
+        busArbiter.m68k_irq_handler = M68K_HANDLER_NONE;
     return 13u;
 }

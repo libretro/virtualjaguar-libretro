@@ -867,11 +867,12 @@ cleanup_5:
 /* ================================================================
  * Cascade 6: CPU interrupt bus priority
  *
- * From an interrupt request to the 68K until the handler writes INT2
- * the 68K is at "CPU under interrupt" bus priority
+ * From an interrupt request to the 68K until the handler has written
+ * INT2 and returned the 68K is at "CPU under interrupt" bus priority
  * (busArbiter.m68k_irq_prio; the Measured DRAM timing mode uses it,
  * every mode tracks it).  Dropping the request line does not restore
- * normal priority; the INT2 write and a reset do.  Driven through the
+ * normal priority; an INT2 write outside a handler and a reset do (inside
+ * one, see Cascade 7).  Driven through the
  * core's own entry points rather than a synthetic handler, so it does
  * not depend on the HLE boot delivering the interrupt.
  * ================================================================ */
@@ -948,6 +949,103 @@ static void test_cpu_interrupt_bus_priority(void)
 }
 
 /* ================================================================
+ * Cascade 7: a handler that writes INT2 first keeps its bus priority
+ *
+ * BattleSphere's interrupt handler writes INT2 in its first instruction
+ * and steps the music afterwards.  On the console the blitter waits until
+ * the RTE whenever INT2 was written (Budfolk's Almanac,
+ * hardware/registers.html), so blit time owed by the 68K must not freeze
+ * the rest of the handler.  Measured mode, with more debt than the test
+ * can ever pay: every video interrupt must still run its handler to the
+ * end, and the main loop must stay frozen between them.
+ * ================================================================ */
+#define PROBE_MAIN_COUNT   0x3020
+#define PROBE_ISR_WORK     0x3024
+#define PROBE_ISR_DONE     0x3028
+#define ISR_WORK_LOOPS     1000
+
+static void test_handler_priority_until_rte(void)
+{
+   struct BusArbiter *arb = dlsym(core_handle, "busArbiter");
+   void (*set_measured)(int) = dlsym(core_handle, "bus_arbiter_set_measured");
+   uint8_t *code, *isr;
+   int n = 0, i = 0;
+   uint32_t main0, done0, work0, main1, done1, work1;
+
+   printf("\n=== Cascade 7: interrupt priority holds until RTE ===\n");
+
+   if (!arb || !set_measured)
+   {
+      INFO("core internals are not exported by this build (needs TEST_EXPORTS=1); skipped");
+      return;
+   }
+
+   rom_init();
+   code = rom_buf + CODE_BASE;
+   isr = rom_buf + ISR_BASE;
+
+   i += emit_movew_imm_abs32(isr + i, 0, TOM_INT1_ADDR + 2);      /* INT2 */
+   i += emit_movew_imm_abs32(isr + i, INT1_CLR_VIDEO | INT1_VIDEO_EN,
+                             TOM_INT1_ADDR);
+   i += emit16(isr + i, 0x323C);                    /* MOVE.W #loops-1,D1 */
+   i += emit16(isr + i, ISR_WORK_LOOPS - 1);
+   n = i;
+   i += emit_addq_l_abs32(isr + i, 1, PROBE_ISR_WORK);
+   i += emit16(isr + i, 0x51C9);                    /* DBRA D1,loop */
+   i += emit16(isr + i, (uint16_t)(n - i));
+   i += emit_addq_l_abs32(isr + i, 1, PROBE_ISR_DONE);
+   i += emit_rte(isr + i);
+
+   n = 0;
+   n += emit_movel_imm_abs32(code + n, 0, PROBE_MAIN_COUNT);
+   n += emit_movel_imm_abs32(code + n, 0, PROBE_ISR_WORK);
+   n += emit_movel_imm_abs32(code + n, 0, PROBE_ISR_DONE);
+   n += emit_movel_imm_abs32(code + n, ISR_ADDR, 0x100);  /* vector $40 */
+   n += emit_movew_imm_abs32(code + n, 200, TOM_VI_ADDR);
+   n += emit_movew_imm_abs32(code + n, INT1_VIDEO_EN, TOM_INT1_ADDR);
+   n += emit16(code + n, 0x46FC);                   /* MOVE.W #$2000,SR */
+   n += emit16(code + n, 0x2000);
+   i = n;
+   n += emit_addq_l_abs32(code + n, 1, PROBE_MAIN_COUNT);
+   n += emit16(code + n, (uint16_t)(0x6000 | ((i - n - 2) & 0xFF)));
+
+   init_core();
+   if (!rom_load("irq_rte.jag")) {
+      FAIL("Could not load ROM"); return;
+   }
+   set_measured(1);
+   run_frames(10);
+   done0 = ram_get32(PROBE_ISR_DONE);
+   if (done0 >= 5)
+      PASS("Handler runs once a field with nothing owed (%u in 10)", done0);
+   else
+      FAIL("Handler did not run (%u in 10 frames)", done0);
+
+   main0 = ram_get32(PROBE_MAIN_COUNT);
+   work0 = ram_get32(PROBE_ISR_WORK);
+   arb->m68k_pending_stall = 0x40000000u;
+   run_frames(10);
+   main1 = ram_get32(PROBE_MAIN_COUNT) - main0;
+   done1 = ram_get32(PROBE_ISR_DONE) - done0;
+   work1 = ram_get32(PROBE_ISR_WORK) - work0;
+
+   if (done1 >= 9 && work1 >= 9 * ISR_WORK_LOOPS)
+      PASS("Handler finishes every field after an early INT2 write (%u)", done1);
+   else
+      FAIL("Blit debt froze the handler after its INT2 write (%u done, %u loops)",
+           done1, work1);
+   if (main1 < 1000)
+      PASS("Normal priority is back after the RTE: main loop held off (%u)", main1);
+   else
+      FAIL("Main loop ran %u times against the debt", main1);
+
+   arb->m68k_pending_stall = 0;
+   set_measured(0);
+   p_retro_unload_game();
+   p_retro_deinit();
+}
+
+/* ================================================================
  * Main
  * ================================================================ */
 
@@ -969,6 +1067,7 @@ int main(int argc, char **argv)
    test_interrupt_enable_toggle();
    test_dsp_flags_redispatch();
    test_cpu_interrupt_bus_priority();
+   test_handler_priority_until_rte();
 
    dlclose(core_handle);
 
