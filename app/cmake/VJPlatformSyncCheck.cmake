@@ -82,8 +82,12 @@ endforeach()
 # macOS ignores CFBundleTypeExtensions in a document type that also has LSItemContentTypes, so such an entry may
 # only list extensions the exported UTI covers; anything else would silently never be registered.
 string(REGEX MATCHALL "LSItemContentTypes</key>[ \t\r\n]*<array>[^\n]*</array>[ \t\r\n]*<key>CFBundleTypeExtensions</key>[ \t\r\n]*<array>[^\n]*</array>" _typed "${_plist}")
-if(NOT _typed)
-    _vj_fail("Info.plist.in: no LSItemContentTypes entry directly followed by its CFBundleTypeExtensions")
+# Every LSItemContentTypes must have matched: another key order or array layout fails here instead of going unchecked.
+string(REGEX MATCHALL "<key>LSItemContentTypes</key>" _typed_keys "${_plist}")
+list(LENGTH _typed _n_typed)
+list(LENGTH _typed_keys _n_keys)
+if(_n_typed EQUAL 0 OR NOT _n_typed EQUAL _n_keys)
+    _vj_fail("Info.plist.in: each LSItemContentTypes must be directly followed by its CFBundleTypeExtensions, arrays on one line (${_n_typed} of ${_n_keys} are)")
 endif()
 foreach(_a IN LISTS _typed)
     string(REGEX REPLACE "^.*CFBundleTypeExtensions" "" _a "${_a}")
