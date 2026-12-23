@@ -1331,6 +1331,7 @@ static uint32_t *p_riscClockScalePct;
 static uint8_t  *p_busArbiter;          /* struct BusArbiter, byte view */
 static void (*p_DSPPipeTimingReset)(void);
 static void (*p_DSPClockScaleReset)(void);
+static void (*p_bus_arbiter_set_measured)(int);
 
 #define BA_ROW_MISS 0   /* offsetof(struct BusArbiter, dram_row_miss) */
 #define BA_ENABLED  4   /* offsetof(struct BusArbiter, enabled) */
@@ -1494,6 +1495,49 @@ static void test_dsp_pipe_model(void)
       P = pipe_run(prog, 2, 2, regs, 6, 1, B);
       pipe_expect("store drains pending external load", P, 1 + (ext_long + 7));
    }
+
+   /* R9/R10: the gateway takes one bus transaction at a time.  Back-to-
+    * back external loads run at issue 2 + grant 2 + D each; only the
+    * 3-tick data return overlaps the next one (the GPU's rule, pinned in
+    * test_gpu_interleave).  The first load costs 1 here because its
+    * transfer runs in the background. */
+   {
+      int regs[] = { 1, 0x00100000 };
+      int i;
+      for (i = 0; i < 5; i++)
+         prog[i] = OP_LOADW(1, 8 + i);
+      P = pipe_run(prog, 5, 5, regs, 2, 1, B);
+      pipe_expect("five back-to-back external word loads", P,
+                  1 + 4 * (4 + ext_word));
+   }
+
+   /* measured mode: the bus probe's loop, one DRAM long load a turn.
+    * The console ran it at 41 clocks a turn (#1306).  A 100-turn budget
+    * is long enough that the loop's entry does not matter. */
+   if (p_bus_arbiter_set_measured)
+   {
+      int regs[] = { 1, 0x00100000, 3, 100000 };
+      int retired, turn_x10;
+      prog[0] = OP_LOAD(1, 2);
+      prog[1] = DSP_OP(6, 1, 3);      /* subq #1,r3 */
+      prog[2] = OP_JR(1, 0x1D);       /* jr NE,-3: back to the load */
+      prog[3] = OP_NOP;
+      p_busArbiter[BA_ENABLED] = 1;
+      p_bus_arbiter_set_measured(1);
+      P = pipe_run(prog, 4, 0, regs, 4, 1, 4100);
+      p_bus_arbiter_set_measured(0);
+      p_busArbiter[BA_ENABLED] = 0;
+      retired = 4100 - P;
+      turn_x10 = retired > 0 ? 4100 * 4 * 10 / retired : 0;
+      if (turn_x10 >= 390 && turn_x10 <= 430)
+         PASS("measured: DRAM load loop at %d.%d clocks a turn (console 41)",
+              turn_x10 / 10, turn_x10 % 10);
+      else
+         FAIL("measured: DRAM load loop at %d.%d clocks a turn, console 41",
+              turn_x10 / 10, turn_x10 % 10);
+   }
+   else
+      FAIL("bus_arbiter_set_measured not exported: probe loop not run");
 
    /* R15 DIV: 16 background ticks; using the quotient next waits 16. */
    {
@@ -2215,6 +2259,7 @@ int main(int argc, char *argv[])
    LOAD_OPT(dsp_exec_opcode_count);
    LOAD_OPT(DSPPipeTimingReset);
    LOAD_OPT(DSPClockScaleReset);
+   LOAD_OPT(bus_arbiter_set_measured);
    p_vjs = (struct vjs_head *)dlsym(handle, "vjs");
    p_hwHazards = (uint32_t *)dlsym(handle, "hwHazards");
    p_dsp_hazard_places = (uint32_t *)dlsym(handle, "dsp_hazard_places");

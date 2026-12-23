@@ -116,6 +116,14 @@ loop fits at 26 clocks a load (`gpu_pct` 520), and `tom_dram_load_68k_runs`
 is a check. The idle-bus figure and the store remain gaps: the measured mode
 has one GPU figure for every access.
 
+The DSP had the same fault and has the same fix (`dsp.c`, `DSPPipeMemAccess`).
+The probe's console ran the loop at 41 clocks a turn with one DRAM long load
+from the DSP, so a long costs 37 clocks beside the gateway's 4 (`dsp_pct`
+460; it was 1105, 88 clocks a long). The DSP is not in this test, but the
+source agrees in size: an I2S interrupt handler takes 38 to 42 clocks, and 67
+with a sample load from DRAM in it, on a quiet bus. `test_dsp_unit` runs the
+probe's loop and `test_dram_timing` pins the cost.
+
 ## Not used
 
 Figures of the source that the bus model has no counterpart for were left out:

@@ -85,7 +85,15 @@ static const uint8_t dram_refresh_table[4] = { 5, 4, 4, 3 };
 #define MEASURED_W_ROM_X100         1180
 #define MEASURED_W_MISS_X100        450
 #define MEASURED_RISC_DSP_X100      950
-#define MEASURED_DSP_PCT            1105
+/* The DSP's ROM/DRAM access likewise.  The console ran the probe's loop
+ * at 41 clocks a turn with one DRAM long load in it (the 68K running);
+ * the gateway takes one bus transaction at a time (dsp.c,
+ * DSPPipeMemAccess), so a turn is issue 2 + grant 2 + 37.  This was 1105
+ * (88 clocks a long) while the pipeline model let two loads share the
+ * bus, twice the real cost for code that waits for its data: a DSP mixing
+ * samples from DRAM ran out of time and dropped output samples
+ * (Cybermorph's music). */
+#define MEASURED_DSP_PCT            460
 
 void bus_arbiter_init(void)
 {

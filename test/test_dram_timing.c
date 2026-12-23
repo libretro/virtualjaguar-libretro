@@ -288,6 +288,14 @@ int main(void)
             check(gpu_dram >= 23 && gpu_dram <= 28,
                   "measured: a GPU load from DRAM costs 23 to 28 sysclks");
         }
+        /* A DSP long load, two word cycles on JERRY's 16-bit bus: the
+         * probe's console ran the same loop at 41 clocks a turn with the
+         * gateway's 4 clocks in it. */
+        {
+            uint32_t dsp_dram = bus_arbiter_dsp_access(0x00080000, 1);
+            check(dsp_dram >= 35 && dsp_dram <= 39,
+                  "measured: a DSP long load from DRAM costs 35 to 39 sysclks");
+        }
 
         /* Re-applying the option (an unrelated option change) keeps the
          * row and the pending RISC traffic; a mode change clears them. */

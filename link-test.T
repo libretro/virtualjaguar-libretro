@@ -26,6 +26,7 @@
       FindRomIdentifier;
       FindVerifiedRomVariant;
       busArbiter;
+      bus_arbiter_set_measured;
       hotspot*;
       busTrace*;
       bus_trace_*;
