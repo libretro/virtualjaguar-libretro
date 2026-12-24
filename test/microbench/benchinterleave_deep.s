@@ -18,19 +18,15 @@
 ; LOADS cannot go into it -- the MAC chain needs x,y,z the instant it
 ; starts, so the loads would have to land a full iteration early.
 ;
-; This payload keeps the pipeline two iterations deep, so the window is
-; filled with REAL work and the loads land in time:
+; The two-deep schedule overlaps work on adjacent vertices.
+; At iteration k the loop head loads V(k+1) while the divide for Vk
+; is in flight. The loop then:
+;     1. consumes Vk using the previous divide's quotient,
+;     2. chains V(k+1) using the coordinates loaded at this loop head,
+;     3. starts the divide for V(k+1),
+;     4. counts Vk and branches back if another vertex is needed.
 ;
-;   iteration k:
-;     1. CONSUME the vertex divided in iteration k-1 (its quotient is
-;        ready -- a whole iteration has passed);
-;     2. CHAIN the vertex loaded at the loop head (its
-;        data has landed -- a whole iteration has passed);
-;     3. DIVIDE the vertex just chained (16 ticks of background work);
-;     4. count the consumed vertex and branch back for another load.
-;
-; The loads at the loop head run during the previous divide, before
-; the consume step. The last divide has no following load.
+; The final iteration consumes V62 and chains V63 without loading V64.
 ;
 ; Only ONE coord set (r4,r5,r6) and ONE result set (r1,r2,r3) are
 ; needed: the chain (step 2) consumes the coords before the next load
@@ -76,9 +72,7 @@ start:
         moveq   #12,r27
 
         ; ---------------- the prologue ----------------
-        ; V0's coords, then V0's chain, then V0's divide, then V1's
-        ; coords -- so that iteration 0 can consume V0 (the quotient is
-        ; already in flight) and chain V1 (the coords are already in).
+        ; Chain V0 and start its divide. The first loop head loads V1.
         load    (r14+4),r4            ; V0 x
         load    (r14+8),r5            ; V0 y
         load    (r14+12),r6           ; V0 z
