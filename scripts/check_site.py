@@ -200,6 +200,7 @@ def check_page(out, name):
         want = "BlogPosting"
         check('<base href="../">' in text, name + ": missing news base")
         check(pp.meta.get("og:type") == "article", name + ": missing article metadata")
+    types = []
     for blob in pp.ld:
         try:
             data = json.loads(blob)
@@ -208,9 +209,17 @@ def check_page(out, name):
             continue
         check(data.get("@context") == "https://schema.org",
               "%s: JSON-LD @context %r" % (name, data.get("@context")))
+        types.append(data.get("@type"))
+        if name == "index.html" and data.get("@type") == "WebSite":
+            check(data.get("url") == SITE_BASE and data.get("name") == "Virtual Jaguar"
+                  and data.get("about", {}).get("@id") == SITE_BASE + "#software",
+                  name + ": incorrect website identity")
+            continue
         check(data.get("@type") == want, "%s: JSON-LD @type %r, expected %r"
               % (name, data.get("@type"), want))
         if want == "SoftwareApplication":
+            check(data.get("@id") == SITE_BASE + "#software" and data.get("url") == SITE_BASE,
+                  name + ": incorrect software identity")
             check(re.match(r"^\d+\.\d+\.\d+", data.get("softwareVersion", "")),
                   "%s: softwareVersion %r" % (name, data.get("softwareVersion")))
             check(data.get("publisher", {}).get("url") == SITE_BASE,
@@ -233,6 +242,9 @@ def check_page(out, name):
             check(items and items[-1].get("item") == url,
                   "%s: breadcrumb tail %r != %r"
                   % (name, items[-1].get("item") if items else None, url))
+    if name == "index.html":
+        check(types.count("WebSite") == types.count("SoftwareApplication") == 1,
+              name + ": expected one website and one software description")
 
     for bad in FORBIDDEN:
         check(bad not in text, "%s: references %r -- no trackers or external "
