@@ -13,13 +13,34 @@ single-engine isolation or an exact, deterministic termination.
 | `benchdsp.j64` | DSP | the same 20-instruction ALU body as `benchgpu_arith.j64`, run on the DSP interpreter instead of the GPU's -- a direct same-clock GPU-vs-DSP comparison, and proof the DSP has no `virtualjaguar_gpu_pipeline_timing`-equivalent cost model | `$C0DE0D53` | shipped (task 4) |
 | `benchblit.j64` | blitter | fixed-count 32x32 8bpp PATDSEL solid-fill launches to main RAM -- the only ROM whose hot path touches external memory every iteration, so it responds to `virtualjaguar_dram_timing` and `virtualjaguar_blitter_timing` where the other four don't | `$C0DE0B17` | shipped (task 5) |
 
+## Additional benchmarks and demos (#1367)
+
+The GPU and DSP interleave ROMs compare three schedules. The DSP mix
+ROM compares two audio mixing loops. The GPU particle pair checks
+the output of both schedules against an integer model for 256 particles.
+The harnesses check completion, results and stall profiles. Treat tick
+counts as measurements of the current emulator.
+
+`make demos` boots the 68000 and GPU particle displays, checks the
+particle table and visible pixels, measures square and sine wave output,
+and checks 16 ALU results. For a frontend check, load
+`benchdemo_gpuparticles.j64` and `benchdemo_sine.j64` with the built core
+in RetroArch. Look for moving particles and listen for a steady tone.
+
+The sources and images come from the pre-merge #1158 snapshot at
+`052594d0`. If the pinned linker is unavailable (#1248), the public
+[42Bastian rln](https://github.com/42Bastian/rln/tree/5a34d3aca58d98388395b5f071a7f315587baad5)
+at `5a34d3a` reproduced the committed images with the pinned rmac and
+lyxass. Put all three tools on PATH, run `test/microbench/build.sh`
+and verify with `git diff --exit-code -- "test/microbench/*.j64"`.
+
 Run them:
 
 ```bash
 make microbench          # builds the core (TEST_EXPORTS=1) + tools, runs all
 ```
 
-CI runs `make microbench` on every PR/push touching `test/microbench/**` or
+CI runs `make microbench` and `make demos` on every PR/push touching `test/microbench/**` or
 `test/tools/test_microbench_*` (`.github/workflows/microbench.yml`) --
 see "CI" below.
 
@@ -416,35 +437,12 @@ before its `.run` directive, while still exiting 0 and still writing a
 
 ## CI
 
-`.github/workflows/microbench.yml` runs `make microbench` on `ubuntu-latest`
-for every PR/push (to `develop`/`master`) that touches `test/microbench/**`,
-`test/tools/test_microbench_*`, `test/harness/**`, `Makefile`, or
-`Makefile.common`, plus `workflow_dispatch`. Same shape as `jaguar-demos.yml`'s
-smoke job: build the core with `TEST_EXPORTS=1`, run the target, tee the log
-to the step summary, upload it as an artefact on any outcome. It path-filters
-on `test/microbench/**` and `test/tools/test_microbench_*` specifically --
-**not** `tools/jaguar-toolchain/**` -- because the whole point of committing
-the `.j64` images is that this job never has to build or invoke the assembler
-toolchain: `make microbench` builds the core plus the five
-`test_microbench_*` tools and runs each against its committed `.j64`, and
-nothing in that path touches `tools/jaguar-toolchain/`, `rmac`, `rln`, or
-`lyxass` (verified by grepping the `microbench` target and its tool build
-rules in the `Makefile`). `test/microbench/build.sh` is the only thing that
-calls into the toolchain, and it's a manual regeneration step CI never runs.
+The microbench workflow builds a test-export core and runs all ten
+benchmarks and five demos from committed images. Source changes to the
+emulator alone do not trigger this workflow. Run both targets locally
+when changing timing, video or audio.
 
-**What this job does NOT cover.** The path filter deliberately omits
-`src/**`, so a change to `src/tom/gpu.c`, `src/jerry/dsp.c`, or any other
-emulation-accuracy source does not trigger this workflow -- see
-`jaguar-demos.yml`/`c-cpp.yml` for the jobs that build+test on `src/**`
-changes. Even when it does run, these tools assert on **iteration count**,
-not wall-clock or cycle-count -- `done=1` just means the fixed loop finished
-inside the frame budget (600/1200 frames against a measured 86-114 default).
-That makes this a "did the engine still run to completion in a sane window"
-smoke check, not a performance regression gate; a change that quietly halves
-or doubles a `done_frame` without ever exceeding the budget will not fail
-here.
-
-## How to add a 6th ROM
+## How to add another ROM
 
 Follow Task 1-5's pattern exactly; nothing here is per-engine special-cased
 in the harness or the Makefile beyond adding one more of each.
