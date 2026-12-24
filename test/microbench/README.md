@@ -15,8 +15,10 @@ single-engine isolation or an exact, deterministic termination.
 
 ## Additional benchmarks and demos (#1367)
 
-The GPU and DSP interleave ROMs compare three schedules. The DSP mix
-ROM compares two audio mixing loops. The GPU particle pair checks
+The GPU and DSP interleave ROMs compare three schedules. The
+two-deep loop consumes V0 through V62 and chains V63. The harness checks
+both the count and the final x coordinate (126). The DSP mix ROM compares
+two audio mixing loops with four envelope reads per sample. The GPU particle pair checks
 the output of both schedules against an integer model for 256 particles.
 The harnesses check completion, results and stall profiles. Treat tick
 counts as measurements of the current emulator.

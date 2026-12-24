@@ -66,6 +66,7 @@
 /* Sentinel convention -- see test/microbench/cartboot.inc. */
 #define MB_SENT_START       0x00010000u
 #define MB_SENT_DONE        0x00010004u
+#define MB_LAST_X           0x0001000Cu
 #define MB_SENT_COUNT       0x00010008u
 
 #define MB_MAGIC_START      0xC0DE57A7u
@@ -104,7 +105,7 @@ typedef struct {
     unsigned  frame;
     int       start_frame;
     int       done_frame;
-    uint32_t  count;
+    uint32_t  count, last_x;
 } mb_state;
 
 static uint32_t mb_read32(const uint8_t *ram, uint32_t addr)
@@ -137,6 +138,7 @@ static void mb_frame_cb(void *userdata, const void *data,
 
     if (st->done_frame < 0 && mb_read32(ram, MB_SENT_DONE) == MB_MAGIC_ILV) {
         st->done_frame = (int)st->frame;
+        st->last_x = mb_read32(ram, MB_LAST_X);
         st->count = mb_read32(ram, MB_SENT_COUNT);
     }
 }
@@ -145,7 +147,7 @@ static void mb_frame_cb(void *userdata, const void *data,
 typedef struct {
     int      done_frame;
     int      start_frame;
-    uint32_t count;
+    uint32_t count, last_x;
     uint64_t ticks, instr, score, raw, port, flags, extra;
     int      ok;
 } run_result;
@@ -187,6 +189,7 @@ static int run_variant(harness_config *cfg, uint8_t **ramp, int flag,
 
     out->done_frame  = st.done_frame;
     out->start_frame = st.start_frame;
+    out->last_x      = st.last_x;
     out->count       = st.count;
     out->ok          = (st.done_frame >= 0);
     if (p_gpu_pipe_ticks_total) {
@@ -300,6 +303,9 @@ int main(int argc, char **argv)
         failed = 1;
     } else if (!deep.ok || deep.count != MB_EXPECT_COUNT_DEEP) {
         detail = "the 2-deep schedule did not complete with the expected iteration count";
+        failed = 1;
+    } else if (deep.last_x != 2u * MB_EXPECT_COUNT_DEEP) {
+        detail = "the 2-deep schedule did not chain vertex 63 (x = 126)";
         failed = 1;
     } else if (naive.ticks == 0) {
         detail = "the GPU tick counters did not move -- the pipeline-timing model is off";

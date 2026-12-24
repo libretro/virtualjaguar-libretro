@@ -18,26 +18,19 @@
 ; LOADS cannot go into it -- the MAC chain needs x,y,z the instant it
 ; starts, so the loads would have to land a full iteration early.
 ;
-; This payload keeps the pipeline two iterations deep, so the window is
-; filled with REAL work and the loads land in time:
+; The two-deep schedule overlaps work on adjacent vertices.
+; At iteration k the loop head loads V(k+1) while the divide for Vk
+; is in flight. The loop then:
+;     1. consumes Vk using the previous divide's quotient,
+;     2. chains V(k+1) using the coordinates loaded at this loop head,
+;     3. starts the divide for V(k+1),
+;     4. counts Vk and branches back if another vertex is needed.
 ;
-;   iteration k:
-;     1. CONSUME the vertex divided in iteration k-1 (its quotient is
-;        ready -- a whole iteration has passed);
-;     2. CHAIN the vertex whose coords were loaded in iteration k-1 (its
-;        data has landed -- a whole iteration has passed);
-;     3. DIVIDE the vertex just chained (16 ticks of background work);
-;     4. LOAD the coords for the vertex that iteration k+1 will chain;
-;     5. the bookkeeping.
-;
-; So the divide's window contains steps 4 and 5 of iteration k plus step
-; 1 of iteration k+1 -- all real work, no filler.  And step 4's loads
-; have a full iteration to land before step 2 of iteration k+1 reads
-; them.
+; The final iteration consumes V62 and chains V63 without loading V64.
 ;
 ; Only ONE coord set (r4,r5,r6) and ONE result set (r1,r2,r3) are
-; needed: the chain (step 2) consumes the coords before the loads
-; (step 4) overwrite them, and the consume (step 1) reads the results
+; needed: the chain (step 2) consumes the coords before the next load
+; overwrites them, and the consume (step 1) reads the results
 ; before the chain (step 2) overwrites them.  That is the same
 ; "disjoint in time" rule the rotating register allocation follows.
 ;
@@ -46,6 +39,7 @@
 ; interleaved payload.
 
 MB_SENT_DONE    .equ    $00010004
+MB_LAST_X       .equ    $0001000C
 MB_SENT_COUNT   .equ    $00010008
 MB_MAGIC_ILV    .equ    $C0DE0A03
 
@@ -78,9 +72,7 @@ start:
         moveq   #12,r27
 
         ; ---------------- the prologue ----------------
-        ; V0's coords, then V0's chain, then V0's divide, then V1's
-        ; coords -- so that iteration 0 can consume V0 (the quotient is
-        ; already in flight) and chain V1 (the coords are already in).
+        ; Chain V0 and start its divide. The first loop head loads V1.
         load    (r14+4),r4            ; V0 x
         load    (r14+8),r5            ; V0 y
         load    (r14+12),r6           ; V0 z
@@ -101,19 +93,19 @@ start:
         resmac  r3                    ; ny of V0
         moveq   #1,r28
         div     r1,r28                ; 1/w of V0 -- 16 background ticks
-        load    (r14+20),r4           ; V1 x
-        load    (r14+24),r5           ; V1 y
-        load    (r14+28),r6           ; V1 z
-        addq    #16,r14               ; the base now points at V1
-        movei   #loop,r13             ; the loop-back address
-
+        movei   #loop,r13
 loop:
+        ; Prefetch V1..V63 only on iterations that will chain them.
+        load    (r14+20),r4           ; next x
+        load    (r14+24),r5           ; next y
+        load    (r14+28),r6           ; next z
+        addq    #16,r14               ; advance to the prefetched vertex
         ; --- 1. consume the vertex divided in the previous iteration ---
         move    r2,r29
         mult    r28,r29
         move    r3,r30
         mult    r28,r30
-        ; --- 2. chain the vertex whose coords were loaded last iteration ---
+        ; --- 2. chain the vertex loaded at the loop head ---
         imultn  r4,r20
         imacn   r5,r21
         imacn   r6,r22
@@ -132,18 +124,14 @@ loop:
         ; --- 3. divide this vertex: 16 ticks of background work ---
         moveq   #1,r28
         div     r1,r28
-        ; --- 4. load the coords for the vertex the NEXT iteration chains ---
-        load    (r14+4),r4
-        load    (r14+8),r5
-        load    (r14+12),r6
-        ; --- 5. the bookkeeping ---
-        addq    #16,r14
         addq    #1,r15
         cmp     r31,r15
         jump    ne,(r13)
         nop                            ; the delay slot always executes
 
-        ; --- the sentinel: the count first, then the magic ---
+        ; V63 has x=126. Report it so a repeated V1 cannot pass on count.
+        movei   #MB_LAST_X,r13
+        store   r4,(r13)
         movei   #MB_SENT_COUNT,r13
         store   r15,(r13)
         movei   #MB_MAGIC_ILV,r0
