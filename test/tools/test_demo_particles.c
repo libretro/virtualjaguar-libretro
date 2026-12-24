@@ -309,6 +309,7 @@ int main(int argc, char **argv)
     }
 
     harness_run(&cfg);
+    trace_probe_finish(&cfg);
 
     ram = *ramp;
     if (ram_out)
@@ -345,7 +346,7 @@ int main(int argc, char **argv)
         failed = 1;
     }
     if (st.nonblack_pixels == 0) {
-        fprintf(stderr, "FAIL: every rendered frame was black\n");
+        fprintf(stderr, "FAIL: final rendered frame was black\n");
         failed = 1;
     }
 

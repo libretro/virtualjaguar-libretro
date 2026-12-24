@@ -215,7 +215,7 @@ int main(int argc, char **argv)
     double corr = 0.0;  /* Constant channels cannot establish a stereo match. */
     uint32_t ticks;
     int ok = 1;
-    harness_result res[5];
+    harness_result res[6];
     size_t nres = 4;
 
     if (argc < 3)
@@ -490,7 +490,20 @@ int main(int argc, char **argv)
      * being true (a square wave, for instance, fits at about 10 dB). */
     if (sine)
     {
-        nres = 5;
+        /* Allow 10% for resampling the +/-16000 sine table. */
+        nres = 6;
+        res[5].name = "sine_level";
+        if (amp >= 14400.0 && amp <= 17600.0)
+        {
+            res[5].status = "PASS";
+            res[5].detail = "fitted amplitude within 10% of 16000";
+        }
+        else
+        {
+            res[5].status = "FAIL";
+            res[5].detail = "fitted amplitude outside 14400..17600";
+            ok = 0;
+        }
         if (snr_db < 25.0)
         {
             res[4].status = "FAIL";

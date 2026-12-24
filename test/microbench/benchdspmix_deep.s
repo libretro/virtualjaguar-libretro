@@ -31,8 +31,7 @@
 ;
 ; THIS FORM: 2-DEEP (the software pipeline)
 ; -----------------------------------------
-; The difference from benchdspmix_naive.s is ONE register and ONE
-; instruction: the envelope read for the NEXT voice is issued at the top
+; For the first three voices, the next envelope is read at the top
 ; of the voice loop into r20, and r21 -- which holds the CURRENT voice's
 ; envelope -- is refreshed from r20 at the BOTTOM of the voice loop.
 ;
@@ -56,10 +55,11 @@
 ;
 ;   prologue:  load (r15),r21        ; voice 0's envelope, ready before
 ;                                     ; the first voice uses it
-;   voice k:   load (r15),r20        ; voice k+1's envelope, in flight
+;   k=0..2:    load (r15),r20        ; voice k+1's envelope, in flight
 ;               ... use r21 ...       ; voice k's envelope, already in
 ;               move r20,r21          ; harvest voice k+1 (waits if late)
 ;
+; The final voice uses r21 without another prefetch.
 ; So every published sample uses envelopes that were in hand BEFORE the
 ; sample was published, and the only stall is the harvest at the bottom
 ; of the voice loop.
@@ -102,7 +102,7 @@ sample_loop:
         moveq   #0,r8             ; the right sum
         movei   #ENV_BASE,r15     ; the envelope pointer
         moveq   #0,r9             ; the voice counter
-        moveq   #MIX_VOICES,r10   ; the voice limit
+        moveq   #MIX_VOICES-1,r10 ; last voice has no successor
         movei   #voice_loop,r14   ; the voice loop's back address
         ; --- the prologue: voice 0's envelope, read BEFORE it is used ---
         load    (r15),r21
@@ -138,6 +138,21 @@ voice_loop:
         jump    ne,(r14)
         nop                            ; the delay slot always executes
 
+        ; Drain the last voice without reading a fifth envelope.
+        ; --- the wavetable entry (local RAM, fast) ---
+        load    (r11),r5
+        ; --- the 2-tap MAC filter (the DSP's 40-bit accumulator) ---
+        imultn  r5,r18
+        imacn   r16,r19
+        resmac  r6
+        ; --- the volume, the pan, the accumulates ---
+        move    r6,r5
+        mult    r21,r5            ; the volume (the CURRENT voice)
+        add     r5,r7             ; the left sum
+        move    r6,r5
+        mult    r13,r5            ; the pan (right)
+        add     r5,r8             ; the right sum
+        move    r21,r16           ; the filter's history tap
         ; --- PUBLISH: the sample goes to the DAC ---
         movei   #LTXD,r5
         storew  r7,(r5)

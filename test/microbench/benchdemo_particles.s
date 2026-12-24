@@ -1,6 +1,6 @@
 ; test/microbench/benchdemo_particles.s -- the particle-explosion demo.
 ;
-; A WATCHABLE Jaguar program: an explosion of 256 particles, each with its
+; A WATCHABLE Jaguar program: an explosion of 64 particles, each with its
 ; own colour, simulated on the 68000 and drawn through the Object
 ; Processor.
 ;

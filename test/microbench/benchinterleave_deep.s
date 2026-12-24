@@ -24,20 +24,17 @@
 ;   iteration k:
 ;     1. CONSUME the vertex divided in iteration k-1 (its quotient is
 ;        ready -- a whole iteration has passed);
-;     2. CHAIN the vertex whose coords were loaded in iteration k-1 (its
+;     2. CHAIN the vertex loaded at the loop head (its
 ;        data has landed -- a whole iteration has passed);
 ;     3. DIVIDE the vertex just chained (16 ticks of background work);
-;     4. LOAD the coords for the vertex that iteration k+1 will chain;
-;     5. the bookkeeping.
+;     4. count the consumed vertex and branch back for another load.
 ;
-; So the divide's window contains steps 4 and 5 of iteration k plus step
-; 1 of iteration k+1 -- all real work, no filler.  And step 4's loads
-; have a full iteration to land before step 2 of iteration k+1 reads
-; them.
+; The loads at the loop head run during the previous divide, before
+; the consume step. The last divide has no following load.
 ;
 ; Only ONE coord set (r4,r5,r6) and ONE result set (r1,r2,r3) are
-; needed: the chain (step 2) consumes the coords before the loads
-; (step 4) overwrite them, and the consume (step 1) reads the results
+; needed: the chain (step 2) consumes the coords before the next load
+; overwrites them, and the consume (step 1) reads the results
 ; before the chain (step 2) overwrites them.  That is the same
 ; "disjoint in time" rule the rotating register allocation follows.
 ;
@@ -46,6 +43,7 @@
 ; interleaved payload.
 
 MB_SENT_DONE    .equ    $00010004
+MB_LAST_X       .equ    $0001000C
 MB_SENT_COUNT   .equ    $00010008
 MB_MAGIC_ILV    .equ    $C0DE0A03
 
@@ -101,19 +99,19 @@ start:
         resmac  r3                    ; ny of V0
         moveq   #1,r28
         div     r1,r28                ; 1/w of V0 -- 16 background ticks
-        load    (r14+20),r4           ; V1 x
-        load    (r14+24),r5           ; V1 y
-        load    (r14+28),r6           ; V1 z
-        addq    #16,r14               ; the base now points at V1
-        movei   #loop,r13             ; the loop-back address
-
+        movei   #loop,r13
 loop:
+        ; Prefetch V1..V63 only on iterations that will chain them.
+        load    (r14+20),r4           ; next x
+        load    (r14+24),r5           ; next y
+        load    (r14+28),r6           ; next z
+        addq    #16,r14               ; advance to the prefetched vertex
         ; --- 1. consume the vertex divided in the previous iteration ---
         move    r2,r29
         mult    r28,r29
         move    r3,r30
         mult    r28,r30
-        ; --- 2. chain the vertex whose coords were loaded last iteration ---
+        ; --- 2. chain the vertex loaded at the loop head ---
         imultn  r4,r20
         imacn   r5,r21
         imacn   r6,r22
@@ -132,18 +130,14 @@ loop:
         ; --- 3. divide this vertex: 16 ticks of background work ---
         moveq   #1,r28
         div     r1,r28
-        ; --- 4. load the coords for the vertex the NEXT iteration chains ---
-        load    (r14+4),r4
-        load    (r14+8),r5
-        load    (r14+12),r6
-        ; --- 5. the bookkeeping ---
-        addq    #16,r14
         addq    #1,r15
         cmp     r31,r15
         jump    ne,(r13)
         nop                            ; the delay slot always executes
 
-        ; --- the sentinel: the count first, then the magic ---
+        ; V63 has x=126. Report it so a repeated V1 cannot pass on count.
+        movei   #MB_LAST_X,r13
+        store   r4,(r13)
         movei   #MB_SENT_COUNT,r13
         store   r15,(r13)
         movei   #MB_MAGIC_ILV,r0
