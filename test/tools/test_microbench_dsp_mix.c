@@ -151,9 +151,6 @@ static int run_variant(harness_config *cfg, uint8_t **ramp, int flag,
     st.done_frame  = -1;
     st.ramp = ramp;
 
-    cfg->video_callback      = mb_frame_cb;
-    cfg->video_callback_data = &st;
-
     if (!harness_load_rom(cfg)) {
         fprintf(stderr, "test_microbench_dsp_mix: failed to load ROM\n");
         return 0;
@@ -168,7 +165,11 @@ static int run_variant(harness_config *cfg, uint8_t **ramp, int flag,
         ram[MB_FLAG_ADDR + 3] = (uint8_t)(flag & 0xFF);
     }
 
+    cfg->video_callback      = mb_frame_cb;
+    cfg->video_callback_data = &st;
     harness_run(cfg);
+    cfg->video_callback = NULL;
+    cfg->video_callback_data = NULL;
 
     if (p_dsp_pipe_raw_by_op && p_dsp_pipe_score_by_op && getenv("VJ_ILV_HIST")) {
         static const char *names[64] = {

@@ -160,9 +160,6 @@ static int run_variant(harness_config *cfg, uint8_t **ramp, int flag,
     st.done_frame  = -1;
     st.ramp = ramp;
 
-    cfg->video_callback      = mb_frame_cb;
-    cfg->video_callback_data = &st;
-
     /* Load the ROM: retro_load_game resets the machine, which clears
      * main RAM and the GPU's tick counters.  Then write the schedule
      * flag -- the 68K bootstrap reads it before it starts the GPU. */
@@ -182,7 +179,11 @@ static int run_variant(harness_config *cfg, uint8_t **ramp, int flag,
         ram[MB_FLAG_ADDR + 3] = (uint8_t)(flag & 0xFF);
     }
 
+    cfg->video_callback      = mb_frame_cb;
+    cfg->video_callback_data = &st;
     harness_run(cfg);
+    cfg->video_callback = NULL;
+    cfg->video_callback_data = NULL;
 
     out->done_frame  = st.done_frame;
     out->start_frame = st.start_frame;
