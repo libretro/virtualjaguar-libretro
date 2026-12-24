@@ -65,7 +65,6 @@ static uint64_t g_dropped;
 
 static uint32_t g_tick_first;
 static uint32_t g_tick_last;
-static int      g_tick_seen;
 
 static uint8_t **g_ramp;
 
@@ -113,21 +112,6 @@ static size_t audio_batch(const int16_t *buf, size_t frames)
     else
         n = frames;
 
-    /* Sample the ROM's tick counter in the same window as the audio:
-     * the tick rate is what the expected tone is derived from.  Only
-     * the batches that are actually kept count -- the capture stops at
-     * MAX_FRAMES, but the ROM keeps ticking for the rest of the run. */
-    if (n > 0 && g_ramp && *g_ramp)
-    {
-        uint32_t ticks = rd32(*g_ramp + TICK_ADDR);
-
-        if (!g_tick_seen)
-        {
-            g_tick_first = ticks;
-            g_tick_seen = 1;
-        }
-        g_tick_last = ticks;
-    }
     for (i = 0; i < n * 2; i++)
         g_samples[g_count++] = buf[i];
 
@@ -378,7 +362,7 @@ int main(int argc, char **argv)
 
     printf("AUDIO ticks=%lu over %lu frames -> tick rate %.0f Hz "
            "(nominal %.0f Hz), expected tone %.0f Hz\n",
-           (unsigned long)ticks, (unsigned long)pairs, tick_hz,
+           (unsigned long)ticks, (unsigned long)(pairs + g_dropped / 2), tick_hz,
            nominal_hz, expect_hz);
 
     if (!sine)

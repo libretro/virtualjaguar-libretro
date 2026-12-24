@@ -27,8 +27,15 @@ and checks 16 ALU results. For a frontend check, load
 `benchdemo_gpuparticles.j64` and `benchdemo_sine.j64` with the built core
 in RetroArch. Look for moving particles and listen for a steady tone.
 
-The sources and images come from the pre-merge #1158 snapshot at
-`052594d0`. If the pinned linker is unavailable (#1248), the public
+Comparing the pre-merge #1158 snapshot (`052594d0`) with develop
+(`416d7487`) showed that the core already exported the pipeline counters.
+We recovered the five schedule benchmarks and five demo images described
+above, leaving out the older interpreter changes, exploratory probes and
+session notes. Both targets passed on macOS arm64. With an x86_64 SSE2
+build in RetroArch 1.22.2, frames 90 and 240 had different particle
+positions and the sine capture measured 649 Hz in both channels.
+
+If the pinned linker is unavailable (#1248), the public
 [42Bastian rln](https://github.com/42Bastian/rln/tree/5a34d3aca58d98388395b5f071a7f315587baad5)
 at `5a34d3a` reproduced the committed images with the pinned rmac and
 lyxass. Put all three tools on PATH, run `test/microbench/build.sh`

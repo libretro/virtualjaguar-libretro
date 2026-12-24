@@ -29,7 +29,6 @@
 #define DEMO_SENT_START   0x00010000u
 #define DEMO_SENT_DONE    0x00010004u
 #define DEMO_SENT_COUNT   0x00010008u
-#define DEMO_SENT_FRAME   0x0001000Cu
 #define DEMO_SENT_PART    0x00010010u
 #define DEMO_MAGIC_START  0xC0DE57A7u
 #define DEMO_MAGIC_DEMO   0xC0DE0068u   /* MB_MAGIC_68K */
@@ -166,8 +165,14 @@ typedef struct {
     uint32_t    nonblack_pixels;
     uint32_t    last_nonzero_frame;
     uint8_t    *rgb;            /* one frame, RGB */
-    bool        geometry_seen;
+    size_t      rgb_size;
+    uint8_t     **ramp;
+    uint32_t    initial_count;
+    uint8_t     initial_xy[8];
+    bool        moved;
 } demo_state;
+
+static uint32_t rd32(const uint8_t *ram, uint32_t addr);
 
 static void demo_video_cb(void *userdata, const void *data,
                           unsigned w, unsigned h, size_t pitch)
@@ -176,19 +181,31 @@ static void demo_video_cb(void *userdata, const void *data,
     unsigned x, y;
     char path[1024];
 
+    const uint8_t *ram = *st->ramp;
+    uint32_t count = rd32(ram, DEMO_SENT_COUNT);
+
+    if (count && rd32(ram, DEMO_SENT_START) == DEMO_MAGIC_START) {
+        if (!st->initial_count) {
+            st->initial_count = count;
+            memcpy(st->initial_xy, ram + DEMO_PART_BASE, sizeof(st->initial_xy));
+        } else if (count > st->initial_count &&
+                   memcmp(st->initial_xy, ram + DEMO_PART_BASE, sizeof(st->initial_xy))) {
+            st->moved = true;
+        }
+    }
     st->frame++;
     if (w != st->width || h != st->height) {
         st->width = w;
         st->height = h;
-        st->geometry_seen = true;
     }
     if (!data) return;
 
     if (st->out_dir) {
         size_t need = (size_t)w * h * 3;
-        if (!st->rgb || need > 0) {
+        if (need > st->rgb_size) {
             free(st->rgb);
             st->rgb = (uint8_t *)malloc(need);
+            st->rgb_size = st->rgb ? need : 0;
         }
         if (st->rgb) {
             for (y = 0; y < h; y++) {
@@ -278,6 +295,7 @@ int main(int argc, char **argv)
         return 2;
     }
 
+    st.ramp = ramp;
     cfg.video_callback = demo_video_cb;
     cfg.video_callback_data = &st;
 
@@ -302,9 +320,9 @@ int main(int argc, char **argv)
             fclose(rf);
         }
     }
-    printf("DEMO start=%08X done=%08X count=%u frame=%u\n",
+    printf("DEMO start=%08X done=%08X count=%u\n",
            rd32(ram, DEMO_SENT_START), rd32(ram, DEMO_SENT_DONE),
-           rd32(ram, DEMO_SENT_COUNT), rd32(ram, DEMO_SENT_FRAME));
+           rd32(ram, DEMO_SENT_COUNT));
     printf("DEMO video %ux%u frames=%u dumped=%u lit_pixels=%u last_lit_frame=%u\n",
            st.width, st.height, st.frame, st.dumped, st.nonblack_pixels,
            st.last_nonzero_frame);
@@ -316,6 +334,10 @@ int main(int argc, char **argv)
     }
     if (rd32(ram, DEMO_SENT_DONE) != DEMO_MAGIC_DEMO) {
         fprintf(stderr, "FAIL: ROM never wrote the DONE sentinel\n");
+        failed = 1;
+    }
+    if (!st.moved) {
+        fprintf(stderr, "FAIL: first particle position did not advance across simulation frames\n");
         failed = 1;
     }
     if (st.frame == 0) {
