@@ -212,39 +212,21 @@ for rom in "${ROM_DIR}"/*.j64 "${ROM_DIR}"/*.rom; do
     fi
 done
 
-# --- Frameskip test: verify core options don't affect emulation output ---
-# With frameskip, video_cb receives NULL on skipped frames but the
-# emulation still runs identically. The last rendered frame should match.
-# NOTE: requires the virtualjaguar_frameskip core option (PR #96).
-# Without it, both runs use default config, so the test trivially passes.
-echo ""
+# miniretro cannot supply deterministic audio buffer status reports.
 echo "==> Running frameskip invariance check..."
+"${CC:-cc}" -O2 -std=c99 -o "${WORK_DIR}/frameskip" \
+    "${SCRIPT_DIR}/tools/test_frameskip.c" "${SCRIPT_DIR}/harness/harness.c" ${LDFLAGS} -lm
 for rom in "${ROM_DIR}"/*.j64 "${ROM_DIR}"/*.rom; do
     [ -f "${rom}" ] || continue
     rom_name="$(basename "${rom}" | sed 's/\.[^.]*$//')"
-    fs0_dir="${WORK_DIR}/fs0/${rom_name}"
-    fs3_dir="${WORK_DIR}/fs3/${rom_name}"
-    mkdir -p "${fs0_dir}" "${fs3_dir}"
-
-    frame_fs0=$(run_and_get_frame "${fs0_dir}" "" "${rom}")
-    frame_fs3=$(run_and_get_frame "${fs3_dir}" "--envvar virtualjaguar_frameskip=3" "${rom}")
-
-    if [ -n "${frame_fs0}" ] && [ -n "${frame_fs3}" ]; then
-        if cmp -s "${frame_fs0}" "${frame_fs3}"; then
-            echo "   PASS: ${rom_name} frameskip invariance (skip=0 matches skip=3)"
-            PASS=$((PASS + 1))
-            SUMMARY="${SUMMARY}| ${rom_name} (frameskip) | :white_check_mark: PASS | skip=0 matches skip=3 | - |\n"
-        else
-            echo "   FAIL: ${rom_name} frameskip invariance (output differs with frameskip)"
-            cp "${frame_fs0}" "${DIFF_DIR}/${rom_name}_fs0.png"
-            cp "${frame_fs3}" "${DIFF_DIR}/${rom_name}_fs3.png"
-            FAIL=$((FAIL + 1))
-            SUMMARY="${SUMMARY}| ${rom_name} (frameskip) | :x: FAIL | frameskip changes output | See artifacts |\n"
-        fi
+    if "${WORK_DIR}/frameskip" "${CORE}" "${rom}"; then
+        echo "   PASS: ${rom_name} auto skipped 150 frames and frame 600 matches"
+        PASS=$((PASS + 1))
+        SUMMARY="${SUMMARY}| ${rom_name} (frameskip) | :white_check_mark: PASS | auto skipped 150, frame 600 matches | - |\n"
     else
-        echo "   FAIL: ${rom_name} frameskip (no frames produced)"
+        echo "   FAIL: ${rom_name} frameskip callback, cadence or frame 600 mismatch"
         FAIL=$((FAIL + 1))
-        SUMMARY="${SUMMARY}| ${rom_name} (frameskip) | :x: FAIL | no frames produced | - |\n"
+        SUMMARY="${SUMMARY}| ${rom_name} (frameskip) | :x: FAIL | callback, cadence or frame mismatch | - |\n"
     fi
 done
 
