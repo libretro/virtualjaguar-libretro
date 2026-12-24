@@ -228,7 +228,7 @@ int main(int argc, char **argv)
     int crossings = 0;
     int sine = 0;
     double hz = 0.0, tick_hz, expect_hz, nominal_hz, amp = 0.0, snr_db = 0.0;
-    double corr = 1.0;
+    double corr = 0.0;  /* Constant channels cannot establish a stereo match. */
     uint32_t ticks;
     int ok = 1;
     harness_result res[5];
