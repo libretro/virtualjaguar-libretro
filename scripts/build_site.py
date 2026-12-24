@@ -1581,8 +1581,11 @@ def latest_link_html(releases):
     if latest:
         url = latest.get("html_url") or "%s/releases/tag/%s" % (
             REPO_URL, latest["tag_name"])
-        return 'latest: <a href="%s"><strong>%s</strong></a>' % (
-            html.escape(url), html.escape(latest["tag_name"]))
+        date = (latest.get("published_at") or "")[:10]
+        stamp = (' · <time datetime="%s">%s</time>' % (date, date)
+                 if re.fullmatch(r"\d{4}-\d{2}-\d{2}", date) else "")
+        return 'Latest stable release <a href="%s"><strong>%s</strong></a>%s' % (
+            html.escape(url), html.escape(latest["tag_name"]), stamp)
     return '<a href="%s/releases">Releases</a>' % REPO_URL
 
 
@@ -1767,6 +1770,10 @@ def software_application_ld(version, share_url, description):
     return {
         "@context": "https://schema.org",
         "@type": "SoftwareApplication",
+        "@id": SITE_BASE + "#software",
+        "mainEntityOfPage": SITE_BASE,
+        "screenshot": [SITE_BASE + "assets/app_library.png",
+                       SITE_BASE + "assets/app_library_cd.png"],
         "name": SITE_NAME,
         "alternateName": ["Virtual Jaguar libretro", "virtualjaguar_libretro"],
         "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"},
@@ -1856,6 +1863,12 @@ def head_meta(page_name, meta, ctx):
         if url == "https://virtualjaguar.org/":
             out.append('<meta name="msvalidate.01" content="EA83B7256B8ED720242B844ED1FD7BF5" />')
         data = software_application_ld(ctx["version"], share["url"], desc)
+        website = {"@context": "https://schema.org", "@type": "WebSite",
+                   "@id": SITE_BASE + "#website", "name": SITE_NAME,
+                   "url": SITE_BASE, "about": {"@id": data["@id"]},
+                   "publisher": {"@id": data["publisher"]["@id"]}}
+        out.append('<script type="application/ld+json">\n%s\n</script>'
+                   % json_ld(website))
     elif "headline" in meta:
         data = {"@context": "https://schema.org", "@type": "BlogPosting",
                 "headline": meta["headline"], "description": desc, "url": url,
@@ -2120,7 +2133,8 @@ def main():
         w, h = png_size(SITE_SRC / rel)
         share[p] = {"url": SITE_BASE + rel, "alt": alt, "w": w, "h": h}
     shallow = repo_is_shallow()
-    ctx = {"version": version, "share": share,
+    stable_tag = ((releases or {}).get("latest") or {}).get("tag_name", "")
+    ctx = {"version": stable_tag.lstrip("v") or version, "share": share,
            "no_nightly": nightly_absent(releases)}
     print("core version: %s | share images: %s | lastmod source: %s"
           % (version, ", ".join(sorted(set(
