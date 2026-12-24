@@ -92,7 +92,6 @@ int main(int argc, char **argv)
     if (!harness_load_rom(&cfg))
     {
         fprintf(stderr, "test_demo_alu: failed to load ROM\n");
-        harness_shutdown(&cfg);
         return 2;
     }
 

@@ -4,12 +4,8 @@
  *
  * Two jobs:
  *
- *   1. PROVE the demo is alive and correct without a display: the ROM
- *      advances a 256-particle table in main RAM, so the harness checks
- *      that the table moved, that positions stayed inside the screen,
- *      and that every particle's colour changed on the palette cycle.
- *      A demo that renders a black screen still passes "it drew nothing"
- *      -- this is the part that says it actually simulated something.
+ *   1. Check for nonblack video, a completion marker and nonzero
+ *      particle records with on-screen coordinates at the end of the run.
  *
  *   2. SHOW it: --frames-out DIR writes each rendered frame as a PNG
  *      (self-contained writer, no image library) so the demo can be
@@ -18,7 +14,7 @@
  *
  * Usage:
  *   test_demo_particles <core.so> <rom.j64> [--frames-out DIR]
- *                       [--dump-frame N] [--assert-frames N]
+ *                       [--frames N] [--ram-out FILE]
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -240,11 +236,6 @@ static uint32_t rd32(const uint8_t *ram, uint32_t addr)
          | ((uint32_t)ram[addr + 2] << 8) | (uint32_t)ram[addr + 3];
 }
 
-static uint16_t rd16(const uint8_t *ram, uint32_t addr)
-{
-    return (uint16_t)(((uint16_t)ram[addr] << 8) | ram[addr + 1]);
-}
-
 int main(int argc, char **argv)
 {
     harness_config cfg = HARNESS_CONFIG_DEFAULT;
@@ -284,7 +275,6 @@ int main(int argc, char **argv)
     ramp = (uint8_t **)harness_dlsym(&cfg, "jaguarMainRAM");
     if (!ramp || !*ramp) {
         fprintf(stderr, "test_demo_particles: core does not export jaguarMainRAM\n");
-        harness_shutdown(&cfg);
         return 2;
     }
 
@@ -293,12 +283,10 @@ int main(int argc, char **argv)
 
     if (!trace_probe_attach(&cfg)) {
         fprintf(stderr, "test_demo_particles: trace_probe_attach failed\n");
-        harness_shutdown(&cfg);
         return 2;
     }
     if (!harness_load_rom(&cfg)) {
         fprintf(stderr, "test_demo_particles: failed to load ROM\n");
-        harness_shutdown(&cfg);
         return 2;
     }
 

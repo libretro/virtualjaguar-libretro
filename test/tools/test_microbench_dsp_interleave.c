@@ -86,18 +86,6 @@
  * five ROMs. */
 #define MB_FRAME_BUDGET     600
 
-/* The core's settings global: only the leading bools matter, and
- * src/core/settings.h says the field order is stable (the header
- * itself pulls in <boolean.h>, a Windows header, so redeclare the
- * prefix here). */
-struct VJSettingsPrefix {
-   bool hardwareTypeNTSC;
-   bool useJaguarBIOS;
-   bool useFastBlitter;
-   bool blitterTiming;
-   bool gpuPipelineTiming;
-};
-
 /* the DSP's tick counters (test ABI) */
 static uint64_t *p_dsp_pipe_ticks_total;
 static uint64_t *p_dsp_pipe_issue_total;
@@ -108,8 +96,6 @@ static uint64_t *p_dsp_pipe_stall_flags;
 static uint64_t *p_dsp_pipe_stall_extra;
 static uint64_t *p_dsp_pipe_raw_by_op;
 static uint64_t *p_dsp_pipe_score_by_op;
-static void (*p_GPUPipeTimingReset)(void);
-static struct VJSettingsPrefix *p_vjs;
 
 typedef struct {
     uint8_t **ramp;         /* jaguarMainRAM is a POINTER variable into
@@ -168,7 +154,6 @@ static int run_variant(harness_config *cfg, uint8_t **ramp, int flag,
                        const char *name, uint32_t expect, run_result *out)
 {
     mb_state st;
-    int i;
 
     memset(&st, 0, sizeof(st));
     st.start_frame = -1;
@@ -180,18 +165,10 @@ static int run_variant(harness_config *cfg, uint8_t **ramp, int flag,
 
     /* Load the ROM: retro_load_game resets the machine, which clears
      * main RAM and the DSP's tick counters.  Then write the schedule
-     * flag -- the 68K bootstrap reads it before it starts the GPU. */
+     * flag -- the 68K bootstrap reads it before it starts the DSP. */
     if (!harness_load_rom(cfg)) {
         fprintf(stderr, "test_microbench_dsp_interleave: failed to load ROM\n");
         return 0;
-    }
-    /* The tick counters only move when the pipeline-timing model is on.
-     * Set it AFTER the load: retro_load_game resets the machine and
-     * re-reads the core options, which would turn it back off. */
-    if (p_vjs) {
-        p_vjs->gpuPipelineTiming = true;
-        if (p_GPUPipeTimingReset)
-            p_GPUPipeTimingReset();
     }
     if (ramp && *ramp) {
         uint8_t *ram = *ramp;
@@ -207,25 +184,6 @@ static int run_variant(harness_config *cfg, uint8_t **ramp, int flag,
 
     harness_run(cfg);
 
-    if (getenv("VJ_DEBUG_ILV")) {
-        uint32_t *gpc = (uint32_t *)harness_dlsym(cfg, "gpu_pc");
-        fprintf(stderr, "ILV dbg: flag=%d ram[20800]=%02x%02x%02x%02x"
-                "  chosen G_PC=%08x\n", flag,
-                ramp && *ramp ? (*ramp)[0x20800] : 0, ramp && *ramp ? (*ramp)[0x20801] : 0,
-                ramp && *ramp ? (*ramp)[0x20802] : 0, ramp && *ramp ? (*ramp)[0x20803] : 0,
-                (ramp && *ramp) ? (((uint32_t)(*ramp)[0x2080c] << 24) |
-                                   ((uint32_t)(*ramp)[0x2080d] << 16) |
-                                   ((uint32_t)(*ramp)[0x2080e] << 8) |
-                                    (uint32_t)(*ramp)[0x2080f]) : 0);
-        fprintf(stderr, "           flag-as-read=%08x\n",
-                (ramp && *ramp) ? (((uint32_t)(*ramp)[0x20808] << 24) |
-                                   ((uint32_t)(*ramp)[0x20809] << 16) |
-                                   ((uint32_t)(*ramp)[0x2080a] << 8) |
-                                    (uint32_t)(*ramp)[0x2080b]) : 0);
-        (void)gpc;
-    }
-
-
     out->done_frame  = st.done_frame;
     out->start_frame = st.start_frame;
     out->count       = st.count;
@@ -240,7 +198,7 @@ static int run_variant(harness_config *cfg, uint8_t **ramp, int flag,
         out->extra = *p_dsp_pipe_stall_extra;
     }
 
-    if (p_dsp_pipe_raw_by_op && getenv("VJ_ILV_HIST")) {
+    if (p_dsp_pipe_raw_by_op && p_dsp_pipe_score_by_op && getenv("VJ_ILV_HIST")) {
         static const char *names[64] = {
             "add","addc","addq","addqt","sub","subc","subq","subqt",
             "neg","and","or","xor","not","btst","bset","bclr",
@@ -271,9 +229,8 @@ static int run_variant(harness_config *cfg, uint8_t **ramp, int flag,
            (unsigned long long)out->ticks, (unsigned long long)out->instr,
            (unsigned long long)out->score, (unsigned long long)out->raw,
            (unsigned long long)out->port, (unsigned long long)out->flags,
-           (double)out->ticks / (double)MB_EXPECT_COUNT,
+           (double)out->ticks / (double)expect,
            (unsigned)MB_FRAME_BUDGET);
-    (void)i;
     return out->ok;
 }
 
@@ -298,7 +255,6 @@ int main(int argc, char **argv)
         fprintf(stderr,
                 "test_microbench_dsp_interleave: core does not export "
                 "jaguarMainRAM -- rebuild with `make TEST_EXPORTS=1`\n");
-        harness_shutdown(&cfg);
         return 2;
     }
 
@@ -311,27 +267,29 @@ int main(int argc, char **argv)
     p_dsp_pipe_stall_extra = harness_dlsym(&cfg, "dsp_pipe_stall_extra");
     p_dsp_pipe_raw_by_op   = harness_dlsym(&cfg, "dsp_pipe_raw_by_op");
     p_dsp_pipe_score_by_op = harness_dlsym(&cfg, "dsp_pipe_score_by_op");
-    if (!p_dsp_pipe_ticks_total || !p_dsp_pipe_issue_total) {
+    if (!p_dsp_pipe_ticks_total ||
+        !p_dsp_pipe_issue_total ||
+        !p_dsp_pipe_stall_score ||
+        !p_dsp_pipe_stall_raw ||
+        !p_dsp_pipe_stall_port ||
+        !p_dsp_pipe_stall_flags ||
+        !p_dsp_pipe_stall_extra) {
         fprintf(stderr,
                 "test_microbench_dsp_interleave: core does not export the "
-                "GPU tick counters -- rebuild with `make TEST_EXPORTS=1`\n");
-        harness_shutdown(&cfg);
+                "DSP tick counters -- rebuild with `make TEST_EXPORTS=1`\n");
         return 2;
     }
 
-    /* The tick counters only move when the pipeline-timing model is on.
-     * Turn it on directly rather than relying on the core-option path
-     * (the harness has no frontend to push it). */
-    p_vjs = (struct VJSettingsPrefix *)harness_dlsym(&cfg, "vjs");
-    p_GPUPipeTimingReset = harness_dlsym(&cfg, "GPUPipeTimingReset");
+    harness_set_option(&cfg, "virtualjaguar_gpu_pipeline_timing", "enabled");
 
     memset(&naive, 0, sizeof(naive));
     memset(&inter, 0, sizeof(inter));
     memset(&deep, 0, sizeof(deep));
 
-    run_variant(&cfg, ramp, 0, "naive", MB_EXPECT_COUNT, &naive);
-    run_variant(&cfg, ramp, 1, "interleaved", MB_EXPECT_COUNT, &inter);
-    run_variant(&cfg, ramp, 2, "2-deep", MB_EXPECT_COUNT_DEEP, &deep);
+    if (!run_variant(&cfg, ramp, 0, "naive", MB_EXPECT_COUNT, &naive) ||
+        !run_variant(&cfg, ramp, 1, "interleaved", MB_EXPECT_COUNT, &inter) ||
+        !run_variant(&cfg, ramp, 2, "2-deep", MB_EXPECT_COUNT_DEEP, &deep))
+        return 1;
 
     if (!naive.ok || naive.count != MB_EXPECT_COUNT) {
         detail = "the naive schedule did not complete with the expected iteration count";
@@ -348,7 +306,8 @@ int main(int argc, char **argv)
     } else if (inter.instr <= naive.instr) {
         detail = "the interleaved schedule did not execute the shadow instructions";
         failed = 1;
-    } else if (naive.score - inter.score < 10u * MB_EXPECT_COUNT) {
+    } else if (inter.score > naive.score ||
+               naive.score - inter.score < 10u * MB_EXPECT_COUNT) {
         /* The point of the interleave: the divide's background window
          * stops being dead time.  The scoreboard stalls (the consumer
          * waiting for the quotient) must collapse by at least the
@@ -366,18 +325,17 @@ int main(int argc, char **argv)
          * should cost a fraction of that. */
         double naive_per  = (double)naive.ticks / (double)MB_EXPECT_COUNT;
         double inter_per  = (double)inter.ticks / (double)MB_EXPECT_COUNT;
-        double extra_instr = (double)(inter.instr - naive.instr);
-        double extra_ticks = (double)(inter.ticks - naive.ticks);
+        double extra_instr = (double)inter.instr - (double)naive.instr;
+        double extra_ticks = (double)inter.ticks - (double)naive.ticks;
         double marginal = extra_instr > 0 ? extra_ticks / extra_instr : 0.0;
         printf("MICROBENCH engine=dsp_interleave summary "
                "naive_ticks_per_vertex=%.2f interleaved_ticks_per_vertex=%.2f "
-               "extra_instructions=%llu extra_ticks=%llu "
+               "extra_instructions=%.0f extra_ticks=%.0f "
                "marginal_ticks_per_shadow_instruction=%.3f "
                "naive_score=%llu interleaved_score=%llu "
                "deep_ticks_per_vertex=%.2f deep_score=%llu deep_instr=%llu\n",
                naive_per, inter_per,
-               (unsigned long long)(inter.instr - naive.instr),
-               (unsigned long long)(inter.ticks - naive.ticks),
+               extra_instr, extra_ticks,
                marginal,
                (unsigned long long)naive.score,
                (unsigned long long)inter.score,

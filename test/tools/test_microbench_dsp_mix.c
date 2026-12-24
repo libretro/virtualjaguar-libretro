@@ -87,15 +87,6 @@
 
 #define MB_FRAME_BUDGET     600
 
-struct VJSettingsPrefix {
-   bool hardwareTypeNTSC;
-   bool useJaguarBIOS;
-   bool useFastBlitter;
-   bool blitterTiming;
-   bool gpuPipelineTiming;
-};
-
-static struct VJSettingsPrefix *p_vjs;
 
 static uint64_t *p_dsp_pipe_ticks_total;
 static uint64_t *p_dsp_pipe_issue_total;
@@ -167,11 +158,6 @@ static int run_variant(harness_config *cfg, uint8_t **ramp, int flag,
         fprintf(stderr, "test_microbench_dsp_mix: failed to load ROM\n");
         return 0;
     }
-    /* The tick counters only move when the pipeline-timing model is on.
-     * Set it AFTER the load: retro_load_game resets the machine and
-     * re-reads the core options, which would turn it back off. */
-    if (p_vjs)
-        p_vjs->gpuPipelineTiming = true;
     if (ramp && *ramp) {
         /* BIG-ENDIAN: the 68K reads the flag as a longword and the
          * Jaguar is big-endian. */
@@ -184,7 +170,7 @@ static int run_variant(harness_config *cfg, uint8_t **ramp, int flag,
 
     harness_run(cfg);
 
-    if (p_dsp_pipe_raw_by_op && getenv("VJ_ILV_HIST")) {
+    if (p_dsp_pipe_raw_by_op && p_dsp_pipe_score_by_op && getenv("VJ_ILV_HIST")) {
         static const char *names[64] = {
             "add","addc","addq","addqt","sub","subc","subq","subqt",
             "neg","and","or","xor","not","btst","bset","bclr",
@@ -204,14 +190,6 @@ static int run_variant(harness_config *cfg, uint8_t **ramp, int flag,
             if (p_dsp_pipe_score_by_op[q])
                 fprintf(stderr, " %s=%llu", names[q], (unsigned long long)p_dsp_pipe_score_by_op[q]);
         fprintf(stderr, "\n");
-    }
-
-    if (getenv("VJ_DEBUG_MIX")) {
-        fprintf(stderr, "MIX dbg: flag=%d vjs=%p timing=%d ticks=%llu instr=%llu\n",
-                flag, (void *)p_vjs,
-                p_vjs ? (int)p_vjs->gpuPipelineTiming : -1,
-                p_dsp_pipe_ticks_total ? (unsigned long long)*p_dsp_pipe_ticks_total : 0ULL,
-                p_dsp_pipe_issue_total ? (unsigned long long)*p_dsp_pipe_issue_total : 0ULL);
     }
 
     out->done_frame  = st.done_frame;
@@ -267,7 +245,6 @@ int main(int argc, char **argv)
     if (!ramp) {
         fprintf(stderr, "test_microbench_dsp_mix: core does not export "
                 "jaguarMainRAM -- rebuild with `make TEST_EXPORTS=1`\n");
-        harness_shutdown(&cfg);
         return 2;
     }
 
@@ -279,22 +256,25 @@ int main(int argc, char **argv)
     p_dsp_pipe_stall_flags = harness_dlsym(&cfg, "dsp_pipe_stall_flags");
     p_dsp_pipe_raw_by_op   = harness_dlsym(&cfg, "dsp_pipe_raw_by_op");
     p_dsp_pipe_score_by_op = harness_dlsym(&cfg, "dsp_pipe_score_by_op");
-    if (!p_dsp_pipe_ticks_total || !p_dsp_pipe_issue_total) {
+    if (!p_dsp_pipe_ticks_total ||
+        !p_dsp_pipe_issue_total ||
+        !p_dsp_pipe_stall_score ||
+        !p_dsp_pipe_stall_raw ||
+        !p_dsp_pipe_stall_port ||
+        !p_dsp_pipe_stall_flags) {
         fprintf(stderr, "test_microbench_dsp_mix: core does not export the "
                 "DSP tick counters -- rebuild with `make TEST_EXPORTS=1`\n");
-        harness_shutdown(&cfg);
         return 2;
     }
 
-    p_vjs = (struct VJSettingsPrefix *)harness_dlsym(&cfg, "vjs");
-    if (p_vjs)
-        p_vjs->gpuPipelineTiming = true;
+    harness_set_option(&cfg, "virtualjaguar_gpu_pipeline_timing", "enabled");
 
     memset(&shallow, 0, sizeof(shallow));
     memset(&deep, 0, sizeof(deep));
 
-    run_variant(&cfg, ramp, 0, "1-deep", &shallow);
-    run_variant(&cfg, ramp, 2, "2-deep", &deep);
+    if (!run_variant(&cfg, ramp, 0, "1-deep", &shallow) ||
+        !run_variant(&cfg, ramp, 2, "2-deep", &deep))
+        return 1;
 
     if (!shallow.ok || shallow.count != MB_EXPECT_COUNT) {
         detail = "the 1-deep mix did not complete with the expected sample count";

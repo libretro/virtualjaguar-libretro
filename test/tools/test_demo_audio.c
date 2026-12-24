@@ -104,7 +104,7 @@ static int write_wav(const char *path, const int16_t *samples, size_t frames)
     return 0;
 }
 
-static void audio_batch(const int16_t *buf, size_t frames)
+static size_t audio_batch(const int16_t *buf, size_t frames)
 {
     size_t i, n;
 
@@ -132,6 +132,7 @@ static void audio_batch(const int16_t *buf, size_t frames)
         g_samples[g_count++] = buf[i];
 
     g_dropped += (frames - n) * 2;
+    return frames;
 }
 
 /* ---- the sine analysis ----------------------------------------------
@@ -219,7 +220,7 @@ static double sine_analyse(const double *x, size_t n, double rate,
 int main(int argc, char **argv)
 {
     harness_config cfg = HARNESS_CONFIG_DEFAULT;
-    void (*set_batch)(void (*)(const int16_t *, size_t));
+    void (*set_batch)(size_t (*)(const int16_t *, size_t));
     unsigned frames = 120;
     const char *wav_path = NULL;
     size_t i, pairs;
@@ -257,7 +258,6 @@ int main(int argc, char **argv)
     if (!harness_load_rom(&cfg))
     {
         fprintf(stderr, "test_demo_audio: failed to load ROM\n");
-        harness_shutdown(&cfg);
         return 2;
     }
 
@@ -270,7 +270,7 @@ int main(int argc, char **argv)
     }
 
     /* After harness_load_rom(), so ours is the callback the core keeps. */
-    set_batch = (void (*)(void (*)(const int16_t *, size_t)))
+    set_batch = (void (*)(size_t (*)(const int16_t *, size_t)))
                 harness_dlsym(&cfg, "retro_set_audio_sample_batch");
     if (!set_batch)
     {

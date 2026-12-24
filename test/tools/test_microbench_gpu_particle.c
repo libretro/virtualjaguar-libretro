@@ -62,14 +62,6 @@
 #define MB_DEEP_SCORE_MAX   20u
 #define MB_NAIVE_SCORE_MIN  1000u
 
-struct VJSettingsPrefix {
-   bool hardwareTypeNTSC;
-   bool useJaguarBIOS;
-   bool useFastBlitter;
-   bool blitterTiming;
-   bool gpuPipelineTiming;
-};
-
 static uint64_t *p_gpu_pipe_ticks_total;
 static uint64_t *p_gpu_pipe_issue_total;
 static uint64_t *p_gpu_pipe_stall_score;
@@ -78,8 +70,6 @@ static uint64_t *p_gpu_pipe_stall_port;
 static uint64_t *p_gpu_pipe_stall_flags;
 static uint64_t *p_gpu_pipe_raw_by_op;
 static uint64_t *p_gpu_pipe_score_by_op;
-static void (*p_GPUPipeTimingReset)(void);
-static struct VJSettingsPrefix *p_vjs;
 
 typedef struct {
     uint8_t **ramp;
@@ -188,7 +178,6 @@ int main(int argc, char **argv)
     ramp = (uint8_t **)harness_dlsym(&cfg, "jaguarMainRAM");
     if (!ramp) {
         fprintf(stderr, "test_microbench_gpu_particle: core does not export jaguarMainRAM\n");
-        harness_shutdown(&cfg);
         return 2;
     }
 
@@ -200,14 +189,17 @@ int main(int argc, char **argv)
     p_gpu_pipe_stall_flags = harness_dlsym(&cfg, "gpu_pipe_stall_flags");
     p_gpu_pipe_raw_by_op   = harness_dlsym(&cfg, "gpu_pipe_raw_by_op");
     p_gpu_pipe_score_by_op = harness_dlsym(&cfg, "gpu_pipe_score_by_op");
-    if (!p_gpu_pipe_ticks_total || !p_gpu_pipe_issue_total) {
+    if (!p_gpu_pipe_ticks_total ||
+        !p_gpu_pipe_issue_total ||
+        !p_gpu_pipe_stall_score ||
+        !p_gpu_pipe_stall_raw ||
+        !p_gpu_pipe_stall_port ||
+        !p_gpu_pipe_stall_flags) {
         fprintf(stderr, "test_microbench_gpu_particle: core does not export the GPU tick counters\n");
-        harness_shutdown(&cfg);
         return 2;
     }
 
-    p_vjs = (struct VJSettingsPrefix *)harness_dlsym(&cfg, "vjs");
-    p_GPUPipeTimingReset = harness_dlsym(&cfg, "GPUPipeTimingReset");
+    harness_set_option(&cfg, "virtualjaguar_gpu_pipeline_timing", "enabled");
 
     memset(&st, 0, sizeof(st));
     st.start_frame = -1;
@@ -218,12 +210,7 @@ int main(int argc, char **argv)
 
     if (!harness_load_rom(&cfg)) {
         fprintf(stderr, "test_microbench_gpu_particle: failed to load ROM\n");
-        return 0;
-    }
-    if (p_vjs) {
-        p_vjs->gpuPipelineTiming = true;
-        if (p_GPUPipeTimingReset)
-            p_GPUPipeTimingReset();
+        return 2;
     }
 
     harness_run(&cfg);
@@ -255,7 +242,7 @@ int main(int argc, char **argv)
           : (out.variant == MB_VARIANT_NAIVE) ? "naive"
           : "unknown";
 
-    if (p_gpu_pipe_raw_by_op && getenv("VJ_ILV_HIST")) {
+    if (p_gpu_pipe_raw_by_op && p_gpu_pipe_score_by_op && getenv("VJ_ILV_HIST")) {
         static const char *names[64] = {
             "add","addc","addq","addqt","sub","subc","subq","subqt",
             "neg","and","or","xor","not","btst","bset","bclr",
