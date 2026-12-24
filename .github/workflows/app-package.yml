@@ -196,7 +196,7 @@ jobs:
           set -eu
           v=1.2.3
           d="$RUNNER_TEMP/sums"; mkdir -p "$d"
-          for f in macos-universal.zip windows-x64.zip windows-x64-setup.exe; do
+          for f in macos-universal.zip windows-x64.zip windows-x64-setup.exe windows-arm64-setup.exe; do
             echo "$(printf '%s' "$f" | sha256sum | cut -d' ' -f1)  VirtualJaguar-$v-$f"
           done > "$d/SHA256SUMS.txt"
           bash app/packaging/manifests/render.sh --version "$v" --sums "$d/SHA256SUMS.txt" --out "$RUNNER_TEMP/manifests"
