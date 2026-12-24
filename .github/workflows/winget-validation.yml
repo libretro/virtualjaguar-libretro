@@ -58,7 +58,14 @@ jobs:
         run: |
           $dest = Join-Path $env:RUNNER_TEMP vj-installed
           "VJ_DEST=$dest" >> $env:GITHUB_ENV
-          & $env:VJ_WINGET install --manifest .github/winget --architecture $env:VJ_ARCH --scope user --silent --disable-interactivity --accept-source-agreements --accept-package-agreements --location $dest --log "$env:RUNNER_TEMP/vj-setup.log" --verbose-logs
+          $argsList = @(
+            'install', '--manifest', '.github/winget', '--architecture', $env:VJ_ARCH,
+            '--scope', 'user', '--silent', '--disable-interactivity',
+            '--accept-source-agreements', '--accept-package-agreements',
+            '--location', $dest, '--log', "$env:RUNNER_TEMP/vj-setup.log",
+            '--custom', "/LOG=`"$env:RUNNER_TEMP/vj-inno.log`"", '--verbose-logs'
+          )
+          & $env:VJ_WINGET @argsList
           Write-Host "Install exit $LASTEXITCODE"
           if ($LASTEXITCODE -or !(Test-Path "$dest/virtualjaguar.exe")) { throw 'Install failed' }
 
@@ -73,16 +80,24 @@ jobs:
         if: always() && env.VJ_DEST != ''
         timeout-minutes: 3
         run: |
+          if (!(Test-Path "$env:VJ_DEST/unins000.exe")) {
+            throw 'No uninstaller found after installation attempt'
+          }
           $p = Start-Process "$env:VJ_DEST/unins000.exe" -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -PassThru -Wait
           Write-Host "Uninstall exit $($p.ExitCode)"
-          if ($p.ExitCode -ne 0 -or (Test-Path "$env:VJ_DEST/virtualjaguar.exe")) { throw 'Uninstall failed' }
+          if ($p.ExitCode -ne 0) { throw 'Uninstall failed' }
+          $deadline = [DateTime]::UtcNow.AddSeconds(30)
+          while (Test-Path "$env:VJ_DEST/virtualjaguar.exe") {
+            if ([DateTime]::UtcNow -ge $deadline) { throw 'Executable still present after uninstall' }
+            Start-Sleep -Milliseconds 500
+          }
 
       - name: Stage diagnostics
         if: always()
         run: |
           $dir = New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/vj-diagnostics"
           $logs = "$env:LOCALAPPDATA/Packages/Microsoft.DesktopAppInstaller_8wekyb3d8bbwe/LocalState/DiagOutputDir"
-          Get-ChildItem "$env:RUNNER_TEMP/vj-setup.log","$logs/*.log" -File -ErrorAction SilentlyContinue | Copy-Item -Destination $dir.FullName
+          Get-ChildItem "$env:RUNNER_TEMP/vj-setup.log","$env:RUNNER_TEMP/vj-inno.log","$logs/*.log" -File -ErrorAction SilentlyContinue | Copy-Item -Destination $dir.FullName
       - uses: actions/upload-artifact@v7
         if: always()
         with:
