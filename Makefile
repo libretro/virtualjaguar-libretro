@@ -3001,6 +3001,31 @@ test/tools/test_hook_gate: test/tools/test_hook_gate.c \
 		test/harness/harness.c \
 		$(if $(filter Linux,$(shell uname -s)),-ldl) -lm
 
+# Demo-ROM tools: the particle-explosion demo, the 68K-only I2S square
+# wave, and the 68000 ALU conformance probe.  Each boots its committed
+# .j64 from test/microbench/ and asserts what the ROM achieved.
+test/tools/test_demo_particles: test/tools/test_demo_particles.c \
+		test/harness/harness.c test/harness/harness.h \
+		test/harness/trace_probe.c test/harness/trace_probe.h
+	$(CC) -O2 -Wall -std=c99 $(INCFLAGS) \
+		-o $@ test/tools/test_demo_particles.c \
+		test/harness/harness.c test/harness/trace_probe.c \
+		$(if $(filter Linux,$(shell uname -s)),-ldl) -lm
+
+test/tools/test_demo_audio: test/tools/test_demo_audio.c \
+		test/harness/harness.c test/harness/harness.h
+	$(CC) -O2 -Wall -std=c99 $(INCFLAGS) \
+		-o $@ test/tools/test_demo_audio.c \
+		test/harness/harness.c \
+		$(if $(filter Linux,$(shell uname -s)),-ldl) -lm
+
+test/tools/test_demo_alu: test/tools/test_demo_alu.c \
+		test/harness/harness.c test/harness/harness.h
+	$(CC) -O2 -Wall -std=c99 $(INCFLAGS) \
+		-o $@ test/tools/test_demo_alu.c \
+		test/harness/harness.c \
+		$(if $(filter Linux,$(shell uname -s)),-ldl) -lm
+
 # Purpose-built microbenchmark ROM assertions (#536).  Each tool boots its
 # committed .j64 from test/microbench/ and asserts the exercised engine
 # reached its fixed iteration count, reporting the frame it finished on.
@@ -3016,6 +3041,34 @@ test/tools/test_microbench_gpu_arith: test/tools/test_microbench_gpu_arith.c \
 		test/harness/harness.c test/harness/harness.h
 	$(CC) -O2 -Wall -std=c99 $(INCFLAGS) \
 		-o $@ test/tools/test_microbench_gpu_arith.c \
+		test/harness/harness.c \
+		$(if $(filter Linux,$(shell uname -s)),-ldl) -lm
+
+test/tools/test_microbench_gpu_interleave: test/tools/test_microbench_gpu_interleave.c \
+		test/harness/harness.c test/harness/harness.h
+	$(CC) -O2 -Wall -std=c99 $(INCFLAGS) \
+		-o $@ test/tools/test_microbench_gpu_interleave.c \
+		test/harness/harness.c \
+		$(if $(filter Linux,$(shell uname -s)),-ldl) -lm
+
+test/tools/test_microbench_gpu_particle: test/tools/test_microbench_gpu_particle.c \
+		test/harness/harness.c test/harness/harness.h
+	$(CC) -O2 -Wall -std=c99 $(INCFLAGS) \
+		-o $@ test/tools/test_microbench_gpu_particle.c \
+		test/harness/harness.c \
+		$(if $(filter Linux,$(shell uname -s)),-ldl) -lm
+
+test/tools/test_microbench_dsp_interleave: test/tools/test_microbench_dsp_interleave.c \
+		test/harness/harness.c test/harness/harness.h
+	$(CC) -O2 -Wall -std=c99 $(INCFLAGS) \
+		-o $@ test/tools/test_microbench_dsp_interleave.c \
+		test/harness/harness.c \
+		$(if $(filter Linux,$(shell uname -s)),-ldl) -lm
+
+test/tools/test_microbench_dsp_mix: test/tools/test_microbench_dsp_mix.c \
+		test/harness/harness.c test/harness/harness.h
+	$(CC) -O2 -Wall -std=c99 $(INCFLAGS) \
+		-o $@ test/tools/test_microbench_dsp_mix.c \
 		test/harness/harness.c \
 		$(if $(filter Linux,$(shell uname -s)),-ldl) -lm
 
@@ -3733,12 +3786,22 @@ MICROBENCH_TOOLS := test/tools/test_microbench_68k \
                      test/tools/test_microbench_gpu_arith \
                      test/tools/test_microbench_gpu_branch \
                      test/tools/test_microbench_dsp \
-                     test/tools/test_microbench_blit
+                     test/tools/test_microbench_blit \
+                     test/tools/test_microbench_gpu_interleave \
+                     test/tools/test_microbench_dsp_interleave \
+                     test/tools/test_microbench_dsp_mix \
+                     test/tools/test_microbench_gpu_particle \
+                     test/tools/test_microbench_gpu_particle
 MICROBENCH_ROMS  := test/microbench/bench68k.j64 \
                      test/microbench/benchgpu_arith.j64 \
                      test/microbench/benchgpu_branch.j64 \
                      test/microbench/benchdsp.j64 \
-                     test/microbench/benchblit.j64
+                     test/microbench/benchblit.j64 \
+                     test/microbench/benchgpu_interleave.j64 \
+                     test/microbench/benchdsp_interleave.j64 \
+                     test/microbench/benchdsp_mix.j64 \
+                     test/microbench/benchgpu_particle.j64 \
+                     test/microbench/benchgpu_particle_naive.j64
 
 .PHONY: microbench
 microbench: export VJ_EXPECT_BUILD := $(shell ./scripts/build-id.sh)
@@ -3753,6 +3816,29 @@ microbench:
 		echo "==> $$t $$rom"; \
 		./$$t ./$(TARGET) "$$rom"; \
 	done
+
+# `make demos` -- run the demo-ROM tools: the particle explosion
+# (the video path end to end), the 68K-only I2S square wave and the I2S
+# sine (the audio path end to end, the second one measured with a
+# least-squares fit the way the 32X PWM test is), and the 68000 ALU
+# conformance probe (the assembler's register-register forms against the
+# 68000's documented answers).
+.PHONY: demos
+demos: export VJ_EXPECT_BUILD := $(shell ./scripts/build-id.sh)
+demos:
+	$(MAKE) TEST_EXPORTS=1 -j$(shell getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)
+	$(MAKE) TEST_EXPORTS=1 test/tools/test_demo_particles \
+		test/tools/test_demo_audio test/tools/test_demo_alu
+	./test/tools/test_demo_particles ./$(TARGET) \
+		test/microbench/benchdemo_particles.j64
+	./test/tools/test_demo_particles ./$(TARGET) \
+		test/microbench/benchdemo_gpuparticles.j64
+	./test/tools/test_demo_audio ./$(TARGET) \
+		test/microbench/benchdemo_audio.j64
+	./test/tools/test_demo_audio ./$(TARGET) \
+		test/microbench/benchdemo_sine.j64 --sine
+	./test/tools/test_demo_alu ./$(TARGET) \
+		test/microbench/benchdemo_alu.j64
 
 # `make dsp-diag` -- DSP audio diagnostic.  Builds core with TEST_EXPORTS=1,
 # compiles the harness + DSP probe, then runs the diagnostic against a ROM.
