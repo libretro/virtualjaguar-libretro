@@ -8,7 +8,7 @@
 
 An Atari Jaguar and Jaguar CD emulator packaged as a [libretro](https://www.libretro.com/) core, so it runs in RetroArch and other libretro frontends. It emulates the 68000, GPU, DSP and Object Processor, plus the CD drive controller, link port, Memory Track and GameDrive. It continues the original Virtual Jaguar project (see [Credits](#credits-and-license)).
 
-Website, downloads, compatibility and enhancement write-ups: **[jaguar.provenance-emu.com](https://jaguar.provenance-emu.com)**.
+Website, downloads, compatibility and enhancement write-ups: **[virtualjaguar.org](https://virtualjaguar.org)**.
 
 **Two ways to play:** the RetroArch core (everything below), or the [standalone desktop app](#the-desktop-app) for macOS, Windows and Linux, which runs the same core without RetroArch. New in v3.9.0.
 
@@ -43,7 +43,7 @@ The core can also start with no content and take a disc through RetroArch's disk
 
 ## The desktop app
 
-A standalone front end for the same core, in `app/`: SDL3 for window, audio and input, Dear ImGui for the UI, OpenGL 3.3 for presentation. It drives the core through the same `retro_*` API RetroArch uses, so core options and save states behave the same. It carries the core's version number and is released with it (new in v3.9.0). **Screenshot gallery and downloads: [jaguar.provenance-emu.com/app.html](https://jaguar.provenance-emu.com/app.html#gallery)**.
+A standalone front end for the same core, in `app/`: SDL3 for window, audio and input, Dear ImGui for the UI, OpenGL 3.3 for presentation. It drives the core through the same `retro_*` API RetroArch uses, so core options and save states behave the same. It carries the core's version number and is released with it (new in v3.9.0). **Screenshot gallery and downloads: [virtualjaguar.org/app.html](https://virtualjaguar.org/app.html#gallery)**.
 
 <p>
   <img src="site/assets/app_library.png" width="49%" alt="The app's game library: Favorites and Recently played strips above a grid of Atari Jaguar box art tiles, under Cartridges, Jaguar CD, Save states and BIOS and system tabs">
@@ -58,7 +58,7 @@ A standalone front end for the same core, in `app/`: SDL3 for window, audio and 
 - **Playing:** save states with thumbnails and "Resume where I left off", per-device and per-game remapping (all 12 keypad keys, rotary, mice, light gun, Team Tap), cheats from the libretro database, several windows at once, and link-cable netplay on a local network (not rollback, not for the Internet).
 - **Recording and streaming:** F12 records gameplay to video, with or without the shader, using ffmpeg or the macOS / Windows encoder; overlays, live streaming (RTMP, SRT, WHIP) and batch export. New in v3.16.0; see [docs/app-recording.md](docs/app-recording.md).
 - **Look & feel:** dark, light and custom themes with an editor, a choice of interface font, RetroArch `.slangp` shaders through [librashader](https://github.com/SnowflakePowered/librashader) with the [slang-shaders](https://github.com/libretro/slang-shaders) CRT, scanline and interpolation families bundled, aspect fit and integer scaling, and native menus on each OS. The macOS and Windows packages bundle librashader; on Linux install a librashader package, and the macOS universal package currently ships an arm64-only copy, so shaders may be unavailable on Intel Macs ([packaging notes](app/packaging/README.md#macos-notes)).
-- **RetroAchievements and Discord:** softcore by default, optional hardcore (no loading states, no cheats), login token kept in the system keychain; optional Discord Rich Presence for the game you are playing. See the [privacy policy](https://jaguar.provenance-emu.com/privacy.html) and [terms](https://jaguar.provenance-emu.com/terms.html).
+- **RetroAchievements and Discord:** softcore by default, optional hardcore (no loading states, no cheats), login token kept in the system keychain; optional Discord Rich Presence for the game you are playing. See the [privacy policy](https://virtualjaguar.org/privacy.html) and [terms](https://virtualjaguar.org/terms.html).
 - **AI players:** the [Neuro game API](https://github.com/VedalAI/neuro-sdk): Neuro-sama, or any AI that speaks it, plays as Player 1 through controller actions and per-game profiles (Tempest 2000 built in). See [docs/neuro.md](docs/neuro.md).
 - **Developer tools:** memory and palette editors, cheat scanner, Object Processor list, blitter log, texture browser, audio scope and a CPU debugger (68000, GPU, DSP).
 
@@ -84,7 +84,7 @@ brew install --cask Provenance-Emu/virtualjaguar/virtualjaguar
 ```
 
 For nightly builds, use the [nightly macOS ZIP](https://github.com/libretro/virtualjaguar-libretro/releases/tag/nightly-build)
-or the [installer script](https://jaguar.provenance-emu.com/#get) with `--what app --channel nightly`.
+or the [installer script](https://virtualjaguar.org/#get) with `--what app --channel nightly`.
 
 ## Jaguar homebrew development
 
@@ -95,7 +95,7 @@ The [Atari Jaguar 240p Test Suite](https://github.com/JoeMatt/atari_jaguar_240p_
 ## Features
 
 - **Jaguar CD:** boots through a high-level CD BIOS (default) or the real CD BIOS on emulated BUTCH hardware; audio CDs and the Virtual Light Machine work. Memory Track saves are emulated. Load-time tuning: [`docs/cd-read-speed.md`](docs/cd-read-speed.md).
-- **Enhancements, all core options:** true-color Gouraud shading, 2x internal resolution, widescreen, per-title defaults, and texture dump/replacement for HD packs. Overview and A/B images on the [website](https://jaguar.provenance-emu.com/enhancements.html); texture packs in [`docs/texture-dump.md`](docs/texture-dump.md).
+- **Enhancements, all core options:** true-color Gouraud shading, 2x internal resolution, widescreen, per-title defaults, and texture dump/replacement for HD packs. Overview and A/B images on the [website](https://virtualjaguar.org/enhancements.html); texture packs in [`docs/texture-dump.md`](docs/texture-dump.md).
 - **Speed:** an accurate SIMD blitter (SSE2/NEON), idle-loop fast-forward for the GPU and DSP (on by default), and M68K and RISC clock-scale options. Which options help and which cancel each other: [`docs/settings-and-performance-guide.md`](docs/settings-and-performance-guide.md).
 - **Save states, run-ahead, rewind, cheats, RetroAchievements:** supported. The state format reads every version back to the first release, though a CD state is refused on a different disc ([`docs/savestate-compat.md`](docs/savestate-compat.md)).
 - **Controllers:** joypad, Pro Controller, Team Tap, ST/Amiga mouse, Tempest rotary, analog and driving controllers, 6D stick and light gun, with per-axis tuning. See [`docs/input-devices-user-guide.md`](docs/input-devices-user-guide.md).
@@ -107,7 +107,7 @@ Every option is documented in the core options menu and in the [libretro docs](h
 
 ## Compatibility
 
-Nearly every cartridge and disc image in the maintainer's test corpus reaches game code, but some games are still broken, freeze, or run at the wrong speed. The website's [compatibility page](https://jaguar.provenance-emu.com/compatibility.html) is the player-facing summary.
+Nearly every cartridge and disc image in the maintainer's test corpus reaches game code, but some games are still broken, freeze, or run at the wrong speed. The website's [compatibility page](https://virtualjaguar.org/compatibility.html) is the player-facing summary.
 
 The committed boot matrices are headless regression gates, not completion certificates: [`docs/cart-boot-matrix.md`](docs/cart-boot-matrix.md) and [`docs/cd-boot-matrix.md`](docs/cd-boot-matrix.md). The cartridge matrix runs only the Fast blitter, so it misses freezes that appear at default settings ([#800](https://github.com/libretro/virtualjaguar-libretro/issues/800)). A reaching-game-code row does not mean a game is playable. Known problems are tracked in the [v3.7.1 milestone](https://github.com/libretro/virtualjaguar-libretro/milestone/11), [`docs/cd-known-issues.md`](docs/cd-known-issues.md) and [`docs/cart-issue-triage.md`](docs/cart-issue-triage.md). libretro also keeps a [community compatibility list](https://docs.libretro.com/library/compatibility/jaguar/).
 
