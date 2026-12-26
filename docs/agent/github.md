@@ -140,7 +140,10 @@ gh workflow run pages.yml --repo libretro/virtualjaguar-libretro --ref develop
 ```
 
 The direct-update publisher dispatches the same workflow and branch after
-publishing feeds. Check the domain assignment before changing the target:
+publishing feeds. The IndexNow listener runs on master after successful develop
+or master deployments. A missing cache initializes the baseline by submitting all
+current pages. Later runs include changed pages and removals from the previous
+snapshot. Check the domain assignment before changing the target:
 
 ```bash
 gh api repos/libretro/virtualjaguar-libretro/pages --jq .cname  # virtualjaguar.org
@@ -155,7 +158,7 @@ curl -fsSL https://virtualjaguar.org/sitemap.xml | grep '<loc>'
 curl -fsSL https://virtualjaguar.org/robots.txt | grep '^Sitemap:'
 ```
 
-Local preview: `python3 scripts/build_site.py`
+Local preview from a develop checkout: `python3 scripts/build_site.py`
 → `_site/`; `scripts/check_site.py` asserts canonical/`og:url`/sitemap/robots agree with
 `SITE_BASE` (override `VJ_SITE_BASE`).
 
