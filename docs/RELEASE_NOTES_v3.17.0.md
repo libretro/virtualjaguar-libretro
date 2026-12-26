@@ -23,3 +23,9 @@ This release expands the homebrew development and debugging tools, improves desk
 - Improve installer rolling-channel resolution, WinGet qualification on x64 and ARM64, and Scoop manifest alignment (#1351, #1371, #1375).
 - Require observed automatic frameskip in public ROM regression tests (#1372).
 - Updated documentation and website, with Jaguar CD and RetroArch guides and the stable desktop release highlighted (#1332, #1354, #1369).
+
+## Release qualification
+
+- Regenerated all 155 cartridge rows and 28 CD boot cases. Both compatibility matrices show zero backward moves versus v3.16.0. CD cases that initially hit the wall-clock cap under concurrent host load were remeasured with the same 3000-frame budget and a 300-second cap; pre-existing failures remain recorded.
+- The local core regression suite passed with three optional corpus/tool checks skipped. The acid suite matched all 152 baseline cases (149 passed, three known failures), with zero regressions. Private-ROM audio clipping and presence checks passed.
+- Fixed a Store-build recording test configuration, a headless playlist modal hang, and installer profile readability during Mac App Store qualification. The affected app tests passed on both macOS architectures.
