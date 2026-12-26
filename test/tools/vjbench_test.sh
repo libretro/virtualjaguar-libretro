@@ -431,6 +431,17 @@ for TL in "--timeline-csv" "--timeline-json" \
     fi
 done
 
+# Instruction fetch tags must be correct independently of DRAM timing.
+for mode in disabled enabled measured; do
+    "$BENCH" "$CORE" "$ROM" --frames 3 --warmup 0 \
+        --option "virtualjaguar_dram_timing=$mode" --bus-trace 1000@1 \
+        --bus-trace-out "$WORK/fetch-$mode.txt" > "$WORK/fetch-$mode.json" 2> "$WORK/fetch-$mode.err"
+    if ! grep -Eq '^[0-9]+ [0-9]+ [0-9]+ 68K F 802000 ' "$WORK/fetch-$mode.txt"; then
+        echo "FAIL: bus trace did not tag the boot opcode as a fetch in $mode mode" >&2
+        exit 1
+    fi
+done
+
 # (l) the bus trace.  Same run as (a), tracing 3000 accesses from frame
 # 40 (warmup included, as --press counts), twice.
 for T in t1 t2; do

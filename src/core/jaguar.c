@@ -540,7 +540,7 @@ static int m68kBusNoCharge = 0;
          bus_trace_access(BT_M68K, (rw), (addr), (data), (size)); \
    } while (0)
 #define M68K_BUS_OBS_READ(addr, data, size) \
-   M68K_BUS_OBS(busArbiter.m68k_kind == BUS_K_FETCH ? BT_FETCH : BT_READ, \
+   M68K_BUS_OBS(m68kFetchIn ? BT_FETCH : BT_READ, \
                 (addr), (data), (size))
 
 /* A 68000 READ from GPU local RAM samples the state of a coprocessor that
@@ -1113,9 +1113,9 @@ void m68k_write_memory_32(unsigned int address, unsigned int value)
 
 /* instruction fetches (inlines.h get_i*): reads charged as fetches in
  * measured mode (m68kChargeJumps), and marked by m68kFetchIn for the
- * deadlock report's poll watch, which keeps code out of what a loop
- * polls.  Reached only with one of the two on (inlines.h
- * M68K_FETCH_ROUTE), so neither changes the access kind otherwise. */
+ * deadlock report's poll watch and bus trace. Reached only when one
+ * of those features is active (inlines.h M68K_FETCH_ROUTE). The
+ * measured timing model alone changes the charged access kind. */
 unsigned int m68k_fetch_8(unsigned int address)
 {
    unsigned int v;
