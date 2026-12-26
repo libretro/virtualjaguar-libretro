@@ -2661,7 +2661,8 @@ void App::handleEvent(const SDL_Event& e, bool headless) {
         if (!e.drop.data) break;
         {
             // A library tile can receive a cover image or supply the base for an IPS patch.
-            files::remember(e.drop.data);
+            // Headless drops are synthetic and must not open a Store folder-grant panel.
+            if (!headless) files::remember(e.drop.data);
             const std::string path = e.drop.data;
             const std::string ext = pathExt(path);
             if (imguiUp_ && (homeVisible() || library.show) && (ext == "png" || ext == "ips")) {
