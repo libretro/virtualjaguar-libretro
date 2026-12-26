@@ -121,6 +121,7 @@ static DSP_NOINLINE void DSP_UNTIMED_NAME(int32_t cycles)
 	idleSkipActive = vjs.riscIdleSkip
 	              && !blitMemoRecording
 	              && !busArbiter.enabled
+	              && !busTraceActive
 	              && !vjs.gpuPipelineTiming
 	              && !(dsp_control & 0x18);
 #ifdef VJ_TRACE

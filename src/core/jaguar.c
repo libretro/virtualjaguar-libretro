@@ -2144,18 +2144,21 @@ uint64_t JaguarClockCycles(uint32_t who)
 /* The bus trace's clock: where a master is in emulated time, in system
  * clocks since power-on.  The GPU and the DSP at their own place in their
  * slice when they are running one, everyone else (and they otherwise) at
- * the 68000's -- between slices, the end of the last one, which is where
- * the Object Processor and refresh run.  Reads state only. */
+ * the 68000's. Inline RISC runs between slices use event progress;
+ * the Object Processor and refresh use the end of the last slice.
+ * Reads state only. */
 uint64_t JaguarBusTraceTick(int master)
 {
    double us = -1.0;
    double tick = vjs.hardwareTypeNTSC ? RISC_CYCLE_IN_USEC
                                       : RISC_CYCLE_PAL_IN_USEC;
 
+   int inSlice = m68kSliceActive || sliceDoneUs > 0.0;
+
    if (master == BT_GPU)
-      us = GPUSliceElapsedUs();
+      us = inSlice ? GPUSliceElapsedUs() : GPURunElapsedUs();
    else if (master == BT_DSP)
-      us = DSPSliceElapsedUs();
+      us = inSlice ? DSPSliceElapsedUs() : DSPRunElapsedUs();
    if (us < 0.0)
       us = JaguarSliceElapsedUs(M68K);
    return (uint64_t)((jaguarRunUs + us) / tick + 0.5);

@@ -84,6 +84,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
+#include <unistd.h>
 
 #include "../harness/harness.h"
 #include "src/core/settings.h"       /* struct VJSettings: riscIdleSkip */
@@ -417,8 +418,14 @@ static uint32_t run_prog(uint32_t off, int32_t cycles,
 int main(int argc, char **argv)
 {
     harness_config cfg = HARNESS_CONFIG_DEFAULT;
-    harness_result res[16];
+    harness_result res[18];
     unsigned nres = 0;
+    char trace_path[256];
+    int trace_ok, tick_ok = 0;
+    void (*end_slice)(void);
+    int (*trace_configure)(const char *, const char *, void (*)(const char *));
+    void (*trace_begin_frame)(void);
+    void (*trace_shutdown)(void);
     uint32_t fires_a, fires_b, rej_a, rej_b, ops_a, ops_b;
     uint32_t fires_c, fires_d, rej_c, rej_d;
     uint64_t wb_c, wb_d, wb0;
@@ -585,7 +592,66 @@ int main(int argc, char **argv)
             all_store_ok = 0;
     }
 
+    trace_configure = (int (*)(const char *, const char *, void (*)(const char *)))
+        harness_dlsym(&cfg, "bus_trace_configure");
+    trace_begin_frame = (void (*)(void))harness_dlsym(&cfg, "bus_trace_begin_frame");
+    trace_shutdown = (void (*)(void))harness_dlsym(&cfg, "bus_trace_shutdown");
+    snprintf(trace_path, sizeof trace_path, "/tmp/vj_gpu_idle_trace_%ld.txt", (long)getpid());
+    trace_ok = trace_configure && trace_begin_frame && trace_shutdown
+            && trace_configure("1000000", trace_path, NULL);
+    if (trace_ok)
+    {
+        trace_begin_frame();
+        build_prog_a();
+        trace_ok = run_prog(PROG_A_OFF, 20000, NULL, NULL) == 0;
+        end_slice = (void (*)(void))harness_dlsym(&cfg, "GPUEndSlice");
+        if (end_slice)
+        {
+            FILE *trace_file;
+            char line[256], master[8], rw;
+            long tick, previous = 0;
+            unsigned long addr;
+            unsigned count = 0;
+
+            end_slice();
+            build_prog_c(5);
+            run_prog(PROG_C_OFF, 16, NULL, NULL);
+            run_prog(PROG_C_OFF, 16, NULL, NULL);
+            trace_shutdown();
+            trace_file = fopen(trace_path, "r");
+            if (trace_file)
+            {
+                tick_ok = 1;
+                while (fgets(line, sizeof line, trace_file))
+                {
+                    if (sscanf(line, "%*ld %*lu %ld %7s %c %lx", &tick, master, &rw, &addr) == 4
+                        && strcmp(master, "GPU") == 0 && rw == 'R' && addr == MAINRAM_PTR)
+                    {
+                        if (count && tick <= previous)
+                            tick_ok = 0;
+                        previous = tick;
+                        count++;
+                    }
+                }
+                fclose(trace_file);
+                tick_ok = tick_ok && count >= 4;
+            }
+        }
+        else
+            trace_shutdown();
+        remove(trace_path);
+    }
+    res[nres].status = trace_ok ? "PASS" : "FAIL";
+    res[nres].name = "gpu_idle_skip_disabled_while_bus_tracing";
+    res[nres].detail = "an otherwise admissible loop must execute every iteration during bus tracing";
+    nres++;
+
+    res[nres].status = tick_ok ? "PASS" : "FAIL";
+    res[nres].name = "gpu_inline_bus_trace_ticks_increase";
+    res[nres].detail = "two consecutive inline GPU runs must have strictly increasing external-load timestamps";
+    nres++;
+
     harness_report(&cfg, res, nres);
     harness_shutdown(&cfg);
-    return (ok_a && ok_b && ok_c && ok_d && all_store_ok) ? 0 : 1;
+    return (trace_ok && tick_ok && ok_a && ok_b && ok_c && ok_d && all_store_ok) ? 0 : 1;
 }
