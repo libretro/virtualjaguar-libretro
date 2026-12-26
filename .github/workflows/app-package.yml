@@ -196,13 +196,33 @@ jobs:
           set -eu
           v=1.2.3
           d="$RUNNER_TEMP/sums"; mkdir -p "$d"
-          for f in macos-universal.zip windows-x64.zip windows-x64-setup.exe windows-arm64-setup.exe; do
+          for f in macos-universal.zip windows-x64.zip windows-arm64.zip windows-x64-setup.exe windows-arm64-setup.exe; do
             echo "$(printf '%s' "$f" | sha256sum | cut -d' ' -f1)  VirtualJaguar-$v-$f"
           done > "$d/SHA256SUMS.txt"
           bash app/packaging/manifests/render.sh --version "$v" --sums "$d/SHA256SUMS.txt" --out "$RUNNER_TEMP/manifests"
           cd "$RUNNER_TEMP/manifests"
           for formula in homebrew/*.rb; do ruby -c "$formula"; done
-          python3 -c 'import json,sys; json.load(open("scoop/virtualjaguar.json"))'
+          python3 - "$v" <<'PY'
+          import hashlib
+          import json
+          import sys
+
+          version = sys.argv[1]
+          with open("scoop/virtualjaguar.json") as manifest_file:
+              manifest = json.load(manifest_file)
+          repo = "https://github.com/libretro/virtualjaguar-libretro"
+          assert manifest["version"] == version
+          assert manifest["depends"] == "main/7zip"
+          assert manifest["checkver"]["github"] == repo
+          assert manifest["autoupdate"]["hash"]["url"] == "$baseurl/SHA256SUMS.txt"
+          for scoop_arch, release_arch in (("64bit", "x64"), ("arm64", "arm64")):
+              filename = f"windows-{release_arch}.zip"
+              asset = manifest["architecture"][scoop_arch]
+              assert asset["hash"] == hashlib.sha256(filename.encode()).hexdigest()
+              assert asset["url"] == f"{repo}/releases/download/v{version}/VirtualJaguar-{version}-{filename}"
+              auto_url = manifest["autoupdate"]["architecture"][scoop_arch]["url"]
+              assert auto_url.replace("$version", version) == asset["url"]
+          PY
           for y in winget/*.yaml flatpak/*.yml; do ruby -ryaml -rdate -e 'YAML.safe_load_file(ARGV[0], permitted_classes: [Date])' "$y"; echo "ok $y"; done
 
   # ------------------------------------------------------------------------------------------
