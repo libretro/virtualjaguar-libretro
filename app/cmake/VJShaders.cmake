@@ -2,8 +2,8 @@
 # loaded at RUNTIME.  Nothing third-party is vendored and no Rust toolchain is
 # needed: at configure time we extract librashader's two MIT-licensed C headers
 # from the digest-verified source archive and compile against them; the MPL-2.0
-# library itself is found (dlopen / LoadLibrary) when the app runs.  If the headers cannot be
-# fetched the app still builds, with shaders reported as unsupported.
+# library itself is found (dlopen / LoadLibrary) when the app runs.  If the
+# headers cannot be obtained the app still builds, with shaders reported as unsupported.
 #
 #   VJ_APP_SHADERS              ON   build the shader path at all
 #   VJ_LIBRASHADER_INCLUDE_DIR  ""   use librashader.h + librashader_ld.h from here (offline)
@@ -125,21 +125,27 @@ if(VJ_APP_SHADERS)
             if(_got STREQUAL VJ_LIBRASHADER_ARCHIVE_SHA256)
                 set(_root "librashader-${VJ_LIBRASHADER_COMMIT}/include")
                 set(_dest "${CMAKE_BINARY_DIR}/librashader")
-                file(ARCHIVE_EXTRACT INPUT "${_arc}" DESTINATION "${_dest}"
-                     PATTERNS "${_root}/librashader.h" "${_root}/librashader_ld.h")
-                foreach(_f librashader.h librashader_ld.h)
-                    configure_file("${_dest}/${_root}/${_f}" "${_inc}/${_f}" COPYONLY)
-                endforeach()
-                file(SHA256 "${_inc}/librashader.h" _h)
-                file(SHA256 "${_inc}/librashader_ld.h" _ld_h)
-                if(_h STREQUAL VJ_LIBRASHADER_H_SHA256 AND _ld_h STREQUAL VJ_LIBRASHADER_LD_H_SHA256)
-                    set(_ok TRUE)
+                # Capture extraction errors as a status rather than failing configure.
+                execute_process(COMMAND "${CMAKE_COMMAND}" -E tar xzf "${_arc}"
+                                "${_root}/librashader.h" "${_root}/librashader_ld.h"
+                                WORKING_DIRECTORY "${_dest}" RESULT_VARIABLE _extract_status)
+                if(_extract_status STREQUAL "0" AND EXISTS "${_dest}/${_root}/librashader.h"
+                   AND EXISTS "${_dest}/${_root}/librashader_ld.h")
+                    foreach(_f librashader.h librashader_ld.h)
+                        configure_file("${_dest}/${_root}/${_f}" "${_inc}/${_f}" COPYONLY)
+                    endforeach()
+                    file(SHA256 "${_inc}/librashader.h" _h)
+                    file(SHA256 "${_inc}/librashader_ld.h" _ld_h)
+                    if(_h STREQUAL VJ_LIBRASHADER_H_SHA256 AND _ld_h STREQUAL VJ_LIBRASHADER_LD_H_SHA256)
+                        set(_ok TRUE)
+                    endif()
                 endif()
             else()
                 file(REMOVE "${_arc}")
             endif()
         endif()
         if(NOT _ok)
+            file(REMOVE "${_inc}/librashader.h" "${_inc}/librashader_ld.h")
             message(WARNING "librashader: could not obtain verified C headers; shader support is OFF in this build")
             set(_inc "")
         endif()
