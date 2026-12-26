@@ -13,6 +13,8 @@
 #include <dlfcn.h>
 #include <stdarg.h>
 #include <stdbool.h>
+#include <stdint.h>
+#include <unistd.h>
 #include "../libretro-common/include/libretro.h"
 
 #ifdef __APPLE__
@@ -1149,6 +1151,124 @@ static void test_jump_flags_slot_hazards(void)
       FAIL("off: target bank %d (expected 1)", r);
 }
 
+/* Test 20c: the per-instruction hazard checks (#1309), DSP side.
+ * dsp_hazard_places[kind] counts the places logged since DSPReset:
+ * 2 move/moveq over a pending result (bug 13), 3 register write between
+ * two mmults, 4 mmult with an external load pending, 5 GO with the
+ * D_FLAGS enables never written. */
+static uint32_t *p_dsp_hazard_places;
+#define OP_DIV(rs, rd)   DSP_OP(21, (rs), (rd))
+#define OP_ADDQ(n, rd)   DSP_OP(2, (n), (rd))
+#define OP_MMULT(rs, rd) DSP_OP(54, (rs), (rd))
+
+/* NOP-filled RAM, D_FLAGS written unless `fresh`, program at $F1B100. */
+static void hz_setup(int fresh)
+{
+   uint32_t off;
+
+   p_DSPReset();
+   for (off = 0; off < 0x2000; off += 2)
+      write_dsp_ram16(off, OP_NOP);
+   for (off = 0; off < 32; off++)
+      p_dsp_reg_bank_0[off] = p_dsp_reg_bank_1[off] = 0;
+   if (!fresh)
+      p_DSPWriteLong(DSP_FLAGS_ADDR, 0, 6);
+}
+
+static void hz_run(int32_t cycles)
+{
+   p_DSPWriteLong(DSP_PC_ADDR, DSP_RAM_BASE + 0x100, 6);
+   p_DSPWriteLong(DSP_CTRL_ADDR, DSPGO, 6);
+   p_DSPExec(cycles);
+   p_DSPWriteLong(DSP_CTRL_ADDR, 0, 6);
+}
+
+/* movei #100,r0 / moveq #7,r1 / div r1,r0 / moveq #3,r0; returns r0 */
+static uint32_t hz_div_moveq(uint32_t mode)
+{
+   *p_hwHazards = mode;
+   hz_setup(0);
+   write_movei(0x100, 100, 0);
+   write_dsp_ram16(0x106, OP_MOVEQ(7, 1));
+   write_dsp_ram16(0x108, OP_DIV(1, 0));
+   write_dsp_ram16(0x10A, OP_MOVEQ(3, 0));
+   write_idle(0x10C);
+   hz_run(40);
+   *p_hwHazards = 0;
+   return p_dsp_reg_bank_0[0];
+}
+
+static void test_risc_hazards_1309(void)
+{
+   uint32_t r;
+
+   printf("\n=== Test 20c: Hazard Checks -- bug 13, mmult, stale enables (#1309) ===\n");
+   if (!p_hwHazards || !p_dsp_hazard_places) {
+      printf("  SKIP: hwHazards / dsp_hazard_places not exported\n");
+      return;
+   }
+   r = hz_div_moveq(0);
+   if (r == 3 && p_dsp_hazard_places[2] == 0)
+      PASS("off: div then moveq to its register -> 3, nothing logged");
+   else
+      FAIL("off: r0=%u logged=%u (expected 3, 0)", r, p_dsp_hazard_places[2]);
+   r = hz_div_moveq(1);
+   if (r == 3 && p_dsp_hazard_places[2] == 1)
+      PASS("warn: div then moveq logged once, result unchanged (3)");
+   else
+      FAIL("warn: r0=%u logged=%u (expected 3, 1)", r, p_dsp_hazard_places[2]);
+   r = hz_div_moveq(2);
+   if (r == 14 && p_dsp_hazard_places[2] == 1)
+      PASS("strict: the quotient (14) is written back after the moveq");
+   else
+      FAIL("strict: r0=%u logged=%u (expected 14, 1)", r, p_dsp_hazard_places[2]);
+
+   /* register write between two mmults (straight line only) */
+   *p_hwHazards = 1;
+   hz_setup(0);
+   write_dsp_ram16(0x100, OP_MMULT(0, 4));
+   write_dsp_ram16(0x102, OP_MMULT(0, 5));   /* back to back: not logged */
+   write_dsp_ram16(0x104, OP_ADDQ(1, 6));
+   write_dsp_ram16(0x106, OP_MMULT(0, 7));   /* logged */
+   write_idle(0x108);
+   hz_run(40);
+   *p_hwHazards = 0;
+   if (p_dsp_hazard_places[3] == 1)
+      PASS("warn: one register write between two mmults logged");
+   else
+      FAIL("mmult write: logged=%u (expected 1)", p_dsp_hazard_places[3]);
+
+   /* mmult right after an external load */
+   *p_hwHazards = 1;
+   hz_setup(0);
+   write_movei(0x100, 0x1000, 2);
+   write_dsp_ram16(0x106, OP_LOAD(2, 3));
+   write_dsp_ram16(0x108, OP_MMULT(0, 4));
+   write_idle(0x10A);
+   hz_run(40);
+   *p_hwHazards = 0;
+   if (p_dsp_hazard_places[4] == 1)
+      PASS("warn: mmult behind an external load logged");
+   else
+      FAIL("mmult ext load: logged=%u (expected 1)", p_dsp_hazard_places[4]);
+
+   /* GO with D_FLAGS never written since reset, then after a write */
+   *p_hwHazards = 1;
+   hz_setup(1);
+   write_idle(0x100);
+   hz_run(8);
+   r = p_dsp_hazard_places[5];
+   hz_setup(0);
+   write_idle(0x100);
+   hz_run(8);
+   *p_hwHazards = 0;
+   if (r == 1 && p_dsp_hazard_places[5] == 0)
+      PASS("warn: GO with D_FLAGS never written logged; after a write not");
+   else
+      FAIL("stale enables: logged %u then %u (expected 1, 0)", r,
+           p_dsp_hazard_places[5]);
+}
+
 static void test_flags_window_savestate(void)
 {
    static uint8_t state[65536];
@@ -1211,6 +1331,7 @@ static uint32_t *p_riscClockScalePct;
 static uint8_t  *p_busArbiter;          /* struct BusArbiter, byte view */
 static void (*p_DSPPipeTimingReset)(void);
 static void (*p_DSPClockScaleReset)(void);
+static void (*p_bus_arbiter_set_measured)(int);
 
 #define BA_ROW_MISS 0   /* offsetof(struct BusArbiter, dram_row_miss) */
 #define BA_ENABLED  4   /* offsetof(struct BusArbiter, enabled) */
@@ -1375,6 +1496,49 @@ static void test_dsp_pipe_model(void)
       pipe_expect("store drains pending external load", P, 1 + (ext_long + 7));
    }
 
+   /* R9/R10: the gateway takes one bus transaction at a time.  Back-to-
+    * back external loads run at issue 2 + grant 2 + D each; only the
+    * 3-tick data return overlaps the next one (the GPU's rule, pinned in
+    * test_gpu_interleave).  The first load costs 1 here because its
+    * transfer runs in the background. */
+   {
+      int regs[] = { 1, 0x00100000 };
+      int i;
+      for (i = 0; i < 5; i++)
+         prog[i] = OP_LOADW(1, 8 + i);
+      P = pipe_run(prog, 5, 5, regs, 2, 1, B);
+      pipe_expect("five back-to-back external word loads", P,
+                  1 + 4 * (4 + ext_word));
+   }
+
+   /* measured mode: the bus probe's loop, one DRAM long load a turn.
+    * The console ran it at 41 clocks a turn (#1306).  A 100-turn budget
+    * is long enough that the loop's entry does not matter. */
+   if (p_bus_arbiter_set_measured)
+   {
+      int regs[] = { 1, 0x00100000, 3, 100000 };
+      int retired, turn_x10;
+      prog[0] = OP_LOAD(1, 2);
+      prog[1] = DSP_OP(6, 1, 3);      /* subq #1,r3 */
+      prog[2] = OP_JR(1, 0x1D);       /* jr NE,-3: back to the load */
+      prog[3] = OP_NOP;
+      p_busArbiter[BA_ENABLED] = 1;
+      p_bus_arbiter_set_measured(1);
+      P = pipe_run(prog, 4, 0, regs, 4, 1, 4100);
+      p_bus_arbiter_set_measured(0);
+      p_busArbiter[BA_ENABLED] = 0;
+      retired = 4100 - P;
+      turn_x10 = retired > 0 ? 4100 * 4 * 10 / retired : 0;
+      if (turn_x10 >= 390 && turn_x10 <= 430)
+         PASS("measured: DRAM load loop at %d.%d clocks a turn (console 41)",
+              turn_x10 / 10, turn_x10 % 10);
+      else
+         FAIL("measured: DRAM load loop at %d.%d clocks a turn, console 41",
+              turn_x10 / 10, turn_x10 % 10);
+   }
+   else
+      FAIL("bus_arbiter_set_measured not exported: probe loop not run");
+
    /* R15 DIV: 16 background ticks; using the quotient next waits 16. */
    {
       int regs[] = { 1, 3, 2, 300 };
@@ -1458,6 +1622,590 @@ static void test_dsp_pipe_model(void)
 /* ================================================================
  * Main
  * ================================================================ */
+/* Test 20d: the same checks in DSPExecTimed (pipeline model on): strict
+ * still lets a divide's quotient win, and a moveq two instructions after
+ * the divide -- the quotient still 15 ticks away per the model's
+ * scoreboard -- is logged (warned only: no fix-up). */
+static void test_risc_hazards_1309_timed(void)
+{
+   uint32_t r;
+
+   printf("\n=== Test 20d: Hazard Checks Under The Pipeline Model (#1309) ===\n");
+   if (!p_hwHazards || !p_dsp_hazard_places || !p_vjs) {
+      printf("  SKIP: hwHazards / dsp_hazard_places / vjs not exported\n");
+      return;
+   }
+   p_vjs->pipetiming = true;
+   r = hz_div_moveq(2);
+   p_vjs->pipetiming = false;
+   if (r == 14 && p_dsp_hazard_places[2] == 1)
+      PASS("strict, timed: the quotient (14) is written back after the moveq");
+   else
+      FAIL("strict, timed: r0=%u logged=%u (expected 14, 1)", r,
+           p_dsp_hazard_places[2]);
+
+   p_vjs->pipetiming = true;
+   *p_hwHazards = 1;
+   hz_setup(0);
+   if (p_DSPPipeTimingReset) p_DSPPipeTimingReset();
+   write_movei(0x100, 100, 0);
+   write_dsp_ram16(0x106, OP_MOVEQ(7, 1));
+   write_dsp_ram16(0x108, OP_DIV(1, 0));
+   write_dsp_ram16(0x10A, OP_ADDQ(1, 9));
+   write_dsp_ram16(0x10C, OP_MOVEQ(3, 0));
+   write_idle(0x10E);
+   hz_run(60);
+   *p_hwHazards = 0;
+   p_vjs->pipetiming = false;
+   if (p_dsp_hazard_places[2] == 1 && p_dsp_reg_bank_0[0] == 3)
+      PASS("warn, timed: moveq while the model's divide is pending logged, r0 unchanged");
+   else
+      FAIL("warn, timed: logged=%u r0=%u (expected 1, 3)", p_dsp_hazard_places[2],
+           p_dsp_reg_bank_0[0]);
+}
+
+/* Test 20e: the #1317 review fixes on the DSP side -- a strict divide
+ * never straddles a slice (so a savestate replays exactly), history is
+ * dropped across an option change and an interrupt, a taken jump's delay
+ * slot is checked, a bank switch under the pipeline model is not a
+ * pending write, and a debugger D_FLAGS write counts as written. */
+static void (*p_DSPSetFlags)(uint32_t);
+
+/* movei #100,r0 / moveq #7,r1 / div r1,r0 / moveq #3,r0 / idle, GO'd. */
+static void hz_div_moveq_prog(void)
+{
+   hz_setup(0);
+   write_movei(0x100, 100, 0);
+   write_dsp_ram16(0x106, OP_MOVEQ(7, 1));
+   write_dsp_ram16(0x108, OP_DIV(1, 0));
+   write_dsp_ram16(0x10A, OP_MOVEQ(3, 0));
+   write_idle(0x10C);
+   p_DSPWriteLong(DSP_PC_ADDR, DSP_RAM_BASE + 0x100, 6);
+   p_DSPWriteLong(DSP_CTRL_ADDR, DSPGO, 6);
+}
+
+static void test_risc_hazards_review(void)
+{
+   static uint8_t stA[65536], stB1[65536], stB2[65536];
+   size_t nB1, nB2;
+   uint32_t pcAfter, r, t;
+
+   printf("\n=== Test 20e: Hazard Checks -- review fixes (#1317) ===\n");
+   if (!p_hwHazards || !p_dsp_hazard_places || !p_DSPStateSave
+       || !p_DSPStateLoad || !p_vjs) {
+      printf("  SKIP: hazard / savestate / vjs symbols not exported\n");
+      return;
+   }
+
+   /* savestate, untimed and timed loops: budget 3 ends on the divide */
+   for (t = 0; t <= 1; t++)
+   {
+      p_vjs->pipetiming = t ? true : false;
+      *p_hwHazards = 2;
+      hz_div_moveq_prog();
+      if (p_DSPPipeTimingReset) p_DSPPipeTimingReset();
+      /* step to the divide, then a one-cycle slice that ends on it */
+      for (r = 0; r < 8 && *p_dsp_pc != DSP_RAM_BASE + 0x108; r++)
+         p_DSPExec(1);
+      p_DSPExec(1);
+      pcAfter = *p_dsp_pc;
+      p_DSPStateSave(stA);
+      p_DSPExec(40);
+      nB1 = p_DSPStateSave(stB1);
+      p_dsp_reg_bank_0[0] = 0xDEADBEEF;
+      p_DSPStateLoad(stA);
+      p_DSPExec(40);
+      nB2 = p_DSPStateSave(stB2);
+      p_DSPWriteLong(DSP_CTRL_ADDR, 0, 6);
+      p_vjs->pipetiming = false;
+      *p_hwHazards = 0;
+      if (pcAfter == DSP_RAM_BASE + 0x10C && p_dsp_reg_bank_0[0] == 14
+          && nB1 == nB2 && memcmp(stB1, stB2, nB1) == 0)
+         PASS("strict%s: slice ending on the divide runs the move; save/load replays exactly (r0 = 14)",
+              t ? ", timed" : "");
+      else
+         FAIL("strict%s savestate: pc=$%06X r0=%u same=%d (expected $F1B10C, 14, 1)",
+              t ? ", timed" : "", pcAfter, p_dsp_reg_bank_0[0],
+              nB1 == nB2 && memcmp(stB1, stB2, nB1) == 0);
+   }
+
+   /* strict, but the instruction after the divide is not a move into
+    * its register (Qodo): the slice ends at its budget, untimed and timed */
+   for (t = 0; t <= 1; t++)
+   {
+      p_vjs->pipetiming = t ? true : false;
+      *p_hwHazards = 2;
+      hz_div_moveq_prog();
+      write_dsp_ram16(0x10A, OP_MOVEQ(3, 5));
+      p_dsp_reg_bank_0[5] = 0;
+      if (p_DSPPipeTimingReset) p_DSPPipeTimingReset();
+      for (r = 0; r < 8 && *p_dsp_pc != DSP_RAM_BASE + 0x108; r++)
+         p_DSPExec(1);
+      p_DSPExec(1);
+      pcAfter = *p_dsp_pc;
+      p_DSPWriteLong(DSP_CTRL_ADDR, 0, 6);
+      p_vjs->pipetiming = false;
+      *p_hwHazards = 0;
+      if (pcAfter == DSP_RAM_BASE + 0x10A && p_dsp_reg_bank_0[5] == 0)
+         PASS("strict%s: divide then moveq r5 -- the slice ends at its budget",
+              t ? ", timed" : "");
+      else
+         FAIL("strict%s, unrelated next op: pc=$%06X r5=%u (expected $F1B10A, 0)",
+              t ? ", timed" : "", pcAfter, p_dsp_reg_bank_0[5]);
+   }
+
+   /* warn keeps the slice to its budget */
+   *p_hwHazards = 1;
+   hz_div_moveq_prog();
+   p_DSPExec(3);
+   pcAfter = *p_dsp_pc;
+   /* ...and a switch to strict between slices drops the divide */
+   *p_hwHazards = 2;
+   p_DSPExec(40);
+   p_DSPWriteLong(DSP_CTRL_ADDR, 0, 6);
+   *p_hwHazards = 0;
+   if (pcAfter == DSP_RAM_BASE + 0x10A && p_dsp_reg_bank_0[0] == 3)
+      PASS("warn slice ends at its budget; warn -> strict leaves the moveq (3)");
+   else
+      FAIL("warn -> strict: pc=$%06X r0=%u (expected $F1B10A, 3)", pcAfter,
+           p_dsp_reg_bank_0[0]);
+
+   /* an interrupt between the divide and the handler's moveq */
+   *p_hwHazards = 1;
+   hz_setup(0);
+   write_dsp_ram16(0x000, OP_MOVEQ(3, 4));   /* handler */
+   write_idle(0x002);
+   p_dsp_reg_bank_0[4] = 100;
+   p_dsp_reg_bank_0[5] = 7;
+   p_dsp_reg_bank_0[31] = DSP_RAM_BASE + 0x900;
+   write_dsp_ram16(0x100, OP_DIV(5, 4));
+   write_idle(0x102);
+   p_DSPWriteLong(DSP_PC_ADDR, DSP_RAM_BASE + 0x100, 6);
+   p_DSPWriteLong(DSP_CTRL_ADDR, DSPGO, 6);
+   p_DSPExec(1);                             /* div (warn: no run-on) */
+   p_DSPWriteLong(DSP_FLAGS_ADDR, INT_ENA0, 6);
+   p_DSPSetIRQLine(0, 1);
+   p_DSPExec(1);                             /* vector + moveq #3,r4 */
+   p_DSPWriteLong(DSP_CTRL_ADDR, 0, 6);
+   *p_hwHazards = 0;
+   if (p_dsp_hazard_places[2] == 0 && p_dsp_reg_bank_0[4] == 3
+       && *p_dsp_pc < DSP_RAM_BASE + 0x10)
+      PASS("warn: handler's moveq after an interrupt is not reported against the divide");
+   else
+      FAIL("interrupt: logged=%u r4=%u pc=$%06X (expected 0, 3, in the vector)",
+           p_dsp_hazard_places[2], p_dsp_reg_bank_0[4], *p_dsp_pc);
+
+   /* a divide in a taken jr's delay slot, moveq at the target */
+   for (r = 1; r <= 2; r++)
+   {
+      *p_hwHazards = r;
+      hz_setup(0);
+      write_movei(0x100, 100, 0);
+      write_dsp_ram16(0x106, OP_MOVEQ(7, 1));
+      write_dsp_ram16(0x108, OP_JR(0, 1));      /* jr T,$10C */
+      write_dsp_ram16(0x10A, OP_DIV(1, 0));     /* slot */
+      write_dsp_ram16(0x10C, OP_MOVEQ(3, 0));   /* target */
+      write_idle(0x10E);
+      hz_run(40);
+      *p_hwHazards = 0;
+      if (p_dsp_hazard_places[2] == 1 && p_dsp_reg_bank_0[0] == (r == 2 ? 14u : 3u))
+         PASS("%s: divide in a jr's slot, moveq at the target: logged, r0 = %u",
+              r == 2 ? "strict" : "warn", p_dsp_reg_bank_0[0]);
+      else
+         FAIL("%s slot divide: logged=%u r0=%u (expected 1, %u)",
+              r == 2 ? "strict" : "warn", p_dsp_hazard_places[2],
+              p_dsp_reg_bank_0[0], r == 2 ? 14u : 3u);
+   }
+
+   /* pipeline model: a divide pending in bank 0, then a D_FLAGS store
+    * switching to bank 1 (two-slot window), then moveq r0 in bank 1 */
+   for (r = 0; r <= 1; r++)
+   {
+      *p_hwHazards = 1;
+      p_vjs->pipetiming = true;
+      hz_setup(0);
+      if (p_DSPPipeTimingReset) p_DSPPipeTimingReset();
+      p_dsp_reg_bank_0[0] = 100;
+      p_dsp_reg_bank_0[1] = 7;
+      p_dsp_reg_bank_0[2] = r ? REGPAGE : 0;
+      p_dsp_reg_bank_0[3] = DSP_FLAGS_ADDR;
+      write_dsp_ram16(0x100, OP_DIV(1, 0));
+      write_dsp_ram16(0x102, OP_STORE(3, 2));
+      write_dsp_ram16(0x104, OP_NOP);
+      write_dsp_ram16(0x106, OP_NOP);
+      write_dsp_ram16(0x108, OP_MOVEQ(5, 0));
+      write_idle(0x10A);
+      hz_run(40);
+      p_vjs->pipetiming = false;
+      *p_hwHazards = 0;
+      if (p_dsp_hazard_places[2] == (r ? 0u : 1u))
+         PASS("warn, timed: divide pending, %s, moveq r0 -> %s",
+              r ? "bank switch" : "same bank", r ? "not logged" : "logged");
+      else
+         FAIL("timed %s: logged=%u (expected %u)", r ? "bank switch" : "same bank",
+              p_dsp_hazard_places[2], r ? 0u : 1u);
+   }
+
+   /* ...and with the divide and the switch run while the checks are off,
+    * then the option turned on for the moveq: the bank is still known.
+    * r = 2: the switch first, then a divide in the new bank, still
+    * pending when the checks are turned on: the live bank's (Qodo). */
+   for (r = 0; r <= 2; r++)
+   {
+      *p_hwHazards = 0;
+      p_vjs->pipetiming = true;
+      hz_setup(0);
+      if (p_DSPPipeTimingReset) p_DSPPipeTimingReset();
+      p_dsp_reg_bank_0[0] = 100;
+      p_dsp_reg_bank_0[1] = 7;
+      p_dsp_reg_bank_0[2] = r ? REGPAGE : 0;
+      p_dsp_reg_bank_0[3] = DSP_FLAGS_ADDR;
+      if (r == 2)
+      {
+         write_dsp_ram16(0x100, OP_STORE(3, 2));   /* to bank 1 */
+         write_dsp_ram16(0x102, OP_NOP);
+         write_dsp_ram16(0x104, OP_NOP);
+         write_dsp_ram16(0x106, OP_DIV(1, 0));     /* bank 1's r0 */
+         write_dsp_ram16(0x108, OP_MOVEQ(5, 0));
+      }
+      else
+      {
+         write_dsp_ram16(0x100, OP_DIV(1, 0));
+         write_dsp_ram16(0x102, OP_STORE(3, 2));
+         write_dsp_ram16(0x104, OP_NOP);
+         write_dsp_ram16(0x106, OP_NOP);
+         write_dsp_ram16(0x108, OP_MOVEQ(5, 0));
+      }
+      write_idle(0x10A);
+      p_DSPWriteLong(DSP_PC_ADDR, DSP_RAM_BASE + 0x100, 6);
+      p_DSPWriteLong(DSP_CTRL_ADDR, DSPGO, 6);
+      for (t = 0; t < 8 && *p_dsp_pc != DSP_RAM_BASE + 0x108; t++)
+         p_DSPExec(1);                       /* off: up to the moveq */
+      *p_hwHazards = 1;
+      p_DSPExec(1);                          /* warn: the moveq */
+      p_DSPWriteLong(DSP_CTRL_ADDR, 0, 6);
+      p_vjs->pipetiming = false;
+      *p_hwHazards = 0;
+      if (p_dsp_hazard_places[2] == (r == 1 ? 0u : 1u))
+         PASS("off, then warn: divide pending, %s, moveq r0 -> %s",
+              r == 2 ? "issued after a bank switch"
+              : r ? "bank switch" : "same bank",
+              r == 1 ? "not logged" : "logged");
+      else
+         FAIL("off then warn, %s: logged=%u (expected %u)",
+              r == 2 ? "divide after the switch"
+              : r ? "bank switch" : "same bank", p_dsp_hazard_places[2],
+              r == 1 ? 0u : 1u);
+   }
+
+   /* savestate load (Qodo): a divide issued in bank 0, still pending at a
+    * switch to bank 1, is tagged bank 0.  Loading a state whose live bank
+    * is 0 must not read that tag against the loaded program; the loaded
+    * program's own divide is still reported. */
+   {
+      static uint8_t st0[65536];
+      unsigned before;
+      *p_hwHazards = 0;
+      p_vjs->pipetiming = true;
+      hz_setup(0);
+      if (p_DSPPipeTimingReset) p_DSPPipeTimingReset();
+      p_dsp_reg_bank_0[0] = 100;
+      p_dsp_reg_bank_0[1] = 7;
+      p_dsp_reg_bank_0[2] = 0;
+      p_dsp_reg_bank_0[3] = DSP_FLAGS_ADDR;
+      write_dsp_ram16(0x100, OP_DIV(1, 0));
+      write_dsp_ram16(0x102, OP_STORE(3, 2));
+      write_dsp_ram16(0x104, OP_NOP);
+      write_dsp_ram16(0x106, OP_NOP);
+      write_dsp_ram16(0x108, OP_MOVEQ(5, 0));
+      write_idle(0x10A);
+      p_DSPStateSave(st0);                   /* bank 0, nothing pending */
+      p_dsp_reg_bank_0[2] = REGPAGE;         /* the run before the load switches */
+      p_DSPWriteLong(DSP_PC_ADDR, DSP_RAM_BASE + 0x100, 6);
+      p_DSPWriteLong(DSP_CTRL_ADDR, DSPGO, 6);
+      for (t = 0; t < 8 && *p_dsp_pc != DSP_RAM_BASE + 0x108; t++)
+         p_DSPExec(1);                       /* div (bank 0), store -> bank 1, nops */
+      p_DSPWriteLong(DSP_CTRL_ADDR, 0, 6);
+      p_DSPStateLoad(st0);                   /* bank 0 live, divide still pending */
+      *p_hwHazards = 1;
+      before = p_dsp_hazard_places[2];
+      p_DSPWriteLong(DSP_PC_ADDR, DSP_RAM_BASE + 0x108, 6);
+      p_DSPWriteLong(DSP_CTRL_ADDR, DSPGO, 6);
+      p_DSPExec(1);                          /* the loaded program's moveq r0 */
+      p_DSPWriteLong(DSP_CTRL_ADDR, 0, 6);
+      if (p_dsp_hazard_places[2] == before)
+         PASS("savestate load: a divide from before the load, moveq r0 -> not logged");
+      else
+         FAIL("savestate load: the earlier run's divide was reported (%u -> %u)",
+              before, p_dsp_hazard_places[2]);
+      before = p_dsp_hazard_places[2];
+      p_DSPWriteLong(DSP_PC_ADDR, DSP_RAM_BASE + 0x100, 6);
+      p_DSPWriteLong(DSP_CTRL_ADDR, DSPGO, 6);
+      for (t = 0; t < 8 && *p_dsp_pc != DSP_RAM_BASE + 0x10A; t++)
+         p_DSPExec(1);                       /* own div, store, nops, moveq */
+      p_DSPWriteLong(DSP_CTRL_ADDR, 0, 6);
+      p_vjs->pipetiming = false;
+      *p_hwHazards = 0;
+      if (p_dsp_hazard_places[2] == before + 1)
+         PASS("savestate load: the loaded program's own divide, moveq r0 -> logged");
+      else
+         FAIL("savestate load: own divide not reported (%u -> %u)",
+              before, p_dsp_hazard_places[2]);
+   }
+
+   /* a debugger write of D_FLAGS counts as written */
+   if (p_DSPSetFlags)
+   {
+      *p_hwHazards = 1;
+      hz_setup(1);
+      p_DSPSetFlags(INT_ENA0);
+      write_idle(0x100);
+      hz_run(8);
+      *p_hwHazards = 0;
+      if (p_dsp_hazard_places[5] == 0)
+         PASS("warn: D_FLAGS set through DSPSetFlags, GO not reported");
+      else
+         FAIL("debugger flags: logged=%u (expected 0)", p_dsp_hazard_places[5]);
+   }
+   else
+      printf("  SKIP: DSPSetFlags not exported\n");
+
+   /* strict, code in main RAM (Qodo): the slice runs on past a divide
+    * only for a move into its register, untimed and timed */
+   for (t = 0; t <= 3; t++)
+   {
+      int owed = (int)(t & 1);
+      p_vjs->pipetiming = (t & 2) ? true : false;
+      *p_hwHazards = 2;
+      hz_setup(0);
+      if (p_DSPPipeTimingReset) p_DSPPipeTimingReset();
+      p_dsp_reg_bank_0[0] = 100;
+      p_dsp_reg_bank_0[1] = 7;
+      p_dsp_reg_bank_0[5] = 0;
+      p_DSPWriteLong(0x4000, ((uint32_t)OP_DIV(1, 0) << 16)
+                     | (owed ? OP_MOVEQ(3, 0) : OP_MOVEQ(3, 5)), 6);
+      p_DSPWriteLong(0x4004, ((uint32_t)OP_JR(0, -1) << 16) | OP_NOP, 6);
+      p_DSPWriteLong(DSP_PC_ADDR, 0x4000, 6);
+      p_DSPWriteLong(DSP_CTRL_ADDR, DSPGO, 6);
+      p_DSPExec(1);                          /* the divide's slice */
+      pcAfter = *p_dsp_pc;
+      p_DSPWriteLong(DSP_CTRL_ADDR, 0, 6);
+      p_vjs->pipetiming = false;
+      *p_hwHazards = 0;
+      if (pcAfter == (owed ? 0x4004u : 0x4002u))
+         PASS("strict%s, main RAM: divide then %s -> slice ends at $%06X",
+              (t & 2) ? ", timed" : "", owed ? "moveq r0 (owed)" : "moveq r5",
+              pcAfter);
+      else
+         FAIL("strict%s, main RAM, %s: pc=$%06X (expected $%06X)",
+              (t & 2) ? ", timed" : "", owed ? "moveq r0" : "moveq r5", pcAfter,
+              owed ? 0x4004u : 0x4002u);
+   }
+
+   /* strict, an interrupt dispatched between a slice-ending divide and
+    * the move behind it (Qodo): the divide is the IMASK-clearing store's
+    * last hold-off slot, so the next loop entry vectors.  The handler's
+    * first instruction waits for the next slice. */
+   if (p_DSPSetFlags)
+   {
+      for (t = 0; t <= 1; t++)
+      {
+         p_vjs->pipetiming = t ? true : false;
+         *p_hwHazards = 2;
+         hz_setup(0);
+         if (p_DSPPipeTimingReset) p_DSPPipeTimingReset();
+         write_dsp_ram16(0x000, OP_MOVEQ(3, 4));   /* handler */
+         write_idle(0x002);
+         p_DSPSetFlags(IMASK | INT_ENA0);
+         p_dsp_reg_bank_0[31] = DSP_RAM_BASE + 0x900;
+         p_dsp_reg_bank_0[2] = INT_ENA0;           /* clears IMASK */
+         p_dsp_reg_bank_0[3] = DSP_FLAGS_ADDR;
+         p_dsp_reg_bank_0[4] = 100;
+         p_dsp_reg_bank_0[5] = 7;
+         write_dsp_ram16(0x100, OP_STORE(3, 2));
+         write_dsp_ram16(0x102, OP_DIV(5, 4));
+         write_dsp_ram16(0x104, OP_MOVEQ(3, 4));   /* owed without the vector */
+         write_idle(0x106);
+         p_DSPWriteLong(DSP_PC_ADDR, DSP_RAM_BASE + 0x100, 6);
+         p_DSPWriteLong(DSP_CTRL_ADDR, DSPGO, 6);
+         p_DSPSetIRQLine(0, 1);
+         for (r = 0; r < 8 && *p_dsp_pc != DSP_RAM_BASE + 0x102; r++)
+            p_DSPExec(1);                          /* the store */
+         p_DSPExec(1);                             /* the divide */
+         pcAfter = *p_dsp_pc;
+         p_DSPWriteLong(DSP_CTRL_ADDR, 0, 6);
+         p_vjs->pipetiming = false;
+         *p_hwHazards = 0;
+         if (pcAfter == DSP_RAM_BASE && p_dsp_reg_bank_0[4] == 14)
+            PASS("strict%s: interrupt after a slice-ending divide -- the handler waits (r4 = 14)",
+                 t ? ", timed" : "");
+         else
+            FAIL("strict%s, interrupt after the divide: pc=$%06X r4=%u (expected $F1B000, 14)",
+                 t ? ", timed" : "", pcAfter, p_dsp_reg_bank_0[4]);
+      }
+   }
+
+   /* a divide in a taken jr's delay slot, one instruction, then moveq
+    * into its register: still pending under the pipeline model (Qodo).
+    * r = 2: an indexed store of r0 reads it without the scoreboard, so
+    * the divide is still pending at the moveq.  r = 3: an indexed store
+    * whose immediate field is 0 is compared with r0 on the scoreboard
+    * (DSPPipeCheckUse), so it waits for the quotient (Codex). */
+   for (r = 0; r <= 3; r++)
+   {
+      *p_hwHazards = 1;
+      p_vjs->pipetiming = true;
+      hz_setup(0);
+      if (p_DSPPipeTimingReset) p_DSPPipeTimingReset();
+      p_dsp_reg_bank_0[0] = 100;
+      p_dsp_reg_bank_0[1] = 7;
+      p_dsp_reg_bank_0[14] = DSP_RAM_BASE + 0x800;
+      write_dsp_ram16(0x100, OP_JR(0, 1));        /* jr T,$104 */
+      write_dsp_ram16(0x102, OP_DIV(1, 0));       /* slot */
+      p_dsp_reg_bank_0[2] = 5;
+      write_dsp_ram16(0x104, r == 3 ? OP_STORE14N(0, 2)
+                             : r == 2 ? OP_STORE14N(1, 0)
+                             : r ? OP_ADD(0, 2) : OP_NOP);
+      write_dsp_ram16(0x106, OP_MOVEQ(3, 0));
+      write_idle(0x108);
+      hz_run(40);
+      p_vjs->pipetiming = false;
+      *p_hwHazards = 0;
+      if (p_dsp_hazard_places[2] == (r == 1 || r == 3 ? 0u : 1u))
+         PASS("warn, timed: slot divide, %s, moveq r0 -> %s",
+              r == 3 ? "store r2,(r14+0) (waits: field 1 is r0)"
+              : r == 2 ? "store r0,(r14+4) (no wait)"
+              : r ? "add r0 (waits for it)" : "nop",
+              r == 1 || r == 3 ? "not logged" : "logged");
+      else
+         FAIL("timed slot divide, %s: logged=%u (expected %u)",
+              r == 3 ? "store r2,(r14+0)" : r == 2 ? "indexed store"
+              : r ? "add r0" : "nop",
+              p_dsp_hazard_places[2], r == 1 || r == 3 ? 0u : 1u);
+   }
+
+   /* the slot divide first waits for a pending divide into its divisor:
+    * that wait comes before it issues, so it is still running at the
+    * moveq two instructions past the branch (Codex). */
+   *p_hwHazards = 1;
+   p_vjs->pipetiming = true;
+   hz_setup(0);
+   if (p_DSPPipeTimingReset) p_DSPPipeTimingReset();
+   p_dsp_reg_bank_0[0] = 100;
+   p_dsp_reg_bank_0[1] = 70;
+   p_dsp_reg_bank_0[2] = 7;
+   write_dsp_ram16(0x100, OP_DIV(2, 1));           /* r1 = 70 / 7 */
+   write_dsp_ram16(0x102, OP_JR(0, 2));            /* jr T,$108 */
+   write_dsp_ram16(0x104, OP_DIV(1, 0));           /* slot: waits for r1 */
+   write_dsp_ram16(0x106, OP_NOP);                 /* skipped */
+   write_dsp_ram16(0x108, OP_NOP);
+   write_dsp_ram16(0x10A, OP_MOVEQ(3, 0));
+   write_idle(0x10C);
+   hz_run(40);
+   p_vjs->pipetiming = false;
+   *p_hwHazards = 0;
+   if (p_dsp_hazard_places[2] == 1u)
+      PASS("warn, timed: slot divide that waits for its divisor, nop, moveq r0 -> logged");
+   else
+      FAIL("timed slot divide after a wait: logged=%u (expected 1)",
+           p_dsp_hazard_places[2]);
+
+   /* The quotient is due 16 ticks after the divide issues, which is
+    * after the branch's own tick and the slot's: a moveq at the last
+    * tick before that still warns, one tick later it does not (Codex,
+    * Qodo).  k nops after the branch, then the moveq. */
+   for (r = 12; r <= 13; r++)
+   {
+      unsigned w;
+      *p_hwHazards = 1;
+      p_vjs->pipetiming = true;
+      hz_setup(0);
+      if (p_DSPPipeTimingReset) p_DSPPipeTimingReset();
+      p_dsp_reg_bank_0[0] = 100;
+      p_dsp_reg_bank_0[1] = 7;
+      write_dsp_ram16(0x100, OP_JR(0, 1));        /* jr T,$104 */
+      write_dsp_ram16(0x102, OP_DIV(1, 0));       /* slot */
+      for (w = 0; w < (unsigned)r; w++)
+         write_dsp_ram16(0x104 + 2 * w, OP_NOP);
+      write_dsp_ram16(0x104 + 2 * r, OP_MOVEQ(3, 0));
+      write_idle(0x106 + 2 * r);
+      hz_run(80);
+      p_vjs->pipetiming = false;
+      *p_hwHazards = 0;
+      if (p_dsp_hazard_places[2] == (r == 12 ? 1u : 0u))
+         PASS("warn, timed: slot divide, %d nops, moveq r0 -> %s",
+              r, r == 12 ? "logged (quotient still due)" : "not logged");
+      else
+         FAIL("timed slot divide, %d nops: logged=%u (expected %u)",
+              r, p_dsp_hazard_places[2], r == 12 ? 1u : 0u);
+   }
+}
+
+/* #1319 review: the bus trace's start/done offsets count from where the
+ * instruction began (its `ready`), so a load that first waits on the
+ * scoreboard for its address register shows that wait.  load (r1),r1 ;
+ * load (r1),r3: the second transfer cannot start before the first is
+ * done. */
+static void test_dsp_pipe_trace(void)
+{
+   typedef int (*cfg_fn)(const char *, const char *, void (*)(const char *));
+   typedef uint64_t (*tick_fn)(int);
+   typedef void (*setclk_fn)(tick_fn);
+   cfg_fn configure = (cfg_fn)dlsym(core_handle, "bus_trace_configure");
+   setclk_fn set_clock = (setclk_fn)dlsym(core_handle, "bus_trace_set_clock");
+   tick_fn tick = (tick_fn)dlsym(core_handle, "JaguarBusTraceTick");
+   void (*begin)(void) = (void (*)(void))dlsym(core_handle, "bus_trace_begin_frame");
+   void (*stop)(void) = (void (*)(void))dlsym(core_handle, "bus_trace_shutdown");
+   uint8_t **ram = (uint8_t **)dlsym(core_handle, "jaguarMainRAM");
+   int regs[] = { 1, 0x00100000 };
+   uint16_t prog[2];
+   char tpath[64], line[256];
+   unsigned long d1 = 0, s2 = 0;
+   int got1 = 0, got2 = 0;
+   FILE *f;
+
+   printf("\n=== Test: DSP bus trace offsets include pre-access interlocks ===\n");
+   if (!configure || !set_clock || !tick || !begin || !stop || !ram || !*ram) {
+      FAIL("missing bus trace / jaguarMainRAM symbols");
+      return;
+   }
+   (*ram)[0x100000] = 0x00; (*ram)[0x100001] = 0x10;
+   (*ram)[0x100002] = 0x00; (*ram)[0x100003] = 0x04;
+   snprintf(tpath, sizeof(tpath), "/tmp/vj_dsp_pipe_trace_%ld.txt",
+            (long)getpid());
+   set_clock(tick);
+   if (!configure("100", tpath, NULL)) {
+      FAIL("bus trace not configured");
+      return;
+   }
+   begin();
+   prog[0] = OP_LOAD(1, 1); prog[1] = OP_LOAD(1, 3);
+   pipe_run(prog, 2, 2, regs, 2, 1, 200);
+   stop();
+   f = fopen(tpath, "r");
+   while (f && fgets(line, sizeof(line), f)) {
+      unsigned long seq, frame, ready, addr, data, size, start, done;
+      char who[8], rw[4], charge[16];
+      if (line[0] == '#')
+         continue;
+      if (sscanf(line, "%lu %lu %lu %7s %3s %lx %lx %lu %15s %lu %lu",
+                 &seq, &frame, &ready, who, rw, &addr, &data, &size,
+                 charge, &start, &done) != 11
+          || strcmp(who, "DSP") || strcmp(rw, "R"))
+         continue;
+      if (addr == 0x100000 && !got1) { d1 = done; got1 = 1; }
+      else if (addr == 0x100004 && !got2) { s2 = start; got2 = 1; }
+   }
+   if (f) fclose(f);
+   remove(tpath);
+   if (got1 && got2 && s2 >= d1)
+      PASS("dependent DSP load starts after the first is done (start %lu, first done %lu)",
+           s2, d1);
+   else
+      FAIL("dependent DSP load: got %d/%d, start %lu, first done %lu",
+           got1, got2, s2, d1);
+}
+
 int main(int argc, char *argv[])
 {
    void *handle;
@@ -1511,8 +2259,11 @@ int main(int argc, char *argv[])
    LOAD_OPT(dsp_exec_opcode_count);
    LOAD_OPT(DSPPipeTimingReset);
    LOAD_OPT(DSPClockScaleReset);
+   LOAD_OPT(bus_arbiter_set_measured);
    p_vjs = (struct vjs_head *)dlsym(handle, "vjs");
    p_hwHazards = (uint32_t *)dlsym(handle, "hwHazards");
+   p_dsp_hazard_places = (uint32_t *)dlsym(handle, "dsp_hazard_places");
+   p_DSPSetFlags = (void (*)(uint32_t))dlsym(handle, "DSPSetFlags");
    p_riscClockScalePct = (uint32_t *)dlsym(handle, "riscClockScalePct");
    p_busArbiter = (uint8_t *)dlsym(handle, "busArbiter");
 
@@ -1581,8 +2332,12 @@ int main(int argc, char *argv[])
    test_flags_store_then_jump();
    test_jump_with_flags_store_in_slot();
    test_jump_flags_slot_hazards();
+   test_risc_hazards_1309();
    test_flags_window_savestate();
    test_dsp_pipe_model();
+   test_risc_hazards_1309_timed();
+   test_risc_hazards_review();
+   test_dsp_pipe_trace();
 
    printf("\n=== Results: %d passed, %d failed ===\n", passes, fails);
 

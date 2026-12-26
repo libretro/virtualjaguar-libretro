@@ -41,6 +41,8 @@ that is a hard rule, see docs/site-maintenance.md.
 """
 
 import argparse
+import jaguar_news
+import indexnow
 import datetime
 import html
 import json
@@ -49,6 +51,7 @@ import shutil
 import struct
 import zipfile
 import subprocess
+import tempfile
 import sys
 from pathlib import Path
 
@@ -102,17 +105,14 @@ def nightly_blocks(text, absent):
 # the <link rel=canonical>, og:url and the sitemap <loc> must come out
 # byte-identical -- a mismatch between those three is the classic own-goal.
 #
-# Default: jaguar.provenance-emu.com, GitHub Pages on the Provenance-Emu fork
-# with a verified custom domain.  The libretro org's own Pages routing sends
-# this repo's site to www.libretro.com/virtualjaguar-libretro/, which that
-# host does not serve (404) and only a libretro org owner can fix; if that
-# ever changes, migrate by flipping VJ_SITE_BASE.  Keep the trailing slash.
+# GitHub Pages publishes the libretro repository at virtualjaguar.org.
+# Set VJ_SITE_BASE for previews. Keep the trailing slash.
 import os as _os
 SITE_BASE = _os.environ.get(
-    "VJ_SITE_BASE", "https://jaguar.provenance-emu.com/")
+    "VJ_SITE_BASE", "https://virtualjaguar.org/")
 if not SITE_BASE.endswith("/"):
     SITE_BASE += "/"
-SITE_NAME = "Virtual Jaguar libretro"
+SITE_NAME = "Virtual Jaguar"
 
 # Official libretro documentation for this core: the canonical reference
 # manual, maintained in libretro/docs as docs/library/virtual_jaguar.md.
@@ -121,9 +121,8 @@ LIBRETRO_DOCS = "https://docs.libretro.com/library/virtual_jaguar/"
 LIBRETRO_DOCS_OPTIONS = LIBRETRO_DOCS + "#core-options"
 
 # The Provenance family of emulator sites this showcase is published
-# alongside (jaguar.provenance-emu.com is hosted by Provenance).  Source of
+# alongside.  Source of
 # truth: provenance-emu.github.io/data/family.yml.  Keep in sync by hand.
-PROVENANCE_ORG_ID = "https://provenance-emu.com/#organization"
 FAMILY = [
     ("Provenance", "https://provenance-emu.com/",
      "Multi-system retro emulator for iOS, tvOS and macOS"),
@@ -181,7 +180,9 @@ PAGES = ["index.html", "download.html", "app.html", "compatibility.html",
 # Legal pages: built, in the sitemap and checked like any other page, but kept
 # out of the primary nav -- they are linked from the footer instead.
 LEGAL_PAGES = ["privacy.html", "terms.html"]
-ALL_PAGES = PAGES + LEGAL_PAGES
+GUIDES = ["getting-started.html", "jaguar-cd.html", "retroarch.html",
+          "windows.html", "mac.html", "linux.html", "faq.html", "history.html"]
+ALL_PAGES = PAGES + GUIDES + LEGAL_PAGES
 
 EXPECTED_HEADER = ["Title", "Mode", "Score", "Stage", "Watchdog", "PC evidence"]
 CART_EXPECTED_HEADER = ["Title", "HLE", "HLE notes", "Real BIOS", "BIOS notes"]
@@ -1580,8 +1581,11 @@ def latest_link_html(releases):
     if latest:
         url = latest.get("html_url") or "%s/releases/tag/%s" % (
             REPO_URL, latest["tag_name"])
-        return 'latest: <a href="%s"><strong>%s</strong></a>' % (
-            html.escape(url), html.escape(latest["tag_name"]))
+        date = (latest.get("published_at") or "")[:10]
+        stamp = (' · <time datetime="%s">%s</time>' % (date, date)
+                 if re.fullmatch(r"\d{4}-\d{2}-\d{2}", date) else "")
+        return 'Latest stable release <a href="%s"><strong>%s</strong></a>%s' % (
+            html.escape(url), html.escape(latest["tag_name"]), stamp)
     return '<a href="%s/releases">Releases</a>' % REPO_URL
 
 
@@ -1766,8 +1770,14 @@ def software_application_ld(version, share_url, description):
     return {
         "@context": "https://schema.org",
         "@type": "SoftwareApplication",
+        "@id": SITE_BASE + "#software",
+        "mainEntityOfPage": SITE_BASE,
+        "screenshot": [SITE_BASE + "assets/app_library.png",
+                       SITE_BASE + "assets/app_library_cd.png"],
         "name": SITE_NAME,
-        "alternateName": "virtualjaguar_libretro",
+        "alternateName": ["Virtual Jaguar libretro", "virtualjaguar_libretro"],
+        "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"},
+        "sameAs": [REPO_URL, LIBRETRO_DOCS],
         "description": description,
         "applicationCategory": "GameApplication",
         "applicationSubCategory": "Emulator",
@@ -1787,13 +1797,12 @@ def software_application_ld(version, share_url, description):
             "name": "Virtual Jaguar core documentation (docs.libretro.com)",
             "url": LIBRETRO_DOCS,
         },
-        # The showcase site is published by Provenance; the Organization node
-        # itself lives on provenance-emu.com and is referenced by @id.
         "publisher": {
             "@type": "Organization",
-            "@id": PROVENANCE_ORG_ID,
-            "name": "Provenance",
-            "url": "https://provenance-emu.com/",
+            "@id": SITE_BASE + "#project",
+            "name": "Virtual Jaguar",
+            "url": SITE_BASE,
+            "sameAs": [REPO_URL],
         },
     }
 
@@ -1817,13 +1826,14 @@ def head_meta(page_name, meta, ctx):
     url = page_url(page_name)
     title = meta["title"]
     desc = meta["description"]
-    share = ctx["share"][page_name]
+    share = ctx["share"].get(page_name, ctx["share"]["index.html"])
     esc = lambda s: html.escape(s, quote=True)
     out = [
         '<title>%s</title>' % html.escape(title),
         '<meta name="description" content="%s">' % esc(desc),
         '<link rel="canonical" href="%s">' % esc(url),
-        '<meta property="og:type" content="website">',
+        '<meta property="og:type" content="%s">' % ("article" if "headline" in meta else "website"),
+        '<link rel="alternate" type="application/rss+xml" title="Virtual Jaguar News" href="news.xml">',
         '<meta property="og:site_name" content="%s">' % esc(SITE_NAME),
         '<meta property="og:locale" content="en_US">',
         '<meta property="og:title" content="%s">' % esc(title),
@@ -1850,7 +1860,23 @@ def head_meta(page_name, meta, ctx):
         % ICON_DIR,
     ]
     if page_name == "index.html":
+        if url == "https://virtualjaguar.org/":
+            out.append('<meta name="msvalidate.01" content="EA83B7256B8ED720242B844ED1FD7BF5" />')
         data = software_application_ld(ctx["version"], share["url"], desc)
+        website = {"@context": "https://schema.org", "@type": "WebSite",
+                   "@id": SITE_BASE + "#website", "name": SITE_NAME,
+                   "url": SITE_BASE, "about": {"@id": data["@id"]},
+                   "publisher": {"@id": data["publisher"]["@id"]}}
+        out.append('<script type="application/ld+json">\n%s\n</script>'
+                   % json_ld(website))
+    elif "headline" in meta:
+        data = {"@context": "https://schema.org", "@type": "BlogPosting",
+                "headline": meta["headline"], "description": desc, "url": url,
+                "mainEntityOfPage": url, "image": share["url"], "datePublished": meta["date"],
+                "author": {"@type": "Person", "name": "Joe Mattiello", "url": "https://joemattiello.dev/"}}
+        if meta["source"]:
+            data["isBasedOn"] = meta["source"]
+        out.insert(0, '<base href="../">')
     else:
         data = breadcrumb_ld(page_name, meta["nav"])
     out.append('<script type="application/ld+json">\n%s\n</script>'
@@ -1861,7 +1887,7 @@ def head_meta(page_name, meta, ctx):
 def layout(page_name, meta, body, nav_items, ctx):
     nav = []
     for fname, label in nav_items:
-        cls = ' class="active"' if fname == page_name else ""
+        cls = ' class="active"' if fname == ("news.html" if "headline" in meta else page_name) else ""
         nav.append('<a href="%s"%s>%s</a>'
                    % (page_href(fname), cls, html.escape(label)))
     # NOTE: the site title is an <a>, not a heading, on purpose -- every page
@@ -1885,7 +1911,7 @@ def layout(page_name, meta, body, nav_items, ctx):
 </head>
 <body>
 <header class="site-header"><div class="inner">
-  <a class="site-title" href="./">Virtual <span class="jag">Jaguar</span> libretro</a>
+  <a class="site-title" href="./">Virtual <span class="jag">Jaguar</span></a>
   <nav class="site-nav" aria-label="Primary">%(nav)s</nav>
 </div></header>
 <div class="hazard"></div>
@@ -1895,7 +1921,13 @@ def layout(page_name, meta, body, nav_items, ctx):
 <div class="hazard"></div>
 <footer class="site-footer"><div class="inner">
   <p>
-    Virtual Jaguar libretro. GPLv3.
+    Virtual Jaguar. GPLv3.
+    <a href="getting-started.html">Getting started</a> &middot;
+    <a href="faq.html">FAQ</a> &middot;
+    <a href="history.html">History</a> &middot;
+    <a href="jaguar-cd.html">Jaguar CD</a> &middot;
+    <a href="retroarch.html">RetroArch</a> &middot;
+    <a href="news.xml">RSS</a> &middot;
     <a href="%(repo)s">Source on GitHub</a> &middot;
     <a href="%(repo)s#readme">README</a> &middot;
     <a href="%(repo)s/releases">releases</a> &middot;
@@ -1988,7 +2020,9 @@ def render_llms(pages, full):
                     fragment_text(body), ""]
         return "\n".join(out)
     out.append("Full text of every page: " + SITE_BASE + "llms-full.txt")
-    for heading, names in (("Pages", PAGES), ("Legal", LEGAL_PAGES)):
+    for heading, names in (("Pages", PAGES), ("Guides", GUIDES),
+                           ("Articles", [p for p, _, _ in pages if p.startswith("news/")]),
+                           ("Legal", LEGAL_PAGES)):
         out += ["", "## " + heading, ""]
         for name, meta, _ in pages:
             if name in names:
@@ -2020,6 +2054,22 @@ def render_404(nav_items, ctx):
     return page.replace(
         "<head>\n", '<head>\n<base href="%s">\n'
         '<meta name="robots" content="noindex">\n' % SITE_BASE, 1)
+
+
+def copy_update_feeds(source, out):
+    """Allow a channel to be unlaunched, but never deploy a partial set."""
+    for channel in ("stable", "nightly"):
+        paths = (f"macos/{channel}/appcast.xml",
+                 f"windows/{channel}-x64.xml", f"windows/{channel}-arm64.xml")
+        if not any((source / path).exists() for path in paths):
+            continue
+        for path in paths:
+            feed = source / path
+            if not feed.is_file() or feed.resolve() != source.parent.resolve() / source.name / path:
+                die(f"missing or symlinked update feed: {feed}")
+            target = out / "updates" / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(feed, target)
 
 
 def main():
@@ -2083,7 +2133,8 @@ def main():
         w, h = png_size(SITE_SRC / rel)
         share[p] = {"url": SITE_BASE + rel, "alt": alt, "w": w, "h": h}
     shallow = repo_is_shallow()
-    ctx = {"version": version, "share": share,
+    stable_tag = ((releases or {}).get("latest") or {}).get("tag_name", "")
+    ctx = {"version": stable_tag.lstrip("v") or version, "share": share,
            "no_nightly": nightly_absent(releases)}
     print("core version: %s | share images: %s | lastmod source: %s"
           % (version, ", ".join(sorted(set(
@@ -2146,18 +2197,15 @@ def main():
 
     # Static bits.
     if args.update_feeds:
-        # Copy only the fixed public feed paths from the publication branch.
-        for channel in ("stable", "nightly"):
-            for path in (
-                f"macos/{channel}/appcast.xml",
-                f"windows/{channel}-x64.xml",
-                f"windows/{channel}-arm64.xml",
-            ):
-                source = args.update_feeds / path
-                if source.is_file():
-                    target = out / "updates" / path
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(source, target)
+        copy_update_feeds(args.update_feeds, out)
+    elif args.releases_from_github:
+        # The live Pages fork runs this generator from develop with only
+        # --releases-from-github. Read all platforms at a single revision.
+        with tempfile.TemporaryDirectory() as checkout:
+            subprocess.run(["git", "clone", "--depth=1", "--branch", "feeds",
+                            "https://github.com/Provenance-Emu/virtualjaguar-updates.git",
+                            checkout], check=True, timeout=90)
+            copy_update_feeds(Path(checkout) / "updates", out)
 
     shutil.copy2(SITE_SRC / "style.css", out / "style.css")
     shutil.copy2(SITE_SRC / ICON_DIR / "favicon.ico", out / "favicon.ico")
@@ -2177,6 +2225,7 @@ def main():
     if cheats_src.is_dir():
         shutil.copytree(cheats_src, out / "cheats")
     (out / ".nojekyll").write_text("")
+    (out / (indexnow.KEY + ".txt")).write_text(indexnow.KEY, encoding="ascii")
 
     nav_items = []
     frags = {}
@@ -2201,6 +2250,12 @@ def main():
         if leftover:
             die("unresolved placeholder %s in site/pages/%s"
                 % (leftover.group(0), p))
+        if p == "news.html":
+            posts, feed_date = jaguar_news.load(SITE_SRC / "jaguar.json", args.releases_from_github)
+            body, articles, rss = jaguar_news.render(body, posts, SITE_BASE)
+            body = normalize_dashes(body)
+            (out / "news").mkdir()
+            (out / "news.xml").write_text(normalize_dashes(rss.decode("utf-8")), encoding="utf-8")
         page = layout(p, meta, body, nav_items, ctx)
         leftover = re.search(r"\{\{[A-Z_]+\}\}", page)
         if leftover:
@@ -2214,8 +2269,21 @@ def main():
             deps.append(MATRIX_MD)
         if p == "index.html":
             deps.extend(sorted(NOTES_DIR.glob("RELEASE_NOTES_v*.md")))
-        sitemap_entries.append(
-            (page_url(p), last_modified(deps, build_date, shallow)))
+        if p == "news.html":
+            deps.extend([SITE_SRC / "jaguar.json", Path(jaguar_news.__file__)])
+        modified = last_modified(deps, build_date, shallow)
+        if p == "news.html":
+            for name, (article_meta, content) in articles.items():
+                for field in ("headline", "title", "description"):
+                    article_meta[field] = normalize_dashes(article_meta[field])
+                content = normalize_dashes(content)
+                story = layout(name, article_meta, content, nav_items, ctx)
+                (out / name).write_text(story, encoding="utf-8")
+                llms_pages.append((name, article_meta, content))
+                day = article_meta["date"]  # No per-story edit timestamp in the feed.
+                sitemap_entries.append((page_url(name), day))
+            modified = max(modified, feed_date, *(m["date"] for m, _ in articles.values()))
+        sitemap_entries.append((page_url(p), modified))
         print("wrote %s" % (out / p))
 
     (out / "sitemap.xml").write_text(render_sitemap(sitemap_entries),

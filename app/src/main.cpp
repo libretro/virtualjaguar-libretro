@@ -60,7 +60,8 @@ static void usage(const char* argv0) {
         "  --break-at-boot       halt at the 68000's first instruction of every load and reset: set breakpoints, then Continue (F9)\n"
         "  --break WHERE         a breakpoint armed before the first instruction; repeatable.  WHERE is [68k:|gpu:|dsp:]ADDRESS|SYMBOL[+OFFSET]\n"
         "  --watch WHERE         the memory watchpoint: ADDRESS|SYMBOL[:LENGTH][:r|w|rw] (68000 accesses; default 1 byte, writes)\n"
-        "  --symbols FILE        take symbol names from this .cof / .abs (default: the content, or a .cof beside it)\n"
+        "  --symbols FILE        take symbol names from this .cof / .abs / .sym (default: the content, or a .cof or .sym beside it)\n"
+        "  --listing FILE        show source lines from this rmac listing (rmac -l) in the CPU debugger (default: a .lst or .prn beside the content)\n"
         "  --reload-on-change    load the program again when its file is rewritten (a rebuild); breakpoints follow their symbols\n"
         "dev: --perf-frames N [--perf-gpu] [--perf-pause] [--perf-halt] [--perf-no-reuse] [--perf-shader-out WxH] [--perf-input]\n"
         "     print where a UI frame's time goes over N frames (and the shader chain's GPU cost), then exit\n"
@@ -69,7 +70,7 @@ static void usage(const char* argv0) {
         "     (the capture waits for N UI frames and, with M, for the core to have shown M frames: a picture, not the boot)\n"
         "     [--font retro|system|mono[:SIZE]|custom:FILE] [--font-then SPEC]   (this run only; --font-then switches live after 60 frames)\n"
         "     [--show-window settings[-video|-input|-audio|-bios|-storage|-interface|-recording]|states|about|cheats|library|login|achievements|keypad|netplay|controls|theme-editor]\n"
-        "     [--show-window memory|bitmap|palette|scanner|cpu|objects|blitter|textures|scope|tools]   (Tools windows; needs a game; tools = all)\n"
+        "     [--show-window memory|bitmap|palette|scanner|cpu|objects|blitter|bustimeline|textures|scope|tools]   (Tools windows; needs a game; tools = all)\n"
         "\n"
         "headless (no window, no GL, SDL dummy audio/video drivers):\n"
         "  --headless            load each game as a drop event, run it, print a frame hash\n"
@@ -315,6 +316,7 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(s, "--break")) a.breaks.emplace_back(need(s));
         else if (!std::strcmp(s, "--watch")) a.watch = need(s);
         else if (!std::strcmp(s, "--symbols")) a.symbols = need(s);
+        else if (!std::strcmp(s, "--listing")) a.listing = need(s);
         else if (!std::strcmp(s, "--show-window")) a.showWindow = need(s);
         else if (!std::strcmp(s, "--ui-scale")) a.uiScale = (float)std::strtod(need(s), nullptr);
         else if (!std::strcmp(s, "--low-dpi")) a.lowDpi = true;

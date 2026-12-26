@@ -4,9 +4,7 @@
 #ifdef VJ_WINDOWS_DIRECT_UPDATES
 #include "platform/winsparkle_updates.h"
 #endif
-#ifdef _WIN32
-#include "platform/windows_portable_updates.h"
-#endif
+#include "desktop_updates.h"
 #include "build_channel.h"
 #include "gl_context.h"
 #include "startup_screen.h"
@@ -280,6 +278,7 @@ void App::applySettingsFromConfig() {
     homeLibrary = cfg.getBool("ui.home_library", true);
     autosaveSram = cfg.getBool("saves.autosave", true);
     trayIcon = cfg.getBool("ui.tray", false);
+    closeToTray = cfg.getBool("ui.close_to_tray", false);
     keepAwake = cfg.getBool("ui.keep_awake", true);
     windowsOutside = cfg.getBool("ui.viewports", viewports::defaultEnabled());
     showInWindowMenu = cfg.getBool("ui.menubar_in_window", false);
@@ -367,6 +366,7 @@ void App::saveConfig() {
     if (tvSetting == tv::TvSetting::Manual && !tvFromCli_) cfg.setBool("ui.tv_manual_on", tvMode.active());
     cfg.setBool("saves.autosave", autosaveSram);
     cfg.setBool("ui.tray", trayIcon);
+    cfg.setBool("ui.close_to_tray", closeToTray);
     cfg.setBool("ui.keep_awake", keepAwake);
     cfg.setBool("ui.viewports", windowsOutside);
     cfg.setBool("ui.menubar_in_window", showInWindowMenu);
@@ -421,6 +421,8 @@ bool App::initSdl(const CliArgs& a) {
     // The identifier is the freedesktop / bundle / AppUserModel id: SDL turns it into the Wayland app_id and
     // the X11 WM_CLASS, which is how a desktop matches the window to io.github.libretro.VirtualJaguar.desktop
     // (icon, grouping, "pin to dock").  It must equal the id in app/packaging.
+    // The window-close handler owns this decision so a tray hide does not also enqueue Quit.
+    SDL_SetHint(SDL_HINT_QUIT_ON_LAST_WINDOW_CLOSE, "0");
     SDL_SetAppMetadata("Virtual Jaguar", VJ_APP_VERSION, "io.github.libretro.VirtualJaguar");
     SDL_SetAppMetadataProperty(SDL_PROP_APP_METADATA_CREATOR_STRING, "Virtual Jaguar contributors");
     SDL_SetAppMetadataProperty(SDL_PROP_APP_METADATA_COPYRIGHT_STRING, "GPL-3.0-or-later");
@@ -565,6 +567,18 @@ bool App::initImGui() {
     return true;
 }
 
+bool App::canHideToTray() const {
+    return !headless_ && window_ && closeToTray && platform::trayActive();
+}
+
+void App::closeMainWindow() {
+    if (canHideToTray()) {
+        if (fullscreen) setFullscreen(false);
+        if (SDL_HideWindow(window_)) return;
+    }
+    quit = true;
+}
+
 // No core calls or game shader: also safe from the startup load's emu wait hook,
 // before the interactive loop has begun any ImGui frame.
 bool App::startupFrame(const char* status) {
@@ -579,7 +593,7 @@ bool App::startupFrame(const char* status) {
     while (SDL_PeepEvents(&e, 1, SDL_GETEVENT, SDL_EVENT_QUIT, SDL_EVENT_QUIT) > 0) quit = true;
     while (SDL_PeepEvents(&e, 1, SDL_GETEVENT, SDL_EVENT_WINDOW_CLOSE_REQUESTED,
                          SDL_EVENT_WINDOW_CLOSE_REQUESTED) > 0) {
-        if (e.window.windowID == SDL_GetWindowID(window_)) quit = true;
+        if (e.window.windowID == SDL_GetWindowID(window_)) closeMainWindow();
     }
     if (quit) return true; // cancellation is not a graphics failure
     ImGui_ImplOpenGL3_NewFrame();
@@ -617,9 +631,7 @@ void App::shutdown() {
 #ifdef VJ_WINDOWS_DIRECT_UPDATES
     windows_updates::stop();
 #endif
-#ifdef _WIN32
-    windows_portable_updates::stop();
-#endif
+    desktop_updates::stop();
     contentServers.stop();
     beginQuit();   // a hosted halt ends within one pump wait; the auto-save and the unload below need the core out of it
     // Quitting: keep where the game was -- but never wait on a core that is still halted after beginQuit's bounded wait, and
@@ -975,7 +987,7 @@ void App::busyFrame(double waited, unsigned tick) {
     // Closing the window or quitting during the wait asks the operation to stop; the event itself stays queued for the loop.
     // Only the main window's close: a detached tool window's belongs to ImGui.
     bool closing = SDL_HasEvent(SDL_EVENT_QUIT);
-    if (!closing) {
+    if (!closing && !canHideToTray()) {
         SDL_Event ce[8];
         const int n = SDL_PeepEvents(ce, 8, SDL_PEEKEVENT, SDL_EVENT_WINDOW_CLOSE_REQUESTED, SDL_EVENT_WINDOW_CLOSE_REQUESTED);
         for (int i = 0; i < n; i++) closing = closing || ce[i].window.windowID == SDL_GetWindowID(window_);
@@ -1086,6 +1098,7 @@ void App::emuRunOneFrame() {
         FrameExchange::Slot& s = frames.writeBuffer();
         s.frame.width = f.width;
         s.frame.height = f.height;
+        s.frame.pixelScale = f.pixelScale;
         s.frame.serial = f.serial;
         s.frame.pixels.assign(f.pixels.begin(), f.pixels.end());
         s.aspect = host.aspect();
@@ -1577,7 +1590,7 @@ void App::haltedFrame() {
     presentViewports();
     swapWindow();
     updateTitle();
-    if (!wantSync()) SDL_DelayNS(8000000);   // no swap-interval pacing: do not spin while stopped
+    if (!wantSync() || (SDL_GetWindowFlags(window_) & SDL_WINDOW_HIDDEN)) SDL_DelayNS(8000000);   // no swap-interval pacing: do not spin while stopped
 }
 
 const char* App::viewportsNote() const {
@@ -1589,7 +1602,8 @@ const char* App::viewportsNote() const {
 // NewFrame().  ImGui hands windows back to the main window (and closes the extra OS windows) when it goes off.
 void App::applyViewports() {
     if (!imguiUp_ || headless_) return;
-    const bool want = viewports::decide(windowsOutside, SDL_GetCurrentVideoDriver(), fullscreen).active;
+    const bool want = !(SDL_GetWindowFlags(window_) & SDL_WINDOW_HIDDEN) &&
+                      viewports::decide(windowsOutside, SDL_GetCurrentVideoDriver(), fullscreen).active;
     if (want == viewportsOn_) return;
     ImGuiIO& io = ImGui::GetIO();
     if (want) io.ConfigFlags |= ImGuiConfigFlags_ViewportsEnable;
@@ -2046,6 +2060,7 @@ void App::closeContent() {
     }
     busy.completed();
     transientCart_.reset();
+    debug.listing().setContent("");   // the game is gone: a --listing pinned to it goes too, even if it is opened again
     host.pinSnapshot();
     if (threaded()) adoptFrameEpoch();
     debug.requestRefresh();
@@ -2631,8 +2646,11 @@ void App::handleEvent(const SDL_Event& e, bool headless) {
     if (input.handleEvent(e)) return;
     switch (e.type) {
     case SDL_EVENT_QUIT:
-    case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
         quit = true;
+        break;
+    case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
+        if (headless || !window_) quit = true;
+        else if (e.window.windowID == SDL_GetWindowID(window_)) closeMainWindow();
         break;
     case SDL_EVENT_DROP_POSITION:
         dropX_ = e.drop.x;
@@ -2643,7 +2661,8 @@ void App::handleEvent(const SDL_Event& e, bool headless) {
         if (!e.drop.data) break;
         {
             // A library tile can receive a cover image or supply the base for an IPS patch.
-            files::remember(e.drop.data);
+            // Headless drops are synthetic and must not open a Store folder-grant panel.
+            if (!headless) files::remember(e.drop.data);
             const std::string path = e.drop.data;
             const std::string ext = pathExt(path);
             if (imguiUp_ && (homeVisible() || library.show) && (ext == "png" || ext == "ips")) {
@@ -2961,6 +2980,10 @@ int App::run(const CliArgs& a) {
     devWatch_ = a.watch;
     devSpecsPending_ = !devBreaks_.empty() || !devWatch_.empty();
     if (!a.symbols.empty()) debug.symbols().setPicked(absolutePath(a.symbols), true);
+    if (!a.listing.empty()) {
+        debug.listing().setPicked(absolutePath(a.listing), true);
+        devListingPending_ = true;
+    }
     // The headless TV script steps host.runFrame() itself and never starts the thread, so it always runs inline.
     if (a.headless && !a.tvTestScript.empty() && emuThreadThisRun_) {
         emuThreadThisRun_ = false;
@@ -3062,7 +3085,8 @@ int App::runInteractive(const CliArgs& a) {
     // G1 gate drivers (#967): --show-window tools opens every Tools window; --perf-halt re-opens them while halted.  The
     // same open test as openDebugWindow (a second toggle would CLOSE the window).
     auto openAllTools = [this](const char* suffix) {
-        for (const char* id : {"memory", "clut", "scanner", "cpu", "symbols", "objects", "blitter", "textures", "scope"}) {
+        for (const char* id :
+             {"memory", "clut", "scanner", "cpu", "symbols", "objects", "blitter", "bustimeline", "textures", "scope"}) {
             DebugTool* t = debug.findTool(id);
             if (t && t->toggle && !(t->isOpen && t->isOpen())) t->toggle();
             std::fprintf(stderr, "[app] tool %s open=%d%s\n", id, (t && t->isOpen && t->isOpen()) ? 1 : 0, suffix);
@@ -3094,7 +3118,7 @@ int App::runInteractive(const CliArgs& a) {
     else if (a.showWindow == "theme-editor") showThemeEditor = true;
     else if (a.showWindow == "controls") input.controls.show = true;
     else if (a.showWindow == "tools") openAllTools("");
-    else if (openDebugWindow(debug, a.showWindow)) {}   // memory, palette, scanner, objects, blitter, textures, scope
+    else if (openDebugWindow(debug, a.showWindow)) {}   // memory, palette, scanner, objects, blitter, bustimeline, textures, scope
     unsigned uiFrames = 0;
 
     std::string firstErr;
@@ -3160,12 +3184,7 @@ int App::runInteractive(const CliArgs& a) {
         windows_updates::setCanInstall(!host.isLoaded());
         windows_updates::tick();
 #endif
-#ifdef _WIN32
-        if (paths.portable) {
-            const auto updateNotice = windows_portable_updates::poll();
-            if (!updateNotice.empty()) toast(updateNotice, 8.0);
-        }
-#endif
+        desktop_updates::frame(*this);
         if (perf.frameBegin()) {
             int pw = 0, ph = 0;
             SDL_GetWindowSizeInPixels(window_, &pw, &ph);
@@ -3356,7 +3375,10 @@ int App::runInteractive(const CliArgs& a) {
             latch_.noteWaitEnd(latchedAtNs_);
         } else {
             syncSwapInterval();
-            if (!pacer_.swapSync) {
+            // A hidden window can return immediately even with vsync enabled.
+            const bool hiddenSwap = swapNs < LateLatch::kBlockedNs &&
+                                    (SDL_GetWindowFlags(window_) & SDL_WINDOW_HIDDEN);
+            if (!pacer_.swapSync || hiddenSwap) {
                 // No swap-interval pacing: sleep until the next emulated frame is due -- never when the core is behind.
                 double period = 1.0 / std::max(1.0, host.fps());
                 double wait = (host.isLoaded() && !paused) ? pacer_.sleepFor(t - lastTick_, period) : 0.008;

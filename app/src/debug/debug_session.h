@@ -8,7 +8,7 @@
 // emulation thread and lives in DebugCore (core()); every session method that must touch it goes through
 // coreCall (waits) or corePost (fire and forget), which App wires to the emulation thread's debug lane.  Both are
 // empty inline (headless, tests), and the action then runs right where it is called: same code, one thread.
-//   UI thread only:  bps_, watch_, symbols_, regions_, tools_, providers_, lastPokeError_, loaded_, hardcore_,
+//   UI thread only:  bps_, watch_, symbols_, listing_, regions_, tools_, providers_, lastPokeError_, loaded_, hardcore_,
 //                    the halt mirror (mirror_, byGdb_, userHaltPending_, disarmed_,
 //                    attachedMirror_), seenGen_, hadCore_, and the public callbacks.  Exception: regions_, lastPokeError_ and
 //                    disarmed_ may be written inside a callCore / emu.call lambda (regions() / poke() nested in a window's
@@ -30,6 +30,7 @@
 
 #include "debug_core.h"
 #include "debug_views.h"
+#include "source_listing.h"
 #include "symbol_store.h"
 #include "vj_debug_iface.h"
 
@@ -65,7 +66,7 @@ struct DebugCarry {
 // One Tools-menu entry.  A tool window registers itself (registerTool) with the same id as the
 // placeholder to replace it; an entry with no `toggle` is a greyed placeholder.
 struct DebugTool {
-    std::string id;                    // "memory", "clut", "scanner", "cpu", "objects", "blitter", "textures"
+    std::string id;                    // "memory", "clut", "scanner", "cpu", "objects", "blitter", "bustimeline", "textures"
     std::string label;                 // "Memory viewer..."
     std::string shortcut;              // shown on the menu item, e.g. "F9"; display only
     std::function<bool()> isOpen;      // checkmark; may be empty
@@ -199,6 +200,9 @@ public:
     // ---- symbols, and keeping the list across a reload ---------------------------------------------------------
     SymbolStore& symbols() { return symbols_; }
     const SymbolStore& symbols() const { return symbols_; }
+    // The program's assembler listing (#1313): source lines for the CPU debugger, found by the code's bytes.
+    ListingStore& listing() { return listing_; }
+    const ListingStore& listing() const { return listing_; }
     // The list and the watchpoint as they stand (UI thread), for a reload of the same program.
     DebugCarry carry() const;
     // Moves every entry that remembers a symbol to where that symbol is now (symbols() must be current: after a relink,
@@ -262,6 +266,8 @@ public:
     bool buildCryTable(std::vector<uint32_t>& out) const;
     void opSnapshotArm();
     void blitLogEnable(bool on);
+    // The bus timeline's recording (one wait).  False: the core has none, or could not allocate it.
+    bool busTimelineEnable(bool on, unsigned firstLine, unsigned lastLine);
     int texReplaceReload();                                  // 1 active, 0 inactive, -1 not supported
 
     // ---- Tools menu registry -------------------------------------------------------------------------------
@@ -312,6 +318,7 @@ private:
     std::vector<DebugBreakpoint> bps_;
     DebugWatch watch_;
     SymbolStore symbols_;
+    ListingStore listing_;
     bool keepTools_ = false;             // see setKeepToolsOnNextCore()
     std::vector<DebugTool> tools_;
     std::vector<DebugProvider> providers_;

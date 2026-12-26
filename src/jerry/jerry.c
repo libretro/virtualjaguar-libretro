@@ -513,6 +513,18 @@ void JERRYSetPendingIRQ(int irq)
 //
 // JERRY byte access (read)
 //
+/* A read of JOYSTICK/JOYBUTS: counted for the crash watchdog's deadlock
+ * report (joystickReadCount) when the emulated program made it.  Debugger
+ * reads (who = DEBUGGER) and the 68000 disassembler's reads (who = M68K
+ * through m68k_read_disassembler_*) are host inspection, not the program
+ * polling the pads, and must not re-arm the report. */
+static void jerry_note_pad_read(uint32_t who)
+{
+   if (who == GPU || who == DSP
+       || (who == M68K && !JaguarM68KReadIsDiagnostic()))
+      joystickReadCount++;
+}
+
 uint8_t JERRYReadByte(uint32_t offset, uint32_t who/*=UNKNOWN*/)
 {
    if ((offset >= DSP_CONTROL_RAM_BASE) && (offset < DSP_CONTROL_RAM_BASE+0x20))
@@ -541,7 +553,10 @@ uint8_t JERRYReadByte(uint32_t offset, uint32_t who/*=UNKNOWN*/)
    }
    else if (offset >= 0xF14000 && offset <= 0xF14003)
    {
-      uint16_t value = JoystickReadWord(offset & 0xFE);
+      uint16_t value;
+
+      jerry_note_pad_read(who);
+      value = JoystickReadWord(offset & 0xFE);
 
       if (offset & 0x01)
          value &= 0xFF;
@@ -568,6 +583,54 @@ uint8_t JERRYReadByte(uint32_t offset, uint32_t who/*=UNKNOWN*/)
       return EepromReadByte(offset);
 
    return jerry_ram_8[offset & 0xFFFF];
+}
+
+
+/*
+ * JERRY byte read for the debugger (src/debug/vjdebug.c): the value
+ * JERRYReadByte(offset, DEBUGGER) returns, without the side effects a few
+ * of JERRY's registers have on any read whoever asks -- ASIDATA drains the
+ * UART receiver and ASISTAT pumps the link transport, $F14000 steps a
+ * non-pad input device, $F14801 clocks the EEPROM shifter and $F15001
+ * raises its chip select, the EEPROM's DO read ends a BUSY handshake, and
+ * the GameDrive SPI data register drains its rx latch.  Everything else
+ * is already free of side effects for who == DEBUGGER and goes through
+ * JERRYReadByte unchanged.  The branch order mirrors JERRYReadByte.
+ */
+uint8_t JERRYPeekByte(uint32_t offset)
+{
+   if ((offset >= DSP_CONTROL_RAM_BASE) && (offset < DSP_CONTROL_RAM_BASE+0x20))
+      return JERRYReadByte(offset, DEBUGGER);
+   else if ((offset >= DSP_WORK_RAM_BASE) && (offset < DSP_WORK_RAM_BASE+0x2000))
+      return JERRYReadByte(offset, DEBUGGER);
+   else if (offset >= 0xF1A148 && offset <= 0xF1A153)
+      return JERRYReadByte(offset, DEBUGGER);
+   else if ((offset >= 0xF10030) && (offset <= 0xF10035))
+   {
+      uint16_t value = UARTPeekWord(offset & 0xFFFFFFFE);
+      return (offset & 0x01) ? (uint8_t)(value & 0xFF)
+                             : (uint8_t)(value >> 8);
+   }
+   else if ((offset >= 0xF10036) && (offset <= 0xF1003D))
+      return JERRYReadByte(offset, DEBUGGER);
+   else if (offset >= 0xF14000 && offset <= 0xF14003)
+   {
+      uint16_t value = JoystickPeekWord(offset & 0xFE);
+
+      if (offset & 0x01)
+         value &= 0xFF;
+      else
+         value >>= 8;
+      return (uint8_t)(value | EepromPeekByte(offset));
+   }
+   else if (jgdActive && offset >= JGD_REG_FIRST && offset <= JGD_REG_LAST)
+      return JGDControlPeekByte(offset);
+   else if (offset >= 0xF17C00 && offset <= 0xF17FFF)
+      return JERRYReadByte(offset, DEBUGGER);
+   else if (offset >= 0xF14000 && offset <= 0xF1A0FF)
+      return EepromPeekByte(offset);
+
+   return JERRYReadByte(offset, DEBUGGER);
 }
 
 
@@ -609,9 +672,15 @@ uint16_t JERRYReadWord(uint32_t offset, uint32_t who/*=UNKNOWN*/)
       return jerryPendingInterrupt;
    }
    else if (offset == 0xF14000)
+   {
+      jerry_note_pad_read(who);
       return (JoystickReadWord(offset) & 0xFFFE) | EepromReadWord(offset);
+   }
    else if ((offset >= 0xF14002) && (offset < 0xF14003))
+   {
+      jerry_note_pad_read(who);
       return JoystickReadWord(offset);
+   }
    /* JagGD SPI mailbox (GPIO2) -- see JERRYReadByte. */
    else if (jgdActive && offset >= JGD_REG_FIRST && offset <= JGD_REG_LAST)
       return JGDControlReadWord(offset);
@@ -856,6 +925,24 @@ int JERRYGetPIT2Frequency(void)
    if (divisor == 0)
       return 0;
    return (int)(systemClockFrequency / divisor);
+}
+
+/* See jerry.h.  GetCallbackTime() only searches the event list. */
+void JERRYDbgGetState(JERRYDbgState *o) {
+	if (!o)
+		return;
+	o->pit1_pre = JERRYPIT1Prescaler;
+	o->pit1_div = JERRYPIT1Divider;
+	o->pit2_pre = JERRYPIT2Prescaler;
+	o->pit2_div = JERRYPIT2Divider;
+	o->pit1_due_us = GetCallbackTime(JERRYPIT1Callback, EVENT_JERRY);
+	o->pit2_due_us = GetCallbackTime(JERRYPIT2Callback, EVENT_JERRY);
+	o->i2s_due_us = GetCallbackTime(JERRYI2SCallback, EVENT_JERRY);
+	o->pit1_running = o->pit1_due_us >= 0.0;
+	o->pit2_running = o->pit2_due_us >= 0.0;
+	o->i2s_running = o->i2s_due_us >= 0.0;
+	o->int_enable = jerryInterruptMask;
+	o->int_pending = jerryPendingInterrupt;
 }
 
 #include "state.h"

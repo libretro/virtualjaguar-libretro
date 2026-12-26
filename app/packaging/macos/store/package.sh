@@ -66,6 +66,8 @@ e['com.apple.developer.team-identifier'] = 'S32Z3HMYVQ'
 plistlib.dump(e, open(sys.argv[2], 'wb'))
 PY
     command cp -f "$profile" "$app/Contents/embedded.provisionprofile"
+    # App Store validation requires the installed profile to be readable by non-root users.
+    chmod 644 "$app/Contents/embedded.provisionprofile"
 fi
 command cp -f "$here/PrivacyInfo.xcprivacy" "$app/Contents/Resources/PrivacyInfo.xcprivacy"
 /usr/libexec/PlistBuddy -c 'Add :ITSAppUsesNonExemptEncryption bool false' "$app/Contents/Info.plist" 2>/dev/null || /usr/libexec/PlistBuddy -c 'Set :ITSAppUsesNonExemptEncryption false' "$app/Contents/Info.plist"

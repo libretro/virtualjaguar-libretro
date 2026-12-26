@@ -139,10 +139,11 @@ cannot republish an earlier release's URLs. Use the same source for a manual dep
 gh workflow run pages.yml --repo libretro/virtualjaguar-libretro --ref develop
 ```
 
-The IndexNow listener runs on master after successful develop or master
-deployments. A missing cache initializes the baseline by submitting all current
-pages. Later runs include changed pages and removals from the previous snapshot.
-Check the domain assignment before changing the target.
+The direct-update publisher dispatches the same workflow and branch after
+publishing feeds. The IndexNow listener runs on master after successful develop
+or master deployments. A missing cache initializes the baseline by submitting all
+current pages. Later runs include changed pages and removals from the previous
+snapshot. Check the domain assignment before changing the target:
 
 ```bash
 gh api repos/libretro/virtualjaguar-libretro/pages --jq .cname  # virtualjaguar.org

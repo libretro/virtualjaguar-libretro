@@ -46,11 +46,26 @@ int GDBEncodePacket(const char *payload, int len, char *out, int outMax);
 #define GDB_RISC_REG_FLAGS  33
 #define GDB_RISC_NUM_REGS   34
 
-/* Stop reasons, used to build the stop-reply and for logging. */
+/* Stop reasons, used to build the stop-reply and for logging. Besides the
+ * stop-reply builder (gdbstub.c), VJDbgHaltReason() in vjdebug.c maps
+ * each of these onto a VJ_DBG_STOP_* for the app: a new one needs a case
+ * there too. */
 #define GDB_STOP_BREAKPOINT 0
 #define GDB_STOP_WATCHPOINT 1
 #define GDB_STOP_STEP       2
 #define GDB_STOP_USER       3
+/* A client's ^C (a raw 0x03 byte outside any packet): halts the machine
+ * between frames and is reported as SIGINT (T02), as gdb/lldb expect. */
+#define GDB_STOP_INTERRUPT  4
+/* An execution breakpoint set with Z1: reported with "hwbreak:;" where a
+ * Z0 one gets "swbreak:;". The debug-host API sees it as a breakpoint. */
+#define GDB_STOP_HW_BREAKPOINT 5
+
+/* Register numbers in the 68K target description / 'g' layout (and so
+ * for 'p'/'P'): d0-d7 = 0-7, a0-a7 = 8-15, ps (SR) = 16, pc = 17. */
+#define GDB_68K_REG_PS     16
+#define GDB_68K_REG_PC     17
+#define GDB_68K_NUM_REGS   18
 
 /* Z/z packet break/watch types, as GDB defines them on the wire. */
 #define GDB_BP_SOFTWARE   0
@@ -108,6 +123,15 @@ struct GDBTargetOps
     * Appends plain (not hex-encoded -- the engine does that) text to
     * out. Returns bytes written. */
    int (*monitorCmd)(void *user, const char *cmd, char *out, int outMax);
+
+   /* 'P n=v' -- write ONE register (numbering as in this target's 'g'
+    * layout; every register here is 32 bits). Returns 0, or -1 for an
+    * unknown register number. Optional: NULL makes the engine fall back
+    * to read-all/patch/write-all through readRegisters/writeRegisters.
+    * The 68K provides it so a 'P' of d0 does not also rewrite PC (a PC
+    * write flushes the 68K prefetch queue). 'p' needs no op: it is a
+    * slice of readRegisters' output. */
+   int (*writeRegister)(void *user, int regno, unsigned int value);
 };
 
 /* Largest monitor (qRcmd) reply the engine will buffer. Long output goes
@@ -140,6 +164,17 @@ struct GDBSession
     * "any"/unset and is treated as thread 1. */
    int threadG;
    int threadC;
+   /* The thread the last resume packet's step action named explicitly
+    * (`vCont;s:2`), or 0 when it named none ('s', `vCont;s`, -1/0):
+    * then threadC decides. Set by every 'c'/'s'/vCont. */
+   int stepThread;
+   /* The processor RSP thread 1 stands for (GDB_TGT_*): `monitor target
+    * <68k|gpu|dsp>`. g/G/p/P, s, Z/z and the qXfer target description all
+    * follow it. Default the 68K. Deliberately survives a detach/reconnect
+    * (a client reads the target description once per connection, so
+    * switching means reconnecting) and resets only on content load
+    * (GDBSessionInit). */
+   int selTarget;
 };
 
 void GDBSessionInit(struct GDBSession *s, const struct GDBTargetOps *ops68k,
@@ -175,6 +210,17 @@ int GDBHandlePacket(struct GDBSession *s, const char *pay, int payLen,
                     int *resumeRequested, int *resumeIsStep);
 
 int GDBParseHexU32(const char *s, int len, unsigned int *out);
+
+/* The processor a 's' / 'vCont;s' just issued should step: the thread a
+ * vCont step action named, else the Hc thread. Thread 1 (or "any") is the
+ * selected target (selTarget), threads 2/3 the GPU/DSP. */
+int GDBSessionStepTarget(const struct GDBSession *s);
+
+/* Builds a stop reply ("T05thread:1;", "T02thread:1;" for ^C, with
+ * "swbreak:;" on a Z0 breakpoint stop and "hwbreak:;" on a Z1 one) for
+ * reason GDB_STOP_*. Returns its
+ * length, or -1 if out is too small. Not NUL-terminated. */
+int GDBFormatStopReply(int reason, char *out, int outMax);
 
 /* Implemented in gdbtarget.c. Declared here so libretro.c needs only this
  * one header. */
@@ -232,6 +278,11 @@ void GDBMemWatchHit(unsigned int address, unsigned int size, int isWrite);
  * fresh content load never inherits a previous session's armed state. */
 void GDBTargetResetState(void);
 
+/* The same, for the RSP client going away (socket error, D, vKill, k),
+ * except that execution breakpoints the debug interface also set stay
+ * armed: only the client's own interest in them is dropped. */
+void GDBTargetClientGone(void);
+
 /* Called once, right after GDBSockOpen() succeeds: builds the session
  * and registers all three targets' ops, then resets armed state. */
 void GDBTargetOpen(void);
@@ -248,7 +299,10 @@ const struct vj_debug_host *GDBTargetGetDebugHost(void);
 /* Initialises the breakpoint tables without opening a socket (idempotent
  * until GDBTargetClose()). */
 void GDBTargetEnsureTables(void);
-/* Execution breakpoints, one target at a time. 0 = ok, -2 = table full. */
+/* Execution breakpoints, one target at a time. 0 = ok, -2 = table full.
+ * Owned separately from the RSP client's Z0/Z1: clearing here never
+ * disarms an address the client also set, and the client's z0 never
+ * disarms one set here. */
 int  GDBTargetBreakSet(int target, unsigned int addr);
 int  GDBTargetBreakClear(int target, unsigned int addr);
 /* Halt on that target's very next instruction. */

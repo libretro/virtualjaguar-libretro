@@ -23,6 +23,10 @@ _jagMemSpace
 _FindRomIdentifier
 _FindVerifiedRomVariant
 _busArbiter
+_bus_arbiter_set_measured
+_hotspot*
+_busTrace*
+_bus_trace_*
 _riscClockScalePct
 _gpuPCSample
 _m68kPCSample
@@ -30,6 +34,7 @@ _m68kPCSampleIdx
 _pcQueue
 _pcQPtr
 _startM68KTracing
+_M68KInstructionHook
 _a6Queue
 _d0Queue
 _GPU*
@@ -63,6 +68,10 @@ _CDROM*
 _CDIntf*
 _CDTrace*
 _CrashDetect*
+_crashDetectPollWatch
+_BusHazard*
+_vj_log_cb
+_joystickReadCount
 _BUTCH*
 _GetRamPtr
 _bootConfig
@@ -120,6 +129,9 @@ _shadowHiresReplActive
 # translation unit and its own name prefix.
 _TitleHook*
 _vjtrace_*
+# Instruction trace (#1323): test/test_instr_trace_core.c.
+_instr_trace_*
+_instrTrace*
 # _VJPerf* / _vjPerfActive: the libretro perf-interface plumbing (#510).
 # test/tools/perf_iface_witness.c dlsyms these to prove the counters really
 # register and that the probe regions stay balanced -- neither has any other
@@ -130,6 +142,14 @@ _vjPerfActive
 # directly as well as through the private frontend channel.
 _VJDebug*
 _vjDebugFrame
+# test_debug_iface part K: the RSP client's Z0/z0 backend and the 68K armed
+# count, to check breakpoint ownership between clients.
+_GDBJaguarOps
+_gdbArmed68K
+_GDBTargetClientGone
+# test_debug_iface part Q: the GPU/DSP register-file ops ('G').
+_GDBGpuOps
+_GDBDspOps
 
 _InitializeEventList
 _SubtractEventTimes

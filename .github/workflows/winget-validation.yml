@@ -1,0 +1,105 @@
+name: WinGet release smoke test
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/winget/**
+      - .github/workflows/winget-validation.yml
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: WinGet ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-latest
+          - arch: arm64
+            runner: windows-11-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    env:
+      VJ_ARCH: ${{ matrix.arch }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v7
+      # Snapshot of microsoft/winget-pkgs#515011 at f5bf37f6.
+      - name: Validate submitted manifests
+        timeout-minutes: 6
+        run: |
+          function Find-WinGet {
+            $pkg = Get-AppxPackage Microsoft.DesktopAppInstaller |
+              Sort-Object Version -Descending | Select-Object -First 1
+            if ($pkg) { Join-Path $pkg.InstallLocation winget.exe }
+          }
+          $cli = Find-WinGet
+          if (!$cli -or [version]((& $cli --version).TrimStart('v')) -lt [version]'1.28') {
+            Install-Module Microsoft.WinGet.Client -Repository PSGallery -Force -Scope CurrentUser
+            Repair-WinGetPackageManager -Latest -Force
+            $cli = Find-WinGet
+          }
+          if (!$cli) { throw 'Missing App Installer' }
+          "VJ_WINGET=$cli" >> $env:GITHUB_ENV
+          & $cli --version
+          & $cli validate --manifest .github/winget
+          if ($LASTEXITCODE) { throw "WinGet validate exited $LASTEXITCODE" }
+          & $cli settings --enable LocalManifestFiles
+          if ($LASTEXITCODE) { throw "WinGet settings exited $LASTEXITCODE" }
+
+      - name: Install through WinGet without interaction
+        timeout-minutes: 8
+        run: |
+          $dest = Join-Path $env:RUNNER_TEMP vj-installed
+          "VJ_DEST=$dest" >> $env:GITHUB_ENV
+          $argsList = @(
+            'install', '--manifest', '.github/winget', '--architecture', $env:VJ_ARCH,
+            '--scope', 'user', '--silent', '--disable-interactivity',
+            '--accept-source-agreements', '--accept-package-agreements',
+            '--location', $dest, '--log', "$env:RUNNER_TEMP/vj-setup.log",
+            '--custom', "/LOG=`"$env:RUNNER_TEMP/vj-inno.log`"", '--verbose-logs'
+          )
+          & $env:VJ_WINGET @argsList
+          Write-Host "Install exit $LASTEXITCODE"
+          if ($LASTEXITCODE -or !(Test-Path "$dest/virtualjaguar.exe")) { throw 'Install failed' }
+
+      - name: Boot YARC and verify frame 300
+        timeout-minutes: 3
+        run: |
+          $p = Start-Process "$env:VJ_DEST/virtualjaguar.exe" -ArgumentList '--headless','--frames','300','--expect-hash','e33e2c61',"`"$PWD/test/roms/yarc.j64`"" -PassThru -Wait
+          Write-Host "YARC exit $($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { throw 'YARC smoke failed' }
+
+      - name: Uninstall and verify removal
+        if: always() && env.VJ_DEST != ''
+        timeout-minutes: 3
+        run: |
+          if (!(Test-Path "$env:VJ_DEST/unins000.exe")) {
+            throw 'No uninstaller found after installation attempt'
+          }
+          $p = Start-Process "$env:VJ_DEST/unins000.exe" -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -PassThru -Wait
+          Write-Host "Uninstall exit $($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { throw 'Uninstall failed' }
+          $deadline = [DateTime]::UtcNow.AddSeconds(30)
+          while (Test-Path "$env:VJ_DEST/virtualjaguar.exe") {
+            if ([DateTime]::UtcNow -ge $deadline) { throw 'Executable still present after uninstall' }
+            Start-Sleep -Milliseconds 500
+          }
+
+      - name: Stage diagnostics
+        if: always()
+        run: |
+          $dir = New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/vj-diagnostics"
+          $logs = "$env:LOCALAPPDATA/Packages/Microsoft.DesktopAppInstaller_8wekyb3d8bbwe/LocalState/DiagOutputDir"
+          Get-ChildItem "$env:RUNNER_TEMP/vj-setup.log","$env:RUNNER_TEMP/vj-inno.log","$logs/*.log" -File -ErrorAction SilentlyContinue | Copy-Item -Destination $dir.FullName
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: winget-${{ matrix.arch }}
+          path: ${{ runner.temp }}/vj-diagnostics/

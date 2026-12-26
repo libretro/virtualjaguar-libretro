@@ -8,6 +8,7 @@
 #include <boolean.h>
 
 #include "vjag_memory.h"
+#include "../core/risc_pipe_counters.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -27,6 +28,7 @@ void DSPSetIRQLine(int irqline, int state);
 void DSPBeginSlice(uint32_t riscCycles);
 int32_t DSPSliceRemaining(void);
 double DSPSliceElapsedUs(void);
+double DSPRunElapsedUs(void);
 void DSPSyncToM68K(void);
 /* Zero the DSP pipeline/gateway timing model's transient state (option
  * toggle, reset; mirror of GPUPipeTimingReset). */
@@ -42,8 +44,15 @@ void DSPWriteWord(uint32_t offset, uint16_t data, uint32_t who);
 void DSPWriteLong(uint32_t offset, uint32_t data, uint32_t who);
 void DSPReleaseTimeslice(void);
 bool DSPIsRunning(void);
+/* Copy the pipeline/stall diagnostic counters (risc_pipe_counters.h,
+ * docs/risc-pipeline-counters.md).  Readable in every build. */
+void DSPGetPipeCounters(struct RiscPipeCounters *out);
 uint8_t *DSPGetRAM(void);
 uint32_t DSPGetFlags(void);
+/* Nonzero while a D_FLAGS store the DSP made that cleared IMASK has not
+ * retired: the instruction in flight behind it still belongs to the
+ * interrupt handler and runs masked (see DSPWriteLong, D_FLAGS case). */
+int DSPIMaskClearPending(void);
 void DSPSetFlags(uint32_t v);
 /* GDB stub accessors (issue #652): the active register bank and PC,
  * read and write. See src/jerry/dsp.c for why the writes are raw pokes
@@ -53,6 +62,23 @@ void DSPSetPC(uint32_t pc);
 uint32_t DSPGetControl(void);
 uint32_t DSPGetReg(int n);
 void DSPSetReg(int n, uint32_t v);
+
+/* Read-only register snapshot for the hardware-state dump
+ * (src/debug/hwdump.c, issue #1324).  Same contract as GPUDbgGetRegs():
+ * the live Z/C/N bits are merged into `flags` without writing them back. */
+typedef struct
+{
+	uint32_t flags;   /* D_FLAGS as read: live Z/C/N, CLR bits read 0 */
+	uint32_t mtxc;    /* D_MTXC   */
+	uint32_t mtxa;    /* D_MTXA   */
+	uint32_t end;     /* D_END    */
+	uint32_t mod;     /* D_MOD    */
+	uint32_t remain;  /* D_REMAIN */
+	uint32_t divctrl; /* D_DIVCTRL (write-only on hardware) */
+	uint32_t acc_hi;  /* MAC accumulator bits 39-32 (D_MACHI, sign-extended) */
+	uint32_t acc_lo;  /* MAC accumulator bits 31-0 */
+} DSPDbgRegs;
+void DSPDbgGetRegs(DSPDbgRegs *o);
 
 void DSPExecP(int32_t cycles);
 void DSPExecP2(int32_t cycles);

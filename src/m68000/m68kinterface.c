@@ -618,9 +618,10 @@ int m68k_execute(int num_cycles)
 void m68k_set_irq(unsigned int intLevel)
 {
 	/* TOM raising its request puts the 68K at "CPU under interrupt" bus
-	 * priority until the handler writes INT2 (bus_arbiter.h). */
+	 * priority until the handler has written INT2 and returned
+	 * (bus_arbiter.h). */
 	if (intLevel)
-		busArbiter.m68k_irq_prio = 1;
+		bus_arbiter_irq_request();
 
 	// We need to check for stopped state as well...
 	if (regs.stopped)
@@ -701,6 +702,7 @@ void m68ki_exception_interrupt(uint32_t intLevel)
 
 	// Set the interrupt mask to the level of the one being serviced
 	regs.intmask = intLevel;
+	bus_arbiter_irq_enter();
 
 	// Get the new PC
 	newPC = m68k_read_memory_32(vector << 2);

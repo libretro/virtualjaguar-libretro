@@ -31,6 +31,7 @@
 #include <stdarg.h>
 #include <stdbool.h>
 #include "../libretro-common/include/libretro.h"
+#include "../src/core/hotspot.h"
 
 #ifdef __APPLE__
 #define CORE_FILENAME "virtualjaguar_libretro.dylib"
@@ -756,6 +757,82 @@ static void test_jump(void)
    else FAIL("jump: R0=%u (expected 19)", REG(0));
 }
 
+/* Hot-spot profiler (#1314): a taken jr/jump runs its delay slot inline,
+ * inside the branch handler, so the handler must count it at its own PC
+ * -- on the untimed path (DSPExec picks the armed loop while profiling)
+ * and on the timed one (pipeline model), where the slot's stalls must not
+ * be charged to the branch.  Optional: SKIPs on a core that does not
+ * export the profiler or vjs. */
+struct VJSettingsPrefix {          /* see test/test_gpu_interleave.c */
+   bool hardwareTypeNTSC;
+   bool useJaguarBIOS;
+   bool useFastBlitter;
+   bool blitterTiming;
+   bool gpuPipelineTiming;
+};
+static struct VJSettingsPrefix *p_vjs;
+static int (*p_hotspot_configure)(const struct HotspotConfig *, hotspot_log_t);
+static void (*p_hotspot_shutdown)(void);
+static uint64_t (*p_hotspot_count)(int, uint32_t, uint64_t *);
+
+static void hotspot_jr_loop(const char *what)
+{
+   struct HotspotConfig hc;
+   uint64_t body, br, slot, br_stall, slot_stall;
+
+   memset(&hc, 0, sizeof(hc));
+   hc.out_mask = HOTSPOT_OUT_LOG;           /* no log callback: no output */
+   p_hotspot_configure(&hc, NULL);
+   /* addq r2 / jr -> body / addq r1 in the slot. */
+   prep();
+   w16(0x100, OP_ADDQ(1, 2));
+   w16(0x102, OP_JR(0, -2));
+   w16(0x104, OP_ADDQ(1, 1));
+   run(200);
+   body = p_hotspot_count(HOTSPOT_DSP, 0xF1B100, NULL);
+   br   = p_hotspot_count(HOTSPOT_DSP, 0xF1B102, &br_stall);
+   slot = p_hotspot_count(HOTSPOT_DSP, 0xF1B104, &slot_stall);
+   if (REG(1) > 0 && slot == REG(1) && br == REG(1) && body == REG(2))
+      PASS("%s jr: slot counted %llu times = its addq ran %u times", what,
+           (unsigned long long)slot, REG(1));
+   else
+      FAIL("%s jr: body %llu br %llu slot %llu, r1=%u r2=%u", what,
+           (unsigned long long)body, (unsigned long long)br,
+           (unsigned long long)slot, REG(1), REG(2));
+   /* Under the pipeline model a taken jr costs 3 dead refill ticks
+    * (R13); the slot's own issue tick is not the branch's stall. */
+   if (p_vjs && p_vjs->gpuPipelineTiming)
+   {
+      if (br && br_stall == 3u * br)
+         PASS("%s jr: branch charged only its refill (%llu ticks over %llu)",
+              what, (unsigned long long)br_stall, (unsigned long long)br);
+      else
+         FAIL("%s jr: branch stall %llu over %llu runs (expected 3 each), "
+              "slot stall %llu", what, (unsigned long long)br_stall,
+              (unsigned long long)br, (unsigned long long)slot_stall);
+   }
+   p_hotspot_shutdown();
+}
+
+static void test_hotspot_delay_slots(void)
+{
+   printf("\n--- hot-spot profiler: delay slots ---\n");
+   if (!p_hotspot_configure || !p_hotspot_shutdown || !p_hotspot_count)
+   {
+      printf("  SKIP: core does not export the hot-spot profiler\n");
+      return;
+   }
+   hotspot_jr_loop("untimed");
+   if (!p_vjs)
+   {
+      printf("  SKIP: timed path (core does not export vjs)\n");
+      return;
+   }
+   p_vjs->gpuPipelineTiming = true;
+   hotspot_jr_loop("timed");
+   p_vjs->gpuPipelineTiming = false;
+}
+
 static void test_nop(void)
 {
    printf("\n--- NOP ---\n");
@@ -882,6 +959,12 @@ int main(int argc, char *argv[])
    p_dsp_pc         = dlsym(handle, "dsp_pc");
    p_dsp_reg_bank_0 = dlsym(handle, "dsp_reg_bank_0");
    p_dsp_reg_bank_1 = dlsym(handle, "dsp_reg_bank_1");
+   p_vjs            = (struct VJSettingsPrefix *)dlsym(handle, "vjs");
+   p_hotspot_configure = (int (*)(const struct HotspotConfig *, hotspot_log_t))
+                         dlsym(handle, "hotspot_configure");
+   p_hotspot_shutdown  = (void (*)(void))dlsym(handle, "hotspot_shutdown");
+   p_hotspot_count     = (uint64_t (*)(int, uint32_t, uint64_t *))
+                         dlsym(handle, "hotspot_count");
 
    if (!p_dsp_control || !p_dsp_pc || !p_dsp_reg_bank_0 || !p_dsp_reg_bank_1) {
       fprintf(stderr, "Missing DSP internal symbols\n");
@@ -979,6 +1062,7 @@ int main(int argc, char *argv[])
    /* Control flow */
    test_jr();
    test_jump();
+   test_hotspot_delay_slots();
 
    printf("\n=== Results: %d passed, %d failed ===\n", passes, fails);
 

@@ -27,9 +27,18 @@
  *   H) texreplace_reload: a pack installed AFTER the game loaded is found by the
  *      reload (the base path and the option survive it), removing it again is
  *      seen too, and with the option off the reload never activates anything.
+ *   T) bus timeline: nothing to read until it is on; on, every frame is
+ *      recorded over the asked range, spans sorted and inside the frame;
+ *      off, nothing again.
+ *   K) breakpoints the RSP client and this interface both set at one address
+ *      stay armed until both have cleared them (either order, and detach);
+ *      the gdb client going away leaves the interface's breakpoints armed.
+ *   Q) peek / disasm_risc of read-sensitive registers (UART ASIDATA/ASISTAT,
+ *      BUTCH DSCNTRL) leave the UART receiver, the DSA response latch and
+ *      the whole savestate exactly as they were.
  *   G) zero effect on the machine: 150 frames with everything on -- host
  *      attached, a halt/step/continue, peeks every frame, the OP snapshot
- *      armed, the blit log on -- end in the same frame hash AND the same
+ *      armed, the blit log and the bus timeline on -- end in the same frame hash AND the same
  *      main-RAM hash as 150 frames with no debug interface at all.
  *
  * Needs a TEST_EXPORTS=1 core (jaguarMainRAM, jaguarMainROM, VJDebug*).
@@ -38,9 +47,12 @@
  *           test/test_debug_iface.c test/harness/harness.c -ldl -lm
  * Run:    ./test/test_debug_iface ./virtualjaguar_libretro.dylib test/roms/yarc.j64
  */
+/* setenv/unsetenv for the bus-profile part (P). */
+#define _POSIX_C_SOURCE 200809L
 #include "harness/harness.h"
 #include "vj_frontend_ext.h"
 #include "vj_debug_iface.h"
+#include "gdbstub.h"
 
 #include <stddef.h>
 #include <stdio.h>
@@ -727,6 +739,61 @@ static void partH(int argc, char **argv)
 /* ---- G: the debug interface does not change the machine -------------------------------------------- */
 static uint32_t g_hash_fb, g_hash_ram;
 
+static struct vj_debug_bus_tl_frame g_bus_info;
+static struct vj_debug_bus_span g_bus_spans[64];
+
+/* T) the bus ownership timeline through the interface. */
+static void partT(int argc, char **argv)
+{
+    harness_config cfg;
+    static struct vj_debug_bus_span spans[200000];
+    struct vj_debug_bus_tl_frame info;
+    unsigned i, prev = 0, sum = 0;
+    int n, ok_sorted = 1, ok_inside = 1;
+
+    CHECK(start(&cfg, argc, argv, VJ_CAP_EVENTS | VJ_CAP_DEBUG));
+    run_frames(&cfg, 20);
+    CHECK(g_if != NULL);
+    CHECK(g_if->size >= offsetof(struct vj_debug_iface, bus_timeline_get) + sizeof(g_if->bus_timeline_get));
+    CHECK(g_if->bus_timeline_enable && g_if->bus_timeline_get);
+    CHECK(g_if->bus_timeline_get(&info, spans, 200000) == -1);     /* off: nothing yet */
+
+    CHECK(g_if->bus_timeline_enable(1, 0, 5000) == 1);
+    CHECK(g_if->bus_timeline_get(&info, spans, 200000) == -1);     /* no frame run yet */
+    run_frames(&cfg, 3);
+    n = g_if->bus_timeline_get(&info, spans, 200000);
+    CHECK(n > 0 && (unsigned)n == info.nspans);
+    CHECK(info.frame == 3);
+    CHECK(info.first_line == 0 && info.last_line == 1023);         /* clamped */
+    CHECK(info.frame_clks > 400000 && info.window_clks == info.frame_clks);
+    for (i = 0; n > 0 && i < (unsigned)n; i++) {
+        if (spans[i].start < prev) ok_sorted = 0;
+        if (spans[i].master >= VJ_DBG_BUS_MASTERS || spans[i].busy > spans[i].len
+            || spans[i].line > 1023)
+            ok_inside = 0;
+        prev = spans[i].start;
+        if (spans[i].master == VJ_DBG_BUS_IDLE) sum += spans[i].busy;
+    }
+    CHECK(ok_sorted);
+    CHECK(ok_inside);
+    CHECK(sum == info.busy[VJ_DBG_BUS_IDLE]);
+    CHECK(g_if->bus_timeline_get(&info, NULL, 0) == 0);            /* header only */
+
+    /* A range: lines 20..29 only. */
+    CHECK(g_if->bus_timeline_enable(1, 20, 29) == 1);
+    run_frames(&cfg, 2);
+    n = g_if->bus_timeline_get(&info, spans, 200000);
+    CHECK(n > 0 && info.first_line == 20 && info.last_line == 29);
+    CHECK(info.window_start > 0 && info.window_clks > 0 && info.window_clks < info.frame_clks / 10);
+    for (i = 0; n > 0 && i < (unsigned)n; i++)
+        if (spans[i].line < 20 || spans[i].line > 29) ok_inside = 0;
+    CHECK(ok_inside);
+
+    CHECK(g_if->bus_timeline_enable(0, 0, 0) == 1);
+    CHECK(g_if->bus_timeline_get(&info, spans, 200000) == -1);     /* off again */
+    harness_shutdown(&cfg);
+}
+
 static void run_digest(int argc, char **argv, int with_debug)
 {
     harness_config cfg;
@@ -746,6 +813,7 @@ static void run_digest(int argc, char **argv, int with_debug)
         CHECK(g_if->attach(&g_host) == 1);
         g_if->blit_log_enable(1);
         g_if->op_snapshot_arm();
+        CHECK(g_if->bus_timeline_enable(1, 0, 1023) == 1);
     }
     for (f = 0; f < 150; f++) {
         harness_step(&cfg);
@@ -759,6 +827,7 @@ static void run_digest(int argc, char **argv, int with_debug)
             if (f == 40) { g_ncalls = 0; g_if->halt_next(VJ_DBG_TARGET_M68K); }
             if (f == 60) g_if->op_snapshot_get(objs, VJ_DBG_OP_MAX_OBJECTS, &halfline);
             if (f == 80) g_if->op_snapshot_arm();
+            g_if->bus_timeline_get(&g_bus_info, g_bus_spans, 64);
         }
     }
     if (with_debug)
@@ -824,6 +893,401 @@ static void partG(int argc, char **argv)
         fprintf(stderr, "  fb %08x vs %08x, ram %08x vs %08x\n", fb_plain, fb_dbg, ram_plain, ram_dbg);
 }
 
+/* P) bus_last: 0 while the bus profiler is off; with it on (VJ_BUS_PROFILE,
+ *    as vjbench and vjagent switch it on) it returns the frame that just
+ *    closed, with a whole frame of clocks, and follows the frames. */
+static void partP(int argc, char **argv)
+{
+    harness_config cfg;
+    struct vj_debug_bus_frame bf;
+    char path[64];
+    unsigned i, sum, first;
+
+    CHECK(start(&cfg, argc, argv, VJ_CAP_EVENTS | VJ_CAP_DEBUG));
+    CHECK(g_if != NULL);
+    CHECK(g_if->size >= offsetof(struct vj_debug_iface, bus_last) + sizeof(g_if->bus_last));
+    CHECK(g_if->bus_last != NULL);
+    run_frames(&cfg, 5);
+    CHECK(g_if->bus_last(&bf) == 0);           /* profiler off */
+    CHECK(g_if->bus_last(NULL) == 0);
+    harness_shutdown(&cfg);
+
+    snprintf(path, sizeof(path), "/tmp/vj_dbgif_busprof_%ld.jsonl", (long)getpid());
+    setenv("VJ_BUS_PROFILE", path, 1);
+    CHECK(start(&cfg, argc, argv, VJ_CAP_EVENTS | VJ_CAP_DEBUG));
+    CHECK(g_if != NULL);
+    run_frames(&cfg, 20);
+    memset(&bf, 0, sizeof(bf));
+    CHECK(g_if->bus_last(&bf) == 1);
+    CHECK(bf.frame_clks > 0);
+    CHECK(bf.frame + 1 == g_if->frame_number() || bf.frame == g_if->frame_number());
+    for (i = 0, sum = 0; i < VJ_DBG_BUS_CATS; i++)
+        sum += bf.x100[i] / 100u;
+    CHECK(sum <= 4u * bf.frame_clks);          /* sane: categories overlap a little at most */
+    CHECK(bf.worst_line_clks <= bf.frame_clks);
+    first = bf.frame;
+    run_frames(&cfg, 3);
+    CHECK(g_if->bus_last(&bf) == 1);
+    CHECK(bf.frame == first + 3);              /* follows the frames as they close */
+    harness_shutdown(&cfg);
+    unsetenv("VJ_BUS_PROFILE");
+    remove(path);
+}
+
+/* ---- K: breakpoints shared with a GDB client stay each owner's own ------------------- */
+/* The RSP client (Z0/z0) and this interface arm execution breakpoints in one
+ * table.  Clearing through either must never disarm an address the other
+ * also set -- vjagent's `until` clears its temporary breakpoint when it is
+ * reached, and that must not take a gdb user's breakpoint with it. */
+static void partK(int argc, char **argv)
+{
+    harness_config cfg;
+    const struct GDBTargetOps *(*ops_fn)(void);
+    const struct GDBTargetOps *ops;
+    int *armed;
+    const unsigned X = 0x1FFF00u;   /* never executed: nothing runs while armed */
+
+    reset_script();
+    CHECK(start(&cfg, argc, argv, VJ_CAP_EVENTS | VJ_CAP_DEBUG));
+    run_frames(&cfg, 5);
+    ops_fn = (const struct GDBTargetOps *(*)(void))harness_dlsym(&cfg, "GDBJaguarOps");
+    armed = (int *)harness_dlsym(&cfg, "gdbArmed68K");
+    CHECK(g_if && ops_fn && armed);
+    if (!g_if || !ops_fn || !armed) {
+        harness_shutdown(&cfg);
+        return;
+    }
+    ops = ops_fn();
+    CHECK(ops && ops->insertBreak && ops->removeBreak);
+    CHECK(g_if->attach(&g_host) == 1);
+    CHECK(*armed == 0);
+
+    /* gdb first, then the interface: the interface's clear leaves gdb's. */
+    CHECK(ops->insertBreak(NULL, GDB_BP_SOFTWARE, X, 2) == 0);
+    CHECK(g_if->break_set(VJ_DBG_TARGET_M68K, X) == 1);
+    CHECK(*armed == 1);                                   /* one address, one slot */
+    CHECK(g_if->break_clear(VJ_DBG_TARGET_M68K, X) == 1);
+    CHECK(*armed == 1);                                   /* gdb's still armed */
+    CHECK(ops->removeBreak(NULL, GDB_BP_SOFTWARE, X, 2) == 0);
+    CHECK(*armed == 0);
+
+    /* the interface first, then gdb: gdb's z0 leaves the interface's. */
+    CHECK(g_if->break_set(VJ_DBG_TARGET_M68K, X) == 1);
+    CHECK(ops->insertBreak(NULL, GDB_BP_SOFTWARE, X, 2) == 0);
+    CHECK(ops->removeBreak(NULL, GDB_BP_SOFTWARE, X, 2) == 0);
+    CHECK(*armed == 1);
+    CHECK(g_if->break_clear(VJ_DBG_TARGET_M68K, X) == 1);
+    CHECK(*armed == 0);
+
+    /* detach removes only the interface's interest. */
+    CHECK(ops->insertBreak(NULL, GDB_BP_SOFTWARE, X, 2) == 0);
+    CHECK(g_if->break_set(VJ_DBG_TARGET_M68K, X) == 1);
+    g_if->detach();
+    CHECK(*armed == 1);
+    CHECK(ops->removeBreak(NULL, GDB_BP_SOFTWARE, X, 2) == 0);
+    CHECK(*armed == 0);
+
+    /* the gdb client going away (socket error, D, k) drops only gdb's
+     * interest: the interface's breakpoints, shared or not, stay armed. */
+    {
+        void (*client_gone)(void);
+
+        *(void **)&client_gone = harness_dlsym(&cfg, "GDBTargetClientGone");
+        CHECK(client_gone != NULL);
+        CHECK(g_if->attach(&g_host) == 1);
+        CHECK(ops->insertBreak(NULL, GDB_BP_SOFTWARE, X, 2) == 0);
+        CHECK(ops->insertBreak(NULL, GDB_BP_SOFTWARE, X + 2u, 2) == 0);
+        CHECK(g_if->break_set(VJ_DBG_TARGET_M68K, X) == 1);
+        CHECK(g_if->break_set(VJ_DBG_TARGET_M68K, X + 4u) == 1);
+        CHECK(*armed == 3);
+        if (client_gone)
+        {
+            client_gone();
+            CHECK(*armed == 2);                           /* X and X+4 kept */
+            CHECK(g_if->break_clear(VJ_DBG_TARGET_M68K, X) == 1);
+            CHECK(*armed == 1);                           /* gdb's share of X went too */
+            CHECK(g_if->break_clear(VJ_DBG_TARGET_M68K, X + 4u) == 1);
+            CHECK(*armed == 0);
+        }
+        g_if->detach();
+    }
+
+    harness_shutdown(&cfg);
+}
+
+/* ---- Q: debugger reads of read-sensitive registers change nothing ---------------------- */
+/* A few registers change state on ANY read, whoever asks: ASIDATA drains the
+ * UART receiver and ASISTAT pumps the link; a 16-bit read of BUTCH's DSCNTRL
+ * ($DFFF04) acks the pending DSA response latch.  peek() and disasm_risc()
+ * must read them without any of that.  The UART state is armed through its
+ * own savestate chunk (RBF set, a byte waiting); the CD latch is found in
+ * CDROM's chunk by watching which byte a real 16-bit DSCNTRL read clears, so
+ * the test does not depend on that chunk's layout. */
+/* ---- part Q, RISC flags --------------------------------------------------
+ * The GPU / DSP keep the live N/C/Z bits in their own variables, outside
+ * the flags word; a bus read of $F02100 / $F1A100 folds them back into
+ * it.  Hand-assembled programs run straight on the core (exported
+ * GPUExec / DSPExec), started and stopped with host writes to G_CTRL /
+ * D_CTRL; the whole machine is put back from a savestate afterwards. */
+#define WHO_M68K           6u   /* enum { UNKNOWN, JAGUAR, DSP, GPU, TOM, JERRY, M68K, ... } */
+#define RISC_OP(op, a, b)  ((unsigned)(((op) << 10) | (((a) & 0x1F) << 5) | ((b) & 0x1F)))
+#define RISC_JR(cc, off)   RISC_OP(53, (off), (cc))
+#define RISC_NOP           RISC_OP(57, 0, 0)
+#define RISC_MOVEQ(n, rd)  RISC_OP(35, (n), (rd))
+#define RISC_SUB(rs, rd)   RISC_OP(4, (rs), (rd))
+
+struct risc_core {
+    int target;
+    unsigned ram, ctrl, flags_reg;
+    void (*write_long)(uint32_t, uint32_t, uint32_t);
+    void (*exec)(int32_t);
+};
+
+/* Eight instruction words at RAM + $100 (two per long store). */
+static void risc_load(const struct risc_core *c, const unsigned *w)
+{
+    unsigned i;
+    for (i = 0; i < 8; i += 2)
+        c->write_long(c->ram + 0x100u + 2u * i, (w[i] << 16) | w[i + 1], WHO_M68K);
+}
+
+/* Set the flags through the debug interface, run from RAM + $100. */
+static void risc_run(const struct risc_core *c, unsigned flags)
+{
+    CHECK(g_if->set_reg(c->target, VJ_DBG_REG_RISC_PC, c->ram + 0x100u));
+    CHECK(g_if->set_reg(c->target, VJ_DBG_REG_RISC_FLAGS, flags));
+    c->write_long(c->ctrl, 1u, WHO_M68K);      /* GO */
+    c->exec(64);
+    c->write_long(c->ctrl, 0u, WHO_M68K);
+}
+
+static void risc_flags(harness_config *cfg, uint16_t (*read_word)(uint32_t, uint32_t),
+                       bool (*ser)(void *, size_t), size_t sn,
+                       unsigned char *s0, unsigned char *s1)
+{
+    /* {condition taken when the flag is set, taken when it is clear}:
+     * EQ/NE on Z, CS/CC on C, MI/PL on N. */
+    static const unsigned cc[3][2] = { { 0x02, 0x01 }, { 0x08, 0x04 }, { 0x18, 0x14 } };
+    static const unsigned bit[3] = { 1u, 2u, 4u };
+    static unsigned char saved[1 << 22];
+    bool (*unser)(const void *, size_t);
+    const struct GDBTargetOps *(*gpu_ops_fn)(void);
+    const struct GDBTargetOps *(*dsp_ops_fn)(void);
+    const struct GDBTargetOps *gdb_ops[2];
+    char g[34 * 8 + 1];
+    struct risc_core core[2];
+    unsigned char word[4];
+    char text[96];
+    unsigned len;
+    int i;
+
+    unser = (bool (*)(const void *, size_t))harness_dlsym(cfg, "retro_unserialize");
+    gpu_ops_fn = (const struct GDBTargetOps *(*)(void))harness_dlsym(cfg, "GDBGpuOps");
+    dsp_ops_fn = (const struct GDBTargetOps *(*)(void))harness_dlsym(cfg, "GDBDspOps");
+    gdb_ops[0] = gpu_ops_fn ? gpu_ops_fn() : NULL;
+    gdb_ops[1] = dsp_ops_fn ? dsp_ops_fn() : NULL;
+    core[0].target = VJ_DBG_TARGET_GPU;
+    core[0].ram = 0xF03000u; core[0].ctrl = 0xF02114u; core[0].flags_reg = 0xF02100u;
+    core[0].write_long = (void (*)(uint32_t, uint32_t, uint32_t))harness_dlsym(cfg, "GPUWriteLong");
+    core[0].exec = (void (*)(int32_t))harness_dlsym(cfg, "GPUExec");
+    core[1].target = VJ_DBG_TARGET_DSP;
+    core[1].ram = 0xF1B000u; core[1].ctrl = 0xF1A114u; core[1].flags_reg = 0xF1A100u;
+    core[1].write_long = (void (*)(uint32_t, uint32_t, uint32_t))harness_dlsym(cfg, "DSPWriteLong");
+    core[1].exec = (void (*)(int32_t))harness_dlsym(cfg, "DSPExec");
+    CHECK(unser && core[0].write_long && core[0].exec && core[1].write_long && core[1].exec);
+    if (!unser || !core[0].write_long || !core[0].exec || !core[1].write_long || !core[1].exec)
+        return;
+    CHECK(sn <= sizeof saved && ser(saved, sn));
+
+    for (i = 0; i < 2; i++) {
+        const struct risc_core *c = &core[i];
+        struct vj_debug_regs r;
+        unsigned prog[8];
+        unsigned flags, k, want;
+
+        /* A flags write is what the RISC branches on, and what get_regs
+         * shows: every condition code against all-set and all-clear N/C/Z,
+         * both the condition that must be taken and its opposite.
+         *   $100 jr cc,$10A ; nop ; moveq #1,r5 ; jr T,* ; nop
+         *   $10A moveq #2,r5 ; jr T,* ; nop */
+        prog[1] = RISC_NOP;
+        prog[2] = RISC_MOVEQ(1, 5);
+        prog[3] = RISC_JR(0, 0x1F);
+        prog[4] = RISC_NOP;
+        prog[5] = RISC_MOVEQ(2, 5);
+        prog[6] = RISC_JR(0, 0x1F);
+        prog[7] = RISC_NOP;
+        for (flags = 0; flags <= 7; flags += 7) {
+            CHECK(g_if->set_reg(c->target, VJ_DBG_REG_RISC_FLAGS, flags));
+            CHECK(g_if->get_regs(c->target, &r) && (r.flags & 0x4008u) == 0 && r.cur_bank == 0);
+            CHECK((r.flags & 7u) == flags);
+            for (k = 0; k < 6; k++) {
+                unsigned set = (flags & bit[k / 2]) ? 1u : 0u;
+                /* k even: the condition that holds; k odd: its opposite */
+                prog[0] = RISC_JR(cc[k / 2][(k & 1) ? set : !set], 4);
+                want = (k & 1) ? 1u : 2u;
+                risc_load(c, prog);
+                CHECK(g_if->set_reg(c->target, VJ_DBG_REG_RISC_BANK0 + 5, 0));
+                risc_run(c, flags);
+                CHECK(g_if->get_regs(c->target, &r) && r.bank0[5] == want);
+                if (r.bank0[5] != want)
+                    fprintf(stderr, "  target %d flags %u cc $%02X: r5=%u, want %u\n",
+                            c->target, flags, (prog[0] & 0x1Fu), r.bank0[5], want);
+            }
+        }
+
+        /* A flags write lands in the word as well: a real bus read, which
+         * folds the live bits into the word, then changes nothing. */
+        CHECK(g_if->set_reg(c->target, VJ_DBG_REG_RISC_FLAGS, 0));
+        CHECK(ser(s0, sn));
+        CHECK((read_word(c->flags_reg + 2u, WHO_M68K) & 7u) == 0);
+        CHECK(ser(s1, sn) && memcmp(s0, s1, sn) == 0);
+
+        /* Now make the word stale the way the RISC does, with an ALU op
+         * (sub r6,r6: Z set, word still Z clear).  get_regs shows the live
+         * bits; a peek and the disassembly of the register must not fold
+         * them into the word (the savestate must not move), while a real
+         * bus read does -- which shows the word really was stale. */
+        prog[0] = RISC_SUB(6, 6);
+        prog[1] = RISC_JR(0, 0x1F);
+        prog[2] = RISC_NOP;
+        prog[3] = RISC_NOP;
+        risc_load(c, prog);
+        CHECK(g_if->set_reg(c->target, VJ_DBG_REG_RISC_BANK0 + 6, 5));
+        risc_run(c, 0);
+        CHECK(g_if->get_regs(c->target, &r) && r.bank0[6] == 0 && (r.flags & 7u) == 1u);
+        CHECK(ser(s0, sn));
+        CHECK(g_if->peek(c->flags_reg, word, 4) == 4 && (word[3] & 7u) == 1u);
+        CHECK(g_if->disasm_risc(c->target, c->flags_reg, text, sizeof text, &len));
+        CHECK(g_if->disasm_risc(c->target, c->flags_reg + 2u, text, sizeof text, &len));
+        CHECK(ser(s1, sn) && memcmp(s0, s1, sn) == 0);
+        CHECK((read_word(c->flags_reg + 2u, WHO_M68K) & 7u) == 1u);
+        CHECK(ser(s1, sn) && memcmp(s0, s1, sn) != 0);
+
+        /* The GDB stub's whole-file write ('G') that sets REGPAGE puts its
+         * R0-R31 in the bank it selects, and leaves the bank it leaves. */
+        CHECK(gdb_ops[i] != NULL);
+        if (gdb_ops[i]) {
+            CHECK(g_if->set_reg(c->target, VJ_DBG_REG_RISC_FLAGS, 0));
+            CHECK(g_if->set_reg(c->target, VJ_DBG_REG_RISC_BANK0 + 0, 0x11111111u));
+            CHECK(g_if->set_reg(c->target, VJ_DBG_REG_RISC_BANK1 + 0, 0x22222222u));
+            CHECK(gdb_ops[i]->readRegisters(NULL, g, (int)sizeof g) == 34 * 8);
+            memcpy(g, "33333333", 8);                    /* r0    */
+            memcpy(g + 33 * 8, "00004000", 8);           /* flags */
+            CHECK(gdb_ops[i]->writeRegisters(NULL, g, 34 * 8) == 0);
+            CHECK(g_if->get_regs(c->target, &r) && r.cur_bank == 1 && (r.flags & 0x4000u));
+            CHECK(r.bank1[0] == 0x33333333u);
+            CHECK(r.bank0[0] == 0x11111111u);
+            if (r.bank1[0] != 0x33333333u || r.bank0[0] != 0x11111111u)
+                fprintf(stderr, "  target %d G across REGPAGE: bank0 r0=%08x bank1 r0=%08x\n",
+                        c->target, r.bank0[0], r.bank1[0]);
+        }
+    }
+
+    CHECK(unser(saved, sn));
+}
+
+static void partQ(int argc, char **argv)
+{
+    harness_config cfg;
+    size_t (*uart_save)(uint8_t *);
+    size_t (*uart_load)(const uint8_t *, uint32_t);
+    uint16_t (*uart_peek)(uint32_t);
+    size_t (*cd_save)(uint8_t *);
+    size_t (*cd_load)(const uint8_t *, uint32_t);
+    uint16_t (*read_word)(uint32_t, uint32_t);
+    size_t (*ser_size)(void);
+    bool (*ser)(void *, size_t);
+    static unsigned char jerry[0x10000], butch[0x100];
+    static uint8_t u0[1 << 16], u1[1 << 16], c0[1 << 16], c1[1 << 16], c2[1 << 16];
+    static unsigned char s0[1 << 22], s1[1 << 22];
+    size_t un, cn, sn, k;
+    long latch = -1;
+    unsigned a;
+    unsigned len;
+    char text[96];
+    int t;
+
+    CHECK(start(&cfg, argc, argv, VJ_CAP_EVENTS | VJ_CAP_DEBUG));
+    run_frames(&cfg, 20);
+    CHECK(g_if != NULL);
+    uart_save = (size_t (*)(uint8_t *))harness_dlsym(&cfg, "UARTStateSave");
+    uart_load = (size_t (*)(const uint8_t *, uint32_t))harness_dlsym(&cfg, "UARTStateLoad");
+    uart_peek = (uint16_t (*)(uint32_t))harness_dlsym(&cfg, "UARTPeekWord");
+    cd_save = (size_t (*)(uint8_t *))harness_dlsym(&cfg, "CDROMStateSave");
+    cd_load = (size_t (*)(const uint8_t *, uint32_t))harness_dlsym(&cfg, "CDROMStateLoad");
+    read_word = (uint16_t (*)(uint32_t, uint32_t))harness_dlsym(&cfg, "JaguarReadWord");
+    ser_size = (size_t (*)(void))harness_dlsym(&cfg, "retro_serialize_size");
+    ser = (bool (*)(void *, size_t))harness_dlsym(&cfg, "retro_serialize");
+    CHECK(uart_save && uart_load && uart_peek && cd_save && cd_load && read_word && ser_size && ser);
+    if (!g_if || !uart_save || !uart_load || !uart_peek || !cd_save || !cd_load
+        || !read_word || !ser_size || !ser) {
+        harness_shutdown(&cfg);
+        return;
+    }
+
+    /* UART: a received byte waits in ASIDATA (layout: asiCtrl, asiClk,
+     * asiErr as u16, then uartRxData, uartRxFull as u8 -- confirmed below
+     * through UARTPeekWord before anything relies on it). */
+    un = uart_save(u0);
+    CHECK(un > 8 && un <= sizeof u0);
+    u0[6] = 0x5A;
+    u0[7] = 1;
+    uart_load(u0, 0xFFFFFFFFu);
+    CHECK(uart_peek(0xF10030) == 0x5A);
+    CHECK((uart_peek(0xF10032) & 0x0080) != 0);                    /* RBF */
+
+    sn = ser_size();
+    CHECK(sn > 0 && sn <= sizeof s0);
+    CHECK(sn <= sizeof s0 && ser(s0, sn));
+
+    /* the whole JERRY window, then the UART words through both RISC
+     * disassemblers (the 16-bit path) */
+    CHECK(g_if->peek(0xF10000, jerry, sizeof jerry) == (int)sizeof jerry);
+    CHECK(jerry[0x30] == 0x00 && jerry[0x31] == 0x5A);           /* ASIDATA shows the byte */
+    CHECK((jerry[0x33] & 0x80) != 0);                             /* ASISTAT RBF            */
+    for (t = VJ_DBG_TARGET_GPU; t <= VJ_DBG_TARGET_DSP; t++)
+        for (a = 0xF10030; a < 0xF10036; a += 2)
+            CHECK(g_if->disasm_risc(t, a, text, sizeof text, &len));
+    CHECK(g_if->peek(0xF10030, jerry, 6) == 6 && jerry[1] == 0x5A);
+
+    CHECK(uart_save(u1) == un && memcmp(u0, u1, un) == 0);       /* still full, same byte */
+    CHECK(uart_peek(0xF10030) == 0x5A && (uart_peek(0xF10032) & 0x0080) != 0);
+    CHECK(sn <= sizeof s1 && ser(s1, sn) && memcmp(s0, s1, sn) == 0);   /* nothing else moved */
+
+    /* G_FLAGS / D_FLAGS through set_reg / get_regs, then peeks of them. */
+    risc_flags(&cfg, read_word, ser, sn, s0, s1);
+
+    /* CD: find the DSA pending latch -- the one byte a real 16-bit DSCNTRL
+     * read takes from 1 to 0. */
+    cn = cd_save(c0);
+    CHECK(cn > 0 && cn <= sizeof c0);
+    for (k = 0; k < cn && latch < 0; k++) {
+        if (c0[k] != 0)
+            continue;
+        memcpy(c1, c0, cn);
+        c1[k] = 1;
+        cd_load(c1, 0xFFFFFFFFu);
+        (void)read_word(0xDFFF04, 6 /* M68K */);
+        cd_save(c2);
+        if (c2[k] == 0)
+            latch = (long)k;
+    }
+    CHECK(latch >= 0);
+    if (latch >= 0) {
+        memcpy(c1, c0, cn);
+        c1[latch] = 1;
+        cd_load(c1, 0xFFFFFFFFu);
+        for (t = VJ_DBG_TARGET_GPU; t <= VJ_DBG_TARGET_DSP; t++)
+            for (a = 0xDFFF00; a < 0xE00000; a += 2)
+                CHECK(g_if->disasm_risc(t, a, text, sizeof text, &len));
+        CHECK(g_if->peek(0xDFFF00, butch, sizeof butch) == (int)sizeof butch);
+        CHECK(cd_save(c2) == cn && memcmp(c1, c2, cn) == 0);      /* latch still pending */
+    }
+    cd_load(c0, 0xFFFFFFFFu);
+    harness_shutdown(&cfg);
+}
+
 int main(int argc, char **argv)
 {
     partA(argc, argv);
@@ -832,6 +1296,10 @@ int main(int argc, char **argv)
     partF(argc, argv);
     partH(argc, argv);
     partW(argc, argv);
+    partP(argc, argv);
+    partK(argc, argv);
+    partQ(argc, argv);
+    partT(argc, argv);
     partG(argc, argv);
     harness_set_env_hook(NULL);
     printf("debug_iface: %d checks, %d failed\n", g_checks, g_fail);

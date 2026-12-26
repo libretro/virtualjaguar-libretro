@@ -40,7 +40,9 @@ sha_of() {   # asset file name -> hex digest from the sums file
 }
 sha_mac_zip="$(sha_of "VirtualJaguar-${version}-macos-universal.zip")"
 sha_win_zip="$(sha_of "VirtualJaguar-${version}-windows-x64.zip")"
+sha_win_arm_zip="$(sha_of "VirtualJaguar-${version}-windows-arm64.zip")"
 sha_win_setup="$(sha_of "VirtualJaguar-${version}-windows-x64-setup.exe")"
+sha_win_arm_setup="$(sha_of "VirtualJaguar-${version}-windows-arm64-setup.exe")"
 if [ "$fetch" = 1 ]; then
   srcsha="$(curl -fsSL "https://github.com/libretro/virtualjaguar-libretro/archive/refs/tags/v${version}.tar.gz" | sha256sum | cut -d' ' -f1)"
 fi
@@ -54,7 +56,9 @@ fill() {  # template dest
       -e "s|@COMMIT@|${commit}|g" \
       -e "s|@SHA_MAC_ZIP@|${sha_mac_zip}|g" \
       -e "s|@SHA_WIN_ZIP@|${sha_win_zip}|g" \
+      -e "s|@SHA_WIN_ARM_ZIP@|${sha_win_arm_zip}|g" \
       -e "s|@SHA_WIN_SETUP_UPPER@|$(echo "$sha_win_setup" | tr a-f A-F)|g" \
+      -e "s|@SHA_WIN_ARM_SETUP_UPPER@|$(echo "$sha_win_arm_setup" | tr a-f A-F)|g" \
       -e "s|@SHA_SOURCE@|${srcsha}|g" "$1" > "$2"
 }
 fill "$here/homebrew/virtualjaguar.rb.cask.in"            "$out/homebrew/virtualjaguar.rb"

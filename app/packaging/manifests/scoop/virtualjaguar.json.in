@@ -1,12 +1,17 @@
 {
     "version": "@VERSION@",
     "description": "Atari Jaguar and Jaguar CD emulator",
-    "homepage": "https://jaguar.provenance-emu.com/",
+    "homepage": "https://virtualjaguar.org/",
     "license": "GPL-3.0-only",
+    "depends": "main/7zip",
     "architecture": {
         "64bit": {
             "url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/v@VERSION@/VirtualJaguar-@VERSION@-windows-x64.zip",
             "hash": "@SHA_WIN_ZIP@"
+        },
+        "arm64": {
+            "url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/v@VERSION@/VirtualJaguar-@VERSION@-windows-arm64.zip",
+            "hash": "@SHA_WIN_ARM_ZIP@"
         }
     },
     "extract_dir": "VirtualJaguar",
@@ -18,12 +23,20 @@
         ]
     ],
     "persist": "data",
-    "checkver": "github",
+    "checkver": {
+        "github": "https://github.com/libretro/virtualjaguar-libretro"
+    },
     "autoupdate": {
         "architecture": {
             "64bit": {
                 "url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/v$version/VirtualJaguar-$version-windows-x64.zip"
+            },
+            "arm64": {
+                "url": "https://github.com/libretro/virtualjaguar-libretro/releases/download/v$version/VirtualJaguar-$version-windows-arm64.zip"
             }
+        },
+        "hash": {
+            "url": "$baseurl/SHA256SUMS.txt"
         }
     }
 }

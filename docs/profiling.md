@@ -339,6 +339,182 @@ When to reach for this vs. Time Profiler:
 | "What fraction of inner iterations are no-ops?" | `BENCH_PROFILE=1` |
 | "Are we hitting L1 / branch-mispredicting?" | `xctrace` CPU Counters |
 | "Did this optimization change behavior, not just timing?" | `BENCH_PROFILE=1` (deltas in counts) |
+| "Which emulated 68K/GPU/DSP code runs most, or stalls most?" | [Hot-spot profiler](#hot-spot-profiler--which-pcs-each-processor-runs-1314) |
+
+## Hot-spot profiler — which PCs each processor runs (#1314)
+
+Counts, per processor (68000, GPU, DSP), how many times each instruction
+address ran over a window of frames, and reports the busiest addresses with
+their share of that processor's instructions.  Where a timing model charges
+stall ticks to an instruction (**GPU/DSP Pipeline Timing**, or the GPU/DSP
+bus waits of **DRAM Timing**), it also reports which addresses the GPU and
+DSP stall on.  It answers "where does my GPU code spend its time?" for a
+homebrew developer, and "which loop is this title spinning in?" for core
+work.
+
+It is observation only: the counts never feed back into emulation, and
+nothing of it is in savestates.  With it off each hook is one never-taken
+branch on a global (`hotspotActive`).  Output is byte-identical with it on
+and off (checked with `frame_hash_ab --audio-hash` on `yarc.j64` and
+`jagniccc.j64`, with and without the timing models).
+
+### Turning it on
+
+Core option **Hot-Spot Profiler (Developers)**
+(`virtualjaguar_hotspot_profile`, Diagnostics category):
+
+| Value | Output |
+|---|---|
+| `disabled` | nothing (default) |
+| `log` | the top addresses per processor in the frontend log, every window |
+| `json` | the latest window in `virtualjaguar-hotspots.json` in the save directory |
+| `both` | both |
+
+A window is 300 frames (about 5 s at 60 Hz).  The JSON file holds only the
+latest window: it is replaced in one step at the end of each window, so a
+script can poll it.  The report is written to a new temporary file next to
+it, `<file>.<pid>-<n>.tmp`, created exclusively (a file or symlink already
+under that name is never opened or written through; another name is
+tried), then renamed over the report (`MoveFileEx` on Windows).  If that
+fails, the previous report is left as it was and JSON output stops until
+the option changes.  At unload the
+window in progress is reported too, marked `"final":true`.
+
+**RISC Idle-Loop Fast-Forward is switched off while the profiler runs.**
+That feature skips iterations of wait loops without running them, so they
+would be missing from the counts.  It is bit-exact, so switching it off
+changes speed only, never what the game does.  The log says so once.
+
+Environment variables, for headless runs that cannot set core options:
+
+| Variable | Meaning |
+|---|---|
+| `VJ_HOTSPOT_PROFILE=<path>` | Turn the JSON output on and write it to `<path>`, whatever the option says |
+| `VJ_HOTSPOT_FRAMES=<n>` | Frames per window (default 300) |
+| `VJ_HOTSPOT_SKIP=<n>` | Frames to run uncounted before the first window (default 0) |
+| `VJ_HOTSPOT_TOP=<n>` | Addresses listed per processor (default 16, at most 64) |
+
+They are read when the game loads and whenever a core option changes.
+
+```sh
+VJ_HOTSPOT_PROFILE=/tmp/hs.json VJ_HOTSPOT_SKIP=300 VJ_HOTSPOT_FRAMES=300 \
+    test/tools/vjbench ./virtualjaguar_libretro.so test/roms/jagniccc.j64 \
+    --warmup 300 --frames 300 > /dev/null
+# or simply: vjbench ... --hotspots 16   (see docs/headless-benchmark.md)
+```
+
+### Log lines
+
+```
+[hotspot] frames 301-600: 68K 214075 instr, GPU 132813670, DSP 105844412
+[hotspot] GPU top: F03042 GPU RAM 27.1%, F03044 GPU RAM 27.1%, F030E4 GPU RAM 2.0%, ...
+[hotspot] DSP top: F1B914 DSP RAM 7.6%, F1B934 DSP RAM 7.6%, ...
+[hotspot] GPU stalls (79373206 ticks): F03044 45.0%, F030E8 10.7%, ...
+```
+
+Up to 8 addresses per line; the stall line appears only when stall ticks
+were charged.
+
+### JSON file
+
+```json
+{"schema_version":1,"window":{"index":2,"first_frame":301,"last_frame":600,"frames":300,"final":false},"top_n":16,
+"processors":{
+"m68k":{"instructions":214075,"stall_ticks":0,"distinct_pcs":135,"untracked":0,"untracked_stall_ticks":0,
+ "regions":{"DRAM":214075,"cart":0,"boot ROM":0,"GPU RAM":0,"DSP RAM":0,"I/O":0,"other":0},
+ "top":[{"pc":"0x004EE8","addr":20200,"region":"DRAM","count":13800,"pct":6.446,"stall_ticks":0,"stall_pct":0.000}, ...],
+ "top_stalls":[]},
+"gpu":{ ... },
+"dsp":{ ... }}}
+```
+
+| Key | Meaning |
+|---|---|
+| `window.index` | Windows reported since profiling started (1, 2, ...) |
+| `window.first_frame`, `last_frame`, `frames` | Frames the window covers, numbered from 1 = the first frame after the game loaded (or after profiling was switched on) |
+| `window.final` | `true` for the partial window reported at unload |
+| `top_n` | Addresses listed per processor |
+| `instructions` | Instructions the processor ran in the window |
+| `stall_ticks` | Stall ticks charged to its instructions (0 without a timing model; always 0 for the 68K) |
+| `distinct_pcs` | Different addresses that ran |
+| `untracked`, `untracked_stall_ticks` | Instructions (and their stall ticks) whose address found no free slot in the table; counted in `instructions` but in no entry |
+| `regions` | Instructions per memory region; adds up to `instructions - untracked` |
+| `top` | The busiest addresses, most instructions first; ties go to the lower address |
+| `top_stalls` | The addresses with the most stall ticks, most first; empty when none were charged |
+| `pc`, `addr` | The address, as hex text and as a number |
+| `region` | `DRAM` (`$000000-$7FFFFF`, the 2 MB and its mirrors), `cart` (`$800000-$DFFFFF`), `boot ROM` (`$E00000-$E3FFFF`), `GPU RAM` (`$F03000-$F03FFF`), `DSP RAM` (`$F1B000-$F1CFFF`), `I/O` (rest of `$F00000-$F1FFFF`), `other` |
+| `count`, `pct` | Times it ran, and its share of the processor's `instructions` |
+| `stall_ticks`, `stall_pct` | Stall ticks charged to it, and its share of the processor's `stall_ticks` |
+
+Function names are out of scope for this report: it lists addresses, and
+grouping them by function is left to you (map `addr` through your linker
+map or the `.cof`/`.abs` symbol table, or type it into the desktop app's
+CPU debugger "Go to", which labels it from the Symbols window).  The
+reasons: the core has no symbol table of its own (the `.cof`/`.abs`
+reader is the desktop app's, `app/src/debug/symbol_store.*`, in C++),
+the report is written by the core and by `vjbench`, which never see that
+table; and GPU and DSP code is usually copied into local RAM before it
+runs, so a local-RAM address is an offset into whatever the program
+loaded there at that moment, and no single symbol table names it.
+
+### What the numbers are
+
+- **Instructions, not time.** A GPU/DSP address that ran a lot of cheap
+  instructions can rank above one that ran a few expensive ones.  The stall
+  columns are where the timing models' cost shows.  A 68K instruction's
+  cycle cost is not counted.
+- **Stall ticks** are what `GPUExec`/`DSPExec` charged to an instruction on
+  top of its own cost: under Pipeline Timing the scoreboard/interlock wait
+  (RISC ticks) plus its bus wait; under DRAM Timing alone, the bus wait of
+  its external loads and stores.  Bus waits are in system clocks, taken
+  before any RISC clock scaling (at the stock scale a RISC tick is a system
+  clock).  An interlock wait lands on the instruction that waited, which is
+  usually the one *using* a slow result, not the load that produced it.
+- **Delay slots count.** A taken GPU/DSP `jump` or `jr` runs the
+  instruction in its delay slot inside the branch, out of sight of the
+  exec loop; the branch handlers count it at its own address.  Its stall
+  ticks are its own, and the slot's issue tick that the timing models
+  charge to the branch is taken off the branch too, so a branch's stall
+  ticks are only its interlock wait and its pipeline refill.
+- **Wait loops dominate.** A GPU that spins on a semaphore spends most of
+  its instructions on two addresses (on `yarc.j64` one `jr` is ~99% of the
+  GPU's instructions).  That is accurate, and is the reason the idle-loop
+  fast-forward is off while profiling.
+- Frames the frontend re-runs (run-ahead, rewind, netplay rollback) are
+  counted each time they run: profile with those off.
+
+### How it is stored, and what it costs when on
+
+GPU local RAM (4 KB) and DSP local RAM (8 KB) are counted in flat arrays,
+one slot per 16-bit word.  GPU/DSP addresses outside local RAM, and odd
+addresses (a jump can land a RISC on one), go to a 2048-entry hash per RISC
+under their exact address, and the 68000's 24-bit space to a 32768-entry hash
+of exact addresses (about 0.9 MB in all, allocated only while profiling).  An
+address that finds no free slot within 32 probes is counted as `untracked`.
+Each counted instruction costs an increment or a short hash probe, plus a
+clear of the tables at the end of each window.
+
+The hooks are one line each: `M68KInstructionHook()` in
+`src/core/jaguar.c`, the dispatch loop of `GPUExec()` in `src/tom/gpu.c`,
+and the DSP loops in `src/jerry/dsp.c`: `DSPExecTimed()` (the timing-model
+loop) and the instrumented copy of the plain loop, `DSPExecUntimedArmed`
+(`dsp_exec_untimed.h`), which `DSPExec()` picks while the profiler counts,
+as it does for a GDB breakpoint.  That copy is built even when a
+benchmark build compiles the GDB stub's DSP hook out
+(`VJ_GDB_STUB_DISABLE_HOOKS` / `VJ_GDB_STUB_DISABLE_DSP_HOOK`), so DSP code
+is counted in those builds too.  Delay slots are counted by the taken
+branch of the GPU and DSP `jump`/`jr` handlers, which run the slot
+through an out-of-line helper (`gpu_delay_slot_counted`,
+`dsp_delay_slot_counted[_t]`) only while the profiler counts.  So with
+the profiler off, the plain DSP loop itself carries nothing for it, the
+68K and GPU loops carry one never-taken branch each, and a taken
+`jump`/`jr` one more.  Measured with cachegrind (`frame_hash_ab`,
+`jagniccc.j64`, 400 frames, profiler off, against develop): +1.3%
+instructions in all.  `GPUExec` +2.9% (its loop's branch and the taken
+`jump`/`jr`s'), `dsp_executeOpcode` +1.9% (the DSP's taken `jump`/`jr`s)
+and `m68k_execute` +7.7% of a small total (the 68K hook); `DSPExecUntimed`
+is unchanged to the instruction.  Unit test: `test/test_hotspot` (in `make test`);
+end-to-end: `test/tools/vjbench_test.sh`.
 
 ## Linux — `perf` + flamegraph
 

@@ -1,0 +1,349 @@
+name: Build signed desktop updates
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  REPOSITORY: ${{ vars.VJ_UPDATE_REPOSITORY }}
+  CHANNEL: ${{ github.ref_type == 'tag' && 'stable' || 'nightly' }}
+
+jobs:
+  metadata:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      sequence: ${{ steps.meta.outputs.sequence }}
+      channel: ${{ steps.meta.outputs.channel }}
+      tag: ${{ steps.meta.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: meta
+        env:
+          MAC_STABLE: ${{ vars.VJ_SPARKLE_STABLE_KEY }}
+          MAC_NIGHTLY: ${{ vars.VJ_SPARKLE_NIGHTLY_KEY }}
+          WIN_STABLE: ${{ vars.VJ_WINSPARKLE_STABLE_KEY }}
+          WIN_NIGHTLY: ${{ vars.VJ_WINSPARKLE_NIGHTLY_KEY }}
+        run: |
+          set -euo pipefail
+          [[ "$REPOSITORY" == "Provenance-Emu/virtualjaguar-updates" ]]
+          for key in "$MAC_STABLE" "$MAC_NIGHTLY" "$WIN_STABLE" "$WIN_NIGHTLY"; do
+            [[ "$key" =~ ^[A-Za-z0-9+/]{43}=$ ]]
+          done
+          [[ "$MAC_STABLE" != "$MAC_NIGHTLY" && "$WIN_STABLE" != "$WIN_NIGHTLY" ]]
+          version=$(awk '/^CORE_BASE_VERSION[[:space:]]*:=/ {sub(/^v/, "", $3); print $3; exit}' Makefile)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          if [[ "$CHANNEL" == stable ]]; then
+            [[ "$GITHUB_REF_NAME" == "v$version" ]]
+            tag=v$version
+            sequence=$version
+          else
+            [[ "$GITHUB_REF" == refs/heads/develop ]]
+            sequence=$GITHUB_RUN_NUMBER
+            tag=macos-nightly-$sequence
+          fi
+          {
+            echo "tag=$tag"
+            echo "sequence=$sequence"
+            echo "version=$version"
+            echo "channel=$CHANNEL"
+          } >> "$GITHUB_OUTPUT"
+
+  mac:
+    needs: metadata
+    runs-on: macos-latest
+    env:
+      VERSION: ${{ needs.metadata.outputs.version }}
+      SEQUENCE: ${{ needs.metadata.outputs.sequence }}
+      TAG: ${{ needs.metadata.outputs.tag }}
+      PUBLIC_KEY: ${{ github.ref_type == 'tag' && vars.VJ_SPARKLE_STABLE_KEY || vars.VJ_SPARKLE_NIGHTLY_KEY }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: librashader-*-apple-darwin
+          path: librashader
+      - name: Build both macOS architectures
+        shell: bash
+        run: |
+          packaging=app/packaging/macos
+          sdk="$RUNNER_TEMP/sparkle-sdk"
+          bash "$packaging/fetch-sparkle.sh" "$sdk"
+          build_channel="$CHANNEL"
+          if [ "$CHANNEL" = stable ]; then build_channel=release; fi
+          for arch in arm64 x86_64; do
+            case "$arch" in arm64) triple=aarch64-apple-darwin ;; *) triple=x86_64-apple-darwin ;; esac
+            cmake -S app -B "build-direct-$arch" -DCMAKE_BUILD_TYPE=Release \
+              -DCMAKE_OSX_ARCHITECTURES="$arch" -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0 \
+              -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON -DVJ_MAC_DIRECT_SPARKLE_SDK="$sdk" -DVJ_APP_SIGN_DEV_BUILD=OFF \
+              -DVJ_APP_BUILD_TESTS=OFF -DVJ_APP_FETCH_LIBRASHADER=OFF \
+              -DVJ_LIBRASHADER_LIB="$PWD/librashader/librashader-$triple/librashader.dylib" \
+              -DVJ_PACKAGE_VERSION="$VERSION" -DVJ_BUILD_CHANNEL="$build_channel"
+            cmake --build "build-direct-$arch" --config Release --parallel 4
+            cmake --install "build-direct-$arch" --config Release --prefix "$PWD/direct-$arch"
+          done
+          bash "$packaging/make-universal.sh" direct-arm64 direct-x86_64 direct-universal
+          bash "$packaging/sparkle-app.sh" direct-universal "dist/Virtual Jaguar.app" "$VERSION" "$CHANNEL" "$SEQUENCE" 12.0 "$sdk" "$PUBLIC_KEY"
+      - name: Developer ID sign, notarize and staple the app
+        id: devid
+        uses: ./.github/actions/macos-sign
+        with:
+          paths: dist/Virtual Jaguar.app
+          notarize: 'true'
+          apple-developer-id-p12-base64: ${{ secrets.APPLE_DEVELOPER_ID_P12_BASE64 }}
+          apple-developer-id-p12-password: ${{ secrets.APPLE_DEVELOPER_ID_P12_PASSWORD }}
+          apple-notary-key-id: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          apple-notary-issuer-id: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+          apple-notary-key-p8-base64: ${{ secrets.APPLE_NOTARY_KEY_P8_BASE64 }}
+
+      - name: Archive the stapled app
+        run: |
+          test "${{ steps.devid.outputs.notarized }}" = true
+          "dist/Virtual Jaguar.app/Contents/MacOS/virtualjaguar" --headless --frames 30 test/roms/yarc.j64
+          ditto -c -k --keepParent "dist/Virtual Jaguar.app" "VirtualJaguar-$TAG-macos-universal-direct.zip"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: desktop-direct-mac
+          path: VirtualJaguar-*-macos-universal-direct.zip
+          if-no-files-found: error
+
+  windows:
+    needs: metadata
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            os: windows-latest
+            msystem: MINGW64
+            triple: x86_64-pc-windows-msvc
+            pkgs: >-
+              zip
+              mingw-w64-x86_64-gcc
+              mingw-w64-x86_64-cmake
+              mingw-w64-x86_64-ninja
+              mingw-w64-x86_64-mesa
+              mingw-w64-x86_64-python
+            cmake_extra: ''
+          - arch: arm64
+            os: windows-11-arm
+            msystem: CLANGARM64
+            triple: aarch64-pc-windows-msvc
+            pkgs: >-
+              zip
+              mingw-w64-clang-aarch64-clang
+              mingw-w64-clang-aarch64-cmake
+              mingw-w64-clang-aarch64-ninja
+              mingw-w64-clang-aarch64-mesa
+              mingw-w64-clang-aarch64-python
+            cmake_extra: '-DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++'
+    defaults:
+      run:
+        shell: 'msys2 {0}'
+    env:
+      VERSION: ${{ needs.metadata.outputs.version }}
+      PUBLIC_KEY: ${{ github.ref_type == 'tag' && vars.VJ_WINSPARKLE_STABLE_KEY || vars.VJ_WINSPARKLE_NIGHTLY_KEY }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: ${{ matrix.msystem }}
+          install: ${{ matrix.pkgs }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: librashader-${{ matrix.triple }}
+          path: librashader
+      - name: Build direct Windows install tree
+        run: |
+          set -eu
+          channel=$CHANNEL
+          if [[ "$channel" == stable ]]; then channel=release; fi
+          cmake -S app -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DVJ_APP_WIN32_GUI=ON -DVJ_APP_BUILD_TESTS=OFF -DVJ_PACKAGE_VERSION="$VERSION" \
+            -DVJ_APP_FETCH_LIBRASHADER=OFF -DVJ_LIBRASHADER_LIB="$(cygpath -m "$PWD")/librashader/librashader.dll" \
+            -DVJ_BUILD_CHANNEL="$channel" -DVJ_WINDOWS_DIRECT_UPDATES=ON \
+            -DVJ_WINSPARKLE_FEED_BASE=https://virtualjaguar.org/updates/windows \
+            -DVJ_WINSPARKLE_PUBLIC_KEY="$PUBLIC_KEY" -DVJ_WINSPARKLE_NIGHTLY_BUILD="$GITHUB_RUN_NUMBER" \
+            ${{ matrix.cmake_extra }}
+          cmake --build build -j4
+          cmake --install build --prefix "$PWD/stage"
+          stage/bin/virtualjaguar.exe --headless --frames 30 test/roms/yarc.j64
+          python app/packaging/windows/stage-software-gl.py stage
+      - uses: actions/upload-artifact@v7
+        with:
+          name: direct-stage-${{ matrix.arch }}
+          path: stage/
+          if-no-files-found: error
+
+  installers:
+    needs: [metadata, windows]
+    runs-on: windows-latest
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        shell: msys2 {0}
+    env:
+      LABEL: ${{ needs.metadata.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          install: zip
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: direct-stage-*
+          path: pkg
+      - name: Sign every PE file in both install trees (Azure Artifact Signing)
+        id: sign-tree
+        uses: ./.github/actions/windows-sign
+        with:
+          files-folder: ${{ github.workspace }}\pkg
+          files-folder-recurse: 'true'
+          description: Virtual Jaguar ${{ needs.metadata.outputs.version }}
+          enabled: 'true'
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          azure-subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+          endpoint: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.AZURE_SIGNING_PROFILE }}
+
+      - name: Install Inno Setup (pinned, digest-verified)
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            $url = "https://github.com/jrsoftware/issrc/releases/download/is-6_7_3/innosetup-6.7.3.exe"
+            $sha = "9c73c3bae7ed48d44112a0f48e66742c00090bdb5bef71d9d3c056c66e97b732"
+            Invoke-WebRequest -Uri $url -OutFile "$env:RUNNER_TEMP\innosetup.exe"
+            if ((Get-FileHash "$env:RUNNER_TEMP\innosetup.exe" -Algorithm SHA256).Hash.ToLower() -ne $sha) { throw "Inno Setup digest mismatch" }
+            Start-Process "$env:RUNNER_TEMP\innosetup.exe" -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-' -Wait
+          }
+          if (-not (Test-Path $iscc)) { throw "ISCC.exe not found" }
+          "Inno Setup: $iscc"
+
+      # The same package.sh and virtualjaguar.iss serve both architectures (--arch, /DArm64); the
+      # arm64 installer only needs ISCC, which is an x86 program wherever it runs.
+      - name: Package direct installers, both architectures
+        run: |
+          set -eu
+          for a in x64 arm64; do
+            bash app/packaging/windows/package.sh "pkg/direct-stage-$a" "$LABEL" out --arch "$a" \
+              --direct-installer --installer "/c/Program Files (x86)/Inno Setup 6/ISCC.exe"
+          done
+          ls -l out/ | sed 's/^/package: /'
+
+      - name: Sign the installers (Azure Artifact Signing)
+        id: sign-setup
+        uses: ./.github/actions/windows-sign
+        with:
+          files-folder: ${{ github.workspace }}\out
+          description: Virtual Jaguar ${{ needs.metadata.outputs.version }} Setup
+          enabled: 'true'
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          azure-subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+          endpoint: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.AZURE_SIGNING_PROFILE }}
+      - name: Require signed install trees and installers
+        run: |
+          test "${{ steps.sign-tree.outputs.signed }}" = true
+          test "${{ steps.sign-setup.outputs.signed }}" = true
+      - uses: actions/upload-artifact@v7
+        with:
+          name: desktop-direct-windows
+          path: out/*-direct-setup.exe
+          if-no-files-found: error
+
+  feeds:
+    needs: [metadata, mac, installers]
+    permissions:
+      contents: read
+      actions: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 155
+    env:
+      BUILD: ${{ needs.metadata.outputs.sequence }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Signal that the three native packages are ready
+        run: echo "$GITHUB_SHA" > ready.txt
+      - uses: actions/upload-artifact@v7
+        with:
+          name: direct-ready
+          overwrite: true
+          path: ready.txt
+          if-no-files-found: error
+      - name: Wait for the protected publisher to verify and commit all three feeds
+        timeout-minutes: 60
+        run: |
+          set -euo pipefail
+          while :; do
+            sha=$(gh api "repos/$REPOSITORY/commits/feeds" --jq .sha)
+            url="https://raw.githubusercontent.com/$REPOSITORY/$sha"
+            if [[ "$(curl -fsSL --max-time 20 "$url/published/$CHANNEL" || true)" == "$GITHUB_RUN_ID" ]]; then break; fi
+            sleep 60
+          done
+          mkdir candidates
+          curl -fsSL "$url/updates/macos/$CHANNEL/appcast.xml" -o candidates/macos.xml
+          for arch in x64 arm64; do
+            curl -fsSL "$url/updates/windows/$CHANNEL-$arch.xml" -o "candidates/windows-$arch.xml"
+          done
+          python3 scripts/release/stage-update-feeds.py "$CHANNEL" "$REPOSITORY" candidates publication
+          grep -Fq "VirtualJaguar-$CHANNEL-$BUILD-windows-x64-direct-setup.exe" candidates/windows-x64.xml
+      - name: Refresh the site and check the live XML
+        timeout-minutes: 90
+        run: |
+          set -euo pipefail
+          gh workflow run pages.yml --repo "$GITHUB_REPOSITORY" --ref develop
+          for path in "macos/$CHANNEL/appcast.xml" "windows/$CHANNEL-x64.xml" "windows/$CHANNEL-arm64.xml"; do
+            until curl -fsSL --max-time 20 "https://virtualjaguar.org/updates/$path" -o live.xml &&
+              cmp -s "publication/updates/$path" live.xml; do
+              sleep 20
+            done
+          done
+
+  downloads:
+    needs: [metadata, feeds]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BUILD: ${{ needs.metadata.outputs.sequence }}
+      TAG: ${{ needs.metadata.outputs.tag }}
+    steps:
+      - name: Link the verified downloads from the GitHub release
+        run: |
+          set -euo pipefail
+          release=$TAG
+          if [[ "$CHANNEL" == nightly ]]; then release=nightly-build; fi
+          gh release view "$release" -R "$GITHUB_REPOSITORY" --json body --jq .body > notes
+          if grep -Fq '<!-- desktop-updates -->' notes; then exit 0; fi
+          root="https://github.com/$REPOSITORY/releases/download"
+          windows="$root/windows-direct-$CHANNEL-$BUILD/VirtualJaguar-$CHANNEL-$BUILD-windows"
+          cat > links <<EOF
+          <!-- desktop-updates -->
+          ### Desktop downloads with built-in updates
+          [macOS 12+ universal ZIP]($root/$TAG/VirtualJaguar-$TAG-macos-universal-direct.zip) ·
+          [Windows x64 installer]($windows-x64-direct-setup.exe) ·
+          [Windows ARM64 installer]($windows-arm64-direct-setup.exe)
+
+          EOF
+          cat notes >> links
+          gh release edit "$release" -R "$GITHUB_REPOSITORY" --notes-file links

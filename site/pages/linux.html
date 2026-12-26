@@ -1,0 +1,40 @@
+<!-- title: Atari Jaguar emulator for Linux | Virtual Jaguar -->
+<!-- nav: Linux -->
+<!-- description: Choose an AppImage, Debian package or Flatpak for a Linux desktop and start Virtual Jaguar with your own games. -->
+
+<h1>Atari Jaguar emulator for Linux</h1>
+<p class="lede">Choose an AppImage, Debian package or Flatpak for a Linux desktop and start Virtual Jaguar with your own games.</p>
+<section class="win">
+  <h2>Choose a download</h2>
+  <div class="win-body">
+    <p>Run <code>uname -m</code>. For x86_64 choose x86_64 or amd64 packages.
+    For aarch64 choose aarch64 or arm64. The AppImage is a standalone executable.
+    On Debian or Ubuntu the matching .deb installs under <code>/usr/lib/virtualjaguar</code>.</p>
+    <p><a class="btn" href="download.html">Get Virtual Jaguar</a></p>
+  </div>
+</section>
+<section class="win">
+  <h2>Install and launch</h2>
+  <div class="win-body">
+    <p>To use an AppImage, rename the downloaded file to <code>VirtualJaguar.AppImage</code>
+    and run these commands from its folder.</p>
+    <pre><code>chmod +x VirtualJaguar.AppImage
+./VirtualJaguar.AppImage</code></pre>
+    <p>If the system lacks the required glibc version, try the Flatpak bundle for your architecture
+    when available. Configure Flathub for its runtime and install the local bundle with
+    <code>flatpak install --user ./filename.flatpak</code>, substituting the actual filename.</p>
+    <figure class="guide-shot">
+      <a href="assets/app_gameplay.png"><img src="assets/app_gameplay.png" width="1280" height="860" loading="lazy" alt="Skyhammer running in the desktop app with the cockpit displays visible."></a>
+      <figcaption>Skyhammer running in the desktop app with the cockpit displays visible.</figcaption>
+    </figure>
+  </div>
+</section>
+<section class="win">
+  <h2>First game</h2>
+  <div class="win-body">
+    <p>Open a cartridge dump or follow the <a href="jaguar-cd.html">disc guide</a>.
+    For a blank screen, check the OpenGL 3.3 driver requirement and the
+    <a href="compatibility.html">game list</a>. If you already use RetroArch, install
+    <a href="retroarch.html">the libretro core</a> instead of a desktop package.</p>
+  </div>
+</section>

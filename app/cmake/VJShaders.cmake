@@ -49,8 +49,12 @@ set(VJ_LIBRASHADER_INCLUDE_DIR "" CACHE PATH "Directory holding librashader.h an
 set(VJ_LIBRASHADER_PIN_FILE "${CMAKE_CURRENT_LIST_DIR}/../packaging/librashader/pin.env")
 file(STRINGS "${VJ_LIBRASHADER_PIN_FILE}" _pin_tag REGEX "^LIBRASHADER_TAG=")
 string(REGEX REPLACE "^LIBRASHADER_TAG=" "" VJ_LIBRASHADER_TAG "${_pin_tag}")
-if(NOT VJ_LIBRASHADER_TAG)
-    message(FATAL_ERROR "librashader: no LIBRASHADER_TAG in ${VJ_LIBRASHADER_PIN_FILE}")
+file(STRINGS "${VJ_LIBRASHADER_PIN_FILE}" _pin_commit REGEX "^LIBRASHADER_COMMIT=")
+string(REGEX REPLACE "^LIBRASHADER_COMMIT=" "" VJ_LIBRASHADER_COMMIT "${_pin_commit}")
+file(STRINGS "${VJ_LIBRASHADER_PIN_FILE}" _pin_sha REGEX "^LIBRASHADER_SHA256=")
+string(REGEX REPLACE "^LIBRASHADER_SHA256=" "" VJ_LIBRASHADER_SHA256 "${_pin_sha}")
+if(NOT VJ_LIBRASHADER_TAG OR NOT VJ_LIBRASHADER_COMMIT OR NOT VJ_LIBRASHADER_SHA256)
+    message(FATAL_ERROR "librashader: incomplete source pin in ${VJ_LIBRASHADER_PIN_FILE}")
 endif()
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${VJ_LIBRASHADER_PIN_FILE}")
 # The tag whose release assets hold prebuilt binaries (Apple silicon by default; Windows on request).
@@ -75,6 +79,33 @@ set(VJ_SLANG_DIRS anti-aliasing blurs crt denoisers edge-smoothing include inter
                   linear misc ntsc pixel-art-scaling reshade scanlines sharpen vhs)
 set(VJ_SLANG_FILES bilinear.slangp nearest.slangp stock.slang README.md)
 
+# EXPECTED_HASH on file(DOWNLOAD) raises a CMake error even when STATUS is
+# supplied, defeating the optional-resource fallback on network failures.
+# Verify the same pinned hash before reusing or accepting any file.
+function(vj_shader_download url path sha result)
+    if(EXISTS "${path}")
+        file(SHA256 "${path}" _hash)
+        if(_hash STREQUAL sha)
+            set(${result} "0;cached" PARENT_SCOPE)
+            return()
+        endif()
+        file(REMOVE "${path}")
+    endif()
+    file(DOWNLOAD "${url}" "${path}" STATUS _status TLS_VERIFY ON ${ARGN})
+    list(GET _status 0 _code)
+    if(_code EQUAL 0)
+        file(SHA256 "${path}" _hash)
+        if(NOT _hash STREQUAL sha)
+            set(_status "1;SHA256 mismatch")
+        endif()
+    endif()
+    list(GET _status 0 _code)
+    if(NOT _code EQUAL 0)
+        file(REMOVE "${path}")
+    endif()
+    set(${result} "${_status}" PARENT_SCOPE)
+endfunction()
+
 set(VJ_SHADERS_AVAILABLE OFF)
 set(VJ_SHADERS_INCLUDE "")
 
@@ -91,11 +122,28 @@ if(VJ_APP_SHADERS)
             else()
                 set(_sha "${VJ_LIBRASHADER_LD_H_SHA256}")
             endif()
-            # EXPECTED_HASH: an existing file with the right hash is not downloaded
-            # again; a wrong hash is an error and the file is discarded.
-            file(DOWNLOAD "${VJ_LIBRASHADER_RAW}/${_f}" "${_inc}/${_f}"
-                 EXPECTED_HASH SHA256=${_sha} STATUS _st TLS_VERIFY ON)
+            vj_shader_download("${VJ_LIBRASHADER_RAW}/${_f}" "${_inc}/${_f}" "${_sha}" _st)
             list(GET _st 0 _code)
+            if(NOT _code EQUAL 0)
+                # raw.githubusercontent.com occasionally refuses individual files.
+                # The exact source archive is independently pinned in pin.env.
+                set(_archive "${CMAKE_BINARY_DIR}/librashader-${VJ_LIBRASHADER_COMMIT}.tar.gz")
+                vj_shader_download("https://codeload.github.com/SnowflakePowered/librashader/tar.gz/${VJ_LIBRASHADER_COMMIT}"
+                                   "${_archive}" "${VJ_LIBRASHADER_SHA256}" _st
+                                   TIMEOUT 120 INACTIVITY_TIMEOUT 30)
+                list(GET _st 0 _code)
+                if(_code EQUAL 0)
+                    set(_member "librashader-${VJ_LIBRASHADER_COMMIT}/include/${_f}")
+                    file(ARCHIVE_EXTRACT INPUT "${_archive}" DESTINATION "${_inc}" PATTERNS "${_member}")
+                    file(SHA256 "${_inc}/${_member}" _got)
+                    if(_got STREQUAL _sha)
+                        file(RENAME "${_inc}/${_member}" "${_inc}/${_f}")
+                    else()
+                        set(_st "1;header SHA256 mismatch")
+                        set(_code 1)
+                    endif()
+                endif()
+            endif()
             if(NOT _code EQUAL 0)
                 list(GET _st 1 _msg)
                 message(WARNING "librashader: could not fetch ${_f} (${_msg}); shader support is OFF in this build")
@@ -223,9 +271,8 @@ if(VJ_APP_BUNDLE_SLANG_SHADERS)
         endif()
     else()
         set(_arc "${CMAKE_BINARY_DIR}/slang-shaders-${VJ_SLANG_COMMIT}.tar.gz")
-        file(DOWNLOAD "${VJ_SLANG_URL}" "${_arc}"
-             EXPECTED_HASH SHA256=${VJ_SLANG_SHA256} STATUS _st TLS_VERIFY ON
-             TIMEOUT 600 INACTIVITY_TIMEOUT 60)
+        vj_shader_download("${VJ_SLANG_URL}" "${_arc}" "${VJ_SLANG_SHA256}" _st
+                           TIMEOUT 600 INACTIVITY_TIMEOUT 60)
         list(GET _st 0 _code)
         if(NOT _code EQUAL 0)
             list(GET _st 1 _msg)

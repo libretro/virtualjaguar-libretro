@@ -9,10 +9,13 @@ InstallModes:
   - silent
   - silentWithProgress
 UpgradeBehavior: install
-ReleaseDate: @DATE@
+ReleaseDate: '@DATE@'
 Installers:
   - Architecture: x64
     InstallerUrl: https://github.com/libretro/virtualjaguar-libretro/releases/download/v@VERSION@/VirtualJaguar-@VERSION@-windows-x64-setup.exe
     InstallerSha256: @SHA_WIN_SETUP_UPPER@
+  - Architecture: arm64
+    InstallerUrl: https://github.com/libretro/virtualjaguar-libretro/releases/download/v@VERSION@/VirtualJaguar-@VERSION@-windows-arm64-setup.exe
+    InstallerSha256: @SHA_WIN_ARM_SETUP_UPPER@
 ManifestType: installer
 ManifestVersion: 1.10.0

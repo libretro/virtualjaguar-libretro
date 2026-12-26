@@ -59,17 +59,18 @@ jobs:
         uses: actions/cache@v6
         with:
           path: /usr/local/bin/vasmm68k_mot
-          # Bust the cache if anyone bumps prb28/vasm SHA.
-          key: vasm-1.9-prb28-${{ runner.os }}-v1
+          # Bust the cache when the vasm source revision changes.
+          key: vasm-685a87e5-${{ runner.os }}-v1
 
       - name: Build vasm from source
         if: steps.vasm-cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           mkdir -p /tmp/vasm-build && cd /tmp/vasm-build
-          # prb28 mirror -- upstream sun.hasenbraten.de is intermittently
-          # unreachable.  See test/acid/README.md for context.
-          git clone --depth 1 https://github.com/prb28/vasm.git src
+          # The previous mirror is no longer accessible. Pin this replacement.
+          git init src
+          git -C src fetch --depth 1 https://github.com/Leffmann/vasm.git 685a87e5ed14285350ccdb6581c9771bc8df6c7d
+          git -C src checkout --detach FETCH_HEAD
           cd src && make CPU=m68k SYNTAX=mot
           sudo install vasmm68k_mot /usr/local/bin/vasmm68k_mot
           vasmm68k_mot 2>&1 | head -3 || true

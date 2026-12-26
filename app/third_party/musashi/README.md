@@ -1,7 +1,8 @@
 # Musashi 68000 disassembler (vendored)
 
 `m68kdasm.c` is the disassembler from [Musashi](https://github.com/kstenerud/Musashi) by Karl Stenerud (MIT license, see
-`LICENSE`).  It is used only by the standalone app's CPU debugger (`app/src/debug/cpu_view.cpp`); it is compiled as C by
+`LICENSE`).  It is used only by the standalone app's CPU debugger (`app/src/debug/cpu_view.cpp`) and by the headless agent
+session `test/tools/vjagent` (`docs/agent-session.md`, built by its own Makefile rule); it is compiled as C by
 the app's CMake and is **not** part of the C89 libretro core build.
 
 | | |

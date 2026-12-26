@@ -24,7 +24,12 @@ int64_t rfread(void* buffer, size_t elem_size, size_t elem_count, RFILE* stream)
 #include "crc32.h"
 #include "biosdb.h"
 #include "bus_arbiter.h"
+#include "bus_timeline.h"
 #include "bus_profile.h"
+#include "hotspot.h"
+#include "bus_trace.h"
+#include "perf_advisor.h"
+#include "op.h"
 #include "file.h"
 #include "jagbios.h"
 #include "jagbios_m.h"
@@ -33,6 +38,7 @@ int64_t rfread(void* buffer, size_t elem_size, size_t elem_count, RFILE* stream)
 #include "jagdevcdbios.h"
 #include "jaguar.h"
 #include "cdintf.h"
+#include "instr_trace.h"
 #include "cdrom.h"
 #include "jagcd_boot.h"
 #include "jagcd_hle.h"
@@ -3367,11 +3373,336 @@ static int clock_scale_parse_percent(const char *v, uint32_t *out)
    return 1;
 }
 
+/* Instruction trace (instr_trace.h, docs/instruction-trace.md): the
+ * core options, or VJ_INSTR_TRACE=<path> for headless runs that cannot
+ * set them (vjbench --instr-trace).  With the variable set:
+ *   VJ_INSTR_TRACE_CPU     gpu | dsp | both (else the option, else both)
+ *   VJ_INSTR_TRACE_FRAMES  START:COUNT, frames counted from the first
+ *                          retro_run (else the next frame, COUNT from the
+ *                          option, else 1)
+ *   VJ_INSTR_TRACE_MAX     row cap (else ITRACE_DEFAULT_MAX_ROWS)
+ *   VJ_INSTR_TRACE_PLAIN_ONLY  1: refuse a path that is not a plain file
+ *                          instead of writing it in place (vjbench)
+ * A nonempty VJ_INSTR_TRACE too long to use is refused: the option's
+ * default path never stands in for it. */
+static void instr_trace_log_line(const char *line)
+{
+   if (vj_log_cb)
+      vj_log_cb(RETRO_LOG_INFO, "%s\n", line);
+}
+
+/* Set while the trace option is on but no output path can be formed, so
+ * the warning is logged once, not on every options update. */
+static int instr_trace_no_dir_warned = 0;
+/* The same for a VJ_INSTR_TRACE too long to use. */
+static int instr_trace_env_long_warned = 0;
+
+static void check_instr_trace(void)
+{
+   struct retro_variable var;
+   unsigned mask = 0;
+   uint32_t start = 0, frames = 1, max_rows = 0;
+   const char *env = getenv("VJ_INSTR_TRACE");
+   const char *e;
+   const char *dir = NULL;
+   const char *use;
+   char path[ITRACE_PATH_MAX];
+   int no_dir = 0, env_long = 0, plain_only = 0;
+
+   path[0] = '\0';
+   var.key = "virtualjaguar_instr_trace";
+   var.value = NULL;
+   if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
+      mask = instr_trace_parse_cpu(var.value);
+   var.key = "virtualjaguar_instr_trace_frames";
+   var.value = NULL;
+   if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
+   {
+      uint32_t s0, n0;
+      if (instr_trace_parse_window(var.value, &s0, &n0))
+         frames = n0;
+   }
+   use = path;
+   if (env && env[0])
+   {
+      if (strlen(env) < sizeof(path))
+         snprintf(path, sizeof(path), "%s", env);
+      else
+      {
+         /* Refused (instr_trace_configure fails on it), never replaced
+          * by the option's default path below. */
+         use = env;
+         env_long = 1;
+         if (!instr_trace_env_long_warned && vj_log_cb)
+            vj_log_cb(RETRO_LOG_ERROR, "[itrace] VJ_INSTR_TRACE is too "
+                      "long (%lu bytes, at most %d): the instruction "
+                      "trace is not recorded\n", (unsigned long)strlen(env),
+                      ITRACE_PATH_MAX - 1);
+      }
+      e = getenv("VJ_INSTR_TRACE_PLAIN_ONLY");
+      plain_only = e && !strcmp(e, "1");
+      e = getenv("VJ_INSTR_TRACE_CPU");
+      if (e && instr_trace_parse_cpu(e))
+         mask = instr_trace_parse_cpu(e);
+      else if (!mask)
+         mask = ITRACE_MASK_GPU | ITRACE_MASK_DSP;
+      e = getenv("VJ_INSTR_TRACE_FRAMES");
+      if (e && !instr_trace_parse_window(e, &start, &frames))
+         instr_trace_log_line("[itrace] VJ_INSTR_TRACE_FRAMES is not "
+                              "START:COUNT; using the next frame");
+      e = getenv("VJ_INSTR_TRACE_MAX");
+      if (e && e[0])
+         max_rows = (uint32_t)strtoul(e, NULL, 10);
+   }
+   else if (mask)
+   {
+      if (!(environ_cb(RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY, &dir)
+            && dir && dir[0]))
+      {
+         dir = NULL;
+         if (!(environ_cb(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY, &dir)
+               && dir && dir[0]))
+            dir = NULL;
+      }
+      if (dir && strlen(dir) + 40 < sizeof(path))
+         sprintf(path, "%s/virtualjaguar-instr-trace.csv", dir);
+      else
+      {
+         /* Selected, but nowhere to write it: say so rather than leave
+          * the option on with nothing recorded. */
+         if (!instr_trace_no_dir_warned && vj_log_cb)
+            vj_log_cb(RETRO_LOG_WARN, "%s\n", dir
+                      ? "[itrace] the save directory path is too long: "
+                        "the instruction trace is not recorded"
+                      : "[itrace] the frontend gives no save or system "
+                        "directory: the instruction trace is not recorded");
+         no_dir = 1;
+         mask = 0;
+      }
+   }
+   instr_trace_no_dir_warned = no_dir;
+   instr_trace_env_long_warned = env_long;
+   instr_trace_set_plain_only(plain_only);
+   instr_trace_configure(mask, use, start, frames, max_rows,
+                         instr_trace_log_line);
+}
+
 /* Bus profiler -> frontend log (bus_profile.h). */
 static void bus_profile_log_line(const char *line)
 {
    if (vj_log_cb)
       vj_log_cb(RETRO_LOG_INFO, "%s\n", line);
+}
+
+/* Bus timeline (bus_timeline.h, docs/bus-timeline.md).  Option
+ * virtualjaguar_bus_timeline: "file" records the next frame into the save
+ * directory, "live" keeps the newest frame for a debugger window.  For
+ * headless runs VJ_BUS_TIMELINE_FRAME=N records frame N (1 = the first
+ * frame after the load or the option change) to VJ_BUS_TIMELINE_CSV and/or
+ * VJ_BUS_TIMELINE_JSON, whatever the option says; VJ_BUS_TIMELINE_LINES=
+ * FIRST:LAST limits either to a scanline range. */
+static void bus_timeline_check_variables(void)
+{
+   struct retro_variable var;
+   struct BusTlRequest req;
+   const char *env_frame = getenv("VJ_BUS_TIMELINE_FRAME");
+   const char *env_count = getenv("VJ_BUS_TIMELINE_COUNT");
+   const char *env_lines = getenv("VJ_BUS_TIMELINE_LINES");
+   const char *dir = NULL;
+   char csv[1024], json[1024], *end;
+   unsigned long v;
+   static int no_dir_warned = 0;
+
+   memset(&req, 0, sizeof(req));
+   req.last_line = BUSTL_MAX_LINE;
+   csv[0] = json[0] = '\0';
+   if (env_frame && env_frame[0])
+   {
+      v = strtoul(env_frame, &end, 10);
+      if (*end == '\0' && v >= 1ul && v <= 100000000ul)
+      {
+         req.on = 1;
+         req.capture_frame = (uint32_t)v;
+         req.restart_on_load = env_count && !strcmp(env_count, "since_load");
+         req.csv_path = getenv("VJ_BUS_TIMELINE_CSV");
+         req.json_path = getenv("VJ_BUS_TIMELINE_JSON");
+      }
+   }
+   if (!req.on)
+   {
+      var.key = "virtualjaguar_bus_timeline";
+      var.value = NULL;
+      if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
+      {
+         if (strcmp(var.value, "live") == 0)
+            req.on = 1;
+         else if (strcmp(var.value, "file") == 0)
+         {
+            if (!(environ_cb(RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY, &dir)
+                  && dir && dir[0]))
+               dir = NULL;
+            if (dir && strlen(dir) + 40 < sizeof(csv))
+            {
+               sprintf(csv, "%s/virtualjaguar-bus-timeline.csv", dir);
+               sprintf(json, "%s/virtualjaguar-bus-timeline.json", dir);
+               req.on = 1;
+               req.capture_frame = 1;
+               req.csv_path = csv;
+               req.json_path = json;
+               no_dir_warned = 0;
+            }
+            else if (!no_dir_warned)
+            {
+               bus_profile_log_line("[bus timeline] the frontend gave no "
+                                    "usable save directory: nothing is "
+                                    "recorded");
+               no_dir_warned = 1;
+            }
+         }
+      }
+   }
+   if (req.on && env_lines && env_lines[0])
+   {
+      unsigned long a = strtoul(env_lines, &end, 10), b;
+      if (*end == ':')
+      {
+         b = strtoul(end + 1, &end, 10);
+         if (*end == '\0' && a <= b)
+         {
+            req.first_line = (uint32_t)(a > BUSTL_MAX_LINE ? BUSTL_MAX_LINE : a);
+            req.last_line = (uint32_t)(b > BUSTL_MAX_LINE ? BUSTL_MAX_LINE : b);
+         }
+      }
+   }
+   bus_timeline_configure(&req, bus_profile_log_line);
+}
+
+/* Hot-spot profiler (hotspot.h): a whole number from the environment, or 0
+ * when the variable is unset or not a whole number. */
+static uint32_t hotspot_env_u32(const char *name)
+{
+   const char *v = getenv(name);
+   char *end = NULL;
+   unsigned long n;
+
+   if (!v || !v[0])
+      return 0;
+   n = strtoul(v, &end, 10);
+   if (!end || *end != '\0' || n > 100000000UL)
+      return 0;
+   return (uint32_t)n;
+}
+
+/* Performance adviser request, as check_variables() last read it. */
+static int perfAdvisorWanted = 0;
+static int perfAdvisorJustStarted = 0;  /* this option read started it */
+static uint32_t perfAdvisorEvery = 300;
+static uint32_t perfAdvisorSkip = 0;
+static char perfAdvisorPath[1024];
+
+/* Performance adviser -> frontend log (perf_advisor.h). */
+static void perf_advisor_log_line(const char *line)
+{
+   if (vj_log_cb)
+      vj_log_cb(RETRO_LOG_INFO, "%s\n", line);
+}
+
+/* The adviser's per-field inputs: cumulative counters, read only. */
+static void perf_advisor_gather(struct PerfAdvFrame *f)
+{
+   const struct BusProfFrame *bp = bus_profile_last();
+   memset(f, 0, sizeof(*f));
+   f->sysclk_hz = vjs.hardwareTypeNTSC ? (double)RISC_CLOCK_RATE_NTSC
+                                       : (double)RISC_CLOCK_RATE_PAL;
+   f->risc_scale_pct = riscClockScalePct;
+   f->field_hz = JaguarGetFieldRateHz();
+   f->bus_valid = busProfileActive && bp != NULL;
+   if (f->bus_valid)
+      f->bus = *bp;
+   f->dram_timing = busArbiter.enabled ? 1 : 0;
+   f->dram_measured = busArbiter.measured ? 1 : 0;
+   f->m68k_insns = m68kInsnCount;
+   f->gpu_pipe_timing = vjs.gpuPipelineTiming ? 1 : 0;
+   GPUGetPipeCounters(&f->gpu);
+   DSPGetPipeCounters(&f->dsp);
+   f->op_lines = opAdvLines;
+   f->op_objects = opAdvObjects;
+}
+
+/* The adviser's picture-changed signal: a hash of the picture in
+ * videoBuffer, compared with the last one hashed.  Computed only while
+ * the adviser runs, one pass over the presented pixels per field; a read
+ * of the host output buffer, nothing emulated depends on it. */
+static uint32_t perfAdvPicHash = 0;
+static unsigned perfAdvPicW = 0, perfAdvPicH = 0;
+static int perfAdvHavePic = 0;
+
+static uint32_t perf_advisor_picture_hash(void)
+{
+   uint32_t h = 2166136261u;   /* FNV-1a, 32-bit */
+   uint32_t n = (uint32_t)game_width * (uint32_t)game_height;
+   uint32_t i;
+   for (i = 0; i < n; i++)
+   {
+      uint32_t v = videoBuffer[i] & 0x00FFFFFFu;
+      h = (h ^ (v & 0xFFu)) * 16777619u;
+      h = (h ^ ((v >> 8) & 0xFFu)) * 16777619u;
+      h = (h ^ (v >> 16)) * 16777619u;
+   }
+   return h;
+}
+
+/* Hash this field's picture into `f` (picture_valid / picture_changed)
+ * when `valid`; with f == NULL only remember it (the baseline).
+ * `repeated`: frameskip did not render it and the frontend shows the last
+ * picture again (video_cb(NULL)), so the field is on screen with no new
+ * picture.  A field the frontend discards (run-ahead, fast-forward) is
+ * neither: it is not on screen at all. */
+static void perf_advisor_picture(struct PerfAdvFrame *f, int valid,
+                                 int repeated)
+{
+   uint32_t h;
+   int changed;
+
+   if (f)
+      f->picture_valid = f->picture_changed = f->picture_repeated = 0;
+   if (!valid)
+   {
+      if (f && repeated && perfAdvHavePic)
+         f->picture_repeated = 1;
+      return;
+   }
+   if (!videoBuffer || game_width <= 0 || game_height <= 0)
+      return;
+   h = perf_advisor_picture_hash();
+   changed = !perfAdvHavePic || h != perfAdvPicHash
+          || perfAdvPicW != (unsigned)game_width
+          || perfAdvPicH != (unsigned)game_height;
+   perfAdvPicHash = h;
+   perfAdvPicW = (unsigned)game_width;
+   perfAdvPicH = (unsigned)game_height;
+   perfAdvHavePic = 1;
+   if (f)
+   {
+      f->picture_valid = 1;
+      f->picture_changed = changed;
+   }
+}
+
+/* A whole decimal number from the environment, or `dflt`. */
+static uint32_t env_count(const char *name, uint32_t dflt)
+{
+   const char *v = getenv(name);
+   unsigned long n = 0;
+   if (!v || !v[0])
+      return dflt;
+   for (; *v; v++)
+   {
+      if (*v < '0' || *v > '9' || n > 100000000ul)
+         return dflt;
+      n = n * 10ul + (unsigned long)(*v - '0');
+   }
+   return (uint32_t)n;
 }
 
 static void check_variables(void)
@@ -3691,6 +4022,8 @@ static void check_variables(void)
          hwHazards = HAZARDS_STRICT;
    }
 
+   check_instr_trace();
+
    /* DRAM timing: enabled/disabled only, covering BOTH halves of the
     * symmetric self-cost model (GPU stalls in gpu.c, 68K wait-states
     * in jaguar.c).  The calibration scale is deliberately NOT a core
@@ -3706,11 +4039,85 @@ static void check_variables(void)
    bus_arbiter_set_measured(busArbiter.enabled && var.value
                             && strcmp(var.value, "measured") == 0);
    m68kChargeJumps = busArbiter.measured;
+   bus_timeline_check_variables();   /* bus timeline (developers) */
 
    /* Bus profiler (developers): a readout of what the arbiter above
     * charges, so it is read after it.  VJ_BUS_PROFILE=<path> switches the
     * JSON output on from the environment and names the file, for headless
     * runs that cannot set core options. */
+   /* Performance adviser (developers): read before the bus profiler,
+    * which it runs on.  VJ_ADVISOR=<path> switches its JSON output on
+    * from the environment, VJ_ADVISOR_EVERY / VJ_ADVISOR_SKIP set the
+    * report interval and the warm-up fields (headless runs, vjbench). */
+   {
+      int pa_mask = 0;
+      uint32_t pa_every = 300;
+      const char *pa_env = getenv("VJ_ADVISOR");
+      const char *pa_dir = NULL;
+      char pa_path[1024];
+
+      pa_path[0] = '\0';
+      var.key = "virtualjaguar_advisor";
+      var.value = NULL;
+      if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
+      {
+         if (strcmp(var.value, "log") == 0)
+            pa_mask = PERFADV_OUT_LOG;
+         else if (strcmp(var.value, "json") == 0)
+            pa_mask = PERFADV_OUT_JSON;
+         else if (strcmp(var.value, "both") == 0)
+            pa_mask = PERFADV_OUT_LOG | PERFADV_OUT_JSON;
+      }
+      var.key = "virtualjaguar_advisor_interval";
+      var.value = NULL;
+      if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
+      {
+         unsigned long v = strtoul(var.value, NULL, 10);
+         if (v >= 1 && v <= 100000)
+            pa_every = (uint32_t)v;
+      }
+      pa_every = env_count("VJ_ADVISOR_EVERY", pa_every);
+      if (pa_env && pa_env[0] && strlen(pa_env) < sizeof(pa_path))
+      {
+         pa_mask |= PERFADV_OUT_JSON;
+         snprintf(pa_path, sizeof(pa_path), "%s", pa_env);
+      }
+      else if (pa_mask & PERFADV_OUT_JSON)
+      {
+         if (!(environ_cb(RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY, &pa_dir)
+               && pa_dir && pa_dir[0]))
+         {
+            pa_dir = NULL;
+            if (!(environ_cb(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY, &pa_dir)
+                  && pa_dir && pa_dir[0]))
+               pa_dir = NULL;
+         }
+         if (pa_dir && strlen(pa_dir) + 40 < sizeof(pa_path))
+            sprintf(pa_path, "%s/virtualjaguar-advisor.jsonl", pa_dir);
+         else
+         {
+            pa_mask &= ~PERFADV_OUT_JSON;
+            perf_advisor_log_line("[adviser] no usable save or system "
+                                  "directory, so the JSON file is not "
+                                  "written");
+         }
+      }
+      perfAdvisorWanted = pa_mask;
+      perfAdvisorEvery = pa_every;
+      perfAdvisorSkip = env_count("VJ_ADVISOR_SKIP", 0);
+      snprintf(perfAdvisorPath, sizeof(perfAdvisorPath), "%s", pa_path);
+   }
+   /* Configure it now, before the bus profiler: only an adviser that
+    * actually came on (its file opened, or it logs) keeps the profiler
+    * running for it.  A request that changed nothing keeps its run. */
+   {
+      int pa_was_active = perfAdvisorActive;
+      perf_advisor_configure(perfAdvisorWanted, perfAdvisorPath,
+                             perfAdvisorEvery, perfAdvisorSkip,
+                             perf_advisor_log_line);
+      perfAdvisorJustStarted = perfAdvisorActive && !pa_was_active;
+   }
+
    var.key = "virtualjaguar_bus_profile";
    var.value = NULL;
    {
@@ -3764,7 +4171,178 @@ static void check_variables(void)
          bus_profile_log_line("[bus] Bus Profiler is on but DRAM Timing is "
                               "off: only GPU/DSP Pipeline Timing and Blitter "
                               "Bus Timing charges, if on, will show");
+      /* The adviser reads the profiler's frames: keep it running, quietly,
+       * whatever its own option says. */
+      if (perfAdvisorActive)
+      {
+         if (perfAdvisorJustStarted && !busArbiter.enabled)
+            perf_advisor_log_line("[adviser] Performance Adviser is on but "
+                                  "DRAM Timing is off: bus shares read "
+                                  "zero. Set DRAM Timing to Measured for "
+                                  "the full report");
+         bp_mask |= BUSPROF_OUT_QUIET;
+      }
       bus_profile_configure(bp_mask, bp_path, bus_profile_log_line);
+   }
+
+   /* Hot-spot profiler (developers, issue #1314): which PCs the 68K, GPU
+    * and DSP spend their instructions on.  Read after the idle-skip option
+    * above on purpose: while it runs, the RISC idle-loop fast-forward is
+    * switched off, because the fast-forward skips loop iterations without
+    * running them and they would be missing from the counts.  That
+    * feature is bit-exact, so emulation output does not change.
+    * VJ_HOTSPOT_PROFILE=<path> turns the JSON output on from the
+    * environment (headless runs, vjbench); VJ_HOTSPOT_FRAMES,
+    * VJ_HOTSPOT_SKIP and VJ_HOTSPOT_TOP set the window length, the frames
+    * to leave out first, and the PCs listed per processor. */
+   var.key = "virtualjaguar_hotspot_profile";
+   var.value = NULL;
+   {
+      struct HotspotConfig hc;
+      const char *hs_env = getenv("VJ_HOTSPOT_PROFILE");
+      const char *hs_dir = NULL;
+      char hs_path[1024];
+      static int hs_no_dir_warned = 0;
+      static int hs_idle_warned = 0;
+
+      memset(&hc, 0, sizeof(hc));
+      hs_path[0] = '\0';
+      if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
+      {
+         if (strcmp(var.value, "log") == 0)
+            hc.out_mask = HOTSPOT_OUT_LOG;
+         else if (strcmp(var.value, "json") == 0)
+            hc.out_mask = HOTSPOT_OUT_JSON;
+         else if (strcmp(var.value, "both") == 0)
+            hc.out_mask = HOTSPOT_OUT_LOG | HOTSPOT_OUT_JSON;
+      }
+      if (hs_env && hs_env[0] && strlen(hs_env) < sizeof(hs_path))
+      {
+         hc.out_mask |= HOTSPOT_OUT_JSON;
+         snprintf(hs_path, sizeof(hs_path), "%s", hs_env);
+      }
+      else if (hc.out_mask & HOTSPOT_OUT_JSON)
+      {
+         if (!(environ_cb(RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY, &hs_dir)
+               && hs_dir && hs_dir[0]))
+         {
+            hs_dir = NULL;
+            if (!(environ_cb(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY, &hs_dir)
+                  && hs_dir && hs_dir[0]))
+               hs_dir = NULL;
+         }
+         if (hs_dir && strlen(hs_dir) + 40 < sizeof(hs_path))
+         {
+            sprintf(hs_path, "%s/virtualjaguar-hotspots.json", hs_dir);
+            hs_no_dir_warned = 0;
+         }
+         else
+         {
+            hc.out_mask &= ~HOTSPOT_OUT_JSON;
+            if (!hs_no_dir_warned)
+               bus_profile_log_line("[hotspot] Hot-Spot Profiler: the "
+                                    "frontend gave no usable save or system "
+                                    "directory, so the JSON file is not "
+                                    "written");
+            hs_no_dir_warned = 1;
+         }
+      }
+      hc.json_path = hs_path;
+      hc.frames    = hotspot_env_u32("VJ_HOTSPOT_FRAMES");
+      hc.skip      = hotspot_env_u32("VJ_HOTSPOT_SKIP");
+      hc.top_n     = hotspot_env_u32("VJ_HOTSPOT_TOP");
+      hotspot_configure(&hc, bus_profile_log_line);
+      if (hotspotEnabled)
+      {
+         if (vjs.riscIdleSkip && !hs_idle_warned)
+            bus_profile_log_line("[hotspot] Hot-Spot Profiler is on: RISC "
+                                 "Idle-Loop Fast-Forward is off while it "
+                                 "runs, so wait loops are counted in full");
+         hs_idle_warned = 1;
+         vjs.riscIdleSkip = false;
+      }
+      else
+         hs_idle_warned = 0;
+   }
+
+   /* Bus trace (developers): N accesses, one line each, to
+    * virtualjaguar-bus-trace.txt in the save directory, from a start frame
+    * or a GPU+DSP DRAM coincidence.  VJ_BUS_TRACE=<path> turns it on from
+    * the environment, with VJ_BUS_TRACE_SPEC (bus_trace.h syntax) or the
+    * options' spec.  Observation only (docs/bus-profiler.md). */
+   {
+      static const struct { const char *value; const char *spec; } bt_starts[] =
+      {
+         { "frame_1",    "@1" },
+         { "frame_60",   "@60" },
+         { "frame_300",  "@300" },
+         { "frame_600",  "@600" },
+         { "frame_1800", "@1800" },
+         { "gpudsp",     "@gpudsp" },
+         { NULL, NULL }
+      };
+      const char *bt_env = getenv("VJ_BUS_TRACE");
+      const char *bt_env_spec = getenv("VJ_BUS_TRACE_SPEC");
+      const char *bt_dir = NULL;
+      const char *bt_start = "@1";
+      char bt_spec[96];
+      char bt_path[1024];
+      unsigned long bt_count = 0;
+      static int bt_no_dir_warned = 0;
+
+      bt_spec[0] = '\0';
+      bt_path[0] = '\0';
+      var.key = "virtualjaguar_bus_trace";
+      var.value = NULL;
+      if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value
+          && strcmp(var.value, "disabled") != 0)
+         bt_count = strtoul(var.value, NULL, 10);
+      var.key = "virtualjaguar_bus_trace_start";
+      var.value = NULL;
+      if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
+      {
+         for (i = 0; bt_starts[i].value; i++)
+            if (strcmp(var.value, bt_starts[i].value) == 0)
+               bt_start = bt_starts[i].spec;
+      }
+      if (bt_env && bt_env[0] && strlen(bt_env) < sizeof(bt_path))
+      {
+         snprintf(bt_path, sizeof(bt_path), "%s", bt_env);
+         if (bt_env_spec && bt_env_spec[0]
+             && strlen(bt_env_spec) < sizeof(bt_spec))
+            snprintf(bt_spec, sizeof(bt_spec), "%s", bt_env_spec);
+         else
+            sprintf(bt_spec, "%lu%s", bt_count ? bt_count : 10000ul,
+                    bt_start);
+      }
+      else if (bt_count)
+      {
+         sprintf(bt_spec, "%lu%s", bt_count, bt_start);
+         if (!(environ_cb(RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY, &bt_dir)
+               && bt_dir && bt_dir[0]))
+         {
+            bt_dir = NULL;
+            if (!(environ_cb(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY, &bt_dir)
+                  && bt_dir && bt_dir[0]))
+               bt_dir = NULL;
+         }
+         if (bt_dir && strlen(bt_dir) + 40 < sizeof(bt_path))
+         {
+            sprintf(bt_path, "%s/virtualjaguar-bus-trace.txt", bt_dir);
+            bt_no_dir_warned = 0;
+         }
+         else
+         {
+            bt_spec[0] = '\0';
+            if (!bt_no_dir_warned)
+               bus_profile_log_line("[bus] Bus Trace: the frontend gave no "
+                                    "usable save or system directory, so "
+                                    "no trace is written");
+            bt_no_dir_warned = 1;
+         }
+      }
+      bus_trace_set_clock(JaguarBusTraceTick);
+      bus_trace_configure(bt_spec, bt_path, bus_profile_log_line);
    }
    /* No charging happens while disabled, so a carry left over from a
     * runtime toggle (or an older savestate) must not leak into the
@@ -5687,7 +6265,7 @@ bool retro_unserialize(const void *data, size_t size)
       JGDFSCloseAll();
       busArbiter.m68k_row = 0xFFFFFFFFu;
       busArbiter.risc_accum_x100 = 0;
-      busArbiter.m68k_irq_prio = 0;
+      bus_arbiter_irq_reset();
    }
 
    /* tomRam8 was restored raw above; recompute the DRAM/refresh timing
@@ -5716,6 +6294,25 @@ bool retro_unserialize(const void *data, size_t size)
     * But it must actually be dropped here, or a pending pre-load word
     * could commit against a partner write issued after the load. */
    M68KResetRiscWordLatch();
+
+   /* The bus timeline's frame in progress, waiting charges and cursors
+    * are on the clock before the load: record again from the next whole
+    * frame (observation only, never serialized). */
+   bus_timeline_state_loaded();
+
+   /* The deadlock report's streaks and fired latch, and a pending DSP
+    * store of the bus checks, describe the run before the load (never
+    * serialized).  Dropped for a user load only: run-ahead and netplay
+    * rollback load a state every frame, and clearing then would keep the
+    * report from ever building a 300-frame streak.  Same context query as
+    * retro_serialize; a frontend without it reads as a user load. */
+   {
+      enum retro_savestate_context ld_ctx = RETRO_SAVESTATE_CONTEXT_NORMAL;
+      if (!(environ_cb
+            && environ_cb(RETRO_ENVIRONMENT_GET_SAVESTATE_CONTEXT, &ld_ctx)
+            && ld_ctx != RETRO_SAVESTATE_CONTEXT_NORMAL))
+         CrashDetectStateLoaded();
+   }
 
    return true;
 }
@@ -6849,7 +7446,12 @@ bool retro_load_game(const struct retro_game_info *info)
 
    /* A load that failed after the bus profiler started never reaches
     * retro_unload_game(): close that run so this one starts clean. */
+   bus_timeline_shutdown();
    bus_profile_shutdown();
+   hotspot_shutdown();
+   instr_trace_shutdown();   /* same, and frame 1 is this load's first */
+   bus_trace_shutdown();
+   perf_advisor_shutdown();
 
    environ_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, desc);
 
@@ -7256,7 +7858,12 @@ bool retro_load_game(const struct retro_game_info *info)
          free(sampleBuffer);
          sampleBuffer = NULL;
          TitleDBSetContent(NULL, 0);
+         bus_timeline_shutdown();
          bus_profile_shutdown();
+         hotspot_shutdown();
+         instr_trace_shutdown();
+         bus_trace_shutdown();
+         perf_advisor_shutdown();
          return false;
       }
    }
@@ -7401,7 +8008,12 @@ bool retro_load_game(const struct retro_game_info *info)
       free(sampleBuffer);
       sampleBuffer = NULL;
       TitleDBSetContent(NULL, 0);
+      bus_timeline_shutdown();
       bus_profile_shutdown();
+      hotspot_shutdown();
+      instr_trace_shutdown();
+      bus_trace_shutdown();
+      perf_advisor_shutdown();
       return false;
    }
 
@@ -7422,7 +8034,12 @@ bool retro_load_game(const struct retro_game_info *info)
          free(sampleBuffer);
          sampleBuffer = NULL;
          TitleDBSetContent(NULL, 0);
+         bus_timeline_shutdown();
          bus_profile_shutdown();
+         hotspot_shutdown();
+         instr_trace_shutdown();
+         bus_trace_shutdown();
+         perf_advisor_shutdown();
          return false;
       }
    }
@@ -7513,7 +8130,12 @@ void retro_unload_game(void)
    no_game_active    = false;
    update_option_visibility();
    /* Close the bus profile: writes its summary and closes the file. */
+   bus_timeline_shutdown();
    bus_profile_shutdown();
+   hotspot_shutdown();
+   instr_trace_shutdown();
+   bus_trace_shutdown();
+   perf_advisor_shutdown();
    JaguarDone();
 
 #ifdef VJ_TRACE
@@ -7890,7 +8512,12 @@ void retro_deinit(void)
 
    /* Frontends may deinit without unloading: write the bus profile's
     * summary and close its file here too (a no-op when already closed). */
+   bus_timeline_shutdown();
    bus_profile_shutdown();
+   hotspot_shutdown();
+   instr_trace_shutdown();
+   bus_trace_shutdown();
+   perf_advisor_shutdown();
 
    /* Belt-and-suspenders: shut down emulator subsystems if the frontend
     * calls deinit without unload first (videoBuffer != NULL means a game
@@ -8546,8 +9173,25 @@ void retro_run(void)
    ShadowHiresFrameTick();
 
    DACPrepareFrame(vjs.hardwareTypeNTSC == 1 ? BUFNTSC : BUFPAL);
+   /* Bus trace frame N starts here: a trace configured while the content
+    * loaded skips the load and the reset (#1319 review). */
+   BUSTRACE_BEGIN_FRAME();
+   if (perfAdvisorActive && perf_advisor_need_baseline())
+   {
+      struct PerfAdvFrame paf;
+      perf_advisor_gather(&paf);
+      perf_advisor_baseline(&paf);
+      /* The picture on screen: the first field compares with it. */
+      perfAdvHavePic = 0;
+      perf_advisor_picture(NULL, 1, 0);
+   }
+   instr_trace_frame_begin();
+   BUSTL_BEGIN_FRAME();
    JaguarExecuteNew();
+   BUSTL_END_FRAME();
+   instr_trace_frame_end();
    BUSPROF_END_FRAME();
+   HOTSPOT_END_FRAME();
    cheat_apply_all();
    /* Mix far-end voice into sampleBuffer after emulation, before the
     * frontend batch submit -- dac.c untouched; not in any savestate. */
@@ -8669,6 +9313,21 @@ void retro_run(void)
     * retro_serialize / unserialize / deinit read mtMem via MTStateSave,
     * not eeprom_save_buf, so they do not need a flush. */
    mt_flush_save_buf();
+
+   /* Performance adviser: close the field here, once videoBuffer holds
+    * the picture this field presents (its picture-changed signal).  The
+    * counters it reads stopped with JaguarExecuteNew() above.  A field
+    * whose video was not rendered has no new picture: under frameskip
+    * the frontend shows the last one again (a field with no change);
+    * one the frontend discards is not on screen and is left out. */
+   if (perfAdvisorActive)
+   {
+      struct PerfAdvFrame paf;
+      perf_advisor_gather(&paf);
+      perf_advisor_picture(&paf, !tomSkipVideoPresent,
+                           frameskip_this_frame);
+      perf_advisor_frame(&paf);
+   }
 
    /* A frameskip-skipped frame is handed to the frontend as NULL ("dupe
     * last frame", the standard libretro frameskip contract -- gpsp does

@@ -31,6 +31,7 @@ static void eeprom_set_di(uint32_t data);
 static void eeprom_set_cs(uint32_t state);
 static void eeprom_clock(void);
 static uint32_t eeprom_get_do(void);
+static uint32_t eeprom_do_value(void);
 
 enum { EE_STATE_START = 1, EE_STATE_OP_A, EE_STATE_OP_B, EE_STATE_0, EE_STATE_1,
 	EE_STATE_2, EE_STATE_3, EE_STATE_0_0, EE_READ_ADDRESS, EE_STATE_0_0_0,
@@ -117,6 +118,16 @@ uint8_t EepromReadByte(uint32_t offset)
 		break;
 	}
 
+	return 0x00;
+}
+
+
+/* What EepromReadByte returns, without clocking the serial shifter
+ * ($F14801) or raising chip select ($F15001): for the debugger. */
+uint8_t EepromPeekByte(uint32_t offset)
+{
+	if (offset == 0xF14001)
+		return (uint8_t)eeprom_do_value();
 	return 0x00;
 }
 
@@ -365,7 +376,10 @@ static void eeprom_set_cs(uint32_t state)
  * DO level (1).  Raiden's game-over settings reload read its EEPROM
  * music-enabled option as $FF that way and silenced the music sequencer
  * for the rest of the session (SFX unaffected). */
-static uint32_t eeprom_get_do(void)
+/* DO as the pin currently presents it.  No state change: the one read
+ * side effect (BUSY reads once, then the part reports ready) lives in
+ * eeprom_get_do so the debugger can sample DO without consuming it. */
+static uint32_t eeprom_do_value(void)
 {
 	uint16_t data = 1;
 
@@ -377,7 +391,6 @@ static uint32_t eeprom_get_do(void)
 	case EE_STATE_BUSY:
 		/* Ready/busy handshake after a write/erase: DO reads busy (0)
 		 * once, then the part reports ready.  No clock involved. */
-		jerry_ee_state = EE_STATE_START;
 		data = 0;
 		break;
 	case EE_STATE_2_0:
@@ -391,6 +404,16 @@ static uint32_t eeprom_get_do(void)
 		break;
 	}
 
+	return data;
+}
+
+
+static uint32_t eeprom_get_do(void)
+{
+	uint32_t data = eeprom_do_value();
+
+	if (jerry_ee_state == EE_STATE_BUSY)
+		jerry_ee_state = EE_STATE_START;
 	return data;
 }
 

@@ -140,6 +140,27 @@ static int GDBWriteRegs68K(void *user, const char *hex, int hexLen)
    return 0;
 }
 
+/* "P" -- one register, numbered as in the 'g' layout. Only that register
+ * is touched: going through the whole-file G path would also rewrite PC,
+ * and a PC write flushes the 68K prefetch queue. */
+static int GDBWriteReg68K(void *user, int regno, unsigned int value)
+{
+   (void)user;
+
+   if (regno >= 0 && regno < 8)
+      m68k_set_reg((m68k_register_t)(M68K_REG_D0 + regno), value);
+   else if (regno >= 8 && regno < 16)
+      m68k_set_reg((m68k_register_t)(M68K_REG_A0 + (regno - 8)), value);
+   else if (regno == GDB_68K_REG_PS)
+      m68k_set_reg(M68K_REG_SR, value);
+   else if (regno == GDB_68K_REG_PC)
+      m68k_set_reg(M68K_REG_PC, value);
+   else
+      return -1;
+
+   return 0;
+}
+
 /*
  * The Jaguar bus is 24-bit. Anything above 0xFFFFFF cannot be addressed
  * and is refused outright rather than silently wrapped -- a debugger that
@@ -224,10 +245,19 @@ static int GDBWriteMem68K(void *user, unsigned int addr, int len,
 #define GDB_BP_CACHE_MASK (GDB_BP_CACHE_SIZE - 1)
 #define GDB_BP_EMPTY      0xFFFFFFFFu
 
+#define GDB_BP_OWN_SW     1   /* the socket client's Z0 */
+#define GDB_BP_OWN_HW     2   /* the socket client's Z1 */
+#define GDB_BP_OWN_APP    4   /* the app's debug host (GDBTargetBreakSet) */
+
 struct GDBBpTarget
 {
    unsigned int addr[GDB_MAX_BP];
    int used[GDB_MAX_BP];
+   /* Who armed this address: GDB_BP_OWN_* bits. The client's Z0 and Z1
+    * and the app's debug host share one slot per address, and each z /
+    * break_clear drops only its own bit, so the slot stays armed until
+    * the last owner lets go. A hit reports hwbreak while a Z1 holds it. */
+   int own[GDB_MAX_BP];
    int count;
    unsigned int cache[GDB_BP_CACHE_SIZE];
    /* Armed for exactly the next instruction on this processor -- used by
@@ -235,6 +265,16 @@ struct GDBBpTarget
     * gdb_wait boot halt. Consumed (cleared) the moment it matches. */
    int oneShot;
    int oneShotReason;
+   /* The one-shot was armed for the socket client (its step, ^C or
+    * `?`), so the next stop reply sent to it answers it -- whichever
+    * processor that stop was on. See GDBDisarmClientOneShots(). */
+   int oneShotClient;
+   /* A client one-shot armed over the app's own (halt_next, the boot
+    * halt, a host step): the app's still pending, with its reason, so a
+    * stop reply that answers the client puts it back instead of
+    * dropping a halt the app is still owed. */
+   int oneShotApp;
+   int oneShotAppReason;
 };
 
 static struct GDBBpTarget gdbBp[GDB_NUM_TARGETS];
@@ -256,6 +296,23 @@ static void GDBRecomputeArmed(int target)
       gdbArmedDSP = n;
 }
 
+/* The stop reason for an armed execution breakpoint at pc: a Z1 is a
+ * hardware breakpoint as far as the client is concerned. Only run on a
+ * hit, which halts anyway. */
+static int GDBExecBpReason(const struct GDBBpTarget *t, unsigned int pc)
+{
+   int i;
+
+   for (i = 0; i < GDB_MAX_BP; i++)
+   {
+      if (t->used[i] && t->addr[i] == pc)
+         return (t->own[i] & GDB_BP_OWN_HW) ? GDB_STOP_HW_BREAKPOINT
+                                            : GDB_STOP_BREAKPOINT;
+   }
+
+   return GDB_STOP_BREAKPOINT;
+}
+
 int GDBCheckPC(int target, unsigned int pc)
 {
    struct GDBBpTarget *t;
@@ -270,6 +327,8 @@ int GDBCheckPC(int target, unsigned int pc)
    if (t->oneShot)
    {
       t->oneShot = 0;
+      t->oneShotClient = 0;
+      t->oneShotApp = 0;
       gdbLastReason[target] = t->oneShotReason;
       GDBRecomputeArmed(target);
       return 1;
@@ -278,7 +337,7 @@ int GDBCheckPC(int target, unsigned int pc)
    idx = (pc >> 1) & GDB_BP_CACHE_MASK;
    if (t->cache[idx] == pc)
    {
-      gdbLastReason[target] = GDB_STOP_BREAKPOINT;
+      gdbLastReason[target] = GDBExecBpReason(t, pc);
       return 1;
    }
 
@@ -287,7 +346,8 @@ int GDBCheckPC(int target, unsigned int pc)
       if (t->used[i] && t->addr[i] == pc)
       {
          t->cache[idx] = pc;
-         gdbLastReason[target] = GDB_STOP_BREAKPOINT;
+         gdbLastReason[target] = (t->own[i] & GDB_BP_OWN_HW)
+                                 ? GDB_STOP_HW_BREAKPOINT : GDB_STOP_BREAKPOINT;
          return 1;
       }
    }
@@ -295,7 +355,10 @@ int GDBCheckPC(int target, unsigned int pc)
    return 0;
 }
 
-static int GDBInsertExecBp(int target, unsigned int addr)
+/* ownBit is one GDB_BP_OWN_*. Inserting at an address already armed
+ * only adds the caller's bit: an app breakpoint over a client's Z1 must
+ * not turn the client's hwbreak into a swbreak. */
+static int GDBInsertExecBp(int target, unsigned int addr, int ownBit)
 {
    struct GDBBpTarget *t = &gdbBp[target];
    int i;
@@ -303,7 +366,10 @@ static int GDBInsertExecBp(int target, unsigned int addr)
    for (i = 0; i < GDB_MAX_BP; i++)
    {
       if (t->used[i] && t->addr[i] == addr)
-         return 0;   /* already armed: idempotent */
+      {
+         t->own[i] |= ownBit;   /* already armed: idempotent per owner */
+         return 0;
+      }
    }
 
    for (i = 0; i < GDB_MAX_BP; i++)
@@ -311,6 +377,7 @@ static int GDBInsertExecBp(int target, unsigned int addr)
       if (!t->used[i])
       {
          t->used[i] = 1;
+         t->own[i]  = ownBit;
          t->addr[i] = addr;
          t->count++;
          GDBRecomputeArmed(target);
@@ -321,7 +388,9 @@ static int GDBInsertExecBp(int target, unsigned int addr)
    return -2;   /* table full */
 }
 
-static int GDBRemoveExecBp(int target, unsigned int addr)
+/* Drops the caller's GDB_BP_OWN_* bit; the slot is freed only once no
+ * owner is left, so one side's removal never disarms the other's. */
+static int GDBRemoveExecBp(int target, unsigned int addr, int ownBit)
 {
    struct GDBBpTarget *t = &gdbBp[target];
    int i;
@@ -330,6 +399,9 @@ static int GDBRemoveExecBp(int target, unsigned int addr)
    {
       if (t->used[i] && t->addr[i] == addr)
       {
+         t->own[i] &= ~ownBit;
+         if (t->own[i] != 0)
+            return 0;   /* still armed for another owner */
          t->used[i] = 0;
          t->count--;
          /* Direct-mapped: this address can only ever have landed in one
@@ -429,12 +501,19 @@ void GDBMemWatchHit(unsigned int address, unsigned int size, int isWrite)
 /* Per-target insertBreak/removeBreak (Z/z packet backends)             */
 /* ------------------------------------------------------------------ */
 
+/* A client's Z0 and Z1 at one address are separate breakpoints (RSP): a
+ * z0 removes only the Z0, a z1 only the Z1. */
+static int GDBClientOwnBit(int type)
+{
+   return type == GDB_BP_HARDWARE ? GDB_BP_OWN_HW : GDB_BP_OWN_SW;
+}
+
 static int GDB68KInsertBreak(void *user, int type, unsigned int addr, unsigned int kind)
 {
    (void)user;
 
    if (type == GDB_BP_SOFTWARE || type == GDB_BP_HARDWARE)
-      return GDBInsertExecBp(GDB_TGT_68K, addr);
+      return GDBInsertExecBp(GDB_TGT_68K, addr, GDBClientOwnBit(type));
    if (type == GDB_BP_WATCH_WR || type == GDB_BP_WATCH_RD || type == GDB_BP_WATCH_RW)
       return GDBInsertWatch(addr, type, kind);
 
@@ -447,7 +526,7 @@ static int GDB68KRemoveBreak(void *user, int type, unsigned int addr, unsigned i
    (void)kind;
 
    if (type == GDB_BP_SOFTWARE || type == GDB_BP_HARDWARE)
-      return GDBRemoveExecBp(GDB_TGT_68K, addr);
+      return GDBRemoveExecBp(GDB_TGT_68K, addr, GDBClientOwnBit(type));
    if (type == GDB_BP_WATCH_WR || type == GDB_BP_WATCH_RD || type == GDB_BP_WATCH_RW)
       return GDBRemoveWatch(addr, type);
 
@@ -464,7 +543,7 @@ static int GDBGpuInsertBreak(void *user, int type, unsigned int addr, unsigned i
    (void)user;
    (void)kind;
    if (type == GDB_BP_SOFTWARE || type == GDB_BP_HARDWARE)
-      return GDBInsertExecBp(GDB_TGT_GPU, addr);
+      return GDBInsertExecBp(GDB_TGT_GPU, addr, GDBClientOwnBit(type));
    return -1;
 }
 
@@ -473,7 +552,7 @@ static int GDBGpuRemoveBreak(void *user, int type, unsigned int addr, unsigned i
    (void)user;
    (void)kind;
    if (type == GDB_BP_SOFTWARE || type == GDB_BP_HARDWARE)
-      return GDBRemoveExecBp(GDB_TGT_GPU, addr);
+      return GDBRemoveExecBp(GDB_TGT_GPU, addr, GDBClientOwnBit(type));
    return -1;
 }
 
@@ -482,7 +561,7 @@ static int GDBDspInsertBreak(void *user, int type, unsigned int addr, unsigned i
    (void)user;
    (void)kind;
    if (type == GDB_BP_SOFTWARE || type == GDB_BP_HARDWARE)
-      return GDBInsertExecBp(GDB_TGT_DSP, addr);
+      return GDBInsertExecBp(GDB_TGT_DSP, addr, GDBClientOwnBit(type));
    return -1;
 }
 
@@ -491,7 +570,7 @@ static int GDBDspRemoveBreak(void *user, int type, unsigned int addr, unsigned i
    (void)user;
    (void)kind;
    if (type == GDB_BP_SOFTWARE || type == GDB_BP_HARDWARE)
-      return GDBRemoveExecBp(GDB_TGT_DSP, addr);
+      return GDBRemoveExecBp(GDB_TGT_DSP, addr, GDBClientOwnBit(type));
    return -1;
 }
 
@@ -516,30 +595,50 @@ static int GDBReadRegsRISC(uint32_t (*getReg)(int), uint32_t pc, uint32_t flags,
    return GDB_RISC_NUM_REGS * 8;
 }
 
+/* A 'G' write of the whole RISC file.  The payload is parsed in full
+ * before anything is written (a malformed packet changes nothing), and
+ * FLAGS goes first: its REGPAGE selects the bank R0-R31 name, so a 'G'
+ * that changes REGPAGE puts its register values in the bank it selects,
+ * not in the one it leaves. */
 static int GDBWriteRegsRISC(void (*setReg)(int, uint32_t),
                             void (*setPC)(uint32_t), void (*setFlags)(uint32_t),
                             const char *hex, int hexLen)
 {
-   unsigned int v;
+   unsigned int v[GDB_RISC_NUM_REGS];
    int i;
 
    if (hexLen < GDB_RISC_NUM_REGS * 8)
       return -1;
 
-   for (i = 0; i < 32; i++)
+   for (i = 0; i < GDB_RISC_NUM_REGS; i++)
    {
-      if (GDBParseHexU32(hex + (i * 8), 8, &v) < 0)
+      if (GDBParseHexU32(hex + (i * 8), 8, &v[i]) < 0)
          return -1;
-      setReg(i, v);
    }
 
-   if (GDBParseHexU32(hex + (GDB_RISC_REG_PC * 8), 8, &v) < 0)
-      return -1;
-   setPC(v);
+   setFlags(v[GDB_RISC_REG_FLAGS]);
+   for (i = 0; i < 32; i++)
+      setReg(i, v[i]);
+   setPC(v[GDB_RISC_REG_PC]);
 
-   if (GDBParseHexU32(hex + (GDB_RISC_REG_FLAGS * 8), 8, &v) < 0)
+   return 0;
+}
+
+/* A 'P' write of one RISC register.  Without it the engine falls back to
+ * read-all/patch/write-all, and a 'P' of FLAGS that changes REGPAGE
+ * would then copy the bank it leaves into the bank it selects. */
+static int GDBWriteRegRISC(void (*setReg)(int, uint32_t),
+                           void (*setPC)(uint32_t), void (*setFlags)(uint32_t),
+                           int regno, unsigned int value)
+{
+   if (regno >= 0 && regno < 32)
+      setReg(regno, value);
+   else if (regno == GDB_RISC_REG_PC)
+      setPC(value);
+   else if (regno == GDB_RISC_REG_FLAGS)
+      setFlags(value);
+   else
       return -1;
-   setFlags(v);
 
    return 0;
 }
@@ -556,6 +655,12 @@ static int GDBWriteRegsGPU(void *user, const char *hex, int hexLen)
    return GDBWriteRegsRISC(GPUSetReg, GPUSetPC, GPUSetFlags, hex, hexLen);
 }
 
+static int GDBWriteRegGPU(void *user, int regno, unsigned int value)
+{
+   (void)user;
+   return GDBWriteRegRISC(GPUSetReg, GPUSetPC, GPUSetFlags, regno, value);
+}
+
 static int GDBReadRegsDSP(void *user, char *out, int outMax)
 {
    (void)user;
@@ -566,6 +671,12 @@ static int GDBWriteRegsDSP(void *user, const char *hex, int hexLen)
 {
    (void)user;
    return GDBWriteRegsRISC(DSPSetReg, DSPSetPC, DSPSetFlags, hex, hexLen);
+}
+
+static int GDBWriteRegDSP(void *user, int regno, unsigned int value)
+{
+   (void)user;
+   return GDBWriteRegRISC(DSPSetReg, DSPSetPC, DSPSetFlags, regno, value);
 }
 
 /* ------------------------------------------------------------------ */
@@ -853,7 +964,8 @@ static int GDBMonitorCmd(void *user, const char *cmd, char *out, int outMax)
    return snprintf(out, (size_t)outMax,
       "unknown monitor command '%s'\n"
       "commands: disasm <gpu|dsp> <addr> [count], regs [gpu|dsp],\n"
-      "          halt <68k|gpu|dsp>, trace [N], watch [<addr> [r|w]]\n", cmd);
+      "          halt <68k|gpu|dsp>, trace [N], watch [<addr> [r|w]],\n"
+      "          target [68k|gpu|dsp]\n", cmd);
 }
 
 /* ------------------------------------------------------------------ */
@@ -872,6 +984,7 @@ const struct GDBTargetOps *GDBJaguarOps(void)
    ops.removeBreak    = GDB68KRemoveBreak;
    ops.targetXML      = NULL;   /* thread 1: engine's built-in m68k description (GDBTarget68KXML) */
    ops.monitorCmd     = GDBMonitorCmd;
+   ops.writeRegister  = GDBWriteReg68K;
    return &ops;
 }
 
@@ -889,6 +1002,7 @@ const struct GDBTargetOps *GDBGpuOps(void)
    ops.removeBreak    = GDBGpuRemoveBreak;
    ops.targetXML      = GDBGpuTargetXML;
    ops.monitorCmd     = NULL;   /* only thread 1's ops.monitorCmd is called */
+   ops.writeRegister  = GDBWriteRegGPU;
    return &ops;
 }
 
@@ -904,6 +1018,7 @@ const struct GDBTargetOps *GDBDspOps(void)
    ops.removeBreak    = GDBDspRemoveBreak;
    ops.targetXML      = GDBDspTargetXML;
    ops.monitorCmd     = NULL;
+   ops.writeRegister  = GDBWriteRegDSP;
    return &ops;
 }
 
@@ -914,6 +1029,12 @@ const struct GDBTargetOps *GDBDspOps(void)
 static struct GDBSession gdbSession;
 static char gdbRxBuf[GDB_PACKET_MAX];
 static int  gdbRxLen = 0;
+/* When bytes last arrived from the client (time(NULL)), and how long an
+ * unfinished binary packet holding a raw 0x03 may sit with no new bytes
+ * before it is dropped as stale (seconds by time(): a 1-2 s wait). What
+ * arrives after the drop is scanned as usual, see GDBPumpOnce(). */
+static time_t gdbRxLastTime = 0;
+#define GDB_BINARY_STALL_SECONDS 2
 static int  gdbHaltedTarget = -1;
 static int  gdbHaltTimeoutSeconds = 0;
 static int  gdbClientWasPresent = 0;
@@ -925,6 +1046,167 @@ static int  gdbSocketOpen = 0;
 static int  gdbTablesReady = 0;
 static int  gdbHaltReason = -1;
 static const struct vj_debug_host *gdbDbgHost = NULL;
+/* An asynchronous halt request while the machine is running: a client's
+ * ^C (0x03, reported as SIGINT) or its `?` (the attach-time "why are you
+ * stopped?", reported as SIGTRAP -- a client believes the target is
+ * stopped once it has asked, so it is made true). It arms the 68K's
+ * one-shot, so the halt lands on an instruction boundary like every other
+ * halt and a following `stepi` really executes one instruction. A 68K
+ * parked in STOP with interrupts masked never reaches its instruction
+ * hook, though, so if the one-shot has not fired after
+ * GDB_ASYNC_HALT_FRAMES polls the machine is halted between frames
+ * instead. GDBHalt() clears this; the stop reply it sends answers the
+ * request. A client step of a 68K sitting in STOP takes the same bounded
+ * wait (reason GDB_STOP_STEP, see GDBStepStopWait()); a ^C or `?` that
+ * follows it takes the wait over, since the client is then owed that
+ * stop reply instead. */
+#define GDB_ASYNC_HALT_FRAMES 2
+static int  gdbAsyncHaltPending = 0;
+static int  gdbAsyncHaltFrames  = 0;
+static int  gdbAsyncHaltReason  = GDB_STOP_INTERRUPT;
+
+/* Arms target's one-shot for the socket client. One armed for the app
+ * (oneShotClient clear) is kept aside in oneShotApp, so the stop reply
+ * that answers the client does not drop it with the client's. */
+static void GDBArmClientOneShot(int target, int reason)
+{
+   struct GDBBpTarget *t = &gdbBp[target];
+
+   if (t->oneShot && !t->oneShotClient)
+   {
+      t->oneShotApp       = 1;
+      t->oneShotAppReason = t->oneShotReason;
+   }
+   t->oneShot       = 1;
+   t->oneShotReason = reason;
+   t->oneShotClient = 1;
+   GDBRecomputeArmed(target);
+}
+
+static void GDBAsyncHaltRequest(int reason)
+{
+   if (gdbAsyncHaltPending && gdbAsyncHaltReason != GDB_STOP_STEP)
+   {
+      /* Already on its way. A ^C behind a `?` still owes the client
+       * the interrupt's T02, not the query's T05: upgrade the reason of
+       * both the armed one-shot and the bounded between-frames halt. */
+      if (reason == GDB_STOP_INTERRUPT && gdbAsyncHaltReason == GDB_STOP_USER)
+      {
+         gdbAsyncHaltReason = GDB_STOP_INTERRUPT;
+         if (gdbBp[GDB_TGT_68K].oneShot && gdbBp[GDB_TGT_68K].oneShotClient &&
+             gdbBp[GDB_TGT_68K].oneShotReason == GDB_STOP_USER)
+            gdbBp[GDB_TGT_68K].oneShotReason = GDB_STOP_INTERRUPT;
+      }
+      return;
+   }
+   GDBArmClientOneShot(GDB_TGT_68K, reason);
+   gdbAsyncHaltPending = 1;
+   gdbAsyncHaltFrames  = 0;
+   gdbAsyncHaltReason  = reason;
+   LOG_INF("[GDB] %s: halting the running machine\n",
+           reason == GDB_STOP_INTERRUPT ? "interrupt (^C)" : "stop query (?)");
+}
+
+/* The client's step ('s' / vCont;s) on stepTarget. A ^C or `?` already
+ * armed on the 68K in the same pump pass wins: the step would halt the
+ * 68K on the very same instruction boundary, and the client is owed the
+ * interrupt's stop reply (T02 for a ^C), not a T05 that reads as a
+ * finished step. Either packet order gives that answer, since
+ * GDBAsyncHaltRequest() overwrites a step one-shot armed before it.
+ * A 68K step into or inside STOP is bounded by GDBStepStopWait(). */
+static void GDBArmClientStep(int stepTarget)
+{
+   if (gdbAsyncHaltPending && stepTarget == GDB_TGT_68K &&
+       gdbBp[GDB_TGT_68K].oneShot)
+      return;
+   GDBArmClientOneShot(stepTarget, GDB_STOP_STEP);
+}
+
+/* A 68K parked in STOP runs no instruction, so it reaches its hook (and
+ * a client's step one-shot) only once an interrupt wakes it -- with
+ * interrupts masked, never, and the client would wait forever for the
+ * step's reply. That holds both for a step of a 68K already in STOP and
+ * for a step that executes the STOP itself. Called once per frame: such
+ * a step takes the ^C path's bounded wait, so if no interrupt has woken
+ * the 68K within GDB_ASYNC_HALT_FRAMES frames the machine halts between
+ * frames and the step is answered with T05 at the pc after the STOP (the
+ * 68K still waits there). An interrupt that does wake it stops the step
+ * on the handler's first instruction, as usual. */
+static void GDBStepStopWait(void)
+{
+   if (gdbAsyncHaltPending || !gdbBp[GDB_TGT_68K].oneShot ||
+       !gdbBp[GDB_TGT_68K].oneShotClient ||
+       gdbBp[GDB_TGT_68K].oneShotReason != GDB_STOP_STEP ||
+       !m68k_is_stopped())
+      return;
+   gdbAsyncHaltPending = 1;
+   gdbAsyncHaltFrames  = 0;
+   gdbAsyncHaltReason  = GDB_STOP_STEP;
+   LOG_INF("[GDB] step: the 68K is in STOP; halting between frames "
+           "unless an interrupt wakes it first\n");
+}
+
+/* A stop reply just went to the socket client: it answers every request
+ * the client had in flight -- a step, a ^C, a `?` -- whichever processor
+ * the stop was on. So any one-shot still armed on the client's behalf is
+ * dropped: left armed, a ^C that lost the race to a GPU breakpoint (or a
+ * step of one processor that lost to another's breakpoint) would halt
+ * the machine again after the client's next `c` and send it a stop reply
+ * it never asked for. One-shots armed for anyone else (the gdb_wait boot
+ * halt, `monitor halt`, the debug host's step) stay, also one the client
+ * armed over (oneShotApp): it goes back to its own reason. */
+static void GDBDisarmClientOneShots(void)
+{
+   int t;
+
+   for (t = 0; t < GDB_NUM_TARGETS; t++)
+   {
+      if (!gdbBp[t].oneShot || !gdbBp[t].oneShotClient)
+         continue;
+      gdbBp[t].oneShot       = gdbBp[t].oneShotApp;
+      gdbBp[t].oneShotReason = gdbBp[t].oneShotAppReason;
+      gdbBp[t].oneShotClient = 0;
+      gdbBp[t].oneShotApp    = 0;
+      GDBRecomputeArmed(t);
+   }
+}
+
+/* Bytes outside a packet: '+'/'-' acks, and RSP's out-of-band ^C. */
+static void GDBScanOutOfBand(const char *buf, int len, int resumePending)
+{
+   int i;
+
+   for (i = 0; i < len; i++)
+   {
+      if (buf[i] != 0x03)
+         continue;
+      /* Halted with no resume issued yet: the stop reply already went
+       * out, so the ^C is stale. Otherwise the machine is (about to be)
+       * running and the client is waiting for a stop. */
+      if (gdbHaltedTarget < 0 || resumePending)
+         GDBAsyncHaltRequest(GDB_STOP_INTERRUPT);
+   }
+}
+
+/* Whether the start of a packet payload (the bytes after '$' that have
+ * arrived) names one of RSP's binary-data packets, whose data may hold a
+ * raw 0x03. */
+static int GDBIsBinaryPacket(const char *pay, int len)
+{
+   static const char *const prefixes[] = {
+      "X", "vFile:pwrite:", "vFlashWrite:", "qSearch:memory:"
+   };
+   size_t k;
+
+   for (k = 0; k < sizeof(prefixes) / sizeof(prefixes[0]); k++)
+   {
+      int plen = (int)strlen(prefixes[k]);
+
+      if (len >= plen && memcmp(pay, prefixes[k], (size_t)plen) == 0)
+         return 1;
+   }
+   return 0;
+}
 
 /* Plain text -> hex, for an 'O' console packet.  Returns hex chars. */
 static int GDBHexEncodeNote(const char *text, int len, char *out, int outMax)
@@ -1005,13 +1287,14 @@ static int GDBPumpOnce(int *resumeRequested, int *resumeIsStep)
       {
          gdbRxLen = 0;
          gdbClientWasPresent = 0;
-         GDBTargetResetState();
+         GDBTargetClientGone();
          return 1;
       }
       if (n == 0)
          break;
 
       gdbRxLen += n;
+      gdbRxLastTime = time(NULL);
    }
 
    for (;;)
@@ -1033,6 +1316,10 @@ static int GDBPumpOnce(int *resumeRequested, int *resumeIsStep)
          }
       }
 
+      /* Everything before the '$' is out-of-band: acks, or a ^C. */
+      GDBScanOutOfBand(gdbRxBuf, dollarAt < 0 ? gdbRxLen : dollarAt,
+                       *resumeRequested);
+
       if (dollarAt < 0)
       {
          /* Nothing but stray +/- ack bytes (or garbage) buffered. */
@@ -1046,6 +1333,117 @@ static int GDBPumpOnce(int *resumeRequested, int *resumeIsStep)
          {
             hashAt = i;
             break;
+         }
+      }
+
+      /* A raw '$' before the frame's '#' starts a new packet: RSP escapes
+       * '$' in every payload, binary data included, so the frame before
+       * it was abandoned. Drop that frame there and parse on from the new
+       * '$' -- read as one frame up to the new packet's '#', both failed
+       * the checksum and the new packet was lost. The dropped bytes are
+       * scanned as out-of-band, so a ^C sent between the two halts: for
+       * a binary frame that means a 0x03 data byte in it counts as a ^C
+       * too, the same trade-off as a stale frame's late tail below. */
+      {
+         int scanEnd  = hashAt >= 0 ? hashAt : gdbRxLen;
+         int newStart = -1;
+
+         for (i = dollarAt + 1; i < scanEnd; i++)
+         {
+            if (gdbRxBuf[i] == '$')
+            {
+               newStart = i;
+               break;
+            }
+         }
+         if (newStart >= 0)
+         {
+            GDBScanOutOfBand(gdbRxBuf + dollarAt + 1,
+                             newStart - (dollarAt + 1), *resumeRequested);
+            remaining = gdbRxLen - newStart;
+            memmove(gdbRxBuf, gdbRxBuf + newStart, (size_t)remaining);
+            gdbRxLen = remaining;
+            continue;
+         }
+      }
+
+      /* A raw ^C inside the packet's frame (payload or checksum) means
+       * the client abandoned that packet and interrupted: a client sends
+       * its ^C only after the bytes of any packet it finished. Left in
+       * place, it sat behind the incomplete packet unscanned and the halt
+       * it asked for never came. Honour it and drop the broken packet up
+       * to it; whatever follows is parsed afresh. Not so in RSP's binary
+       * packets (an 'X' write, vFile:pwrite, ...), where 0x03 is a legal
+       * unescaped data byte: a 0x03 inside a binary frame is never taken
+       * for a ^C, since RSP sends no ^C inside a frame and a guess could
+       * halt the target unasked. A COMPLETE binary frame is a packet, 0x03
+       * and all: decoded, or with a bad checksum answered '-' (ack mode)
+       * so the client retransmits it. An unfinished one is waited for;
+       * but a client that sends nothing more is not left with a frame
+       * that swallows every later ^C: once no byte has arrived for
+       * GDB_BINARY_STALL_SECONDS the frame is dropped as stale, with NO
+       * interrupt, and scanning resumes as usual -- bytes before the next
+       * '$' are out-of-band, where a lone 0x03 is a ^C.
+       *
+       * Trade-off: if the dropped frame was not abandoned but only
+       * stalled, its late tail is read as out-of-band too, so a 0x03 data
+       * byte in it counts as a ^C. That can only matter while the machine
+       * runs (a ^C while halted with nothing resumed is stale and
+       * ignored), and clients write memory while the target is stopped.
+       * Skipping "the rest of the frame" instead would eat the user's
+       * real ^C after an abandoned frame, while the machine runs, which
+       * is when a ^C matters; and it can not tell where such a tail ends
+       * (it may never come). The cost kept here: a valid binary packet
+       * that stalls that long mid-frame is lost -- the client retransmits
+       * it (ack mode) or times out -- and, sent to a running machine, the
+       * 0x03s of its late tail may halt it. */
+      {
+         int complete = (hashAt >= 0 && hashAt + 3 <= gdbRxLen);
+         int frameEnd = complete ? hashAt + 3 : gdbRxLen;
+         int intrAt   = -1;
+
+         for (i = dollarAt + 1; i < frameEnd; i++)
+         {
+            if (gdbRxBuf[i] == 0x03)
+            {
+               intrAt = i;
+               break;
+            }
+         }
+         if (intrAt >= 0)
+         {
+            int binary = GDBIsBinaryPacket(gdbRxBuf + dollarAt + 1,
+                                           intrAt - (dollarAt + 1));
+
+            if (complete)
+            {
+               /* A binary frame goes to the decode below, which answers
+                * a bad checksum with '-'. */
+               if (binary ||
+                   GDBDecodePacket(gdbRxBuf + dollarAt, hashAt + 3 - dollarAt,
+                                   payload, (int)sizeof(payload)) >= 0)
+                  intrAt = -1;
+            }
+            else if (binary)
+            {
+               if (difftime(time(NULL), gdbRxLastTime) >=
+                   GDB_BINARY_STALL_SECONDS)
+               {
+                  LOG_INF("[GDB] dropping a stale unfinished binary "
+                          "packet\n");
+                  gdbRxLen = 0;
+                  break;
+               }
+               intrAt = -1;
+            }
+         }
+         if (intrAt >= 0)
+         {
+            GDBScanOutOfBand(gdbRxBuf + intrAt, 1, *resumeRequested);
+            remaining = gdbRxLen - (intrAt + 1);
+            memmove(gdbRxBuf, gdbRxBuf + intrAt + 1, (size_t)remaining);
+            gdbRxLen = remaining;
+            continue;
          }
       }
 
@@ -1072,9 +1470,22 @@ static int GDBPumpOnce(int *resumeRequested, int *resumeIsStep)
          if (wasAckMode)
             GDBSockSend("+", 1);
 
-         replyLen = GDBHandlePacket(&gdbSession, payload, payLen,
-                                    reply, (int)sizeof(reply),
-                                    &myResume, &myStep);
+         /* `?` while the machine runs (a client attaching to a running
+          * core, or racing its own resume): halt it, and let the stop
+          * reply GDBHalt() sends be the answer. Answering S05 while the
+          * machine kept running made the client's idea of "stopped" a
+          * fiction -- its next 'c' sat unread until some later halt and
+          * resumed THAT one, and the two stop replies desynchronised it. */
+         if (payLen == 1 && payload[0] == '?' &&
+             (gdbHaltedTarget < 0 || *resumeRequested))
+         {
+            GDBAsyncHaltRequest(GDB_STOP_USER);
+            replyLen = -1;
+         }
+         else
+            replyLen = GDBHandlePacket(&gdbSession, payload, payLen,
+                                       reply, (int)sizeof(reply),
+                                       &myResume, &myStep);
 
          /* RSP: an EMPTY packet ("$#00") is how a stub says "I do not
           * implement this".  Silence is not the same thing -- the client
@@ -1108,7 +1519,7 @@ static int GDBPumpOnce(int *resumeRequested, int *resumeIsStep)
             GDBSockDropClient();
             gdbRxLen = 0;
             gdbClientWasPresent = 0;
-            GDBTargetResetState();
+            GDBTargetClientGone();
             LOG_INF("[GDB] client detached\n");
             return 1;
          }
@@ -1138,10 +1549,32 @@ void GDBTargetServicePoll(void)
 {
    int resumeRequested = 0, resumeIsStep = 0;
 
-   /* Not halted: a stray c/s/vCont (a client racing an unsolicited
-    * continue, or simple client bugs) has nothing to resume. Discard it
-    * rather than let it leak into a future real halt. */
-   GDBPumpOnce(&resumeRequested, &resumeIsStep);
+   /* Not halted: a 'c' has nothing to resume (the machine already runs;
+    * the client gets its stop reply at the next breakpoint or ^C), so it
+    * is dropped rather than left to leak into a future halt.  A 's' is
+    * different: a client that attached to a running machine believes it
+    * is stopped (`?` says so) and its first `stepi` would otherwise wait
+    * forever.  Arm the selected processor's one-shot so it halts before
+    * its next instruction -- "step" from a running machine is "stop
+    * where you are". */
+   if (GDBPumpOnce(&resumeRequested, &resumeIsStep))
+      return;
+   if (resumeRequested && resumeIsStep)
+      GDBArmClientStep(GDBSessionStepTarget(&gdbSession));
+   GDBStepStopWait();
+
+   /* ^C / `?` (or a step of a 68K in STOP) whose one-shot has not fired
+    * for GDB_ASYNC_HALT_FRAMES frames (a 68K in STOP never reaches its
+    * hook): halt here, between frames, where every processor sits on an
+    * instruction boundary. */
+   if (gdbAsyncHaltPending && ++gdbAsyncHaltFrames >= GDB_ASYNC_HALT_FRAMES)
+   {
+      gdbBp[GDB_TGT_68K].oneShot       = 0;
+      gdbBp[GDB_TGT_68K].oneShotClient = 0;
+      gdbBp[GDB_TGT_68K].oneShotApp    = 0;
+      GDBRecomputeArmed(GDB_TGT_68K);
+      GDBHalt(GDB_TGT_68K, gdbAsyncHaltReason, m68k_get_reg(NULL, M68K_REG_PC));
+   }
 }
 
 int GDBSockHasClientAttachEvent(void)
@@ -1161,6 +1594,8 @@ void GDBTargetArmWaitAtBoot(void)
 {
    gdbBp[GDB_TGT_68K].oneShot       = 1;
    gdbBp[GDB_TGT_68K].oneShotReason = GDB_STOP_USER;
+   gdbBp[GDB_TGT_68K].oneShotClient = 0;
+   gdbBp[GDB_TGT_68K].oneShotApp    = 0;
    GDBRecomputeArmed(GDB_TGT_68K);
 }
 
@@ -1191,7 +1626,7 @@ int GDBTargetBreakSet(int target, unsigned int addr)
    if (target < 0 || target >= GDB_NUM_TARGETS)
       return -1;
    GDBTargetEnsureTables();
-   return GDBInsertExecBp(target, addr);
+   return GDBInsertExecBp(target, addr, GDB_BP_OWN_APP);
 }
 
 int GDBTargetBreakClear(int target, unsigned int addr)
@@ -1199,7 +1634,7 @@ int GDBTargetBreakClear(int target, unsigned int addr)
    if (target < 0 || target >= GDB_NUM_TARGETS)
       return -1;
    GDBTargetEnsureTables();
-   return GDBRemoveExecBp(target, addr);
+   return GDBRemoveExecBp(target, addr, GDB_BP_OWN_APP);
 }
 
 /* Arms a halt on the target's very next instruction (monitor halt, the
@@ -1211,6 +1646,8 @@ void GDBTargetHaltNext(int target)
    GDBTargetEnsureTables();
    gdbBp[target].oneShot       = 1;
    gdbBp[target].oneShotReason = GDB_STOP_USER;
+   gdbBp[target].oneShotClient = 0;
+   gdbBp[target].oneShotApp    = 0;
    GDBRecomputeArmed(target);
 }
 
@@ -1248,6 +1685,7 @@ void GDBHalt(int target, int reason, unsigned int pc)
    char encoded[48];
    int encLen;
    int effectiveReason;
+   int wasAsync;
    int hostVerdict = VJ_DBG_RESUME_NONE;
 
    if (target < 0 || target >= GDB_NUM_TARGETS)
@@ -1257,12 +1695,19 @@ void GDBHalt(int target, int reason, unsigned int pc)
     * block.  Reachable only through a stale one-shot; drop it. */
    if (!gdbSocketOpen && !gdbDbgHost)
    {
-      gdbBp[target].oneShot = 0;
+      gdbBp[target].oneShot       = 0;
+      gdbBp[target].oneShotClient = 0;
+      gdbBp[target].oneShotApp    = 0;
       GDBRecomputeArmed(target);
       return;
    }
 
    effectiveReason = (reason == GDB_STOP_BREAKPOINT) ? gdbLastReason[target] : reason;
+   /* A ^C / `?` halt freezes the machine for the client's sake: whichever
+    * processor it caught, it is not news worth a console line. */
+   wasAsync = gdbAsyncHaltPending && target == GDB_TGT_68K &&
+              (effectiveReason == GDB_STOP_INTERRUPT || effectiveReason == GDB_STOP_USER);
+   gdbAsyncHaltPending = 0;
    gdbHaltedTarget = target;
    gdbHaltReason   = effectiveReason;
    startTime = time(NULL);
@@ -1271,22 +1716,25 @@ void GDBHalt(int target, int reason, unsigned int pc)
 
    if (gdbSocketOpen)
    {
-      /* gdb only knows the 68K thread (qfThreadInfo reports thread 1 and
-       * one tdesc covers the whole connection), and a stop reply naming
-       * thread 2/3 would make it fetch the 136-byte RISC register file
-       * with the 68K layout and error out.  So a GPU/DSP halt is reported
-       * as a stop of thread 1 -- the 68K is frozen right there with the
-       * rest of the machine -- plus a console line saying which core it
-       * really was; inspect it with `monitor regs gpu|dsp`. */
-      if (target != GDB_TGT_68K)
+      /* gdb only knows one thread (qfThreadInfo reports thread 1 and
+       * one tdesc covers the whole connection): thread 1 is whichever
+       * processor `monitor target` selected (the 68K by default), and a
+       * stop reply naming thread 2/3 would make gdb fetch the 136-byte
+       * RISC register file with the 68K layout and error out.  So a halt
+       * of another processor is reported as a stop of thread 1 -- the
+       * whole machine is frozen right there -- plus a console line saying
+       * which core it really was; inspect it with `monitor regs gpu|dsp`
+       * (or select it with `monitor target` and reconnect). */
+      if (target != gdbSession.selTarget && !wasAsync)
       {
+         static const char *const names[GDB_NUM_TARGETS] = { "68K", "GPU", "DSP" };
+         static const char *const lower[GDB_NUM_TARGETS] = { "", " gpu", " dsp" };
          char note[96];
          char hexNote[220];
          int noteLen, hexLen;
 
-         noteLen = sprintf(note, "%s halted at $%06X -- see monitor regs %s\n",
-                           (target == GDB_TGT_GPU) ? "GPU" : "DSP", pc,
-                           (target == GDB_TGT_GPU) ? "gpu" : "dsp");
+         noteLen = sprintf(note, "%s halted at $%06X -- see monitor regs%s\n",
+                           names[target], pc, lower[target]);
          hexNote[0] = 'O';
          hexLen = GDBHexEncodeNote(note, noteLen, hexNote + 1, (int)sizeof(hexNote) - 1);
          if (hexLen > 0)
@@ -1298,10 +1746,12 @@ void GDBHalt(int target, int reason, unsigned int pc)
                GDBSockSend(enc2, e2);
          }
       }
-      sprintf(stopMsg, "T05thread:1;");
-      encLen = GDBEncodePacket(stopMsg, (int)strlen(stopMsg), encoded, (int)sizeof(encoded));
+      encLen = GDBFormatStopReply(effectiveReason, stopMsg, (int)sizeof(stopMsg));
+      if (encLen > 0)
+         encLen = GDBEncodePacket(stopMsg, encLen, encoded, (int)sizeof(encoded));
       if (encLen > 0)
          GDBSockSend(encoded, encLen);
+      GDBDisarmClientOneShots();
    }
 
    for (;;)
@@ -1309,15 +1759,17 @@ void GDBHalt(int target, int reason, unsigned int pc)
       int resumeRequested = 0, resumeIsStep = 0;
 
       if (gdbSocketOpen && GDBPumpOnce(&resumeRequested, &resumeIsStep))
-         break;   /* client disconnected -- GDBTargetResetState() already ran */
+         break;   /* client disconnected -- GDBTargetClientGone() already ran */
 
       if (resumeRequested)
       {
          if (resumeIsStep)
          {
-            gdbBp[target].oneShot       = 1;
-            gdbBp[target].oneShotReason = GDB_STOP_STEP;
-            GDBRecomputeArmed(target);
+            /* The processor the client is debugging (monitor target), which
+             * need not be the one that halted: stepping the GPU from a 68K
+             * breakpoint halts it before its next instruction. A ^C sent
+             * right behind the 's' (already armed by the pump) wins. */
+            GDBArmClientStep(GDBSessionStepTarget(&gdbSession));
          }
          break;
       }
@@ -1332,6 +1784,8 @@ void GDBHalt(int target, int reason, unsigned int pc)
          {
             gdbBp[target].oneShot       = 1;
             gdbBp[target].oneShotReason = GDB_STOP_STEP;
+            gdbBp[target].oneShotClient = 0;
+            gdbBp[target].oneShotApp    = 0;
             GDBRecomputeArmed(target);
             break;
          }
@@ -1357,7 +1811,8 @@ void GDBHalt(int target, int reason, unsigned int pc)
    gdbHaltReason   = -1;
 }
 
-void GDBTargetResetState(void)
+/* keepOwners: breakpoint owners whose slots survive (0 = drop them all). */
+static void GDBResetStateKeeping(unsigned int keepOwners)
 {
    int t;
 
@@ -1367,8 +1822,17 @@ void GDBTargetResetState(void)
 
       gdbBp[t].count    = 0;
       gdbBp[t].oneShot  = 0;
+      gdbBp[t].oneShotClient = 0;
+      gdbBp[t].oneShotApp    = 0;
       for (i = 0; i < GDB_MAX_BP; i++)
-         gdbBp[t].used[i] = 0;
+      {
+         gdbBp[t].own[i]  &= (int)keepOwners;
+         gdbBp[t].used[i]  = gdbBp[t].used[i] && gdbBp[t].own[i] != 0;
+         if (gdbBp[t].used[i])
+            gdbBp[t].count++;
+         else
+            gdbBp[t].own[i] = 0;
+      }
       for (i = 0; i < GDB_BP_CACHE_SIZE; i++)
          gdbBp[t].cache[i] = GDB_BP_EMPTY;
       GDBRecomputeArmed(t);
@@ -1377,6 +1841,8 @@ void GDBTargetResetState(void)
    gdbWatchArmed    = 0;
    gdbWatchKindMask = 0;
    bpmActive        = false;
+   gdbAsyncHaltPending = 0;
+   gdbAsyncHaltFrames  = 0;
 
    /* A fresh client always starts in ack mode: QStartNoAckMode is
     * negotiated per connection.  Leaving this set meant the NEXT client
@@ -1389,6 +1855,7 @@ void GDBTargetResetState(void)
    gdbClientAttachEventPending = 0;
    gdbSession.threadG = 1;
    gdbSession.threadC = 1;
+   gdbSession.stepThread = 0;
    gdbSession.detachRequested = 0;
    /* RSP mandates that every connection starts in ack mode: a new
     * client's first reply must carry the leading '+' until IT has
@@ -1398,6 +1865,19 @@ void GDBTargetResetState(void)
     * comes. This mirrors GDBSessionInit() (src/debug/gdbstub.c), which
     * only ever runs once per content load. */
    gdbSession.noAckMode = 0;
+}
+
+void GDBTargetResetState(void)
+{
+   GDBResetStateKeeping(0);
+}
+
+/* The RSP client went away (socket error, D, vKill, k): everything of its
+ * session goes, but breakpoints the debug interface also armed stay -- an
+ * attached app or vjagent session still lists them. */
+void GDBTargetClientGone(void)
+{
+   GDBResetStateKeeping(GDB_BP_OWN_APP);
 }
 
 void GDBTargetOpen(void)

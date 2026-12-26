@@ -1,22 +1,23 @@
 # Site maintenance
 
-The project website (<https://jaguar.provenance-emu.com/>) is a static site
+The project website (<https://virtualjaguar.org/>) is a static site
 generated from **committed repository data** — no CMS, no external
 dependencies, no hand-maintained compatibility tables.
 
 ## Where the site is hosted, and why
 
-The site is GitHub Pages on the **Provenance-Emu fork** with the verified
-custom domain `jaguar.provenance-emu.com` (DNS: a `CNAME` to
-`libretro.github.io`, proxy disabled so GitHub can see it and issue the
-certificate).
+The site is GitHub Pages on the **libretro/virtualjaguar-libretro repository** with the verified
+custom domain `virtualjaguar.org`.
 
-It is not served from the `libretro` org repo because that org's Pages
-configuration redirects every project site to
-`www.libretro.com/<repo>/`, a host libretro serves elsewhere and which
-returns 404 for these paths. Only a libretro org owner can change that.
-If it is ever fixed, migrating is one variable: `SITE_BASE` in
-`scripts/build_site.py`, overridable at build time with `VJ_SITE_BASE`.
+The old address, `jaguar.provenance-emu.com`, redirects to the same path on
+`virtualjaguar.org`. Keep that redirect: apps released before the move
+(v3.16.0 and earlier) still request the old host for the Sparkle update
+feed, box-art thumbnails and the community cheat store.
+
+Scheduled builds run every six hours. GitHub starts them on the default
+branch, `master`, but the workflow checks out `develop` for the site content.
+This keeps the published site current between releases. The canonical host
+comes from `SITE_BASE` in `scripts/build_site.py`, overridable at build time with `VJ_SITE_BASE`.
 Every absolute URL the site emits -- canonical, og:url, sitemap loc,
 robots -- derives from that single string, so they cannot drift apart.
 
@@ -95,7 +96,7 @@ All of this is generated in `scripts/build_site.py`; **never hand-write meta
 tags into a page fragment** — that is how tags drift apart page to page.
 
 - Per-page `<title>` and `<meta name="description">` come from the fragment's
-  metadata comments. Subpage titles read `Page — Virtual Jaguar libretro`.
+  metadata comments. Subpage titles read `Page | Virtual Jaguar`.
 - `<link rel="canonical">`, `og:url` and the sitemap `<loc>` are all built from
   `page_url()` so they are byte-identical per page. The home page canonical is
   the directory form (`…/virtualjaguar-libretro/`), subpages are
@@ -117,7 +118,7 @@ tags into a page fragment** — that is how tags drift apart page to page.
   via `json.dumps()` of a dict, so it is valid JSON by construction.
   **No `aggregateRating`/`review`** — we have no such data and will not invent
   any.
-- **sitemap.xml**: one `<url>` per page. `lastmod` is the newest
+- **sitemap.xml**: one `<url>` per page. Articles use the publication date because the feed lacks per-story edit dates. For other pages `lastmod` is the newest
   `git log -1 --format=%cs` across the page's fragment, `style.css`,
   `build_site.py`, and (for the compatibility page) `docs/cd-boot-matrix.md`.
   On a **shallow clone** `git log -1 -- <path>` returns the checkout commit for
@@ -129,7 +130,7 @@ tags into a page fragment** — that is how tags drift apart page to page.
   fallback with `--build-date YYYY-MM-DD` (default: today, UTC — never
   hardcoded in the script).
 - **robots.txt** is emitted with an absolute `Sitemap:` line. The site is a
-  domain root (`jaguar.provenance-emu.com`), so crawlers honour it as the
+  domain root (`virtualjaguar.org`), so crawlers honour it as the
   host's policy: everything may be crawled.
 - **llms.txt / llms-full.txt** ([llmstxt.org](https://llmstxt.org)) are
   generated from the same page fragments: the index lists every page with its
@@ -264,3 +265,31 @@ These are hard rules, inherited from how the site was built:
 - Screenshots must be real captures produced by the test tooling, presented
   with honest framing (e.g. the true-color difference panel states its 64×
   amplification).
+
+## Jaguar blog articles
+
+The live build reads blog/jaguar.json directly from JoeMatt/joematt.github.io (gh-pages) on each deployment,
+including the six-hour schedule. Publish the feed before enabling this import.
+A failed fetch or invalid article stops deployment and leaves the previous site up.
+Offline builds use site/jaguar.json. Refresh this fixture from the public feed
+and update the backfill test when deliberately refreshing the sample.
+
+## Guides and news URLs
+
+Keep setup guides in GUIDES in scripts/build_site.py and link them from
+the relevant landing pages. Each local article in site/pages/news.html
+needs a stable unique id, heading, byline with an ISO date and win-body.
+Blog slugs share this namespace. All stories get a news/<slug>.html
+permalink, a self-canonical URL, BlogPosting metadata, and a news.xml
+RSS entry. Imported articles credit and link to the original via isBasedOn.
+Keep old news.html fragment IDs on the corresponding cards. The generated
+base element resolves site links and assets from the parent of news/.
+
+## IndexNow
+
+After a successful Pages run the default branch runs indexnow.yml. It reads the
+public key file, sitemap and canonical pages over HTTPS. A cache compares page
+hashes with the last accepted submission. On cache loss it submits all sitemap
+URLs. Failed submissions leave the previous cache intact. Run Notify IndexNow
+on master to retry. Keep scripts/indexnow.py and its public key aligned across
+master and develop. Search Console remains separate.

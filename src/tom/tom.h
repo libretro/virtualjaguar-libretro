@@ -53,6 +53,7 @@ uint8_t TOMGetVideoMode(void);
 uint8_t * TOMGetRamPointer(void);
 uint16_t TOMGetHDB(void);
 uint16_t TOMGetVDB(void);
+int TOMOPLineActive(void);
 uint16_t TOMGetHC(void);
 uint16_t TOMGetVP(void);
 uint16_t TOMGetVI(void);
@@ -66,6 +67,7 @@ int TomLinePackRGB(int idx, uint16_t color, uint32_t *out);
 
 int TOMIRQEnabled(int irq);
 uint16_t TOMIRQControlReg(void);
+int TOMIRQRequestActive(void);
 void TOMSetIRQLatch(int irq, int enabled);
 void TOMExecPIT(uint32_t cycles);
 void TOMSetPendingJERRYInt(void);

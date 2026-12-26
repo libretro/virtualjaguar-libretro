@@ -6,6 +6,7 @@
 #define __GPU_H__
 
 #include "vjag_memory.h"
+#include "../core/risc_pipe_counters.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -27,6 +28,12 @@ void GPUExec(int32_t);
 void GPUBeginSlice(uint32_t riscCycles);
 int32_t GPUSliceRemaining(void);
 double GPUSliceElapsedUs(void);
+/* GPUEndSlice(): the slice's own GPUExec() is done; later runs until the
+ * next GPUBeginSlice() are inline runs from events. */
+void GPUEndSlice(void);
+/* The GPU's progress since the slice ended: the running GPUExec() call's
+ * plus earlier inline calls' (log stamps outside a slice). */
+double GPURunElapsedUs(void);
 void GPUSyncToM68K(void);
 void GPUUpdateRegisterBanks(void);
 /* Add wall-time system clocks to the current GPU instruction's bus
@@ -53,6 +60,10 @@ uint32_t GPUGetReg(int n);
 void GPUSetReg(int n, uint32_t v);
 void GPUSetPC(uint32_t pc);
 uint32_t GPUGetFlags(void);
+/* Nonzero while a G_FLAGS store the GPU made that cleared IMASK has not
+ * retired: the instruction in flight behind it still belongs to the
+ * interrupt handler and runs masked (see GPUWriteLong, G_FLAGS case). */
+int GPUIMaskClearPending(void);
 void GPUSetFlags(uint32_t v);
 uint32_t GPUGetControl(void);
 void GPUReleaseTimeslice(void);
@@ -60,6 +71,9 @@ void GPUCPUINTCallback(void);
 void GPUResetStats(void);
 uint32_t GPUReadPC(void);
 int GPUIsRunning(void);
+/* Copy the pipeline/stall diagnostic counters (risc_pipe_counters.h,
+ * docs/risc-pipeline-counters.md).  Readable in every build. */
+void GPUGetPipeCounters(struct RiscPipeCounters *out);
 /* True when the RISC core cannot capture interrupt asserts: stopped
  * (GPUGO clear) or parked in the SINGLE_STEP coprocessor barrier.
  * Mirrors the drop condition in GPUSetIRQLine/GPUHandleIRQs so edge
@@ -67,6 +81,23 @@ int GPUIsRunning(void);
 int GPUCanCaptureIRQ(void);
 int GPUOPInterruptEnabled(void);
 void GPUDumpState(const char *tag);
+
+/* Read-only register snapshot for the hardware-state dump
+ * (src/debug/hwdump.c, issue #1324).  Copies the internal registers the
+ * MMIO read path would show, without that path's side effect: the live
+ * Z/C/N bits are merged into `flags` here and NOT written back to
+ * gpu_flags, so a dump leaves the machine exactly as it was. */
+typedef struct
+{
+	uint32_t flags;   /* G_FLAGS as read: live Z/C/N, CLR bits read 0 */
+	uint32_t mtxc;    /* G_MTXC   */
+	uint32_t mtxa;    /* G_MTXA   */
+	uint32_t end;     /* G_END    */
+	uint32_t hidata;  /* G_HIDATA */
+	uint32_t remain;  /* G_REMAIN */
+	uint32_t divctrl; /* G_DIVCTRL (write-only on hardware) */
+} GPUDbgRegs;
+void GPUDbgGetRegs(GPUDbgRegs *o);
 
 // GPU interrupt numbers (from $F00100, bits 4-8)
 

@@ -286,6 +286,12 @@ run_suite() {
   command cp -R "$NEW" "$RC1"; build_release "$RC1/download/release-candidate" prerelease rc-one
   command cp -R "$NEW" "$RC2"; build_release "$RC2/download/release-candidate" prerelease rc-two
   H3="$T/h-rc-$$"; AD3="$T/apps-rc-$$"
+  vj "$SH" "$RC1" "$H3" --app --channel prerelease --dry-run --app-dest "$AD3"
+  check_has "retired prerelease tag maps to release-candidate" "$OUT" "/download/release-candidate/"
+  for alias in stable release; do
+    vj "$SH" "$NEW" "$H3" --app --channel "$alias" --dry-run --app-dest "$AD3"
+    check_has "$alias maps to latest" "$OUT" "/latest/download/"
+  done
   vj "$SH" "$RC1" "$H3" --app --channel release-candidate --yes --app-dest "$AD3"
   check_rc "candidate install exit 0" "$RC" 0 "$OUT"
   vj "$SH" "$RC1" "$H3" --app --channel release-candidate --yes --app-dest "$AD3"
@@ -345,6 +351,61 @@ run_suite() {
     check_has "second run: up to date (version read from Info.plist)" "$OUT" "already up to date"
   fi
 
+  # Exercise launchd integration without touching the real login session or crontab.
+  if [ "$OS" = Darwin ]; then
+    cat > "$FB/launchctl" <<'LAUNCHCTL'
+#!/bin/sh
+printf '%s\n' "$*" >> "$HOME/launchctl.log"
+LAUNCHCTL
+    cat > "$FB/crontab" <<'CRONTAB'
+#!/bin/sh
+exit 1
+CRONTAB
+    cat > "$FB/pgrep" <<'PGREP'
+#!/bin/sh
+test -f "$HOME/fixture-running"
+PGREP
+    chmod +x "$FB/launchctl" "$FB/crontab" "$FB/pgrep"
+    HUP="$T/home-updater-$(basename "${SH%% *}")"
+    ADUP="$HUP/apps & O'Neil"
+    PLIST="$HUP/Library/LaunchAgents/io.github.libretro.VirtualJaguar.updater.plist"
+    vj "$SH" "$NEW" "$HUP" --app --yes --channel nightly --app-dest "$ADUP" --auto-update weekly
+    check_rc "configure the macOS nightly updater" "$RC" 0 "$OUT"
+    check_true "launch agent plist is valid" plutil -lint "$PLIST"
+    check_true "launch agent points to the updater" grep -Fq "$HUP/.local/bin/vj-core-update" "$PLIST"
+    check_true "weekly launch agent includes a weekday" grep -Fq '<key>Weekday</key><integer>0</integer>' "$PLIST"
+    check_true "launchd bootstrap called" grep -Fq "bootstrap gui/$(id -u) $PLIST" "$HUP/launchctl.log"
+
+    mkdir -p "$HUP/mock"
+    cat > "$HUP/mock/curl" <<'CURL'
+#!/bin/sh
+for destination do :; done
+cat > "$destination" <<'SCRIPT'
+printf '%s\n' "$VJ_SCHEDULED_UPDATE" "$@" > "$HOME/updater-args"
+SCRIPT
+CURL
+    chmod +x "$HUP/mock/curl"
+    check_true "generated updater can run" env HOME="$HUP" PATH="$HUP/mock:$PATH" "$HUP/.local/bin/vj-core-update"
+    check_true "generated updater keeps a quoted destination intact" grep -Fxq "$ADUP" "$HUP/updater-args"
+    check_true "generated updater keeps the nightly channel" grep -Fxq nightly "$HUP/updater-args"
+    touch "$HUP/fixture-running"
+    OUT=$(env HOME="$HUP" PATH="$FB:$PATH" VJ_SCHEDULED_UPDATE=1 VJ_INSTALL_NO_TTY=1 \
+          sh "$SCRIPT" --app --yes --channel nightly --app-dest "$ADUP" 2>&1 </dev/null)
+    check_has "scheduled updater defers while Virtual Jaguar is running" "$OUT" "Virtual Jaguar is running"
+    mkdir -p "$HUP/Applications/Virtual Jaguar.app"
+    OUT=$(env HOME="$HUP" PATH="$FB:$PATH" VJ_SCHEDULED_UPDATE=1 VJ_INSTALL_NO_TTY=1 \
+          sh "$SCRIPT" --app --yes --channel nightly 2>&1 </dev/null)
+    check_has "receipt selects the owned bundle before default locations" "$OUT" "Virtual Jaguar is running"
+    OUT=$(env HOME="$HUP" PATH="$FB:$PATH" VJ_SCHEDULED_UPDATE=1 VJ_INSTALL_NO_TTY=1 \
+          sh "$SCRIPT" --app --yes --app-dest "$HUP/Applications" 2>&1 </dev/null)
+    check_has "explicit unrelated destination is left alone" "$OUT" "no longer owns"
+    vj "$SH" "$NEW" "$HUP" --auto-update off
+    check_rc "remove the launch agent" "$RC" 0 "$OUT"
+    check_true "launch agent plist removed" test ! -e "$PLIST"
+    check_true "launchd bootout called" grep -Fq "bootout gui/$(id -u)/io.github.libretro.VirtualJaguar.updater" "$HUP/launchctl.log"
+    command rm -f "$FB/launchctl" "$FB/crontab" "$FB/pgrep"
+  fi
+
   # --- both, for real -----------------------------------------------------------
   CD3="$T/cores3-$$"; AD3="$T/apps3-$$"; H3="$T/h3-$$"; mkdir -p "$CD3"
   vj "$SH" "$NEW" "$H3" --both --yes --channel v4.0.0 --dest "$CD3" --app-dest "$AD3"
@@ -379,6 +440,35 @@ run_suite() {
   check_rc "--no-verify installs despite the bad signature" "$RC" 0 "$OUT"
   check_has "--no-verify says so" "$OUT" "signature check skipped (--no-verify)"
   check_has "--no-verify keeps the checksum check" "$OUT" "SHA-256 matches SHA256SUMS.txt"
+  # A core-only refresh leaves the last app and its signed manifest in place.
+  PARTIAL="$T/partial-$_sfx"
+  partial="$PARTIAL/download/nightly-build"
+  mkdir -p "$PARTIAL/download"
+  command cp -R "$SIGNED/download/nightly-build" "$partial"
+  command cp "$partial/SHA256SUMS.txt" "$partial/$af.sums"
+  command cp "$partial/SHA256SUMS.txt.minisig" "$partial/$af.sums.minisig"
+  command cp "$OLD/download/nightly-build/SHA256SUMS.txt" "$partial/SHA256SUMS.txt"
+  vj "$SH" "$PARTIAL" "$H5" --app --channel nightly --yes --app-dest "$AD5"
+  check_rc "retained nightly app installs with a signed manifest" "$RC" 0 "$OUT"
+  check_has "reports the retained build" "$OUT" "last signed nightly"
+  if [ "$OS" = Linux ] && { ! command -v dpkg >/dev/null 2>&1 || [ "$(dpkg --print-architecture)" = "$da" ]; }; then
+    deb="virtualjaguar_nightly_$da.deb"
+    command cp "$partial/$af.sums" "$partial/$deb.sums"
+    command cp "$partial/$af.sums.minisig" "$partial/$deb.sums.minisig"
+    vj "$SH" "$PARTIAL" "$H5" --app --channel nightly --app-format deb --dry-run --app-dest "$AD5"
+    check_rc "retained Debian package resolves" "$RC" 0 "$OUT"
+    check_has "retained Debian package matches architecture" "$OUT" "$deb"
+  fi
+  printf 'tampered' >> "$partial/$af"
+  vj "$SH" "$PARTIAL" "$H5" --app --channel nightly --yes --force --app-dest "$AD5"
+  check_rc "reject a modified retained archive" "$RC" 1 "$OUT"
+  check_has "retained hash mismatch" "$OUT" "SHA-256 mismatch"
+  printf 'BAD\n' > "$partial/$af.sums.minisig"
+  vj "$SH" "$PARTIAL" "$H5" --app --channel nightly --dry-run --app-dest "$AD5"
+  check_rc "reject a bad retained signature" "$RC" 1 "$OUT"
+  command rm -f "$partial/$af.sums.minisig"
+  vj "$SH" "$PARTIAL" "$H5" --app --channel nightly --dry-run --app-dest "$AD5"
+  check_rc "never trust a retained package without a signature" "$RC" 3 "$OUT"
   # No pinned key -> the attestation path through gh.
   PUBKEY=""
   for mode in ok auth bad; do

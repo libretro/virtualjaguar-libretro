@@ -1,3 +1,16 @@
+Virtual Jaguar v3.17.0 libretro
+=============================
+
+Expanded homebrew debugging and profiling, desktop improvements and fixes to
+music in Measured timing mode.
+Full notes: docs/RELEASE_NOTES_v3.17.0.md
+
+* GPU/DSP traces, bus timeline, hot-spot profiler and performance adviser.
+* GDB stub, RMAC source listings, hardware diagnostics and vjagent.
+* Correct Cybermorph and BattleSphere music in Measured timing (#1365).
+* Desktop window pacing, debugger, tray and file registration improvements.
+* Signed desktop update feeds and improved Windows installer qualification.
+
 Virtual Jaguar v3.16.0 libretro
 =============================
 

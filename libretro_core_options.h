@@ -248,7 +248,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
       "virtualjaguar_hw_hazards",
       "Hardware Hazard Checks (Developers)",
       NULL,
-      "For homebrew developers: watch for code the Atari documentation says is unreliable on a real console, which this core otherwise runs cleanly. 'Warn' logs each place once and changes nothing. 'Strict' also makes it fail the way the console can, so a hazard shows up here instead of only on hardware. Checked now: a GPU/DSP flags store in the delay slot of a taken jump that switches the register bank (the branch target can run in the old bank; JTRM v8 p.140), an indexed load/store in a jump's delay slot with interrupts enabled (warned only), and GameDrive calls the real cartridge hangs on (a read into a buffer not on a 4-byte boundary, a read past the end of a file, a sixth open file, a second debug string with nothing reading the USB port). Leave Off for playing games.",
+      "For homebrew developers: watch for code the Atari documentation says is unreliable on a real console, which this core otherwise runs cleanly. 'Warn' logs each place once per rule and changes nothing. 'Strict' also makes it fail the way the console can, so a hazard shows up here instead of only on hardware. Checked now: a GPU/DSP flags store in the delay slot of a taken jump that switches the register bank (the branch target can run in the old bank; JTRM v8 p.140), an indexed load/store in a jump's delay slot with interrupts enabled (warned only), a move/moveq to a register a load or divide is still writing (the late result lands last, JTRM bug 13; strict makes a divide's result win), a register write between two mmult instructions and an mmult with an external load still pending (both reported, unconfirmed, in JTRM v8 p.140; warned only), a GPU/DSP started before its flags register's interrupt enables were ever written (warned only), and GameDrive calls the real cartridge hangs on (a read into a buffer not on a 4-byte boundary, a read past the end of a file, a sixth open file, a second debug string with nothing reading the USB port). Bus checks, logged only in both modes: a DSP long store to DRAM with no external load after it, a DSP load/store with DMAEN set, a GPU load/store with DMAEN or a blit with BUSHI during active display (TRM bug 24, black stripes), a 68000 read of G_FLAGS, a GPU/DSP read of cartridge ROM during play, and a phrase-mode blit below 8bpp (never ends); each line gives processor, PC and cycle. Leave Off for playing games.",
       NULL,
       "diagnostics",
       {
@@ -274,6 +274,139 @@ struct retro_core_option_v2_definition option_defs_us[] = {
          { NULL, NULL },
       },
       "disabled"
+   },
+   {
+      "virtualjaguar_hotspot_profile",
+      "Hot-Spot Profiler (Developers)",
+      NULL,
+      "For homebrew developers: count which instruction addresses the 68000, GPU and DSP spend their time on. Every 300 frames (about 5 seconds) it reports the busiest addresses per processor, with their share of that processor's instructions and the memory region they are in (DRAM, cart, GPU RAM, DSP RAM). With GPU/DSP Pipeline Timing or DRAM Timing on, it also reports which addresses the GPU and DSP stall on. 'Log' writes the top addresses to the frontend log. 'JSON File' writes the latest report to virtualjaguar-hotspots.json in the save directory, for scripts and symbol lookup. RISC Idle-Loop Fast-Forward is switched off while it runs so wait loops are counted in full; that changes speed, not emulation. Leave Off for playing games.",
+      NULL,
+      "diagnostics",
+      {
+         { "disabled", "Off" },
+         { "log",      "Log" },
+         { "json",     "JSON File" },
+         { "both",     "Log + JSON File" },
+         { NULL, NULL },
+      },
+      "disabled"
+   },
+   {
+      "virtualjaguar_instr_trace",
+      "Instruction Trace (Developers)",
+      NULL,
+      "For homebrew developers: write every GPU and/or DSP instruction to virtualjaguar-instr-trace.csv in the save directory, one row each, with its frame, scanline, cycle count, address, disassembly and the cycles it took. A 'gap' breakdown says how many cycles it waited and why: a register still loading or dividing (score-board), the result of the instruction just before it (RAW), the register write-back port, the flags, the MOVEI/indexed extra cycles, or the external bus and memory. The reasons come from the timing model, so turn on GPU/DSP Pipeline Timing (and DRAM Timing for memory) to see them; with those off every instruction shows its plain cycle count. Recording starts at the next frame and lasts for Instruction Trace Length; turn it Off and on again for another window. Files get large (about 100 bytes an instruction, up to a million rows). Changes nothing about emulation. Leave Off for playing games.",
+      NULL,
+      "diagnostics",
+      {
+         { "disabled", "Off" },
+         { "gpu",      "GPU" },
+         { "dsp",      "DSP" },
+         { "both",     "GPU + DSP" },
+         { NULL, NULL },
+      },
+      "disabled"
+   },
+   {
+      "virtualjaguar_instr_trace_frames",
+      "Instruction Trace Length (Developers)",
+      NULL,
+      "How many frames Instruction Trace records, starting at the frame after it is turned on.",
+      NULL,
+      "diagnostics",
+      {
+         { "1",  "1 frame" },
+         { "2",  "2 frames" },
+         { "5",  "5 frames" },
+         { "10", "10 frames" },
+         { "30", "30 frames" },
+         { "60", "60 frames" },
+         { NULL, NULL },
+      },
+      "1"
+   },
+   {
+      "virtualjaguar_bus_trace",
+      "Bus Trace (Developers)",
+      NULL,
+      "For homebrew developers chasing a bus contention bug: write this many bus accesses, one line each, to virtualjaguar-bus-trace.txt in the save directory -- which processor (68000, GPU, DSP, Object Processor, a blit, DRAM refresh), read or write, address, data, size, the clocks the timing model charged, when it was issued, started and done, and whether it changed the DRAM page. 'Bus Trace Start' says from when. The file is written once per content load (or when this option changes). Turn DRAM Timing to Measured for the timing columns; with it off they read 0. Changes nothing about emulation, but slows it while it records. Leave Off for playing games.",
+      NULL,
+      "diagnostics",
+      {
+         { "disabled", "Off" },
+         { "1000",     "1,000 Accesses" },
+         { "10000",    "10,000 Accesses" },
+         { "100000",   "100,000 Accesses" },
+         { "1000000",  "1,000,000 Accesses" },
+         { NULL, NULL },
+      },
+      "disabled"
+   },
+   {
+      "virtualjaguar_bus_trace_start",
+      "Bus Trace Start (Developers)",
+      NULL,
+      "When Bus Trace starts recording, counting frames from content load (or from when Bus Trace was turned on). 'GPU + DSP on DRAM' waits for the first time the GPU and the DSP access DRAM within 16 system clocks of each other, and also keeps the 256 accesses before that moment.",
+      NULL,
+      "diagnostics",
+      {
+         { "frame_1",    "First Frame" },
+         { "frame_60",   "Frame 60" },
+         { "frame_300",  "Frame 300" },
+         { "frame_600",  "Frame 600" },
+         { "frame_1800", "Frame 1800" },
+         { "gpudsp",     "GPU + DSP on DRAM" },
+         { NULL, NULL },
+      },
+      "frame_1"
+   },
+   {
+      "virtualjaguar_bus_timeline",
+      "Bus Timeline (Developers)",
+      NULL,
+      "For homebrew developers: record who owned the main bus, span by span, through one frame: the 68000, GPU, DSP, blitter, Object Processor, DRAM refresh, and the time nobody used it, each with its start clock, length and scanline. 'Next Frame to File' records the next frame and writes virtualjaguar-bus-timeline.csv and .json to the save directory once; turn it Off and back on for another. 'Newest Frame' keeps the latest frame in memory for a debugger window. Like the Bus Profiler it only places what the timing model charges, so turn DRAM Timing to Enabled or Measured. Changes nothing about emulation. Leave Off for playing games.",
+      NULL,
+      "diagnostics",
+      {
+         { "disabled", "Off" },
+         { "file",     "Next Frame to File" },
+         { "live",     "Newest Frame" },
+         { NULL, NULL },
+      },
+      "disabled"
+   },
+   {
+      "virtualjaguar_advisor",
+      "Performance Adviser (Developers)",
+      NULL,
+      "For homebrew developers: what slows your game down. Every report interval it sums up who held the bus (Object Processor, blitter, GPU, DSP, 68000, refresh, idle), how many instructions the 68000, GPU and DSP ran per field, how long the 68000 waited for the bus, GPU/DSP loads and stores outside local RAM, pipeline stalls by cause (with GPU/DSP Pipeline Timing on), blits per field and their setup cost, and milliseconds per field per processor, then lists ranked hints with their cost, an estimated saving and the rule behind each. 'Log' writes the report to the frontend log. 'JSON File' appends one JSON object per report to virtualjaguar-advisor.jsonl in the save directory. Set DRAM Timing to Measured for the bus numbers. Changes nothing about emulation. Leave Off for playing games.",
+      NULL,
+      "diagnostics",
+      {
+         { "disabled", "Off" },
+         { "log",      "Log" },
+         { "json",     "JSON File" },
+         { "both",     "Log + JSON File" },
+         { NULL, NULL },
+      },
+      "disabled"
+   },
+   {
+      "virtualjaguar_advisor_interval",
+      "Performance Adviser Report Interval",
+      NULL,
+      "How many fields (60 a second on NTSC, 50 on PAL) each Performance Adviser report covers.",
+      NULL,
+      "diagnostics",
+      {
+         { "60",   "60 fields" },
+         { "120",  "120 fields" },
+         { "300",  "300 fields" },
+         { "600",  "600 fields" },
+         { "1800", "1800 fields" },
+         { NULL, NULL },
+      },
+      "300"
    },
    /* Speed category, ordered by what a user should try first: the two
     * free fast-forwards (identical output, less work), then the two

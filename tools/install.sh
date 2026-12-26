@@ -213,7 +213,7 @@ Virtual Jaguar -- installer / updater for the RetroArch core and the app.
   https://github.com/libretro/virtualjaguar-libretro
 
   --what core|app|both             what to install or update (--core --app --both)
-  --channel latest|nightly|<tag>   which build (default: latest)
+  --channel latest|nightly|prerelease|<tag>   which build (stable/release = latest)
   --dest <dir>                     core: install here, skip frontend discovery
   --app-dest <dir>                 app: Applications dir (macOS) / bin dir (Linux)
   --app-format zip|appimage|deb   app package (default: zip / appimage)
@@ -273,7 +273,8 @@ trap 'command rm -rf "$WORK"' EXIT INT TERM
 release_url() {
   # release_url <file> -> URL of that file on the selected channel
   case "$CHANNEL" in
-    latest)  printf '%s/latest/download/%s' "$BASE" "$1" ;;
+    latest|stable|release) printf '%s/latest/download/%s' "$BASE" "$1" ;;
+    prerelease) printf '%s/download/release-candidate/%s' "$BASE" "$1" ;;
     nightly) printf '%s/download/%s/%s' "$BASE" "$NIGHTLY_TAG" "$1" ;;
     *)       printf '%s/download/%s/%s' "$BASE" "$CHANNEL" "$1" ;;
   esac
@@ -862,6 +863,14 @@ app_detect() {
   INST_KIND=""; INST_PATH=""; INST_VER=""
   case "$(uname -s)" in
     Darwin)
+      # A second copy in /Applications must not mask the bundle we installed.
+      # Explicit destinations still win. Probe the recorded bundle on disk.
+      if [ -z "$APP_DEST" ] && [ "$(rcpt_get kind)" = app ]; then
+        _recorded=$(rcpt_get path)
+        case "$_recorded" in
+          /*/"$MAC_APP_NAME") app_probe_mac "$(dirname "$_recorded")" ;;
+        esac
+      fi
       if [ -n "$APP_DEST" ]; then app_probe_mac "$APP_DEST"
       else app_probe_mac /Applications; app_probe_mac "$HOME/Applications"; fi
       ;;
@@ -885,7 +894,7 @@ app_detect() {
 }
 
 # Is the app something THIS script installed (so unattended runs may update it)?
-app_has_receipt() { [ -r "$RCPT" ] && [ -n "$INST_KIND" ] && [ "$(rcpt_get kind)" = "$INST_KIND" ]; }
+app_has_receipt() { [ "$(rcpt_get path)" = "$INST_PATH" ] && [ -r "$RCPT" ] && [ -n "$INST_KIND" ] && [ "$(rcpt_get kind)" = "$INST_KIND" ]; }
 
 # Strip a Debian revision / leading v so "4.0.0-1" and "v4.0.0" compare to "4.0.0".
 norm_ver() { _x=${1#v}; printf '%s' "${_x%%-*}"; }
@@ -922,13 +931,37 @@ linux_app_arch() {
   return 0
 }
 
+# A rolling core update can leave an earlier desktop package attached.
+# Only accept that exact nightly filename under its own signed manifest.
+# app_install runs in a subshell after the core, so this cannot change
+# which checksum list the core uses. Never roll back a scheduled install.
+retained_nightly() {
+  case "$CHANNEL" in nightly|"$NIGHTLY_TAG") ;; *) return 1 ;; esac
+  [ "${VJ_SCHEDULED_UPDATE:-0}" != 1 ] || return 1
+  [ -n "$MINISIGN_PUBKEY" ] && command -v minisign >/dev/null 2>&1 || return 1
+  AASSET="${PRE}nightly${SUF}"
+  for ext in sums sums.minisig; do
+    curl -fsSL --retry 3 -o "$WORK/$ext" "$(release_url "$AASSET.$ext")" 2>/dev/null || return 1
+  done
+  minisign -Vm "$WORK/sums" -x "$WORK/sums.minisig" -P "$MINISIGN_PUBKEY" -q >/dev/null 2>&1 ||
+    die "Retained nightly signature verification failed. The app was left unchanged."
+  command mv -f "$WORK/sums" "$WORK/SHA256SUMS.txt" || die "Cannot read retained checksums."
+  sums_hash "$AASSET" >/dev/null || die "Retained manifest does not cover $AASSET."
+  note "The current build lacks this app. Using the last signed nightly for this platform."
+}
+
 app_no_build() {
   # app_no_build <why> -- the graceful "nothing to install" exit
   say ""
   say "  ${B}No app build is published for this channel yet.${R}"
   say "  $1"
-  say "  The standalone app ships from v4.0.  To get the core now:  $SELF --core"
-  [ "$CHANNEL" = nightly ] || say "  Try the nightly channel:  $SELF --app --channel nightly"
+  case "$CHANNEL" in
+    nightly|"$NIGHTLY_TAG")
+      say "  Retry after the next app build or use --channel latest for stable."
+      say "  Manual recovery of a retained nightly requires minisign."
+      return 3 ;;
+  esac
+  say "  Try the nightly channel:  $SELF --app --channel nightly"
   return 3
 }
 
@@ -973,6 +1006,16 @@ app_install() {
   esac
 
   app_detect
+  if [ "${VJ_SCHEDULED_UPDATE:-0}" = 1 ]; then
+    if ! app_has_receipt || [ "$(rcpt_get path)" != "$INST_PATH" ]; then
+      note "Skipping automatic update: the installer no longer owns this app."
+      return 0
+    fi
+    if pgrep -x virtualjaguar >/dev/null 2>&1; then
+      note "Virtual Jaguar is running. The scheduled update will try again later."
+      return 0
+    fi
+  fi
   if [ -n "$INST_KIND" ]; then
     ok "installed now: $INST_PATH   version: ${INST_VER:-unknown}"
   else
@@ -984,8 +1027,8 @@ app_install() {
     return 3
   fi
   check_sums_provenance
-  AASSET=$(sums_find "$PRE" "$SUF") || {
-    app_no_build "The '$CHANNEL' release has no file named ${PRE}*${SUF}."
+  AASSET=$(sums_find "$PRE" "$SUF") || retained_nightly || {
+    app_no_build "The '$CHANNEL' checksum list has no entry for ${PRE}*${SUF}."
     return 3
   }
   AHASH=$(sums_hash "$AASSET") || die "SHA256SUMS.txt is malformed (no hash for $AASSET)."
@@ -1060,11 +1103,13 @@ app_install() {
     confirm "  Replace the app at $ATARGET?" || die "cancelled -- nothing changed."
   fi
 
+  INST_KIND_NEW=""
   case "$FORMAT" in
     zip) app_install_mac ;;
     appimage) app_install_appimage ;;
     deb)     app_install_deb ;;
   esac
+  [ -n "$INST_KIND_NEW" ] || return 0
   rcpt_write "$INST_KIND_NEW" "$ATARGET" "$AVER" "$AASSET" "$AHASH"
 
   step "App installed"
@@ -1091,7 +1136,13 @@ app_install_mac() {
 
   if [ ! -d "$ADIR" ]; then mkdir -p "$ADIR" || die "could not create $ADIR"; fi
   [ -w "$ADIR" ] || die "$ADIR is not writable.  Re-run with --app-dest \"\$HOME/Applications\"."
-  if pgrep -xq virtualjaguar 2>/dev/null; then warn "Virtual Jaguar looks like it is running; quit it to finish the update cleanly."; fi
+  if pgrep -x virtualjaguar >/dev/null 2>&1; then
+    if [ "${VJ_SCHEDULED_UPDATE:-0}" = 1 ]; then
+      note "Virtual Jaguar started during the download. The scheduled update will try again later."
+      return 0
+    fi
+    warn "Virtual Jaguar looks like it is running; quit it to finish the update cleanly."
+  fi
 
   APP_BACKUP=""
   if [ -d "$ATARGET" ]; then
@@ -1222,11 +1273,19 @@ app_install_deb() {
 # ==========================================================================
 # auto-update
 #
-# systemd user timer where available, else cron.  Both are removable with
-# `--auto-update off`, and both just re-run this script with --yes.
+# A per-user launch agent on macOS, a systemd user timer or cron on Linux.
+# Each runs the updater without prompts and is removable with --auto-update off.
 # ==========================================================================
 UPDATER="$HOME/.local/bin/vj-core-update"
 SYSTEMD_DIR="$HOME/.config/systemd/user"
+LAUNCH_LABEL="io.github.libretro.VirtualJaguar.updater"
+LAUNCH_PLIST="$HOME/Library/LaunchAgents/$LAUNCH_LABEL.plist"
+
+remove_cron_update() {
+  command -v crontab >/dev/null 2>&1 || return 1
+  crontab -l 2>/dev/null | grep -q vj-core-update || return 1
+  crontab -l 2>/dev/null | grep -v vj-core-update | crontab -
+}
 
 remove_auto_update() {
   _did=0
@@ -1235,9 +1294,12 @@ remove_auto_update() {
     command rm -f "$SYSTEMD_DIR/vj-core-update.timer" "$SYSTEMD_DIR/vj-core-update.service" 2>/dev/null || true
     systemctl --user daemon-reload >/dev/null 2>&1 || true
   fi
-  if command -v crontab >/dev/null 2>&1 && crontab -l 2>/dev/null | grep -q vj-core-update; then
-    crontab -l 2>/dev/null | grep -v vj-core-update | crontab - && _did=1
+  if [ "$(uname -s)" = Darwin ] && [ -f "$LAUNCH_PLIST" ]; then
+    launchctl bootout "gui/$(id -u)/$LAUNCH_LABEL" >/dev/null 2>&1 || true
+    command rm -f "$LAUNCH_PLIST"
+    _did=1
   fi
+  remove_cron_update && _did=1
   command rm -f "$UPDATER" 2>/dev/null || true
   if [ "$_did" -eq 1 ]; then ok "auto-update removed"; else note "no auto-update was installed"; fi
 }
@@ -1248,21 +1310,56 @@ setup_auto_update() {
   mkdir -p "$(dirname "$UPDATER")"
   # Every flag is passed explicitly, including --what: the updater must never
   # depend on what a future default decides to install.
-  _args="--yes --channel \"$CHANNEL\" --what $1"
-  [ -n "$2" ] && _args="$_args --dest \"$2\""
-  [ -n "$APP_DEST" ] && _args="$_args --app-dest \"$APP_DEST\""
-  [ -n "$APP_FORMAT" ] && _args="$_args --app-format $APP_FORMAT"
-  cat > "$UPDATER" <<UPD
+  set -- --yes --channel "$CHANNEL" --what "$1" ${2:+"--dest"} ${2:+"$2"}
+  [ -z "$APP_DEST" ] || set -- "$@" --app-dest "$APP_DEST"
+  [ -z "$APP_FORMAT" ] || set -- "$@" --app-format "$APP_FORMAT"
+  {
+    cat <<'UPD'
 #!/bin/sh
-# Auto-generated by the Virtual Jaguar installer.  Remove with:
-#   sh <(curl -fsSL $RAW) --auto-update off
 set -eu
-curl -fsSL "$RAW" -o "\$0.tmp.\$\$"
-sh "\$0.tmp.\$\$" $_args
-command rm -f "\$0.tmp.\$\$"
+script=$(mktemp "${TMPDIR:-/tmp}/vj-update.XXXXXXXX")
+trap 'command rm -f "$script"' EXIT
 UPD
-  chmod +x "$UPDATER"
+    printf 'curl -fsSL "%s" -o "$script"\n' "$RAW"
+    printf 'VJ_SCHEDULED_UPDATE=1 sh "$script"'
+    for _argument do printf " '%s'" "$(printf '%s' "$_argument" | sed "s/'/'\\\\''/g")"; done
+    printf '\n'
+  } > "$UPDATER"
+  chmod 700 "$UPDATER"
   ok "updater -> $UPDATER"
+
+  if [ "$(uname -s)" = Darwin ]; then
+    _domain="gui/$(id -u)"
+    _weekday=""
+    [ "$AUTO_UPDATE" != weekly ] || _weekday='<key>Weekday</key><integer>0</integer>'
+    _program=$(printf '%s' "$UPDATER" | sed 's/\&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g')
+    _log=$(printf '%s' "$RCPT_DIR/update.log" | sed 's/\&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g')
+    mkdir -p "$(dirname "$LAUNCH_PLIST")" "$RCPT_DIR"
+    launchctl bootout "$_domain/$LAUNCH_LABEL" >/dev/null 2>&1 || true
+    cat > "$LAUNCH_PLIST" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>$LAUNCH_LABEL</string>
+  <key>ProgramArguments</key><array><string>$_program</string></array>
+  <key>StartCalendarInterval</key><dict>
+    <key>Hour</key><integer>4</integer>
+    <key>Minute</key><integer>17</integer>
+    $_weekday
+  </dict>
+  <key>StandardOutPath</key><string>$_log</string>
+  <key>StandardErrorPath</key><string>$_log</string>
+</dict></plist>
+PLIST
+    if ! launchctl bootstrap "$_domain" "$LAUNCH_PLIST"; then
+      die "could not load the updater for this macOS login. Run $UPDATER to update manually."
+    fi
+    remove_cron_update || true
+    ok "macOS launch agent enabled ($AUTO_UPDATE)"
+    note "log: $RCPT_DIR/update.log"
+    note "remove later with:  $SELF --auto-update off"
+    return 0
+  fi
 
   if command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; then
     mkdir -p "$SYSTEMD_DIR"
@@ -1336,7 +1433,7 @@ if [ -z "$WHAT" ]; then
     [ -n "$INST_KIND" ] && _def=3
     step "What do you want to install?"
     say "  1) the RetroArch core      ${D}for RetroArch, RetroPie, Lakka ...${R}"
-    say "  2) the Virtual Jaguar app  ${D}standalone, no RetroArch needed (from v4.0)${R}"
+    say "  2) the Virtual Jaguar app  ${D}standalone, no RetroArch needed${R}"
     say "  3) both"
     [ -n "$INST_KIND" ] && note "app found: $INST_PATH ${INST_VER:+(version $INST_VER)}"
     case "$(ask '  Number' "$_def")" in
@@ -1397,6 +1494,12 @@ if [ "$DRY_RUN" -eq 0 ] && [ "$CORE_RC" -eq 0 ] && [ "$APP_RC" -eq 0 ]; then
   if [ -n "$AUTO_UPDATE" ]; then
     _cd=""
     [ -s "$WORK/core_dir" ] && _cd=$(cat "$WORK/core_dir")
+    if [ "$WHAT" != core ] && [ "$(uname -s)" = Darwin ] && [ -z "$APP_DEST" ]; then
+      app_detect
+      if app_has_receipt && [ "$(rcpt_get path)" = "$INST_PATH" ]; then
+        APP_DEST=$(dirname "$INST_PATH")
+      fi
+    fi
     setup_auto_update "$WHAT" "$_cd"
   fi
 fi

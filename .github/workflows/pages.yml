@@ -17,6 +17,9 @@ on:
       - 'site/cheats/**'
       - 'tools/cheat-import/**'
       - 'scripts/build_site.py'
+      - 'scripts/jaguar_news.py'
+      - 'scripts/indexnow.py'
+      - 'scripts/test_jaguar_news.py'
       - 'scripts/check_site.py'
       - 'scripts/check_downloads.py'
       - 'scripts/testdata/**'
@@ -65,6 +68,8 @@ jobs:
       # nightly from the upstream repo by name (not github.repository, so it
       # also works from the Pages fork).  A failed fetch fails the run, so a
       # transient API error keeps the previous deployment.
+      - name: Test Jaguar news import
+        run: python3 scripts/test_jaguar_news.py
       - name: Build site
         run: python3 scripts/build_site.py --releases-from-github
         env:

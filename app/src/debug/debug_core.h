@@ -81,7 +81,16 @@ public:
     unsigned blitLogHead() const;
     bool blitLogGet(unsigned i, vj_debug_blit& out) const;
     int texReplaceReload();                              // 1 active, 0 inactive, -1 not supported (size check)
+    // The bus ownership timeline (docs/bus-timeline.md).  False / -1 on a core without it (size check).
+    bool busTimelineSupported() const;
+    bool busTimelineEnable(bool on, unsigned firstLine, unsigned lastLine);   // false: unsupported, or no memory
+    // Spans copied into `out` (resized to fit), or -1: unsupported, or nothing recorded since it was turned on.
+    int busTimelineGet(vj_debug_bus_tl_frame& info, std::vector<vj_debug_bus_span>& out) const;
     unsigned frameNumber() const;
+    // The hardware-state dump (docs/hw-state-dump.md).  Emulation thread / debug lane.  hwDump fills `out` with the
+    // whole dump (flags: VJ_DBG_HWDUMP_JSON, else text); false (out empty) without hw_dump or without content.
+    bool hwDumpSupported() const;
+    bool hwDump(unsigned flags, std::string& out) const;
     bool region(int idx, vj_debug_region& out) const;
 
     // ---- the halt (#967 phase 3b) -------------------------------------------------------------------------
