@@ -1,9 +1,9 @@
 # Shader support (issue #834): RetroArch .slangp presets through librashader,
 # loaded at RUNTIME.  Nothing third-party is vendored and no Rust toolchain is
-# needed: at configure time we fetch librashader's two MIT-licensed C headers
-# (pinned by SHA256) and compile against them; the MPL-2.0 library itself is
-# found (dlopen / LoadLibrary) when the app runs.  If the headers cannot be
-# fetched the app still builds, with shaders reported as unsupported.
+# needed: at configure time we extract librashader's two MIT-licensed C headers
+# from the digest-verified source archive and compile against them; the MPL-2.0
+# library itself is found (dlopen / LoadLibrary) when the app runs.  If the
+# headers cannot be obtained the app still builds, with shaders reported as unsupported.
 #
 #   VJ_APP_SHADERS              ON   build the shader path at all
 #   VJ_LIBRASHADER_INCLUDE_DIR  ""   use librashader.h + librashader_ld.h from here (offline)
@@ -45,18 +45,22 @@ endif()
 option(VJ_APP_FETCH_LIBRASHADER "Download the prebuilt librashader runtime and ship it beside the executable" ${_vj_fetch_rashader_default})
 set(VJ_LIBRASHADER_INCLUDE_DIR "" CACHE PATH "Directory holding librashader.h and librashader_ld.h (skips the download)")
 
-# One pin for the source tag (headers + the from-source runtime builds).
+# One pin for the source archive (headers + the from-source runtime builds).
 set(VJ_LIBRASHADER_PIN_FILE "${CMAKE_CURRENT_LIST_DIR}/../packaging/librashader/pin.env")
 file(STRINGS "${VJ_LIBRASHADER_PIN_FILE}" _pin_tag REGEX "^LIBRASHADER_TAG=")
 string(REGEX REPLACE "^LIBRASHADER_TAG=" "" VJ_LIBRASHADER_TAG "${_pin_tag}")
-if(NOT VJ_LIBRASHADER_TAG)
-    message(FATAL_ERROR "librashader: no LIBRASHADER_TAG in ${VJ_LIBRASHADER_PIN_FILE}")
+file(STRINGS "${VJ_LIBRASHADER_PIN_FILE}" _pin_commit REGEX "^LIBRASHADER_COMMIT=")
+string(REGEX REPLACE "^LIBRASHADER_COMMIT=" "" VJ_LIBRASHADER_COMMIT "${_pin_commit}")
+file(STRINGS "${VJ_LIBRASHADER_PIN_FILE}" _pin_sha REGEX "^LIBRASHADER_SHA256=")
+string(REGEX REPLACE "^LIBRASHADER_SHA256=" "" VJ_LIBRASHADER_ARCHIVE_SHA256 "${_pin_sha}")
+if(NOT VJ_LIBRASHADER_TAG OR NOT VJ_LIBRASHADER_COMMIT OR NOT VJ_LIBRASHADER_ARCHIVE_SHA256)
+    message(FATAL_ERROR "librashader: incomplete source pin in ${VJ_LIBRASHADER_PIN_FILE}")
 endif()
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${VJ_LIBRASHADER_PIN_FILE}")
 # The tag whose release assets hold prebuilt binaries (Apple silicon by default; Windows on request).
 set(VJ_LIBRASHADER_PREBUILT_TAG "librashader-v0.12.0")
 set(VJ_LIBRASHADER_LIB "" CACHE FILEPATH "A librashader runtime you built (copied beside the executable and packaged); overrides the download")
-set(VJ_LIBRASHADER_RAW "https://raw.githubusercontent.com/SnowflakePowered/librashader/${VJ_LIBRASHADER_TAG}/include")
+set(VJ_LIBRASHADER_SOURCE_URL "https://codeload.github.com/SnowflakePowered/librashader/tar.gz/${VJ_LIBRASHADER_COMMIT}")
 set(VJ_LIBRASHADER_H_SHA256    "5d478897c391af3f60015810b67785ae1a286d262a845485276e36ded9f21e62")
 set(VJ_LIBRASHADER_LD_H_SHA256 "bcffcbc854afb287c9f935c1a0e3b569f5e6775ef85914bd7f7025ad1f6bde33")
 
@@ -91,19 +95,58 @@ if(VJ_APP_SHADERS)
             else()
                 set(_sha "${VJ_LIBRASHADER_LD_H_SHA256}")
             endif()
-            # EXPECTED_HASH: an existing file with the right hash is not downloaded
-            # again; a wrong hash is an error and the file is discarded.
-            file(DOWNLOAD "${VJ_LIBRASHADER_RAW}/${_f}" "${_inc}/${_f}"
-                 EXPECTED_HASH SHA256=${_sha} STATUS _st TLS_VERIFY ON)
-            list(GET _st 0 _code)
-            if(NOT _code EQUAL 0)
-                list(GET _st 1 _msg)
-                message(WARNING "librashader: could not fetch ${_f} (${_msg}); shader support is OFF in this build")
-                file(REMOVE "${_inc}/${_f}")
+            set(_got "")
+            if(EXISTS "${_inc}/${_f}")
+                file(SHA256 "${_inc}/${_f}" _got)
+            endif()
+            if(NOT _got STREQUAL _sha)
                 set(_ok FALSE)
             endif()
         endforeach()
         if(NOT _ok)
+            # A Windows hosted runner repeatedly failed the individual raw-content URLs.
+            # Use the same commit archive as the from-source runtime build, via codeload.
+            set(_arc "${CMAKE_BINARY_DIR}/librashader-${VJ_LIBRASHADER_COMMIT}.tar.gz")
+            set(_got "")
+            if(EXISTS "${_arc}")
+                file(SHA256 "${_arc}" _got)
+            endif()
+            if(NOT _got STREQUAL VJ_LIBRASHADER_ARCHIVE_SHA256)
+                # EXPECTED_HASH on a failed transfer emits a configure error even with
+                # STATUS. Verify only a successful transfer so optional shaders stay fail-soft.
+                file(DOWNLOAD "${VJ_LIBRASHADER_SOURCE_URL}" "${_arc}" STATUS _st TLS_VERIFY ON
+                     TIMEOUT 120 INACTIVITY_TIMEOUT 30)
+                list(GET _st 0 _code)
+                set(_got "")
+                if(_code EQUAL 0)
+                    file(SHA256 "${_arc}" _got)
+                endif()
+            endif()
+            if(_got STREQUAL VJ_LIBRASHADER_ARCHIVE_SHA256)
+                set(_root "librashader-${VJ_LIBRASHADER_COMMIT}/include")
+                set(_dest "${CMAKE_BINARY_DIR}/librashader")
+                # Capture extraction errors as a status rather than failing configure.
+                execute_process(COMMAND "${CMAKE_COMMAND}" -E tar xzf "${_arc}"
+                                "${_root}/librashader.h" "${_root}/librashader_ld.h"
+                                WORKING_DIRECTORY "${_dest}" RESULT_VARIABLE _extract_status)
+                if(_extract_status STREQUAL "0" AND EXISTS "${_dest}/${_root}/librashader.h"
+                   AND EXISTS "${_dest}/${_root}/librashader_ld.h")
+                    foreach(_f librashader.h librashader_ld.h)
+                        configure_file("${_dest}/${_root}/${_f}" "${_inc}/${_f}" COPYONLY)
+                    endforeach()
+                    file(SHA256 "${_inc}/librashader.h" _h)
+                    file(SHA256 "${_inc}/librashader_ld.h" _ld_h)
+                    if(_h STREQUAL VJ_LIBRASHADER_H_SHA256 AND _ld_h STREQUAL VJ_LIBRASHADER_LD_H_SHA256)
+                        set(_ok TRUE)
+                    endif()
+                endif()
+            else()
+                file(REMOVE "${_arc}")
+            endif()
+        endif()
+        if(NOT _ok)
+            file(REMOVE "${_inc}/librashader.h" "${_inc}/librashader_ld.h")
+            message(WARNING "librashader: could not obtain verified C headers; shader support is OFF in this build")
             set(_inc "")
         endif()
     endif()
