@@ -13,6 +13,9 @@
 #include "../tom/tom.h"     /* TOMOPLineActive() -- bus hazard checks */
 #include "../jerry/joystick.h" /* joystickReadCount -- deadlock report */
 #include "jaguar.h"         /* JaguarClockUs(), SYSTEM_CLOCK_RATE */
+#if defined(_MSC_VER) && _MSC_VER < 1900
+#include <compat/msvc.h>  /* snprintf on MSVC before 2015 */
+#endif
 #include <stdio.h>          /* sprintf -- deadlock report */
 #include <boolean.h>        /* project shim; bool / true / false */
 #include <stdint.h>
