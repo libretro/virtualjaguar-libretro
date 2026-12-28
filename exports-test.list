@@ -27,6 +27,9 @@ _bus_arbiter_set_measured
 _hotspot*
 _busTrace*
 _bus_trace_*
+_bus_timeline_debug
+_bus_timeline_begin_frame
+_bus_timeline_last
 _riscClockScalePct
 _gpuPCSample
 _m68kPCSample

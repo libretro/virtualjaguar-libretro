@@ -7,6 +7,9 @@
 #include "bus_arbiter.h"
 #include "bus_profile.h"   /* bus_profile_json_path */
 #include <errno.h>
+#if defined(_MSC_VER) && _MSC_VER < 1900
+#include <compat/msvc.h>  /* snprintf on MSVC before 2015 */
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

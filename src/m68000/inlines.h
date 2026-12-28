@@ -85,12 +85,13 @@ static INLINE void m68k_do_jsr(uint32_t oldpc, uint32_t dest)
 unsigned int m68k_fetch_8(unsigned int address);
 unsigned int m68k_fetch_16(unsigned int address);
 unsigned int m68k_fetch_32(unsigned int address);
-/* Only measured mode reads the access kind, and only the deadlock
- * report's poll watch (src/core/crash_detect.h) needs a fetch told from a
- * data read, so the other modes keep the direct read on this hot path. */
+/* Measured timing, the deadlock poll watch, and bus tracing need to
+ * distinguish fetches from data reads. Keep the direct read when none
+ * of those features is active. */
 extern int m68kChargeJumps;
 extern int crashDetectPollWatch;
-#define M68K_FETCH_ROUTE (m68kChargeJumps | crashDetectPollWatch)
+extern int busTraceActive;
+#define M68K_FETCH_ROUTE (m68kChargeJumps | crashDetectPollWatch | busTraceActive)
 #define get_ibyte(o)	(M68K_FETCH_ROUTE ? m68k_fetch_8(regs.pc + (o) + 1) : m68k_read_memory_8(regs.pc + (o) + 1))
 #define get_iword(o)	(M68K_FETCH_ROUTE ? m68k_fetch_16(regs.pc + (o)) : m68k_read_memory_16(regs.pc + (o)))
 #define get_ilong(o)	(M68K_FETCH_ROUTE ? m68k_fetch_32(regs.pc + (o)) : m68k_read_memory_32(regs.pc + (o)))

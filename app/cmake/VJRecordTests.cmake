@@ -303,7 +303,7 @@ add_executable(vj_record_stream_unit_test tests/record_stream_unit_test.cpp src/
     src/record/stream_redact.cpp src/record/record_flow.cpp src/record/record_presets.cpp src/record/ffmpeg_probe.cpp src/record/ffmpeg_args.cpp
     src/record/proc.cpp src/record/vaapi_device.cpp src/config.cpp src/paths.cpp)
 target_include_directories(vj_record_stream_unit_test PRIVATE src)
-target_link_libraries(vj_record_stream_unit_test PRIVATE ${VJ_RECORD_AVF_LIB} ${VJ_SDL3_TARGET} Threads::Threads)
+target_link_libraries(vj_record_stream_unit_test PRIVATE ${VJ_RECORD_AVF_LIB} ${VJ_SDL3_TARGET} Threads::Threads vj_file_access)
 target_compile_definitions(vj_record_stream_unit_test PRIVATE VJ_TEST_FIXTURES="${_rec_fx2}")
 vj_emu_thread_warnings(vj_record_stream_unit_test)
 add_test(NAME record_stream_unit COMMAND vj_record_stream_unit_test)

@@ -3575,6 +3575,7 @@ void GPUExec(int32_t cycles)
    idleSkipActive = vjs.riscIdleSkip
                  && !blitMemoRecording
                  && !busArbiter.enabled
+                 && !busTraceActive
                  && !vjs.gpuPipelineTiming
                  && !(gpu_control & 0x18);
 #ifdef VJ_TRACE

@@ -540,7 +540,7 @@ static int m68kBusNoCharge = 0;
          bus_trace_access(BT_M68K, (rw), (addr), (data), (size)); \
    } while (0)
 #define M68K_BUS_OBS_READ(addr, data, size) \
-   M68K_BUS_OBS(busArbiter.m68k_kind == BUS_K_FETCH ? BT_FETCH : BT_READ, \
+   M68K_BUS_OBS(m68kFetchIn ? BT_FETCH : BT_READ, \
                 (addr), (data), (size))
 
 /* A 68000 READ from GPU local RAM samples the state of a coprocessor that
@@ -1113,9 +1113,9 @@ void m68k_write_memory_32(unsigned int address, unsigned int value)
 
 /* instruction fetches (inlines.h get_i*): reads charged as fetches in
  * measured mode (m68kChargeJumps), and marked by m68kFetchIn for the
- * deadlock report's poll watch, which keeps code out of what a loop
- * polls.  Reached only with one of the two on (inlines.h
- * M68K_FETCH_ROUTE), so neither changes the access kind otherwise. */
+ * deadlock report's poll watch and bus trace. Reached only when one
+ * of those features is active (inlines.h M68K_FETCH_ROUTE). The
+ * measured timing model alone changes the charged access kind. */
 unsigned int m68k_fetch_8(unsigned int address)
 {
    unsigned int v;
@@ -1231,7 +1231,7 @@ static uint32_t jaguar_poll_read(uint32_t offset, uint32_t who, unsigned size)
    } while (0)
 
 static uint16_t jaguar_read_word(uint32_t offset, uint32_t who);
-static void jaguar_write_word(uint32_t offset, uint16_t data, uint32_t who);
+static void jaguar_write_word(uint32_t offset, uint16_t data, uint32_t who, int long_tail);
 
 static uint8_t jaguar_read_byte(uint32_t offset, uint32_t who)
 {
@@ -1420,10 +1420,10 @@ void JaguarWriteByte(uint32_t offset, uint8_t data, uint32_t who)
 void JaguarWriteWord(uint32_t offset, uint16_t data, uint32_t who)
 {
    JAG_BUS_OBS(who, BT_WRITE, offset, data, 2);
-   jaguar_write_word(offset, data, who);
+   jaguar_write_word(offset, data, who, 0);
 }
 
-static void jaguar_write_word(uint32_t offset, uint16_t data, uint32_t who)
+static void jaguar_write_word(uint32_t offset, uint16_t data, uint32_t who, int long_tail)
 {
    /* Mask before the watch check -- see JaguarReadByte. */
    offset &= 0xFFFFFF;
@@ -1457,7 +1457,7 @@ static void jaguar_write_word(uint32_t offset, uint16_t data, uint32_t who)
    }
    else if (offset >= 0xF00000 && offset <= 0xF0FFFE)
    {
-      TOMWriteWord(offset, data, who);
+      TOMWriteWordPart(offset, data, who, long_tail);
       return;
    }
    else if (offset >= 0xF10000 && offset <= 0xF1FFFE)
@@ -1553,8 +1553,8 @@ void JaguarWriteLong(uint32_t offset, uint32_t data, uint32_t who)
    /* Unpopulated $200000-$7FFFFF: discard (see JaguarWriteByte). */
    else if (addr < 0x800000)
       return;
-   jaguar_write_word(offset, data >> 16, who);
-   jaguar_write_word(offset+2, data & 0xFFFF, who);
+   jaguar_write_word(offset, data >> 16, who, 0);
+   jaguar_write_word(offset+2, data & 0xFFFF, who, 1);
 }
 
 
@@ -2125,10 +2125,8 @@ double JaguarClockUs(void)
  * GPU's progress since the slice ended, earlier inline runs included, so
  * stamps go on rising across the OP's steps: the finished slice's GPU/DSP
  * share (its 68K syncs, still in gpuSliceSpent) is already in jaguarRunUs. */
-uint64_t JaguarClockCycles(uint32_t who)
+static double JaguarObservationClockUs(uint32_t who)
 {
-   double tick = vjs.hardwareTypeNTSC ? RISC_CYCLE_IN_USEC
-                                      : RISC_CYCLE_PAL_IN_USEC;
    double us = -1.0;
    int inSlice = m68kSliceActive || sliceDoneUs > 0.0;
 
@@ -2138,27 +2136,21 @@ uint64_t JaguarClockCycles(uint32_t who)
       us = inSlice ? DSPSliceElapsedUs() : DSPRunElapsedUs();
    if (us < 0.0)
       us = JaguarSliceElapsedUs(M68K);
-   return (uint64_t)((jaguarRunUs + us) / tick + 0.5);
+   return jaguarRunUs + us;
 }
 
-/* The bus trace's clock: where a master is in emulated time, in system
- * clocks since power-on.  The GPU and the DSP at their own place in their
- * slice when they are running one, everyone else (and they otherwise) at
- * the 68000's -- between slices, the end of the last one, which is where
- * the Object Processor and refresh run.  Reads state only. */
-uint64_t JaguarBusTraceTick(int master)
+uint64_t JaguarClockCycles(uint32_t who)
 {
-   double us = -1.0;
    double tick = vjs.hardwareTypeNTSC ? RISC_CYCLE_IN_USEC
                                       : RISC_CYCLE_PAL_IN_USEC;
+   return (uint64_t)(JaguarObservationClockUs(who) / tick + 0.5);
+}
 
-   if (master == BT_GPU)
-      us = GPUSliceElapsedUs();
-   else if (master == BT_DSP)
-      us = DSPSliceElapsedUs();
-   if (us < 0.0)
-      us = JaguarSliceElapsedUs(M68K);
-   return (uint64_t)((jaguarRunUs + us) / tick + 0.5);
+/* The bus trace uses the same read-only clock as the hazard log. */
+uint64_t JaguarBusTraceTick(int master)
+{
+   uint32_t who = master == BT_GPU ? GPU : master == BT_DSP ? DSP : M68K;
+   return JaguarClockCycles(who);
 }
 
 double JaguarSliceElapsedUs(uint32_t who)
@@ -2196,25 +2188,12 @@ double JaguarSliceElapsedUs(uint32_t who)
          + (double)run * 100.0 / (double)m68kClockScalePct) * cycleUs;
 }
 
-/* Bus timeline clock (bus_timeline.h): emulated time in system clocks at
- * a master's place in the running slice.  The GPU and DSP run after the
- * 68K inside a slice, each at its own position (GPU/DSPSliceElapsedUs);
- * everything else -- the 68K, the blitter it launches, the OP and refresh
- * charged between slices -- reads the 68K's.  Read-only. */
+/* Bus timeline clock (bus_timeline.h): same event-progress clock as the
+ * trace, keeping fractional clocks for the timeline's own rounding. */
 static double JaguarBusTimelineClock(int master)
 {
-   double us = -1.0;
-
-   if (m68kSliceActive || sliceDoneUs > 0.0)
-   {
-      if (master == BUSTL_GPU)
-         us = GPUSliceElapsedUs();
-      else if (master == BUSTL_DSP)
-         us = DSPSliceElapsedUs();
-   }
-   if (us < 0.0)
-      us = JaguarSliceElapsedUs(M68K);
-   return (jaguarRunUs + us)
+   uint32_t who = master == BUSTL_GPU ? GPU : master == BUSTL_DSP ? DSP : M68K;
+   return JaguarObservationClockUs(who)
           / (vjs.hardwareTypeNTSC ? RISC_CYCLE_IN_USEC : RISC_CYCLE_PAL_IN_USEC);
 }
 
