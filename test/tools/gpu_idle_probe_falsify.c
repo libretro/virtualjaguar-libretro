@@ -87,6 +87,8 @@
 #include <unistd.h>
 
 #include "../harness/harness.h"
+#include "src/core/bus_arbiter.h"
+#include "src/core/bus_timeline.h"
 #include "src/core/settings.h"       /* struct VJSettings: riscIdleSkip */
 #include "src/core/risc_pipe_counters.h" /* GPUGetPipeCounters */
 
@@ -418,11 +420,11 @@ static uint32_t run_prog(uint32_t off, int32_t cycles,
 int main(int argc, char **argv)
 {
     harness_config cfg = HARNESS_CONFIG_DEFAULT;
-    harness_result res[18];
+    harness_result res[19];
     unsigned nres = 0;
     char trace_path[256];
-    int trace_ok, tick_ok = 0;
-    void (*end_slice)(void);
+    int trace_ok, tick_ok = 0, timeline_ok = 0;
+    void (*end_slice)(void) = NULL;
     int (*trace_configure)(const char *, const char *, void (*)(const char *));
     void (*trace_begin_frame)(void);
     void (*trace_shutdown)(void);
@@ -651,7 +653,70 @@ int main(int argc, char **argv)
     res[nres].detail = "two consecutive inline GPU runs must have strictly increasing external-load timestamps";
     nres++;
 
+    /* Charge two external loads separated by local computation during an
+     * inline run. A real bus timeline must keep the gap between charges. */
+    {
+        struct BusArbiter *arbiter = harness_dlsym(&cfg, "busArbiter");
+        int (*timeline_debug)(int, uint32_t, uint32_t) =
+            (int (*)(int, uint32_t, uint32_t))harness_dlsym(&cfg, "bus_timeline_debug");
+        void (*timeline_begin)(void) =
+            (void (*)(void))harness_dlsym(&cfg, "bus_timeline_begin_frame");
+        const struct BusTlFrame *(*timeline_last)(void) =
+            (const struct BusTlFrame *(*)(void))harness_dlsym(&cfg, "bus_timeline_last");
+        if (arbiter && timeline_debug && timeline_begin && timeline_last && end_slice
+            && timeline_debug(1, 0, BUSTL_MAX_LINE))
+        {
+            unsigned i;
+            int was_enabled = arbiter->enabled;
+            int was_measured = arbiter->measured;
+            int was_pipeline = vjs_p->gpuPipelineTiming;
+            const struct BusTlFrame *frame;
+            uint32_t first_end = 0;
+            unsigned gpu_spans = 0;
+
+            timeline_begin();
+            end_slice();
+            arbiter->enabled = 1;
+            arbiter->measured = 0;
+            vjs_p->gpuPipelineTiming = 0;
+            setreg(2, MAINRAM_PTR);
+            put16(PROG_C_OFF, enc(OP_LOAD, 2, 3));
+            for (i = 1; i <= 30; i++)
+                put16(PROG_C_OFF + 2 * i, enc(OP_NOP, 0, 0));
+            put16(PROG_C_OFF + 62, enc(OP_LOAD, 2, 4));
+            for (i = 32; i < 64; i++)
+                put16(PROG_C_OFF + 2 * i, enc(OP_NOP, 0, 0));
+            run_prog(PROG_C_OFF, 48, NULL, NULL);
+            p_writelong(G_CTRL, 0, 0);
+            arbiter->enabled = 0;
+            harness_step(&cfg);
+            frame = timeline_last();
+            if (frame)
+            {
+                for (i = 0; i < frame->nspans; i++)
+                {
+                    const struct BusTlSpan *span = &frame->spans[i];
+                    if (span->master != BUSTL_GPU)
+                        continue;
+                    if (gpu_spans == 0)
+                        first_end = span->start + span->len;
+                    else if (gpu_spans == 1)
+                        timeline_ok = span->start > first_end + BUSTL_MERGE_GAP;
+                    gpu_spans++;
+                }
+            }
+            timeline_debug(0, 0, BUSTL_MAX_LINE);
+            arbiter->enabled = was_enabled;
+            arbiter->measured = was_measured;
+            vjs_p->gpuPipelineTiming = was_pipeline;
+        }
+    }
+    res[nres].status = timeline_ok ? "PASS" : "FAIL";
+    res[nres].name = "gpu_inline_bus_timeline_keeps_computation_gap";
+    res[nres].detail = "two inline GPU loads separated by 30 NOPs must remain separate bus spans";
+    nres++;
+
     harness_report(&cfg, res, nres);
     harness_shutdown(&cfg);
-    return (trace_ok && tick_ok && ok_a && ok_b && ok_c && ok_d && all_store_ok) ? 0 : 1;
+    return (trace_ok && tick_ok && timeline_ok && ok_a && ok_b && ok_c && ok_d && all_store_ok) ? 0 : 1;
 }

@@ -30,6 +30,9 @@
       hotspot*;
       busTrace*;
       bus_trace_*;
+      bus_timeline_debug;
+      bus_timeline_begin_frame;
+      bus_timeline_last;
       riscClockScalePct;
       gpuPCSample;
       m68kPCSample;
