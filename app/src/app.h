@@ -103,7 +103,8 @@ struct CliArgs {
     bool reloadOnChange = false;    // --reload-on-change: load the program again whenever its file is rewritten (this run)
     std::vector<std::string> breaks;   // --break [68k:|gpu:|dsp:]ADDRESS|SYMBOL[+OFFSET], repeatable: set before the first instruction
     std::string watch;              // --watch ADDRESS|SYMBOL[:LENGTH][:r|w|rw]: the memory watchpoint
-    std::string symbols;            // --symbols FILE: a .cof / .abs to take names from (instead of the content or its sidecar)
+    std::string symbols;            // --symbols FILE: a .cof / .abs / .sym to take names from (instead of the content or its sidecar)
+    std::string listing;            // --listing FILE: an rmac listing (rmac -l) for source lines in the CPU debugger
     std::string showWindow;         // dev: open a window at start: settings[-video|-input|-audio|-storage|-interface][:FILTER], states, about, cheats, library, login, achievements, keypad
     std::string theme;              // --theme system|dark|light: the colour theme for this run (not saved); "" = the saved choice
     std::string shader;             // --shader NAME|FILE|off: the shader preset for this run (not saved); "" = the setting (#1154)
@@ -298,6 +299,7 @@ public:
         bool haltAtBoot = false;
         bool sameProgram = false;      // a reload of what is loaded: the list is kept and the tool windows stay open
         bool armed = false;            // armDebugBootOnCore attached and armed it
+        bool reportListing = false;    // --listing: say what it holds once this game has loaded
         DebugCarry carry;              // the breakpoints and the watchpoint, already moved to the new build's symbols
         int moved = 0;                 // entries that followed their symbol to a new address
         std::vector<std::string> notes;   // command-line requests that could not be honoured
@@ -313,6 +315,7 @@ public:
     std::vector<std::string> devBreaks_;   // --break / --watch / --symbols, honoured at the first load
     std::string devWatch_;
     bool devSpecsPending_ = false;
+    bool devListingPending_ = false;      // --listing: read and report it at the first load
     void syncHardcoreLock();         // UI thread: gdbLockedByHardcore_ = ach.hardcoreNextGame()
     bool gdbStubOpen() const { return gdbStubOn_.load(); }   // the stub was enabled and unlocked at the last load
     discord::Presence discordPresence;   // Discord Rich Presence (discord_app.cpp); idle without an application ID
@@ -400,6 +403,7 @@ public:
     bool shaderHintShownThisRun_ = false;   // the one-time build-default filter hint (shader.hint_shown) was shown in this run
     bool themeFromCli_ = false;       // --theme was given: this run's choice is not read from / written to config.ini (ui.theme)
     bool autosaveSram = true;
+    bool closeToTray = false;  // ui.close_to_tray: hide the main window when a tray is active
     bool trayIcon = false;     // ui.tray: a tray / menu-bar icon (Settings > Interface)
     bool windowsOutside = false;   // ui.viewports: Settings / tool windows may become their own OS windows (viewports.h)
     bool keepAwake = true;     // ui.keep_awake: no screensaver / display sleep while a game runs
@@ -560,6 +564,8 @@ public:
     // ---- native-OS integration (desktop.cpp; platform/platform.h) -------------------------
     void runNativeCommand(platform::Cmd cmd, int arg);   // a native menu / tray click, from the event loop
     void presentViewports();                             // draws + presents the extra OS windows (after the main draw data)
+    bool canHideToTray() const;
+    void closeMainWindow();
     bool fromExtraWindow(const SDL_Event& e) const;
     void applyViewports();                               // ImGui multi-viewport mode to match windowsOutside + the situation (per frame)
     bool viewportsActive() const { return viewportsOn_; }

@@ -29,7 +29,7 @@
 namespace vj {
 namespace discord {
 
-extern const char* const kDownloadUrl;     // https://jaguar.provenance-emu.com/app.html
+extern const char* const kDownloadUrl;     // https://virtualjaguar.org/app.html
 extern const char* const kAssetJaguar;     // "jaguar": cartridge fallback large image
 extern const char* const kAssetJaguarCd;   // "jaguarcd": Jaguar CD fallback large image
 extern const char* const kAssetLibrary;    // "library": large image while browsing the library

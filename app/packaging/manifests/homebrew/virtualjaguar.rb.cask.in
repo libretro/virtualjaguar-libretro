@@ -6,7 +6,7 @@ cask "virtualjaguar" do
       verified: "github.com/libretro/virtualjaguar-libretro/"
   name "Virtual Jaguar"
   desc "Atari Jaguar and Jaguar CD emulator"
-  homepage "https://jaguar.provenance-emu.com/"
+  homepage "https://virtualjaguar.org/"
 
   livecheck do
     url :url

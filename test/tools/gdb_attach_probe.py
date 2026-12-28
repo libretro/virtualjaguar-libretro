@@ -17,12 +17,13 @@ virtualjaguar_gdb_stub=enabled on the given port (see
 test/tools/gdb_determinism_probe.c for a way to do that headlessly, or
 attach to a real running RetroArch/session).
 
-Deliberately does NOT assume that target is halted: attaching a GDB
-client does not stop emulation by itself (see
-GDBSockHasClientAttachEvent() in src/debug/gdbtarget.c -- it only flags
-a UI banner), so a target launched without virtualjaguar_gdb_wait, or a
-real game already past its boot halt, keeps running the whole time this
-script is connected. This script has to hold for both of those and for
+Deliberately does NOT assume that target is halted: connecting does not
+stop emulation by itself (see GDBSockHasClientAttachEvent() in
+src/debug/gdbtarget.c -- it only flags a UI banner); only this script's
+'?' does (issue #1326: a '?' on a running machine halts it and answers
+with that halt's T05 instead of S05). So a target launched without
+virtualjaguar_gdb_wait, or a real game already past its boot halt, runs
+until that point. This script has to hold for both of those and for
 a genuinely halted target (virtualjaguar_gdb_wait, or an already-hit
 breakpoint), so it never asserts that two register reads taken moments
 apart are identical -- only that each is a well-formed reply. An
@@ -30,6 +31,13 @@ earlier version of this script asserted exact equality and failed
 nondeterministically depending on how far the 68000 got between reads.
 """
 import socket, sys
+
+
+def is_stop_reply(reply: str) -> bool:
+    """`?` answers S05 when the machine is already halted; on a running
+    machine it halts it first and the answer is that halt's T05 stop
+    reply (issue #1326)."""
+    return reply == "S05" or reply.startswith("T05")
 
 def cksum(payload: bytes) -> int:
     return sum(payload) & 0xFF
@@ -81,7 +89,7 @@ def main(port: int) -> int:
     sup = send_and_check(s, "qSupported:multiprocess+", expect_ack=True)
     assert "PacketSize=" in sup, f"qSupported lacked PacketSize: {sup!r}"
 
-    assert send_and_check(s, "?", expect_ack=True) == "S05"
+    assert is_stop_reply(send_and_check(s, "?", expect_ack=True))
 
     regs = send_and_check(s, "g", expect_ack=True)
     assert len(regs) == 144, f"g returned {len(regs)} chars, want 144"
@@ -100,7 +108,7 @@ def main(port: int) -> int:
     assert send_and_check(s, "QStartNoAckMode", expect_ack=True) == "OK"
 
     # From here on, no ack byte should precede any reply.
-    assert send_and_check(s, "?", expect_ack=False) == "S05"
+    assert is_stop_reply(send_and_check(s, "?", expect_ack=False))
     # NOT compared against `regs` for equality -- see the module docstring
     # for why "nothing executing between two reads" isn't a safe premise
     # here. What the protocol does guarantee, halted or not, is a reply

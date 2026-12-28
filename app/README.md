@@ -615,7 +615,7 @@ cartridge runs, and the Core options tab is empty before the first load).
    art under their exact dat name (64 box art); of the 26 Jaguar CD titles, 12 have a snapshot
    and none a box art. (Measured against libretro-thumbnails at the pinned dat's date.)
    For Jaguar CD titles libretro-thumbnails is asked first and, on a miss, the project site's mirror
-   (`jaguar.provenance-emu.com/thumbnails/Atari - Jaguar CD/...`, box art from TheGamesDB plus title screens and snaps
+   (`virtualjaguar.org/thumbnails/Atari - Jaguar CD/...`, box art from TheGamesDB plus title screens and snaps
    made with this emulator, hosted until libretro-thumbnails has a Jaguar CD repository, issue #141 there); each
    source has its own cache folder, so mirror art never hides upstream art that appears later. A libretro-thumbnails
    miss is remembered for 30 days; a mirror miss only until the app quits, so art the site gains shows on the next
@@ -923,7 +923,7 @@ The app blocks revision mismatches and malformed/duplicate guards; legacy
 unbound `.cht` files continue to work. No community script pack is bundled.
 
 **Community cheats.** The Cheats window has a "Community cheats" section for the
-packs the project publishes at `jaguar.provenance-emu.com/cheats/` (converted from
+packs the project publishes at `virtualjaguar.org/cheats/` (converted from
 [jguffer's BigPEmu scripts](https://github.com/jguffer/BigPEmu_Scripts), credited in the
 section). Opening the window with a cartridge loaded asks the site for its pack index
 (at most every 6 hours; **Check for updates** asks at once); **Install** downloads the pack
@@ -1057,6 +1057,16 @@ add compiles a no-op, so adding a platform feature never touches the others.
 | Screensaver / display sleep | allowed in the library and while paused, blocked while a game runs | same | same (through the portal inside Flatpak) |
 | Show in Finder / Explorer | File > Show in Finder | - | opens the folder |
 
+With the tray icon enabled, **Settings > Interface > Desktop** can hide the main window to the tray or
+macOS menu bar on close. Use **Show Virtual Jaguar** to reopen it and **Quit** to exit.
+
+GitHub macOS ZIP and Windows portable installs can choose **Release** or **Nightly** under
+**Settings > Interface > Updates**. Checks can run manually, at startup, or at startup and daily
+while the app is open. Use **View downloads** to get the selected build. On macOS, the shell
+installer's `--auto-update daily` or `--auto-update weekly` can apply updates through a launch
+agent while the app is closed. Homebrew uses the same ZIP and can display these notices.
+Use Homebrew to upgrade a cask installation.
+
 **One model, many surfaces.** `src/platform/commands.cpp` builds the menus (File, Emulation, View,
 Achievements, Netplay, Window, Help, the tray and the Dock menu) from a snapshot of the app state, and
 every click is posted as an SDL user event and run by the main loop (`App::runNativeCommand`), never
@@ -1128,7 +1138,7 @@ re-encodes recordings you already have to several presets at once (ffmpeg only).
 
 **Settings > Discord** shows what you are playing on your Discord profile (Rich Presence), and the
 activity doubles as app discovery: friends see "Playing Virtual Jaguar", the game's box art, and a
-**Get Virtual Jaguar** button that opens the site's download page (`https://jaguar.provenance-emu.com/app.html`).
+**Get Virtual Jaguar** button that opens the site's download page (`https://virtualjaguar.org/app.html`).
 Discord has to be running on the same computer; nothing is sent anywhere else, and nothing is installed (the app
 speaks Discord's local RPC protocol itself, no Discord SDK).
 
@@ -1238,7 +1248,7 @@ The **Tools** menu is a set of developer windows over a private debug interface 
 Writes go to RAM freely; hardware registers need "Allow register writes"; the CD registers (`$DFFF00-$DFFFFF`) and
 `B_CMD`, `G_CTRL`, `D_CTRL`, `OLP`, `LTXD`, `RTXD` are never written from here.  Everything greys out (and closes) while
 RetroAchievements hardcore is on.  Extra app instances keep their own windows but do not dump textures.  Developers can
-open one at start-up: `--show-window memory|bitmap|palette|scanner|cpu|objects|blitter|textures|scope` (with `--screenshot`).
+open one at start-up: `--show-window memory|bitmap|palette|scanner|cpu|objects|blitter|bustimeline|textures|scope` (with `--screenshot`).
 
 ## Smoke tests
 

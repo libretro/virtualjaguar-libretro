@@ -6,7 +6,7 @@
 namespace vj {
 namespace discord {
 
-const char* const kDownloadUrl = "https://jaguar.provenance-emu.com/app.html";
+const char* const kDownloadUrl = "https://virtualjaguar.org/app.html";
 const char* const kAssetJaguar = "jaguar";
 const char* const kAssetJaguarCd = "jaguarcd";
 const char* const kAssetLibrary = "library";

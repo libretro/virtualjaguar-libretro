@@ -113,6 +113,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
+#include <unistd.h>
 
 #include "../harness/harness.h"
 
@@ -369,8 +370,13 @@ static uint32_t run_prog(uint32_t off, int32_t cycles,
 int main(int argc, char **argv)
 {
     harness_config cfg = HARNESS_CONFIG_DEFAULT;
-    harness_result res[14];
+    harness_result res[15];
     unsigned nres = 0;
+    char trace_path[256];
+    int trace_ok;
+    int (*trace_configure)(const char *, const char *, void (*)(const char *));
+    void (*trace_begin_frame)(void);
+    void (*trace_shutdown)(void);
     uint32_t fires_a, fires_b, rej_a, rej_b, ops_a, ops_b;
     uint32_t fires_c, fires_d, rej_c, rej_d, ops_c, ops_d, pc_c;
     uint32_t fires_e, fires_e2, fires_f, fires_g, fires_h, fires_i, pc_e;
@@ -579,8 +585,28 @@ int main(int argc, char **argv)
     res[nres].detail = detail_l;
     nres++;
 
+    trace_configure = (int (*)(const char *, const char *, void (*)(const char *)))
+        harness_dlsym(&cfg, "bus_trace_configure");
+    trace_begin_frame = (void (*)(void))harness_dlsym(&cfg, "bus_trace_begin_frame");
+    trace_shutdown = (void (*)(void))harness_dlsym(&cfg, "bus_trace_shutdown");
+    snprintf(trace_path, sizeof trace_path, "/tmp/vj_dsp_idle_trace_%ld.txt", (long)getpid());
+    trace_ok = trace_configure && trace_begin_frame && trace_shutdown
+            && trace_configure("1000000", trace_path, NULL);
+    if (trace_ok)
+    {
+        trace_begin_frame();
+        build_prog_a();
+        trace_ok = run_prog(PROG_A_OFF, 20000, NULL, NULL) == 0;
+        trace_shutdown();
+        remove(trace_path);
+    }
+    res[nres].status = trace_ok ? "PASS" : "FAIL";
+    res[nres].name = "dsp_idle_skip_disabled_while_bus_tracing";
+    res[nres].detail = "an otherwise admissible loop must execute every iteration during bus tracing";
+    nres++;
+
     harness_report(&cfg, res, nres);
     harness_shutdown(&cfg);
-    return (ok_a && ok_b && ok_c && ok_d && ok_e
+    return (trace_ok && ok_a && ok_b && ok_c && ok_d && ok_e
             && ok_f && ok_g && ok_h && ok_i && ok_j && ok_k && ok_l && ok_m) ? 0 : 1;
 }

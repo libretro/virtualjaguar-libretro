@@ -33,7 +33,8 @@ namespace vj {
 class CountingIface {
 public:
     enum Fn { Region, Peek, Poke, GetRegs, SetReg, DisasmRisc, Attach, Detach, BreakSet, BreakClear, HaltNext,
-              HaltedTarget, HaltReason, OpArm, OpGet, CryToRgb, BlitEnable, BlitHead, BlitGet, TexReload, FrameNo, kFns };
+              HaltedTarget, HaltReason, OpArm, OpGet, CryToRgb, BlitEnable, BlitHead, BlitGet, TexReload, FrameNo,
+              BusEnable, BusGet, kFns };
 
     explicit CountingIface(const vj_debug_iface* inner) {
         in() = inner;
@@ -64,6 +65,10 @@ public:
         VJ_CI_WRAP(blit_log_get, BlitGet);
         VJ_CI_WRAP(texreplace_reload, TexReload);
         VJ_CI_WRAP(frame_number, FrameNo);
+        if (n >= offsetof(vj_debug_iface, bus_timeline_get) + sizeof iface_.bus_timeline_get) {
+            VJ_CI_WRAP(bus_timeline_enable, BusEnable);
+            VJ_CI_WRAP(bus_timeline_get, BusGet);
+        }
 #undef VJ_CI_WRAP
     }
     CountingIface(const CountingIface&) = delete;
@@ -138,6 +143,8 @@ private:
     static int tBlitGet(unsigned i, vj_debug_blit* o) { hit(BlitGet); return in()->blit_log_get(i, o); }
     static int tTexReload() { hit(TexReload); return in()->texreplace_reload(); }
     static unsigned tFrameNo() { hit(FrameNo); return in()->frame_number(); }
+    static int tBusEnable(int on, unsigned a, unsigned b) { hit(BusEnable); return in()->bus_timeline_enable(on, a, b); }
+    static int tBusGet(vj_debug_bus_tl_frame* f, vj_debug_bus_span* o, int max) { hit(BusGet); return in()->bus_timeline_get(f, o, max); }
 
     vj_debug_iface iface_;
 };

@@ -9,6 +9,7 @@
 #include "cpuextra.h"
 #include "cpudefs.h"
 #include "inlines.h"
+#include "../core/bus_arbiter.h"
 
 
 uint16_t last_op_for_exception_3;		// Opcode of faulting instruction
@@ -56,6 +57,7 @@ void MakeFromSR(void)
 
 	regs.s = (regs.sr >> 13) & 1;
 	regs.intmask = (regs.sr >> 8) & 7;
+	bus_arbiter_irq_mask(regs.intmask);	/* RTE ends the handler */
 	SET_XFLG((regs.sr >> 4) & 1);
 	SET_NFLG((regs.sr >> 3) & 1);
 	SET_ZFLG((regs.sr >> 2) & 1);

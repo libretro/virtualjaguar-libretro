@@ -53,6 +53,13 @@ CORE_NAMES = {
 }
 
 
+
+def is_stop_reply(reply: str) -> bool:
+    """`?` answers S05 when the machine is already halted; on a running
+    machine it halts it first and the answer is that halt's T05 stop
+    reply (issue #1326)."""
+    return reply == "S05" or reply.startswith("T05")
+
 def cksum(payload: bytes) -> int:
     return sum(payload) & 0xFF
 
@@ -135,7 +142,7 @@ def main() -> int:
         # The reply to QStartNoAckMode itself is still acked (it was sent
         # while ack mode was live); nothing after it is.
         assert cmd(a, "QStartNoAckMode", True, "client A") == "OK"
-        assert cmd(a, "?", False, "client A") == "S05"
+        assert is_stop_reply(cmd(a, "?", False, "client A"))
 
         a.close()
 
@@ -154,9 +161,9 @@ def main() -> int:
         assert "PacketSize=" in sup_b, f"client B: qSupported lacked PacketSize: {sup_b!r}"
 
         # Still in ack mode for every subsequent reply, until B asks.
-        assert cmd(b, "?", True, "client B") == "S05"
+        assert is_stop_reply(cmd(b, "?", True, "client B"))
         assert cmd(b, "QStartNoAckMode", True, "client B") == "OK"
-        assert cmd(b, "?", False, "client B") == "S05"
+        assert is_stop_reply(cmd(b, "?", False, "client B"))
 
         b.close()
 

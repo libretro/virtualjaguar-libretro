@@ -39,7 +39,7 @@ read_plist() { /usr/libexec/PlistBuddy -c "Print :$1" "$plist"; }
 for setting in SUEnableAutomaticChecks SUAutomaticallyUpdate SUAllowsAutomaticUpdates; do
   [ "$(read_plist "$setting")" = false ]
 done
-[ "$(read_plist SUFeedURL)" = "https://jaguar.provenance-emu.com/updates/macos/$channel/appcast.xml" ]
+[ "$(read_plist SUFeedURL)" = "https://virtualjaguar.org/updates/macos/$channel/appcast.xml" ]
 version="$(read_plist CFBundleVersion)"
 display="$(read_plist CFBundleShortVersionString)"
 minimum="$(read_plist LSMinimumSystemVersion)"

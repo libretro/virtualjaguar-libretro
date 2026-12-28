@@ -15,6 +15,7 @@
 #include "core_job.h"
 #include "debug_session.h"
 #include "debug_views.h"
+#include "source_listing.h"
 #include "vj_debug_iface.h"
 
 namespace vj {
@@ -56,6 +57,10 @@ unsigned prevAddr(const vj_debug_iface* iface, int target, unsigned addr);
 // disasmForward mapped to the DebugViews' DisasmLine (len 0 for an invalid line).  This is the DisasmFn the CPU tool
 // installs with DebugViews::setDisasm, so the emulation thread builds the window's rows (Musashi for the 68000).
 std::vector<DisasmLine> disasmRows(const vj_debug_iface* iface, int target, unsigned addr, unsigned rows);
+// The rows as the source listing matches them (#1313): an instruction whose bytes do not cover its whole length (a GPU
+// MOVEI cut off by the end of the bus) or that could not be disassembled carries no bytes, so it breaks the context
+// instead of matching a listing line on a prefix.
+std::vector<CodeRow> listingRows(const std::vector<DisasmLine>& rows);
 
 // ---- what the window draws from ---------------------------------------------------------------------------------
 // The CPU window's two view requests (registers and listing of the tab being looked at) and the newest answers it has

@@ -34,6 +34,11 @@ const std::string& status();                                         // the wind
 bool statusIsError();
 bool gotoText(DebugSession& s, const std::string& text);              // the Go to box: an address or a symbol name
 unsigned listingTop();                                               // where the listing of the tab being looked at starts
+// The source line drawn beside the row at `addr` of the tab being looked at ("game.s:25  movei #BG,r1"), "" for none.
+std::string sourceAt(const DebugSession& s, unsigned addr);
+// A row's source label `labelW` wide at `x` in a list `width` wide: whether it is drawn, and whether the row's tooltip
+// carries it (any of it cut or left out).
+void sourceFit(float x, float labelW, float charW, float width, bool& drawn, bool& tooltip);
 // The watchpoint row's Set button: `where` as typed, indices into its length (1, 2, 4, ...) and kind (w, r, rw) lists.
 void setWatch(DebugSession& s, const std::string& where, int lenIndex, int kindIndex);
 }  // namespace cpu_test

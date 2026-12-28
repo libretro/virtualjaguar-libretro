@@ -29,6 +29,9 @@ includes memory access stalls and branch delay-slot and refill costs. A
 scoreboard wait on an external load is recorded under `score` even though it
 waits for the bus.
 
+For the same breakdown per executed instruction, with PC and disassembly,
+see the instruction trace ([`instruction-trace.md`](instruction-trace.md)).
+
 ## Per-opcode histograms
 
 `gpu_pipe_raw_by_op[64]`, `gpu_pipe_score_by_op[64]` (and the `dsp_` pair)
@@ -65,6 +68,14 @@ directly (the option path needs a frontend), resets the pipeline clock, runs
 assembled programs through the real GPU, checks that each halts, and asserts
 the scoreboard, RAW, port and flags cases. The DSP counters mirror these
 diagnostics. A dedicated DSP counter test is follow-up work.
+
+## Reading them in a normal build
+
+`GPUGetPipeCounters()` and `DSPGetPipeCounters()` (`src/tom/gpu.h`,
+`src/jerry/dsp.h`) copy these counters into a `struct RiscPipeCounters`
+(`src/core/risc_pipe_counters.h`) in any build, with no `TEST_EXPORTS`.  A
+read changes nothing.  The [Performance Adviser](perf-advisor.md) uses them
+to report stalls by cause per field.
 
 ## What a good schedule looks like
 

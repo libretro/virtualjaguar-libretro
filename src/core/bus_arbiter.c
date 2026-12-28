@@ -8,8 +8,10 @@
 
 #include "bus_arbiter.h"
 #include "bus_profile.h"
+#include "bus_trace.h"
 #include <string.h>
 #include <stdlib.h>
+#include "bus_timeline.h"
 
 struct BusArbiter busArbiter;
 
@@ -51,6 +53,12 @@ static const uint8_t dram_refresh_table[4] = { 5, 4, 4, 3 };
  * only the excess of an access over this. */
 #define M68K_BUS_CYCLE_SYSCLKS 8
 
+/* Bus timeline (bus_timeline.h): `n` 68K bus cycles, each the 68K's own
+ * 8-sysclk cycle, plus `wait_x100` sysclk-hundredths of wait states.  The
+ * BUSTL_* hooks below sit just ahead of the profiler's tallies. */
+#define BUSTL_M68K_CYCLES(n, wait_x100) \
+    BUSTL_ACCESS(BUSTL_M68K, (n) * (M68K_BUS_CYCLE_SYSCLKS * 100u) + (wait_x100))
+
 /* measured mode defaults (bus_arbiter.h): fitted to two bus probes run on
  * an NTSC Jaguar (2026-12-03): 68K loops in ROM and in DRAM with and
  * without data cycles, the same while the GPU and the DSP load from DRAM,
@@ -77,7 +85,15 @@ static const uint8_t dram_refresh_table[4] = { 5, 4, 4, 3 };
 #define MEASURED_W_ROM_X100         1180
 #define MEASURED_W_MISS_X100        450
 #define MEASURED_RISC_DSP_X100      950
-#define MEASURED_DSP_PCT            1105
+/* The DSP's ROM/DRAM access likewise.  The console ran the probe's loop
+ * at 41 clocks a turn with one DRAM long load in it (the 68K running);
+ * the gateway takes one bus transaction at a time (dsp.c,
+ * DSPPipeMemAccess), so a turn is issue 2 + grant 2 + 37.  This was 1105
+ * (88 clocks a long) while the pipeline model let two loads share the
+ * bus, twice the real cost for code that waits for its data: a DSP mixing
+ * samples from DRAM ran out of time and dropped output samples
+ * (Cybermorph's music). */
+#define MEASURED_DSP_PCT            460
 
 void bus_arbiter_init(void)
 {
@@ -221,6 +237,15 @@ static uint32_t bus_arbiter_dram_cost(uint32_t addr)
     return DRAM_PAGE_CYCLE + busArbiter.dram_row_miss;
 }
 
+/* A measured-mode GPU/DSP access is billed to the 68K (a handover) only
+ * while the halfline's RISC hold is under risc_cap: bus_arbiter_op_take()
+ * caps what it bills, so an access past the cap takes nothing from it.
+ * Read only; it changes no timing. */
+static int bus_arbiter_risc_billable(void)
+{
+    return busArbiter.risc_accum_x100 < (uint32_t)busArbiter.risc_cap * 100u;
+}
+
 uint32_t bus_arbiter_charge_access(int master, uint32_t addr)
 {
     uint32_t cost;
@@ -237,11 +262,21 @@ uint32_t bus_arbiter_charge_access(int master, uint32_t addr)
         cost *= busArbiter.contention_scale;
     if (busArbiter.measured && master == BM_GPU && (addr & 0xFFFFFF) < 0xE40000)
         cost = (cost * busArbiter.gpu_pct + 50u) / 100u;
+    if (master == BM_GPU)
+        BUSTL_ACCESS(BUSTL_GPU, cost * 100u);
     if (busArbiter.measured && master != BM_CPU && (addr & 0xFFFFFF) < 0xE40000
         && ((addr & 0xFFFFFF) < 0x200000 || (addr & 0xFFFFFF) >= 0x800000))
+    {
+        /* billed to the 68K below (op_take): the bus left it, unless the
+         * halfline's capped RISC hold is already full */
+        BUSPROF_EVENT(BUSPROF_EV_M68K_HANDOVER, bus_arbiter_risc_billable());
         busArbiter.risc_accum_x100 += busArbiter.risc_x100;
+    }
     if (master == BM_GPU)
+    {
         BUSPROF_ADD(BUSPROF_GPU_BUS, cost * 100u, 1);
+        BUSTRACE_NOTE(BT_GPU, cost * 100u);
+    }
     return cost;
 }
 
@@ -269,7 +304,9 @@ uint32_t bus_arbiter_m68k_access(uint32_t addr, uint32_t naccesses,
             uint32_t off = (10u - (busArbiter.rom_clocks < 10 ? busArbiter.rom_clocks : 10u)) * 100u;
             x100 = busArbiter.w_rom_x100 > off ? busArbiter.w_rom_x100 - off : 0u;
             x100 *= naccesses;
+            BUSTL_M68K_CYCLES(naccesses, x100);
             BUSPROF_ADD(BUSPROF_M68K_WAIT_ROM, x100, x100 ? naccesses : 0u);
+            BUSTRACE_NOTE(BT_M68K, x100);
         }
         else if (addr < 0xF00000)
         {
@@ -285,16 +322,23 @@ uint32_t bus_arbiter_m68k_access(uint32_t addr, uint32_t naccesses,
                 x100 += busArbiter.w_miss_x100;
                 busArbiter.m68k_row = row;
             }
+            BUSTL_M68K_CYCLES(naccesses, x100);
             BUSPROF_ADD(BUSPROF_M68K_WAIT_DRAM, x100, x100 ? naccesses : 0u);
+            BUSTRACE_NOTE(BT_M68K, x100);
         }
         else
         {
             x100 = per_access * 100u + busArbiter.m68k_overhead_x100;
             if (x100 <= M68K_BUS_CYCLE_SYSCLKS * 100u)
+            {
+                BUSTL_M68K_CYCLES(naccesses, 0u);
                 return 0;
+            }
             x100 -= M68K_BUS_CYCLE_SYSCLKS * 100u;
             x100 *= naccesses;
+            BUSTL_M68K_CYCLES(naccesses, x100);
             BUSPROF_ADD(BUSPROF_M68K_WAIT_IO, x100, naccesses);
+            BUSTRACE_NOTE(BT_M68K, x100);
         }
         /* carry is in sysclk x scale_pct units (see below) */
         busArbiter.m68k_sysclk_carry += x100 * scale_pct / 100u;
@@ -323,7 +367,10 @@ uint32_t bus_arbiter_m68k_access(uint32_t addr, uint32_t naccesses,
      * unaffected -- a RISC LOAD/STORE has no comparable built-in bus
      * cycle to subtract, so it still pays the full access cost. */
     if (per_access <= M68K_BUS_CYCLE_SYSCLKS)
+    {
+        BUSTL_M68K_CYCLES(naccesses, 0u);
         return 0;
+    }
     per_access -= M68K_BUS_CYCLE_SYSCLKS;
 
     if (busArbiter.contention_scale > 1)
@@ -332,11 +379,13 @@ uint32_t bus_arbiter_m68k_access(uint32_t addr, uint32_t naccesses,
     sysclks = per_access * naccesses;
     if (sysclks == 0)
         return 0;
+    BUSTL_M68K_CYCLES(naccesses, sysclks * 100u);
     BUSPROF_ADD(((addr & 0xFFFFFF) >= 0x800000 && (addr & 0xFFFFFF) < 0xE40000)
                    ? BUSPROF_M68K_WAIT_ROM
                    : (addr & 0xFFFFFF) >= 0xF00000 ? BUSPROF_M68K_WAIT_IO
                                                    : BUSPROF_M68K_WAIT_DRAM,
                 sysclks * 100u, naccesses);
+    BUSTRACE_NOTE(BT_M68K, sysclks * 100u);
 
     /* Wall sysclks -> the 68K's scaled cycle domain (cycle-domain
      * contract, bus_arbiter.h): a stock 68K cycle is 2 sysclks and the
@@ -379,7 +428,10 @@ uint32_t bus_arbiter_dsp_access(uint32_t addr, int is_long)
         first = IO_BUS_CLOCKS_ESTIMATE;   /* GPU local RAM: TOM I/O for JERRY */
     if (busArbiter.measured && addr < 0xE40000
         && (addr < 0x200000 || addr >= 0x800000))
+    {
+        BUSPROF_EVENT(BUSPROF_EV_M68K_HANDOVER, bus_arbiter_risc_billable());
         busArbiter.risc_accum_x100 += busArbiter.risc_dsp_x100 * (is_long ? 2u : 1u);
+    }
     cost = first;
     if (is_long)
     {
@@ -398,7 +450,9 @@ uint32_t bus_arbiter_dsp_access(uint32_t addr, int is_long)
      * before S1; the DSP always pays its real 1x bus cost.  Scaling it
      * too starved Doom's MiniLoop on the dspfinished handshake at
      * scales >= 10 -- a property of the stress knob, not of hardware. */
+    BUSTL_ACCESS(BUSTL_DSP, cost * 100u);
     BUSPROF_ADD(BUSPROF_DSP_BUS, cost * 100u, 1);
+    BUSTRACE_NOTE(BT_DSP, cost * 100u);
     return cost;
 }
 
@@ -436,7 +490,10 @@ uint32_t bus_arbiter_op_take(void)
         clks *= busArbiter.contention_scale;
         risc *= busArbiter.contention_scale;
     }
+    BUSTL_OP(clks - risc);
     BUSPROF_ADD(BUSPROF_OP_HOLD, (clks - risc) * 100u, clks > risc ? 1 : 0);
+    /* The OP takes the bus once a halfline, for its whole list walk. */
+    BUSPROF_EVENT(BUSPROF_EV_M68K_HANDOVER, clks > risc ? 1 : 0);
     BUSPROF_ADD(BUSPROF_RISC_HOLD, risc * 100u, risc ? 1 : 0);
     return clks;
 }
@@ -453,13 +510,60 @@ uint32_t bus_arbiter_refresh_clocks(uint32_t elapsed_sysclks)
     clks = nrefresh * busArbiter.dram_refresh_clks;
     if (busArbiter.contention_scale > 1)
         clks *= busArbiter.contention_scale;
+    BUSTL_REFRESH(elapsed_sysclks, busArbiter.refresh_clk_carry, period,
+                  nrefresh, nrefresh ? clks / nrefresh : 0u);
     BUSPROF_ADD(BUSPROF_REFRESH_HOLD, clks * 100u, nrefresh);
+    BUSPROF_EVENT(BUSPROF_EV_REFRESH, nrefresh);
+    BUSPROF_EVENT(BUSPROF_EV_M68K_HANDOVER, nrefresh);
+    if (nrefresh)
+        BUSTRACE_REFRESH(nrefresh, clks);
     return clks;
+}
+
+void bus_arbiter_irq_reset(void)
+{
+    busArbiter.m68k_irq_prio = 0;
+    busArbiter.m68k_irq_handler = M68K_HANDLER_NONE;
+}
+
+void bus_arbiter_irq_request(void)
+{
+    busArbiter.m68k_irq_prio = 1;
+    /* A new request while the handler still runs needs its own INT2. */
+    if (busArbiter.m68k_irq_handler == M68K_HANDLER_RESUMED)
+        busArbiter.m68k_irq_handler = M68K_HANDLER_RUNNING;
+}
+
+void bus_arbiter_irq_enter(void)
+{
+    /* Raised here too: a request that arrived in the previous handler
+     * before its INT2 lost its priority to that handler's RTE. */
+    busArbiter.m68k_irq_prio = 1;
+    busArbiter.m68k_irq_handler = M68K_HANDLER_RUNNING;
+}
+
+void bus_arbiter_irq_resume(void)
+{
+    if (busArbiter.m68k_irq_handler == M68K_HANDLER_NONE)
+        busArbiter.m68k_irq_prio = 0;
+    else
+        busArbiter.m68k_irq_handler = M68K_HANDLER_RESUMED;
+}
+
+void bus_arbiter_irq_mask(int intmask)
+{
+    if (busArbiter.m68k_irq_handler == M68K_HANDLER_NONE
+        || intmask >= M68K_JAGUAR_IRQ_LEVEL)
+        return;
+    if (busArbiter.m68k_irq_handler == M68K_HANDLER_RESUMED)
+        busArbiter.m68k_irq_prio = 0;
+    busArbiter.m68k_irq_handler = M68K_HANDLER_NONE;
 }
 
 /* Measured-mode savestate chunk ("BAM1"): the DRAM row the 68K last
  * used, the GPU/DSP bus time gathered since the last halfline, and
- * whether a CPU interrupt is outstanding (m68k_irq_prio).  All three
+ * whether a CPU interrupt is outstanding (m68k_irq_prio, bit 0 of the last
+ * byte) and how far its handler is (m68k_irq_handler, bits 1-2).  They all
  * change the 68K's timing from the next slice on, so a rollback that left
  * them out replayed different timing (run-ahead, netplay).  Trailing and
  * magic-guarded like the other post-v16 chunks: an older state ends in
@@ -477,7 +581,8 @@ size_t bus_arbiter_measured_state_save(uint8_t *buf)
     memcpy(buf, &magic, 4);
     memcpy(buf + 4, &busArbiter.m68k_row, 4);
     memcpy(buf + 8, &busArbiter.risc_accum_x100, 4);
-    buf[12] = busArbiter.m68k_irq_prio;
+    buf[12] = (uint8_t)((busArbiter.m68k_irq_prio ? 1 : 0)
+                        | (busArbiter.m68k_irq_handler << 1));
     return 13u;
 }
 
@@ -489,13 +594,16 @@ size_t bus_arbiter_measured_state_load(const uint8_t *buf)
     {
         busArbiter.m68k_row = 0xFFFFFFFFu;
         busArbiter.risc_accum_x100 = 0;
-        busArbiter.m68k_irq_prio = 0;
+        bus_arbiter_irq_reset();
         return 4u;
     }
     memcpy(&busArbiter.m68k_row, buf + 4, 4);
     memcpy(&busArbiter.risc_accum_x100, buf + 8, 4);
     /* A chunk written before this byte existed is followed by the
      * state's zero-filled tail: it reads as "no interrupt outstanding". */
-    busArbiter.m68k_irq_prio = buf[12] ? 1 : 0;
+    busArbiter.m68k_irq_prio = buf[12] & 1;
+    busArbiter.m68k_irq_handler = (buf[12] >> 1) & 3;
+    if (busArbiter.m68k_irq_handler > M68K_HANDLER_RESUMED)
+        busArbiter.m68k_irq_handler = M68K_HANDLER_NONE;
     return 13u;
 }

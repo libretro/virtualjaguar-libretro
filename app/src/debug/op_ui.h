@@ -19,7 +19,7 @@ class App;
 class CheatManager;
 
 struct ObjectsContext {
-    // Where video.draw() put the game picture (screen points) and the core framebuffer it shows.
+    // Where video.draw() put the game picture (screen points) and its dimensions in native TOM pixels.
     float picX = 0, picY = 0, picW = 0, picH = 0;
     unsigned frameW = 0, frameH = 0;
     bool emulationRunning = true;           // false when paused: a pending snapshot needs a frame

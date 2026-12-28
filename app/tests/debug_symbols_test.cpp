@@ -314,6 +314,109 @@ static void testSearch() {
     CHECK(symbolMatches(s, "004000"));   // the six digits the window shows
 }
 
+// Plain .sym lists (#1313).
+static void testSymbolList() {
+    auto list = [](const std::string& text, std::vector<Symbol>& out) {
+        return parseSymbolList(reinterpret_cast<const uint8_t*>(text.data()), text.size(), out);
+    };
+    std::vector<Symbol> v;
+    const std::string text =
+        "; symbols of game.s\n"
+        "# written by hand\n"
+        "\n"
+        "00802000 start\n"
+        "$802010\tloop\r\n"
+        "init = $802028\n"
+        "msg: 0x80202E      ; the greeting\n"
+        "BG equ $F00058\n"
+        "00F03000 T gpu_code\n"
+        "00004000 b score\n"
+        "ABCD DEAD\n"          // both hex: the address comes first
+        "face 0x900000\n";     // the marked one is the address
+    CHECK(list(text, v) == SymbolParse::Ok && v.size() == 9);
+    CHECK(has(v, "start", 0x802000, SymbolKind::Text));
+    CHECK(has(v, "loop", 0x802010, SymbolKind::Text));
+    CHECK(has(v, "init", 0x802028, SymbolKind::Text));
+    CHECK(has(v, "msg", 0x80202E, SymbolKind::Text));
+    CHECK(has(v, "BG", 0xF00058, SymbolKind::Abs));
+    CHECK(has(v, "gpu_code", 0xF03000, SymbolKind::Text));
+    CHECK(has(v, "score", 0x4000, SymbolKind::Bss));
+    CHECK(has(v, "DEAD", 0xABCD, SymbolKind::Text));
+    CHECK(has(v, "face", 0x900000, SymbolKind::Text));
+    // not lists
+    CHECK(list("", v) == SymbolParse::NotExecutable && v.empty());
+    CHECK(list("; only a comment\n", v) == SymbolParse::NotExecutable);
+    CHECK(list("this is prose, not a list of symbols\nat all\n", v) == SymbolParse::NotExecutable);
+    CHECK(list(std::string("\x60\x1B\x00\x00main 802000\n", 16), v) == SymbolParse::NotExecutable);   // binary
+    CHECK(list("123456789 toolong\n", v) == SymbolParse::NotExecutable);                               // > 32 bits
+    // a stray bad line among good ones is skipped
+    CHECK(list("00802000 a\n00802002 b\n?? what\n", v) == SymbolParse::Ok && v.size() == 2);
+    // the executable parser does not take text; a .cof is not a list
+    CHECK(parse(Bytes(text.begin(), text.end()), v) == SymbolParse::NotExecutable);
+    const Bytes cof = fixture("globals.cof");
+    CHECK(parseSymbolList(cof.data(), cof.size(), v) == SymbolParse::NotExecutable);
+
+    // Codex: equ / set, '=' and ':' put the name first, even when the name is all hex digits
+    CHECK(list("A equ 10\nFACE equ DEAD\nBEEF set $C0DE\nCAFE = 1234\nABCD: DEAD\n", v) == SymbolParse::Ok && v.size() == 5);
+    CHECK(has(v, "A", 0x10, SymbolKind::Abs));
+    CHECK(has(v, "FACE", 0xDEAD, SymbolKind::Abs));
+    CHECK(has(v, "BEEF", 0xC0DE, SymbolKind::Abs));
+    CHECK(has(v, "CAFE", 0x1234, SymbolKind::Text));
+    CHECK(has(v, "ABCD", 0xDEAD, SymbolKind::Text));
+    // an equate the wrong way round is not a symbol
+    CHECK(list("00802000 a\n00802002 b\n$10 equ X\n", v) == SymbolParse::Ok && v.size() == 2);
+    // a label whose value is not a number still goes the other way, as before
+    CHECK(list("00802000: main\n", v) == SymbolParse::Ok && v.size() == 1 && has(v, "main", 0x802000, SymbolKind::Text));
+
+    // Qodo: nm's undefined (U, weak w / v) and common (C: a size, not an address) entries are no symbols, so a name
+    // that only one of them gives never resolves (to zero or anything else); an unknown type letter is not nm at all.
+    CHECK(list("00802000 T main\n00000000 U missing\n         U alsomissing\n00000000 w weakref\n"
+               "00000004 C common\n00802010 t local\n00802020 W weakdef\n",
+               v) == SymbolParse::Ok && v.size() == 3);
+    CHECK(has(v, "main", 0x802000, SymbolKind::Text) && has(v, "local", 0x802010, SymbolKind::Text));
+    CHECK(has(v, "weakdef", 0x802020, SymbolKind::Text));
+    for (const Symbol& sym : v) CHECK(sym.name != "missing" && sym.name != "alsomissing" && sym.name != "weakref" && sym.name != "common");
+    CHECK(list("00000000 U missing\n         U other\n", v) == SymbolParse::NotExecutable && v.empty());
+    CHECK(list("00802000 T main\n00802002 T loop\n00802004 Q odd\n", v) == SymbolParse::Ok && v.size() == 2);
+    // Qodo: nm's read-only data (R / r), small data (G / g), small bss (S / s), weak object (V), weak symbol (W) and
+    // unique global (u) are defined addresses, not equates: each is a place, so an address inside one is shown by it
+    CHECK(list("00803000 R rodata\n00803100 r lrodata\n00803200 G sdata\n00803300 g lsdata\n00803400 S sbss\n"
+               "00803500 s lsbss\n00803600 V weakobj\n00803700 W weakfn\n00803800 u uniq\n",
+               v) == SymbolParse::Ok && v.size() == 9);
+    CHECK(has(v, "rodata", 0x803000, SymbolKind::Data) && has(v, "lrodata", 0x803100, SymbolKind::Data));
+    CHECK(has(v, "sdata", 0x803200, SymbolKind::Data) && has(v, "lsdata", 0x803300, SymbolKind::Data));
+    CHECK(has(v, "sbss", 0x803400, SymbolKind::Bss) && has(v, "lsbss", 0x803500, SymbolKind::Bss));
+    CHECK(has(v, "weakobj", 0x803600, SymbolKind::Data) && has(v, "weakfn", 0x803700, SymbolKind::Text));
+    CHECK(has(v, "uniq", 0x803800, SymbolKind::Data));
+    CHECK(list("00803000 A absval\n00803000 a lab\n", v) == SymbolParse::Ok && has(v, "absval", 0x803000, SymbolKind::Abs) &&
+          has(v, "lab", 0x803000, SymbolKind::Abs));
+    // "U" with a hex word is still an ordinary two-word entry (a symbol named U), as before
+    CHECK(list("U $802000\n", v) == SymbolParse::Ok && has(v, "U", 0x802000, SymbolKind::Text));
+    // Qodo: an undefined name that is all hex digits, padded as nm pads it, is no symbol either (not U at $DEAD)
+    CHECK(list("00802000 T main\n         U dead\n\tw beef\n         v cafe\n", v) == SymbolParse::Ok && v.size() == 1 &&
+          has(v, "main", 0x802000, SymbolKind::Text));
+    // unpadded, it is still a name and an address, as before
+    CHECK(list("U dead\n", v) == SymbolParse::Ok && v.size() == 1 && has(v, "U", 0xDEAD, SymbolKind::Text));
+
+    // Qodo: a huge list of tiny entries is refused, not loaded a symbol at a time
+    std::string many;
+    for (int i = 0; i < (1 << 20) + 1; i++) many += "0 a\n";
+    CHECK(list(many, v) == SymbolParse::NotExecutable && v.empty());
+    many.resize(many.size() - 4);
+    CHECK(list(many, v) == SymbolParse::Ok && v.size() == (1u << 20));
+
+    // Qodo: one malformed line of a million words is refused after its fourth word, not copied word by word; the
+    // lines around it still load, and a comment line of many words is still a comment
+    std::string wide = "00802000 before\n";
+    wide.reserve(wide.size() + 2000000 + 32);
+    for (int i = 0; i < 1000000; i++) wide += "a ";
+    wide += "\n00802002 after\n00802004 last\n; a comment of more than three words\n";
+    CHECK(list(wide, v) == SymbolParse::Ok && v.size() == 3);
+    CHECK(has(v, "before", 0x802000, SymbolKind::Text) && has(v, "after", 0x802002, SymbolKind::Text) &&
+          has(v, "last", 0x802004, SymbolKind::Text));
+    CHECK(list("00802000 T main extra\n", v) == SymbolParse::NotExecutable && v.empty());
+}
+
 int main() {
     testRealCoff();
     testRealAbs();
@@ -325,6 +428,7 @@ int main() {
     testTargets();
     testCanBreak();
     testSearch();
+    testSymbolList();
     std::printf("debug_symbols_test: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

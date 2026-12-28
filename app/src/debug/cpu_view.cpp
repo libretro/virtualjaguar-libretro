@@ -241,6 +241,19 @@ std::vector<DisasmLine> disasmRows(const vj_debug_iface* iface, int target, unsi
     return out;
 }
 
+std::vector<CodeRow> listingRows(const std::vector<DisasmLine>& rows) {
+    std::vector<CodeRow> out;
+    out.reserve(rows.size());
+    for (const DisasmLine& L : rows) {
+        size_t digits = 0;
+        for (char c : L.bytes)
+            if (c != ' ') digits++;
+        const bool whole = L.len != 0 && digits == 2 * (size_t)L.len;
+        out.push_back({L.addr, whole ? L.bytes : std::string()});
+    }
+    return out;
+}
+
 // ---- the window's feed -------------------------------------------------------------------------------------------
 
 void CpuFeed::want(DebugSession& s, int target, unsigned top, unsigned rows) {

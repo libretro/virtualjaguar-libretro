@@ -46,6 +46,11 @@ indent_size = unset
 [src/bios/jag*.c]
 trim_trailing_whitespace = unset
 
+# Assembler listing fixtures are verbatim rmac output: a data line pads
+# its byte column with spaces, so some lines end in whitespace.
+[app/tests/fixtures/listing/**]
+trim_trailing_whitespace = unset
+
 # libretro-common is a vendored subtree.
 [libretro-common/**]
 charset = unset

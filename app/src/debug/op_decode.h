@@ -111,13 +111,13 @@ struct OpScreenGeom {
     unsigned vdb = 0;           // $F00046
     unsigned vp = 0;            // $F0003E
     unsigned vmode = 0;         // $F00028 (PWIDTH bits 9-11)
-    unsigned frameW = 0, frameH = 0;   // the core framebuffer size the picture shows
+    unsigned frameW = 0, frameH = 0;   // native TOM dimensions before internal resolution scaling
     bool pal() const { return vp > 570; }     // NTSC VP ~523, PAL ~623
     unsigned pwidth() const { return ((vmode >> 9) & 7) + 1; }
 };
 struct OpScreenRect {
     bool valid = false;
-    float x = 0, y = 0, w = 0, h = 0;   // framebuffer pixels (may extend outside [0,frameW) x [0,frameH))
+    float x = 0, y = 0, w = 0, h = 0;   // native TOM pixels (may extend outside [0,frameW) x [0,frameH))
 };
 // First visible half-line / left HC exactly as tom.c resolves them.
 unsigned opTopVisible(const OpScreenGeom& g);

@@ -33,8 +33,12 @@
 #include "tom.h"
 #include "blit_memo.h"
 #include "bus_arbiter.h"
+#include "bus_trace.h"
 #include "../core/vjtrace.h"
+#include "../core/instr_trace.h"
+#include "../core/crash_detect.h" /* BusHazardFlagsWrite */
 #include "perf_iface.h"
+#include "hotspot.h"
 #include "gdbstub.h"
 
 // Seems alignment in loads & stores was off...
@@ -463,8 +467,53 @@ static uint32_t dspFlagsRetireDelay = 0;
 /* hardware hazard checks (virtualjaguar_hw_hazards): the delay slot being
  * run, and the places already logged */
 static uint32_t dsp_slot_pc;
-static uint64_t dspHazardSeen[64];   /* pc << 1 | kind */
+static uint64_t dspHazardSeen[64];   /* pc << 3 | kind */
 static unsigned dspHazardSeenCount;
+/* Diagnostics (test ABI): places logged per hazard kind (DSP_HZ_*) since
+ * DSPReset.  Not serialized. */
+uint32_t dsp_hazard_places[8];
+/* Per-instruction hazard checks (#1309) -- the DSP side of gpu.c's
+ * gpu_hz_pre/gpu_hz_post, which carry the citations.  All transient,
+ * reset with DSPReset and on a state load, never serialized; only
+ * 'strict' touches emulation (dspHzRestore).  A state load may drop it
+ * for the reason gpu.c gives at gpuHzPrevSlot: under strict a divide
+ * followed by a move/moveq into its register runs the slice one
+ * instruction past its budget (hzDivArmed, dsp_hz_div_owed, in every exec
+ * loop), so no savestate falls between a divide and the move behind it.  History is dropped (dsp_hz_break) on an interrupt, a GO
+ * and an option change between slices (dspHzMode). */
+#define DSP_HZ_SLOT_INDEXED  0   /* indexed load/store in a delay slot */
+#define DSP_HZ_SLOT_FLAGS    1   /* bank-switching flags store there */
+#define DSP_HZ_LATE_WRITE    2   /* move/moveq over a pending result (bug 13) */
+#define DSP_HZ_MMULT_WRITE   3   /* register write between two mmults */
+#define DSP_HZ_MMULT_EXTLOAD 4   /* mmult with an external load pending */
+#define DSP_HZ_STALE_ENABLES 5   /* GO with D_FLAGS enables never written */
+static uint32_t *dspHzPrevSlot;      /* register the previous op loads/divides into */
+static uint8_t   dspHzPrevKind;      /* 0 none, 1 local load, 2 external load, 3 divide */
+static uint8_t   dspHzMmultOpen;     /* an mmult ran, no jump since */
+static uint8_t   dspHzMmultWrote;    /* ...and a register was written after it */
+static uint32_t  dspHzMmultWritePc;
+static uint32_t *dspHzRestore;       /* strict: put the quotient back after this op */
+static uint32_t  dspHzRestoreVal;
+/* A taken jump/jr ran its delay slot through the checks (gpuHzSlotRan). */
+static uint8_t   dspHzSlotRan;
+/* hwHazards as of the last DSPExec slice; 0xFF = none since reset. */
+static uint8_t   dspHzMode = 0xFF;
+/* A taken jump's delay-slot divide under the pipeline model, which does
+ * not scoreboard it (see gpuHzSlotDiv). */
+static uint32_t *dspHzSlotDiv;
+static uint64_t  dspHzSlotDivDone;
+/* D_FLAGS has been written (any width, by anyone) since DSPReset. */
+static uint8_t   dspFlagsWritten;
+static void dsp_hazard(uint32_t pc, unsigned kind, const char *fmt, ...);
+static void dsp_hz_pre(uint32_t pc, uint32_t index);
+static void dsp_hz_post(uint32_t index);
+static void dsp_hz_clear(void);
+static void dsp_hz_break(void);
+static int  dsp_hz_div_owed(void);
+static void dsp_hz_bank_switch(int oldBank);
+static void dsp_hz_forget(void);
+static void dsp_hz_slot_pre(uint32_t pc, uint32_t index);
+static void dsp_hz_slot_post(uint32_t index);
 
 /* ------------------------------------------------------------------ *
  * DSP pipeline / external-gateway timing model (issue #313 remainder,
@@ -540,10 +589,15 @@ static uint32_t dsp_stall_scale_accum;
 
 static uint64_t dsp_pipe_clock;        /* cycles executed since reset */
 static uint64_t dsp_ext_done[2];       /* split-transaction load/store slots */
-static uint64_t dsp_gate_issue_free;   /* gateway issue-phase serialization */
+static uint64_t dsp_gate_issue_free;   /* gateway busy until: one transfer at a time */
 static uint64_t dsp_local_busy_until;  /* local load engine */
 static uint64_t dsp_reg_ready[32];     /* pending load/div result per reg */
 static uint8_t  dsp_reg_ready_ext[32]; /* nonzero = that wait is wall time */
+/* Hazard checks only (#1309): the bank a pending result was issued in,
+ * tagged at each bank switch the checks see -- see gpu_reg_ready_tag in
+ * gpu.c. */
+static uint64_t dsp_reg_ready_tag[32];
+static uint8_t  dsp_reg_ready_tag_bank[32];
 static uint8_t  dsp_pipe_prev_dest = 0xFF; /* prev instr's ALU dest, 0xFF none */
 static uint8_t  dsp_pipe_prev_flags = 0;   /* prev instr set the flags */
 
@@ -567,6 +621,10 @@ uint64_t dsp_pipe_stall_raw   = 0;
 uint64_t dsp_pipe_stall_port  = 0;
 uint64_t dsp_pipe_stall_flags = 0;
 uint64_t dsp_pipe_stall_extra = 0;
+/* The part of `score` that waited on an EXTERNAL load's data (charged
+ * as wall time, dsp_bus_stall) -- for the instruction trace, which
+ * reports the external bus/memory stall separately. */
+uint64_t dsp_pipe_stall_score_ext = 0;
 /* The same breakdown per opcode (test ABI), so a schedule author can
  * see WHICH instruction paid the stall -- mirrors gpu_pipe_*_by_op. */
 uint64_t dsp_pipe_raw_by_op[64];
@@ -574,6 +632,11 @@ uint64_t dsp_pipe_score_by_op[64];
 uint64_t dsp_pipe_issue_total = 0;
 uint64_t dsp_pipe_ticks_total = 0;
 uint64_t dsp_pipe_ext_total   = 0;
+/* Of the stalls above, the wall-time ones (system clocks): waits on the
+ * gateway and on pending external loads (risc_pipe_counters.h).  Same
+ * epoch as dsp_pipe_stall_total.  Read through DSPGetPipeCounters(). */
+static uint64_t dsp_pipe_stall_wall = 0;
+static uint64_t dsp_pipe_stall_score_wall = 0;
 
 /* Operand classification per DSP opcode.  Bit 0: field 1 names a
  * register this op reads.  Bit 1: field 2 names a register this op
@@ -626,6 +689,8 @@ void DSPPipeTimingReset(void)
 	{
 		dsp_reg_ready[i]     = 0;
 		dsp_reg_ready_ext[i] = 0;
+		dsp_reg_ready_tag[i] = 0;
+		dsp_reg_ready_tag_bank[i] = 0;
 	}
 }
 
@@ -712,7 +777,13 @@ static void DSPPipeCheckUse(uint32_t index)
 	if (wait)
 	{
 		if (wait_is_ext)
+		{
 			dsp_bus_stall += wait;
+			dsp_pipe_stall_score_ext += wait;
+			dsp_pipe_stall_wall += wait;
+			dsp_pipe_stall_score_wall += wait;	/* only a scoreboard
+								 * wait can be external */
+		}
 		else
 			dsp_pipe_core_stall += wait;
 		dsp_pipe_stall_total += wait;
@@ -742,8 +813,8 @@ static void DSPPipeCheckUse(uint32_t index)
  * space never uses the gateway (3-tick non-blocking load, engine takes
  * one op per 2 ticks); anything else is a split-transaction external
  * transfer with two pending slots, a store first drains pending loads,
- * the issue phase serializes back-to-back memops, and only USE of the
- * result (or slot exhaustion) blocks. */
+ * the gateway takes back-to-back memops one bus transaction at a time,
+ * and only USE of the result (or the gateway being busy) blocks. */
 static void DSPPipeMemAccess(uint32_t addr, int isLoad, int isLong)
 {
 	uint64_t t, t0, done;
@@ -790,11 +861,20 @@ static void DSPPipeMemAccess(uint32_t addr, int isLoad, int isLong)
 	{
 		dsp_bus_stall += (uint32_t)(t - t0);
 		dsp_pipe_stall_total += t - t0;
+		dsp_pipe_stall_wall += t - t0;
 	}
 	cost = bus_arbiter_dsp_access(addr, isLong);
 	done = t + DSP_PIPE_EXT_ISSUE + DSP_PIPE_GRANT_CLKS + cost
 	     + (isLoad ? DSP_PIPE_EXT_RETURN : 0);
-	dsp_gate_issue_free = t + DSP_PIPE_EXT_ISSUE;
+	/* The gateway is active for the whole bus transaction and takes the
+	 * next load/store only then (docs/gpu-timing-spec.md R9/R10; the DSP
+	 * gateway is the GPU's state machine, see the model header); a
+	 * load's data return overlaps it.  Same rule as GPUPipeMemAccess. */
+	dsp_gate_issue_free = t + DSP_PIPE_EXT_ISSUE + DSP_PIPE_GRANT_CLKS + cost;
+	/* Offsets from where the instruction began (the trace's `ready`),
+	 * not from t0, which already carries the scoreboard waits charged
+	 * before this access (DSPPipeCheckUse). */
+	BUSTRACE_NOTE_PIPE(BT_DSP, t - dsp_pipe_clock, done - dsp_pipe_clock);
 	slot = (dsp_ext_done[0] <= dsp_ext_done[1]) ? 0 : 1;
 	dsp_ext_done[slot] = done;
 	if (isLoad)
@@ -1047,6 +1127,12 @@ uint32_t DSPReadLong(uint32_t offset, uint32_t who/*=UNKNOWN*/)
       switch (offset)
       {
          case 0x00:
+            /* A debugger read gets the same value without the store into
+             * dsp_flags (savestate-visible); see GPUReadLong. */
+            if (who == DEBUGGER)
+               return ((dsp_flags & 0xFFFFFFF8) | ((uint32_t)dsp_flag_n << 2)
+                       | ((uint32_t)dsp_flag_c << 1) | (uint32_t)dsp_flag_z)
+                      & 0xFFFFC1FF;
             dsp_flags = (dsp_flags & 0xFFFFFFF8) | (dsp_flag_n << 2) | (dsp_flag_c << 1) | dsp_flag_z;
             return dsp_flags & 0xFFFFC1FF;
          case 0x04:
@@ -1244,14 +1330,20 @@ void DSPWriteLong(uint32_t offset, uint32_t data, uint32_t who/*=UNKNOWN*/)
       {
          case 0x00:
             {
+               uint32_t oldFlags = dsp_flags;
                /* OR, not assign: a host write to D_FLAGS must not drop
                 * an interrupt DSPSetIRQLine latched for the next
                 * instruction boundary.  Re-checking is always safe --
                 * DSPHandleIRQsNP takes nothing that is masked, disabled
                 * or not latched. */
+               /* any write sets the enables (word/byte writes come here
+                * as a read-modify-write of the whole long) */
+               dspFlagsWritten = 1;
                IMASKCleared = IMASKCleared
                   || ((dsp_flags & IMASK) && !(data & IMASK));
                dsp_flags = (data & ~IMASK) | ((data & IMASK) ? (dsp_flags & IMASK) : 0);
+               /* virtualjaguar_hw_hazards: log only, changes nothing. */
+               BusHazardFlagsWrite(DSP, oldFlags, dsp_flags, who);
                dsp_flag_z = dsp_flags & 0x01;
                dsp_flag_c = (dsp_flags >> 1) & 0x01;
                dsp_flag_n = (dsp_flags >> 2) & 0x01;
@@ -1431,7 +1523,21 @@ void DSPWriteLong(uint32_t offset, uint32_t data, uint32_t who/*=UNKNOWN*/)
                      DSPReleaseTimeslice();
 
                   if (!wasRunning)
+                  {
                      FlushDSPPipeline();
+                     /* Hazard check (#1309): see the G_CTRL case in
+                      * gpu.c.  D_FLAGS enables are bits 4-8 and 16
+                      * (INT_ENA5), JTRM v8 pp.108-109; no reset value is
+                      * given, so warned only. */
+                     if (hwHazards != HAZARDS_OFF && !dspFlagsWritten)
+                        dsp_hazard(dsp_pc, DSP_HZ_STALE_ENABLES, "DSP started with "
+                                   "the D_FLAGS interrupt enables (bits 4-8, 16) "
+                                   "never written since reset: they hold whatever "
+                                   "the boot left there until the program writes "
+                                   "D_FLAGS; warned only");
+                     /* nothing in flight from before it stopped */
+                     dsp_hz_break();
+                  }
                }
                break;
             }
@@ -1452,6 +1558,7 @@ void DSPWriteLong(uint32_t offset, uint32_t data, uint32_t who/*=UNKNOWN*/)
 void DSPUpdateRegisterBanks(void)
 {
 	int bank = (dsp_flags & REGPAGE);
+	uint32_t *was = dsp_reg;
 
 	if (dsp_flags & IMASK)
 		bank = 0;							// IMASK forces main bank to be bank 0
@@ -1460,6 +1567,13 @@ void DSPUpdateRegisterBanks(void)
 		dsp_reg = dsp_reg_bank_1, dsp_alternate_reg = dsp_reg_bank_0;
 	else
 		dsp_reg = dsp_reg_bank_0, dsp_alternate_reg = dsp_reg_bank_1;
+
+	/* Hazard checks (#1309): tag what the pipeline model still has
+	 * pending with the bank it was issued in.  Diagnostics only.  Done
+	 * with the checks off too, under the pipeline model only (see
+	 * GPUUpdateRegisterBanks). */
+	if (dsp_reg != was && vjs.gpuPipelineTiming)
+		dsp_hz_bank_switch(was == dsp_reg_bank_1);
 }
 
 /* Check for and handle any asserted DSP IRQs. */
@@ -1511,6 +1625,9 @@ void DSPHandleIRQsNP(void)
 		which = 5;
 
 	dsp_flags |= IMASK;		// Force Bank #0
+	/* Hazard checks (#1309): the vector sequence runs between the
+	 * interrupted instruction and the handler's (see GPUHandleIRQs). */
+	dsp_hz_break();
 	/* Taking an interrupt flushes the pipeline, so an un-retired D_FLAGS
 	 * store from before the vector fetch has no in-flight successor left
 	 * to shadow -- retire it rather than let it reach into the handler. */
@@ -1586,24 +1703,87 @@ bool DSPIsRunning(void)
 	return (DSP_RUNNING ? true : false);
 }
 
+/* See risc_pipe_counters.h.  A plain copy of the diagnostic counters;
+ * the emulation never reads them.  dsp_exec_opcode_count already
+ * includes delay slots. */
+void DSPGetPipeCounters(struct RiscPipeCounters *out)
+{
+	if (!out)
+		return;
+	out->opcodes     = dsp_exec_opcode_count;
+	out->delay_slots = 0;	/* included in the count, not split out */
+	out->issue       = dsp_pipe_issue_total;
+	out->ticks       = dsp_pipe_ticks_total;
+	out->stall_total = dsp_pipe_stall_total;
+	out->stall_score = dsp_pipe_stall_score;
+	out->stall_raw   = dsp_pipe_stall_raw;
+	out->stall_port  = dsp_pipe_stall_port;
+	out->stall_flags = dsp_pipe_stall_flags;
+	out->stall_extra = dsp_pipe_stall_extra;
+	out->ext         = dsp_pipe_ext_total;
+	out->stall_wall  = dsp_pipe_stall_wall;
+	out->stall_score_wall = dsp_pipe_stall_score_wall;
+	out->raw_by_op   = dsp_pipe_raw_by_op;
+	out->score_by_op = dsp_pipe_score_by_op;
+}
+
 uint8_t * DSPGetRAM(void)
 {
 	return dsp_ram_8;
 }
 
+/* The D_FLAGS register value with the live N/C/Z bits (dsp_flag_n/c/z)
+ * merged in, storing nothing -- see GPUGetFlags in src/tom/gpu.c. */
 uint32_t DSPGetFlags(void)
 {
-	return dsp_flags;
+	return (dsp_flags & 0xFFFFFFF8) | ((uint32_t)dsp_flag_n << 2)
+		| ((uint32_t)dsp_flag_c << 1) | (uint32_t)dsp_flag_z;
 }
 
-/* Write side of DSPGetFlags, added for the GDB stub (issue #652). A raw
- * poke of dsp_flags -- see GPUSetFlags in src/tom/gpu.c for why this
- * bypasses the D_FLAGS MMIO write path (interrupt-mask side effects a
- * debugger write should not trigger as a side effect of merely wanting
- * to see a different N/C/Z combination). */
+/* See dsp.h.  Pure reads: nothing here is written (the D_FLAGS and D_CTRL
+ * MMIO reads are not: the first writes the live flags back, the second
+ * runs the HLE DSPGO auto-clear). */
+void DSPDbgGetRegs(DSPDbgRegs *o) {
+	if (!o)
+		return;
+	o->flags = ((dsp_flags & 0xFFFFFFF8) | ((dsp_flag_n ? 1u : 0u) << 2) | ((dsp_flag_c ? 1u : 0u) << 1) | (dsp_flag_z ? 1u : 0u)) & 0xFFFFC1FF;
+	o->mtxc = dsp_matrix_control;
+	o->mtxa = dsp_pointer_to_matrix;
+	o->end = dsp_data_organization;
+	o->mod = dsp_modulo;
+	o->remain = dsp_remain;
+	o->divctrl = dsp_div_control;
+	o->acc_hi = (uint32_t)(int32_t)(int8_t)(uint8_t)((dsp_acc >> 32) & 0xFF);
+	o->acc_lo = (uint32_t)(dsp_acc & 0xFFFFFFFFu);
+}
+
+/* See dsp.h.  Only a store the DSP itself made opens the retire window;
+ * IMASKCleared says that store (or an earlier write not yet serviced)
+ * cleared IMASK. */
+int DSPIMaskClearPending(void)
+{
+	return (dspFlagsRetireDelay && IMASKCleared) ? 1 : 0;
+}
+
+/* Write side of DSPGetFlags, added for the GDB stub (issue #652) and
+ * used by the debug interface's set_reg.  Leaves the flags word, the
+ * live N/C/Z bits and the register bank as a host write of the same
+ * value to D_FLAGS leaves them -- see GPUSetFlags in src/tom/gpu.c for
+ * what it deliberately does not do (latch clears via the CINT strobes,
+ * IMASK set by a bus write being ignored).  An IMASK this clears arms
+ * the same deferred re-check a host write arms (IMASKCleared): nothing
+ * is dispatched here, DSPExec services it at its next boundary. */
 void DSPSetFlags(uint32_t v)
 {
-	dsp_flags = v;
+	IMASKCleared = IMASKCleared
+		|| ((dsp_flags & IMASK) && !(v & IMASK));
+	dsp_flags  = v;
+	dsp_flag_z = (uint8_t)(v & ZERO_FLAG);
+	dsp_flag_c = (uint8_t)((v & CARRY_FLAG) >> 1);
+	dsp_flag_n = (uint8_t)((v & NEGA_FLAG) >> 2);
+	DSPUpdateRegisterBanks();
+	/* the enables now hold what the debugger chose (see GPUSetFlags) */
+	dspFlagsWritten = 1;
 }
 
 /* DSPGetPC/DSPSetPC, added for the GDB stub (issue #652): dsp_pc had no
@@ -1664,6 +1844,9 @@ void DSPReset(void)
    unsigned i;
 
 	dspHazardSeenCount = 0;
+	memset(dsp_hazard_places, 0, sizeof(dsp_hazard_places));
+	dsp_hz_clear();
+	dspFlagsWritten = 0;
 	dsp_pc				  = 0x00F1B000;
 	dspgo_poll_count	  = 0;
 	dsp_load_wb_fixups	  = 0;
@@ -1676,8 +1859,11 @@ void DSPReset(void)
 	dsp_pipe_stall_port   = 0;
 	dsp_pipe_stall_flags  = 0;
 	dsp_pipe_stall_extra  = 0;
+	dsp_pipe_stall_score_ext = 0;
 	dsp_pipe_issue_total  = 0;
 	dsp_pipe_ticks_total  = 0;
+	dsp_pipe_stall_wall   = 0;
+	dsp_pipe_stall_score_wall = 0;
 	{
 		unsigned k;
 		for (k = 0; k < 64; k++)
@@ -1747,16 +1933,27 @@ int32_t DSPSliceRemaining(void)
 
 /* How far the DSP has got into the current slice, for a counter read
  * (HC, PIT) made by the DSP itself.  Negative when it is not running. */
-double DSPSliceElapsedUs(void)
+static double DSPCyclesToUs(int32_t ran)
 {
 	double tick = vjs.hardwareTypeNTSC ? RISC_CYCLE_IN_USEC : RISC_CYCLE_PAL_IN_USEC;
-	int32_t ran;
-
-	if (!dsp_in_exec)
-		return -1.0;
-	ran = dspSliceSpent + (dspExecBudget - dspExecRemaining);
 	/* Executed cycles are scaled cycles; wall time is unscaled. */
 	return (double)ran * 100.0 / (double)riscClockScalePct * tick;
+}
+
+double DSPSliceElapsedUs(void)
+{
+	if (!dsp_in_exec)
+		return -1.0;
+	return DSPCyclesToUs(dspSliceSpent + (dspExecBudget - dspExecRemaining));
+}
+
+/* The running DSPExec() call's own progress, without earlier runs' share
+ * of the slice (mirror of GPURunElapsedUs).  Negative when not running. */
+double DSPRunElapsedUs(void)
+{
+	if (!dsp_in_exec)
+		return -1.0;
+	return DSPCyclesToUs(dspExecBudget - dspExecRemaining);
 }
 
 /* Advance the DSP to the 68000's position inside the current slice.
@@ -2743,12 +2940,37 @@ static int32_t DSPIdleLoopProbe(int32_t cycles, uint32_t head, uint32_t jrAddr)
 	return cycles;
 }
 
+/* Instruction trace (instr_trace.h): the 32-bit immediate the movei
+ * that just ran executed, for the row's disassembly.  Rn after the
+ * instruction is not always that value: an external load's late
+ * write-back (issue #811, see dsp_ldx_slot) can land on the same
+ * register.  dsp_opcode_movei keeps the words it read, wherever they came
+ * from, so the trace never has to read them again.  Called only while
+ * tracing, right after the movei ran. */
+static uint32_t dsp_movei_imm = 0;
+
+static uint32_t DSPTraceMoveiImm(void)
+{
+	return dsp_movei_imm;
+}
+
 /* DSP execution core */
 
 static DSP_NOINLINE void DSPExecTimed(int32_t cycles);
 static DSP_NOINLINE void DSPExecUntimed(int32_t cycles);
-#if !defined(VJ_GDB_STUB_DISABLE_HOOKS) && !defined(VJ_GDB_STUB_DISABLE_DSP_HOOK)
+static DSP_NOINLINE void DSPExecUntimedHazards(int32_t cycles);
 static DSP_NOINLINE void DSPExecUntimedArmed(int32_t cycles);
+/* The armed loop also carries the instruction-trace hook, and is built
+ * whether or not the GDB hook is (the hot-spot profiler needs it too). */
+#define DSPExecUntimedTraced DSPExecUntimedArmed
+
+/* The GDB stub's DSP hook, unless a benchmark build compiles it out (see
+ * the Makefile).  The armed loop is built either way: the hot-spot
+ * profiler and the instruction trace need it too. */
+#if !defined(VJ_GDB_STUB_DISABLE_HOOKS) && !defined(VJ_GDB_STUB_DISABLE_DSP_HOOK)
+#define DSP_GDB_HOOK 1
+#else
+#define DSP_GDB_HOOK 0
 #endif
 
 /* Timing models (pipeline or dram_timing) run a separate loop, picked
@@ -2756,29 +2978,61 @@ static DSP_NOINLINE void DSPExecUntimedArmed(int32_t cycles);
  * dispatches are exactly develop's (issue #313 / #892).  The untimed loop
  * is itself built twice, with and without the GDB breakpoint test (issue
  * #1054, see dsp_exec_untimed.h), so the default path carries no debugger
- * code.  All loops are out of line so none can merge into, or
+ * code; the hot-spot profiler (#1314) uses the instrumented copy too.  All
+ * loops are out of line so none can merge into, or
  * re-allocate, another. */
 void DSPExec(int32_t cycles)
 {
+	/* Hazard history from before an off period or from the other mode
+	 * is stale (dspHzMode); once per slice. */
+	if (dspHzMode != (uint8_t)hwHazards)
+	{
+		dsp_hz_clear();
+		dspHzMode = (uint8_t)hwHazards;
+	}
+	/* Instruction trace (instr_trace.h): an untimed slice runs the traced
+	 * loop (the armed one when the GDB hook is built in), which carries
+	 * the trace hook and the hazard checks (gated on the option at slice
+	 * entry), so the default loop has neither.  Only frame boundaries
+	 * change instrTraceDSP. */
+	if (instrTraceDSP && !(vjs.gpuPipelineTiming || busArbiter.enabled))
+	{
+		DSPExecUntimedTraced(cycles);
+		return;
+	}
 	if (vjs.gpuPipelineTiming || busArbiter.enabled)
 		DSPExecTimed(cycles);
-#if !defined(VJ_GDB_STUB_DISABLE_HOOKS) && !defined(VJ_GDB_STUB_DISABLE_DSP_HOOK)
-	else if (gdbArmedDSP)
-		DSPExecUntimedArmed(cycles);
+#if DSP_GDB_HOOK
+	else if (gdbArmedDSP || hotspotActive)
+#else
+	else if (hotspotActive)
 #endif
+		DSPExecUntimedArmed(cycles);
+	else if (hwHazards != HAZARDS_OFF)
+		DSPExecUntimedHazards(cycles);
 	else
 		DSPExecUntimed(cycles);
 }
 
-#define DSP_UNTIMED_NAME DSPExecUntimed
-#define DSP_UNTIMED_GDB  0
+#define DSP_UNTIMED_NAME  DSPExecUntimed
+#define DSP_UNTIMED_GDB   0
+#define DSP_UNTIMED_HAZ   0
+#define DSP_UNTIMED_TRACE 0
 #include "dsp_exec_untimed.h"
 
-#if !defined(VJ_GDB_STUB_DISABLE_HOOKS) && !defined(VJ_GDB_STUB_DISABLE_DSP_HOOK)
-#define DSP_UNTIMED_NAME DSPExecUntimedArmed
-#define DSP_UNTIMED_GDB  1
+/* virtualjaguar_hw_hazards on (#1309): the same loop with the
+ * per-instruction checks compiled in, so the default path carries none. */
+#define DSP_UNTIMED_NAME  DSPExecUntimedHazards
+#define DSP_UNTIMED_GDB   0
+#define DSP_UNTIMED_HAZ   1
+#define DSP_UNTIMED_TRACE 0
 #include "dsp_exec_untimed.h"
-#endif
+
+#define DSP_UNTIMED_NAME  DSPExecUntimedArmed
+#define DSP_UNTIMED_GDB   1
+#define DSP_UNTIMED_HAZ   1
+#define DSP_UNTIMED_TRACE 1
+#include "dsp_exec_untimed.h"
 
 INLINE static void dsp_executeOpcode(uint32_t index)
 {
@@ -2969,13 +3223,18 @@ INLINE static void dsp_executeOpcode(uint32_t index)
  * that this core otherwise runs cleanly.  Each place is logged once (warn,
  * strict); strict also fails the way the console can. */
 
-/* kind: 0 an indexed load/store in a delay slot, 1 a bank-switching flags
- * store there; each (place, kind) logged once, and once the table is full
- * one note that the rest are not */
-static void dsp_hazard(uint32_t pc, unsigned kind, const char *what)
+/* kind: DSP_HZ_*; each (place, kind) logged once -- one line per rule,
+ * as gpu_hazard does, so one instruction breaking two rules logs both.
+ * Stamped with the
+ * system-clock cycle (JaguarClockCycles, at the DSP's place in the slice)
+ * and the number of instructions the DSP has run, and once the table is
+ * full one note that the rest are not */
+static void dsp_hazard(uint32_t pc, unsigned kind, const char *fmt, ...)
 {
 	unsigned i;
-	uint64_t key = ((uint64_t)pc << 1) | (kind & 1);
+	char what[256];
+	va_list ap;
+	uint64_t key = ((uint64_t)pc << 3) | (kind & 7);
 	for (i = 0; i < dspHazardSeenCount && i < 64; i++)
 		if (dspHazardSeen[i] == key)
 			return;
@@ -2988,7 +3247,298 @@ static void dsp_hazard(uint32_t pc, unsigned kind, const char *what)
 		return;
 	}
 	dspHazardSeen[dspHazardSeenCount++] = key;
-	LOG_WRN("[hazard] DSP $%06X: %s\n", (unsigned)pc, what);
+	dsp_hazard_places[kind & 7]++;
+	va_start(ap, fmt);
+	vsnprintf(what, sizeof(what), fmt, ap);
+	va_end(ap);
+	/* %.0f for the 64-bit cycle: see gpu_hazard */
+	LOG_WRN("[hazard] DSP $%06X (cycle %.0f, instruction %u): %s\n",
+	        (unsigned)pc, (double)JaguarClockCycles(DSP),
+	        (unsigned)dsp_exec_opcode_count, what);
+}
+
+/* ---- per-instruction checks (#1309) ----
+ * The DSP side of gpu_hz_pre / gpu_hz_post in src/tom/gpu.c, which carry
+ * the citations for each rule (TOM/JERRY bug 13 applies "to both Tom &
+ * Jerry", JTRM v8 p.136; the MMULT allegations of p.140 are made of both
+ * RISCs).  Run around each instruction the exec loops dispatch while the
+ * option is on, and around a taken jump/jr's delay-slot instruction
+ * (dsp_hz_slot_pre / dsp_hz_slot_post).  Opcode numbers differ from the
+ * GPU's in places: no loadp (42 is sat32s here). */
+#define DSP_HZ_WRITES_REG(index) \
+	((dsp_pipe_flags[(index)] & 4) || (index) == 36)
+#define DSP_HZ_IS_LOAD(index) \
+	(((index) >= 39 && (index) <= 41) || (index) == 43 || (index) == 44 \
+	 || (index) == 58 || (index) == 59)
+
+/* The pending result for register number `r` is the live bank's (see
+ * gpu_hz_ready_live). */
+static int dsp_hz_ready_live(uint32_t r)
+{
+	int live = (dsp_reg == dsp_reg_bank_1);
+	if (dsp_reg_ready_tag[r] == dsp_reg_ready[r])
+		return dsp_reg_ready_tag_bank[r] == live;
+	return 1;
+}
+
+/* A result still pending when a savestate was loaded: issued before the
+ * load, so never the live bank's (see gpu_hz_forget). */
+#define DSP_HZ_TAG_PRELOAD 2
+
+static int dsp_hz_ready_preload(uint32_t r)
+{
+	return dsp_reg_ready_tag[r] == dsp_reg_ready[r]
+	    && dsp_reg_ready_tag_bank[r] == DSP_HZ_TAG_PRELOAD;
+}
+
+/* DSPStateLoad: retag what the pipeline model still has pending as
+ * issued before the load and drop the earlier run's bank tags
+ * (diagnostic state only, see gpu_hz_forget). */
+static void dsp_hz_forget(void)
+{
+	unsigned r;
+	for (r = 0; r < 32; r++)
+	{
+		if (dsp_reg_ready[r] > dsp_pipe_clock)
+		{
+			dsp_reg_ready_tag[r]      = dsp_reg_ready[r];
+			dsp_reg_ready_tag_bank[r] = DSP_HZ_TAG_PRELOAD;
+		}
+		else
+		{
+			dsp_reg_ready_tag[r]      = 0;
+			dsp_reg_ready_tag_bank[r] = 0;
+		}
+	}
+}
+
+/* DSPUpdateRegisterBanks switched away from bank `oldBank`. */
+static void dsp_hz_bank_switch(int oldBank)
+{
+	unsigned r;
+	for (r = 0; r < 32; r++)
+		if (dsp_reg_ready[r] > dsp_pipe_clock
+		    && dsp_reg_ready_tag[r] != dsp_reg_ready[r])
+		{
+			dsp_reg_ready_tag[r]      = dsp_reg_ready[r];
+			dsp_reg_ready_tag_bank[r] = (uint8_t)(oldBank ? 1 : 0);
+		}
+}
+
+static void dsp_hz_pre(uint32_t pc, uint32_t index)
+{
+	uint32_t p1 = dsp_opcode_first_parameter;
+	uint32_t p2 = dsp_opcode_second_parameter;
+	unsigned kind;
+	int r, extPending;
+
+	/* 1. bug 13: move/moveq over a load or divide result still to come.
+	 * ALU, mult/imult, imacn/resmac and mmult results are not reported:
+	 * none is held by the scoreboard, so none lands after a later move
+	 * (gpu-timing-spec R1, R2, R17; the full reasoning is at gpu_hz_pre). */
+	if ((index == 34 && p1 != p2) || index == 35)
+	{
+		kind = 0;
+		if (dspHzPrevKind && dspHzPrevSlot == &dsp_reg[p2])
+			kind = dspHzPrevKind;
+		else if (vjs.gpuPipelineTiming && dsp_reg_ready[p2] > dsp_pipe_clock
+		         && dsp_hz_ready_live(p2))
+			kind = 4;   /* not right after it: #811 does not cover it */
+		else if (vjs.gpuPipelineTiming && dspHzSlotDiv == &dsp_reg[p2]
+		         && dspHzSlotDivDone > dsp_pipe_clock)
+			kind = 4;   /* a delay slot's divide, see dspHzSlotDiv */
+		switch (kind)
+		{
+			case 1:
+				dsp_hazard(pc, DSP_HZ_LATE_WRITE, "%s overwrites r%u while a local load "
+				           "into it is still pending: the load can land after it "
+				           "(TOM/JERRY bug 13, JTRM v8 p.136); warned only",
+				           index == 35 ? "moveq" : "move", (unsigned)p2);
+				break;
+			case 2:
+				dsp_hazard(pc, DSP_HZ_LATE_WRITE, "%s overwrites r%u while an external "
+				           "load into it is still pending: the load data lands after "
+				           "it (TOM/JERRY bug 13, JTRM v8 p.136), as this core already "
+				           "runs it for the instruction right after the load",
+				           index == 35 ? "moveq" : "move", (unsigned)p2);
+				break;
+			case 3:
+				dsp_hazard(pc, DSP_HZ_LATE_WRITE, "%s overwrites r%u right after a divide "
+				           "into it: the quotient is written back after it (no "
+				           "scoreboard on writes, JTRM v8 p.35; TOM/JERRY bug 13, "
+				           "p.136)%s", index == 35 ? "moveq" : "move", (unsigned)p2,
+				           hwHazards == HAZARDS_STRICT ? " -- strict: the quotient wins" : "");
+				if (hwHazards == HAZARDS_STRICT)
+				{
+					dspHzRestore    = &dsp_reg[p2];
+					dspHzRestoreVal = dsp_reg[p2];
+				}
+				break;
+			case 4:
+				dsp_hazard(pc, DSP_HZ_LATE_WRITE, "%s overwrites r%u while a load or "
+				           "divide into it is still pending (pipeline model): that "
+				           "result can land after it (TOM/JERRY bug 13, JTRM v8 "
+				           "p.136); warned only", index == 35 ? "moveq" : "move",
+				           (unsigned)p2);
+				break;
+			default:
+				break;
+		}
+	}
+
+	/* a read of the slot divide's register waits for the quotient; an
+	 * indexed store's data read (bit 3) is not scoreboarded and does not.
+	 * Field 1 is compared as DSPPipeCheckUse() does: a read (bit 0) or
+	 * an indexed op's immediate taken as a register (bit 4). */
+	if (dspHzSlotDiv
+	    && (((dsp_pipe_flags[index] & 17) && dspHzSlotDiv == &dsp_reg[p1])
+	        || ((dsp_pipe_flags[index] & 10) == 2
+	            && dspHzSlotDiv == &dsp_reg[p2])))
+		dspHzSlotDiv = NULL;
+
+	if (index == 54)
+	{
+		/* 2. register write between two mmults (unconfirmed, warned only) */
+		if (dspHzMmultOpen && dspHzMmultWrote)
+			dsp_hazard(pc, DSP_HZ_MMULT_WRITE, "mmult after a register write "
+			           "($%06X) since the previous mmult: reported to hang the "
+			           "RISC (JTRM v8 p.140, unconfirmed); warned only",
+			           (unsigned)dspHzMmultWritePc);
+		/* 3. mmult with an external load still pending (warned only) */
+		extPending = (dspHzPrevKind == 2);
+		if (!extPending && vjs.gpuPipelineTiming)
+			for (r = 0; r < 32; r++)
+				if (dsp_reg_ready_ext[r] && dsp_reg_ready[r] > dsp_pipe_clock
+				    && !dsp_hz_ready_preload((uint32_t)r))
+				{
+					extPending = 1;
+					break;
+				}
+		if (extPending)
+			dsp_hazard(pc, DSP_HZ_MMULT_EXTLOAD, "mmult while an external load is "
+			           "still pending: the result can be wrong now and then "
+			           "(JTRM v8 p.140, Software Reference: no LOAD before MMULT); "
+			           "warned only");
+		dspHzMmultOpen  = 1;
+		dspHzMmultWrote = 0;
+	}
+	else if (dspHzMmultOpen)
+	{
+		if (index == 52 || index == 53)
+			dspHzMmultOpen = 0;
+		else if (!dspHzMmultWrote && DSP_HZ_WRITES_REG(index))
+		{
+			dspHzMmultWrote   = 1;
+			dspHzMmultWritePc = pc;
+		}
+	}
+}
+
+/* After instruction `index` ran (dsp_ldx_slot still says whether a load
+ * went through the external gateway). */
+static void dsp_hz_post(uint32_t index)
+{
+	if (dspHzRestore)
+	{
+		*dspHzRestore = dspHzRestoreVal;
+		dspHzRestore  = NULL;
+	}
+	if (dspHzSlotRan)
+	{
+		/* a taken jump/jr: its delay slot left what the target sees */
+		dspHzSlotRan = 0;
+		return;
+	}
+	if (DSP_HZ_IS_LOAD(index))
+	{
+		dspHzPrevKind = dsp_ldx_slot ? 2 : 1;
+		dspHzPrevSlot = &dsp_reg[dsp_opcode_second_parameter];
+	}
+	else if (index == 21)
+	{
+		dspHzPrevKind = 3;
+		dspHzPrevSlot = &dsp_reg[dsp_opcode_second_parameter];
+	}
+	else
+	{
+		dspHzPrevKind = 0;
+		dspHzPrevSlot = NULL;
+	}
+}
+
+/* Strict: is the instruction about to run (at dsp_pc) a move/moveq into
+ * the register of the divide just run (gpu.c gpu_hz_div_owed)?  Only then
+ * does a DSP exec loop run it past the slice budget (hzDivArmed).  Code
+ * outside local RAM is read without side effects (JaguarPeekCodeWord);
+ * where it cannot be, the next instruction is run anyway, so a state saved
+ * between slices cannot lose the divide's history. */
+static int dsp_hz_div_owed(void)
+{
+	uint32_t off, n, p1, p2;
+	uint16_t op;
+
+	if (dspHzPrevKind != 3 || hwHazards != HAZARDS_STRICT)
+		return 0;
+	if (dsp_pc >= DSP_WORK_RAM_BASE && dsp_pc < DSP_WORK_RAM_BASE + 0x2000 - 1)
+	{
+		off = dsp_pc - DSP_WORK_RAM_BASE;
+		op  = ((uint16_t)dsp_ram_8[off] << 8) | (uint16_t)dsp_ram_8[off + 1];
+	}
+	else if (!JaguarPeekCodeWord(dsp_pc, &op))
+		return 1;
+	n   = op >> 10;
+	p1  = (op >> 5) & 0x1F;
+	p2  = op & 0x1F;
+	if (!((n == 34 && p1 != p2) || n == 35))
+		return 0;
+	return dspHzPrevSlot == &dsp_reg[p2];
+}
+
+/* Forget the history (interrupt, GO, option change); see gpu_hz_break. */
+static void dsp_hz_break(void)
+{
+	dspHzPrevSlot     = NULL;
+	dspHzPrevKind     = 0;
+	dspHzMmultOpen    = 0;
+	dspHzMmultWrote   = 0;
+	dspHzMmultWritePc = 0;
+	dspHzSlotRan      = 0;
+	dspHzSlotDiv      = NULL;
+}
+
+static void dsp_hz_clear(void)
+{
+	dsp_hz_break();
+	dspHzRestore      = NULL;
+	dspHzRestoreVal   = 0;
+}
+
+/* Around a taken jump/jr's delay slot -- see gpu_hz_slot_pre/post. */
+static void dsp_hz_slot_pre(uint32_t pc, uint32_t index)
+{
+	if (hwHazards == HAZARDS_OFF)
+		return;
+	dspHzPrevKind = 0;
+	dspHzPrevSlot = NULL;
+	dsp_hz_pre(pc, index);
+}
+
+static void dsp_hz_slot_post(uint32_t index)
+{
+	if (hwHazards == HAZARDS_OFF)
+		return;
+	dsp_hz_post(index);
+	dspHzSlotRan = 1;
+	if (index == 21 && vjs.gpuPipelineTiming)
+	{
+		/* The clock moves only once the branch is done: the branch's
+		 * own tick, the slot's, and the waits charged so far (the slot
+		 * divide's own wait for its operands included) come before the
+		 * divide issues. */
+		dspHzSlotDiv     = &dsp_reg[dsp_opcode_second_parameter];
+		dspHzSlotDivDone = dsp_pipe_clock + 2u + (uint64_t)dsp_bus_stall
+		                 + dsp_pipe_core_stall + DSP_PIPE_DIV_TICKS;
+	}
 }
 
 /* A taken branch's delay slot is about to run (index: its opcode).
@@ -3002,7 +3552,7 @@ static void dsp_slot_check(uint32_t index)
 		return;
 	if (index == 43 || index == 44 || index == 49 || index == 50
 	    || (index >= 58 && index <= 61))
-		dsp_hazard(dsp_slot_pc, 0, "indexed load/store in a jump's delay slot "
+		dsp_hazard(dsp_slot_pc, DSP_HZ_SLOT_INDEXED, "indexed load/store in a jump's delay slot "
 		           "with interrupts enabled (JTRM v8 p.140)");
 }
 
@@ -3028,7 +3578,7 @@ static void dsp_flags_redirect(void)
 		after = (dsp_flags & IMASK) ? 0 : ((dsp_flags & REGPAGE) ? 1 : 0);
 		if (now != after)
 		{
-			dsp_hazard(dsp_slot_pc, 1, "D_FLAGS store in a taken jump's delay slot "
+			dsp_hazard(dsp_slot_pc, DSP_HZ_SLOT_FLAGS, "D_FLAGS store in a taken jump's delay slot "
 			           "switches the register bank: the target can run in the old "
 			           "bank (JTRM v8 p.140)");
 			if (hwHazards == HAZARDS_STRICT)
@@ -3045,6 +3595,18 @@ static void dsp_flags_redirect(void)
 }
 
 // DSP opcode handlers
+
+/* A taken jump/jr's delay slot while the hot-spot profiler counts (the
+ * untimed handlers below): run it, then count it at its own PC.  Nothing
+ * charges stall ticks on this path.  Out of line, so the handlers keep
+ * their shape with the profiler off. */
+static DSP_NOINLINE void dsp_delay_slot_counted(uint32_t ds_index)
+{
+	uint32_t ds_pc = dsp_pc - 2;
+
+	dsp_executeOpcode(ds_index);
+	hotspot_risc_slot(HOTSPOT_DSP, ds_pc, 0u, 0u);
+}
 
 /* There is a problem here with interrupt handlers the JUMP and JR instructions that
  * can cause trouble because an interrupt can occur *before* the instruction following the
@@ -3064,6 +3626,7 @@ INLINE static void dsp_opcode_jump(void)
 		uint32_t delayed_pc = RM;
 		uint16_t ds_opcode;
 		uint32_t ds_index;
+		uint32_t ds_pc;
 		/* The delay slot is the second instruction behind such a store,
 		 * past the retire window: commit the switch before it runs. */
 		if (dspFlagsRetireDelay)
@@ -3086,9 +3649,18 @@ INLINE static void dsp_opcode_jump(void)
 		dsp_slot_check(ds_index);
 		dsp_opcode_first_parameter  = (ds_opcode >> 5) & 0x1F;
 		dsp_opcode_second_parameter = ds_opcode & 0x1F;
+		ds_pc = dsp_pc;
 		dsp_pc += 2;
 		dsp_exec_opcode_count++;
-		dsp_executeOpcode(ds_index);
+		dsp_hz_slot_pre(ds_pc, ds_index);    /* hazard checks (#1309) */
+		/* Hot-spot profiler (hotspot.h): the exec loop never sees the
+		 * slot, so it is counted here.  One never-taken branch when
+		 * off. */
+		if (hotspotActive)
+			dsp_delay_slot_counted(ds_index);
+		else
+			dsp_executeOpcode(ds_index);
+		dsp_hz_slot_post(ds_index);
 		dsp_pc = delayed_pc;
 		/* Refilling the pipeline from the branch target costs enough
 		 * cycles that a D_FLAGS store the delay slot just issued reaches
@@ -3110,6 +3682,7 @@ INLINE static void dsp_opcode_jr(void)
 		int32_t delayed_pc = dsp_pc + (offset * 2);
 		uint16_t ds_opcode;
 		uint32_t ds_index;
+		uint32_t ds_pc;
 		dsp_jr_taken++;			/* idle-skip exit-branch check (#952) */
 		/* Same retire-window commits as dsp_opcode_jump. */
 		if (dspFlagsRetireDelay)
@@ -3131,9 +3704,18 @@ INLINE static void dsp_opcode_jr(void)
 		dsp_slot_check(ds_index);
 		dsp_opcode_first_parameter  = (ds_opcode >> 5) & 0x1F;
 		dsp_opcode_second_parameter = ds_opcode & 0x1F;
+		ds_pc = dsp_pc;
 		dsp_pc += 2;
 		dsp_exec_opcode_count++;
-		dsp_executeOpcode(ds_index);
+		dsp_hz_slot_pre(ds_pc, ds_index);    /* hazard checks (#1309) */
+		/* Hot-spot profiler (hotspot.h): the exec loop never sees the
+		 * slot, so it is counted here.  One never-taken branch when
+		 * off. */
+		if (hotspotActive)
+			dsp_delay_slot_counted(ds_index);
+		else
+			dsp_executeOpcode(ds_index);
+		dsp_hz_slot_post(ds_index);
 		dsp_pc = delayed_pc;
 		/* Same branch-target pipeline refill as dsp_opcode_jump. */
 		dsp_flags_redirect();
@@ -3427,7 +4009,9 @@ INLINE static void dsp_opcode_load_r15_indexed(void)
 INLINE static void dsp_opcode_movei(void)
 {
 	// This instruction is followed by 32-bit value in LSW / MSW format...
-	RN = (uint32_t)DSPReadWord(dsp_pc, DSP) | ((uint32_t)DSPReadWord(dsp_pc + 2, DSP) << 16);
+	/* Kept for the instruction trace (DSPTraceMoveiImm). */
+	dsp_movei_imm = (uint32_t)DSPReadWord(dsp_pc, DSP) | ((uint32_t)DSPReadWord(dsp_pc + 2, DSP) << 16);
+	RN = dsp_movei_imm;
 	dsp_pc += 4;
 }
 
@@ -4861,6 +5445,17 @@ size_t DSPStateLoad(const uint8_t *buf)
 
    STATE_LOAD_VAR(buf, prevR1);
 
+   /* Hazard checks (#1309): not in the state, and nothing that changes
+    * emulation is lost by that (no savestate falls between a strict
+    * divide and the move behind it, see dspHzPrevSlot).  A loaded state
+    * counts as having set D_FLAGS, so the stale-enables check does not
+    * fire on it.  What the pipeline model still has pending came from the
+    * run before the load and is not reported against the loaded program
+    * (dsp_hz_forget). */
+   dsp_hz_clear();
+   dsp_hz_forget();
+   dspFlagsWritten = 1;
+
    return (size_t)(buf - start);
 }
 
@@ -4932,6 +5527,24 @@ static void dsp_executeOpcodeT(uint32_t index)
 	dsp_executeOpcode(index);
 }
 
+/* dsp_delay_slot_counted() for the timed handlers below: the interlock
+ * check and the slot as they run them, then the slot counted with the
+ * stall ticks charged while it ran.  Its issue tick, which the handler
+ * charges to the branch under the pipeline model, is taken off the branch
+ * too (hotspot_risc_slot()). */
+static DSP_NOINLINE void dsp_delay_slot_counted_t(uint32_t ds_index, int dsTimed)
+{
+	uint32_t ds_pc  = dsp_pc - 2;
+	uint32_t stall0 = dsp_bus_stall + dsp_pipe_core_stall;
+
+	if (dsTimed)
+		DSPPipeCheckUse(ds_index);
+	dsp_executeOpcodeT(ds_index);
+	hotspot_risc_slot(HOTSPOT_DSP, ds_pc,
+	                  dsp_bus_stall + dsp_pipe_core_stall - stall0,
+	                  dsTimed ? 1u : 0u);
+}
+
 /* dsp_opcode_jump() plus the model's delay-slot accounting: the inlined
  * delay slot is never charged by the exec loop, and a taken JUMP adds
  * ~2 dead refill ticks (R12).  Pipeline model only, as before. */
@@ -4945,6 +5558,7 @@ static void dsp_opcode_jump_t(void)
 		uint32_t delayed_pc = RM;
 		uint16_t ds_opcode;
 		uint32_t ds_index;
+		uint32_t ds_pc;
 		int dsTimed = (dsp_mem_timed == 2);
 
 		if (dspFlagsRetireDelay)
@@ -4963,11 +5577,21 @@ static void dsp_opcode_jump_t(void)
 		dsp_slot_check(ds_index);
 		dsp_opcode_first_parameter  = (ds_opcode >> 5) & 0x1F;
 		dsp_opcode_second_parameter = ds_opcode & 0x1F;
+		ds_pc = dsp_pc;
 		dsp_pc += 2;
 		dsp_exec_opcode_count++;
-		if (dsTimed)
-			DSPPipeCheckUse(ds_index);
-		dsp_executeOpcodeT(ds_index);
+		dsp_hz_slot_pre(ds_pc, ds_index);    /* hazard checks (#1309) */
+		/* Hot-spot profiler (hotspot.h): counted here, see
+		 * dsp_delay_slot_counted_t().  One never-taken branch when off. */
+		if (hotspotActive)
+			dsp_delay_slot_counted_t(ds_index, dsTimed);
+		else
+		{
+			if (dsTimed)
+				DSPPipeCheckUse(ds_index);
+			dsp_executeOpcodeT(ds_index);
+		}
+		dsp_hz_slot_post(ds_index);
 		if (dsTimed)
 		{
 			dsp_pipe_core_stall += 1u + 2u;
@@ -4991,6 +5615,7 @@ static void dsp_opcode_jr_t(void)
 		int32_t delayed_pc = dsp_pc + (offset * 2);
 		uint16_t ds_opcode;
 		uint32_t ds_index;
+		uint32_t ds_pc;
 		int dsTimed = (dsp_mem_timed == 2);
 
 		if (dspFlagsRetireDelay)
@@ -5009,11 +5634,21 @@ static void dsp_opcode_jr_t(void)
 		dsp_slot_check(ds_index);
 		dsp_opcode_first_parameter  = (ds_opcode >> 5) & 0x1F;
 		dsp_opcode_second_parameter = ds_opcode & 0x1F;
+		ds_pc = dsp_pc;
 		dsp_pc += 2;
 		dsp_exec_opcode_count++;
-		if (dsTimed)
-			DSPPipeCheckUse(ds_index);
-		dsp_executeOpcodeT(ds_index);
+		dsp_hz_slot_pre(ds_pc, ds_index);    /* hazard checks (#1309) */
+		/* Hot-spot profiler (hotspot.h): counted here, see
+		 * dsp_delay_slot_counted_t().  One never-taken branch when off. */
+		if (hotspotActive)
+			dsp_delay_slot_counted_t(ds_index, dsTimed);
+		else
+		{
+			if (dsTimed)
+				DSPPipeCheckUse(ds_index);
+			dsp_executeOpcodeT(ds_index);
+		}
+		dsp_hz_slot_post(ds_index);
 		if (dsTimed)
 		{
 			dsp_pipe_core_stall += 1u + 3u;
@@ -5033,11 +5668,14 @@ static DSP_NOINLINE void DSPExecTimed(int32_t cycles)
 {
 	int gdbArmedSlice;
 	int pipeTiming;
+	int hazOn;
+	int hzDivArmed = 0;   /* strict: a divide's quotient is still owed */
 	uint32_t riscScale;
 	uint32_t *ldxArmed = NULL;
 	uint32_t ldxVal = 0, ldxPc = 0;
 	uint32_t *divArmed = NULL;
 	uint32_t divOld = 0, divPc = 0;
+	int traceSlice;   /* instruction trace, cached per slice */
 
 #ifdef DSP_SINGLE_STEPPING
 	if (dsp_control & 0x18)
@@ -5057,6 +5695,7 @@ static DSP_NOINLINE void DSPExecTimed(int32_t cycles)
 	dsp_mem_timed = vjs.gpuPipelineTiming ? 2 : 1;
 	pipeTiming = (dsp_mem_timed == 2);
 	riscScale  = riscClockScalePct;
+	hazOn      = (hwHazards != HAZARDS_OFF);
 
 	/* The #569 idle-loop probe is never active here: its gate already
 	 * excludes both timing options.  Its per-call statics are reset as
@@ -5066,8 +5705,11 @@ static DSP_NOINLINE void DSPExecTimed(int32_t cycles)
 	idleMemoCount  = 0;
 	idleMemoNext   = 0;
 	dsp_ldx_slot   = NULL;
+	traceSlice     = instrTraceDSP;
 
-	while ((cycles > 0 || ldxArmed || divArmed) && DSP_RUNNING)
+	/* hzDivArmed: a strict divide/move pair never straddles a slice
+	 * either (#1309, see dspHzPrevSlot). */
+	while ((cycles > 0 || ldxArmed || divArmed || hzDivArmed) && DSP_RUNNING)
 	{
 		uint16_t opcode;
 		uint32_t index;
@@ -5081,6 +5723,15 @@ static DSP_NOINLINE void DSPExecTimed(int32_t cycles)
 		{
 			DSPHandleIRQsNP();
 			IMASKCleared = false;
+			/* A vector drops the history (#1309): the move a strict
+			 * divide waited for is not next any more, and an exhausted
+			 * slice does not run the handler's first instruction. */
+			if (hzDivArmed)
+			{
+				hzDivArmed = dsp_hz_div_owed();
+				if (!hzDivArmed && cycles <= 0 && !ldxArmed && !divArmed)
+					break;
+			}
 		}
 
 		/* PC escape bail-out -- see DSPExec. */
@@ -5121,6 +5772,9 @@ static DSP_NOINLINE void DSPExecTimed(int32_t cycles)
 			dsp_pipe_core_stall = 0;
 			DSPPipeCheckUse(index);
 		}
+		/* Hardware hazard checks (#1309) */
+		if (hazOn)
+			dsp_hz_pre(pcThis, index);
 		if (divArmed && pcThis == divPc
 		      && &dsp_reg[dsp_opcode_second_parameter] == divArmed)
 		{
@@ -5147,10 +5801,18 @@ static DSP_NOINLINE void DSPExecTimed(int32_t cycles)
 			dsp_executeOpcodeT(index);
 			divArmed = NULL;
 		}
-		/* Model hook: timed slice deduction. */
-		cycles -= DSPTimedCharge(index, riscScale);
-
-		/* Issue #811 late load write-back -- see DSPExec. */
+		/* Hot-spot profiler (hotspot.h), before DSPTimedCharge() clears
+		 * the stall ticks this instruction was charged. */
+		HOTSPOT_RISC_PC(HOTSPOT_DSP, pcThis, dsp_bus_stall + dsp_pipe_core_stall);
+		if (hazOn)
+		{
+			dsp_hz_post(index);
+			hzDivArmed = dsp_hz_div_owed();
+		}
+		/* Issue #811 late load write-back -- see DSPExec.  Ahead of the
+		 * slice deduction (neither reads what the other writes), so the
+		 * trace hook between them sees the register the next instruction
+		 * sees and the stalls DSPTimedCharge() is about to clear. */
 		if (ldxArmed)
 		{
 			if (pcThis == ldxPc
@@ -5166,6 +5828,27 @@ static DSP_NOINLINE void DSPExecTimed(int32_t cycles)
 			ldxArmed = DSPLoadOverwritePeek(&ldxVal, &ldxPc);
 			dsp_ldx_slot = NULL;
 		}
+		/* Model hook: timed slice deduction. */
+		if (traceSlice)
+		{
+			/* Instruction trace: one never-taken branch when off.  The
+			 * stalls are read before DSPTimedCharge() clears them, and
+			 * the trace is given what it charged, so its cycles match
+			 * the slice deduction at any clock scale. */
+			uint32_t base = pipeTiming ? 1u : (uint32_t)dsp_opcode_cycles[index];
+			uint32_t bus  = dsp_bus_stall;
+			/* DSPTimedCharge() charges the core stall only under the
+			 * pipeline model (none accrues without it). */
+			uint32_t core = pipeTiming ? dsp_pipe_core_stall : 0u;
+			int32_t  cost = DSPTimedCharge(index, riscScale);
+			cycles -= cost;
+			instr_trace_record(ITRACE_CPU_DSP, pcThis, dsp_pc, opcode,
+			                   dsp_reg[opcode & 0x1F],
+			                   index == 38 ? DSPTraceMoveiImm() : 0u,
+			                   base, bus, (uint32_t)cost - base - core, core);
+		}
+		else
+			cycles -= DSPTimedCharge(index, riscScale);
 
 		/* D_FLAGS retire -- see DSPExec. */
 		if (dspFlagsRetireDelay)
@@ -5175,6 +5858,11 @@ static DSP_NOINLINE void DSPExecTimed(int32_t cycles)
 				DSPUpdateRegisterBanks();
 		}
 	}
+
+	/* A strict divide still owed (the loop left early) is dropped, so
+	 * none outlives the slice. */
+	if (hzDivArmed)
+		dsp_hz_break();
 
 	dsp_in_exec--;
 

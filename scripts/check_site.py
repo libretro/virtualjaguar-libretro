@@ -31,10 +31,10 @@ import sys
 import xml.etree.ElementTree as ET
 from html.parser import HTMLParser
 from pathlib import Path
-from urllib.parse import urldefrag
+from urllib.parse import unquote, urldefrag, urljoin
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from build_site import ALL_PAGES, SITE_BASE, page_url, png_size  # noqa: E402
+from build_site import ALL_PAGES, SITE_BASE, SITE_NAME, page_url, png_size  # noqa: E402
 
 # Substrings that must never appear: analytics, tag managers, CDNs, web fonts.
 FORBIDDEN = ("googletagmanager", "google-analytics", "gtag(", "plausible.io",
@@ -67,6 +67,7 @@ def check(cond, msg):
 class PageParser(HTMLParser):
     def __init__(self):
         HTMLParser.__init__(self, convert_charrefs=True)
+        self.ids = set()
         self.h1 = 0
         self.imgs = []
         self.links = []
@@ -81,6 +82,8 @@ class PageParser(HTMLParser):
 
     def handle_starttag(self, tag, attrs):
         a = dict(attrs)
+        if a.get("id"):
+            self.ids.add(a["id"])
         if tag == "html":
             self.lang = a.get("lang")
         elif tag == "h1":
@@ -193,6 +196,11 @@ def check_page(out, name):
 
     check(pp.ld, "%s: no JSON-LD block" % name)
     want = "SoftwareApplication" if name == "index.html" else "BreadcrumbList"
+    if name.startswith("news/"):
+        want = "BlogPosting"
+        check('<base href="../">' in text, name + ": missing news base")
+        check(pp.meta.get("og:type") == "article", name + ": missing article metadata")
+    types = []
     for blob in pp.ld:
         try:
             data = json.loads(blob)
@@ -201,11 +209,21 @@ def check_page(out, name):
             continue
         check(data.get("@context") == "https://schema.org",
               "%s: JSON-LD @context %r" % (name, data.get("@context")))
+        types.append(data.get("@type"))
+        if name == "index.html" and data.get("@type") == "WebSite":
+            check(data.get("url") == SITE_BASE and data.get("name") == "Virtual Jaguar"
+                  and data.get("about", {}).get("@id") == SITE_BASE + "#software",
+                  name + ": incorrect website identity")
+            continue
         check(data.get("@type") == want, "%s: JSON-LD @type %r, expected %r"
               % (name, data.get("@type"), want))
         if want == "SoftwareApplication":
+            check(data.get("@id") == SITE_BASE + "#software" and data.get("url") == SITE_BASE,
+                  name + ": incorrect software identity")
             check(re.match(r"^\d+\.\d+\.\d+", data.get("softwareVersion", "")),
                   "%s: softwareVersion %r" % (name, data.get("softwareVersion")))
+            check(data.get("publisher", {}).get("url") == SITE_BASE,
+                  "%s: incorrect project URL" % name)
             check(data.get("isAccessibleForFree") is True,
                   "%s: isAccessibleForFree is not true" % name)
             check("gpl-3.0" in data.get("license", ""),
@@ -214,6 +232,9 @@ def check_page(out, name):
             check("aggregateRating" not in data and "review" not in data,
                   "%s: JSON-LD carries rating/review data we do not have"
                   % name)
+        elif want == "BlogPosting":
+            check(data.get("url") == url and data.get("headline") and data.get("datePublished"),
+                  name + ": incomplete article metadata")
         else:
             items = data.get("itemListElement", [])
             check(len(items) == 2,
@@ -221,6 +242,9 @@ def check_page(out, name):
             check(items and items[-1].get("item") == url,
                   "%s: breadcrumb tail %r != %r"
                   % (name, items[-1].get("item") if items else None, url))
+    if name == "index.html":
+        check(types.count("WebSite") == types.count("SoftwareApplication") == 1,
+              name + ": expected one website and one software description")
 
     for bad in FORBIDDEN:
         check(bad not in text, "%s: references %r -- no trackers or external "
@@ -266,7 +290,7 @@ def check_page(out, name):
     return pp
 
 
-def check_sitemap(out):
+def check_sitemap(out, names):
     path = out / "sitemap.xml"
     if not check(path.is_file(), "missing sitemap.xml"):
         return
@@ -283,7 +307,7 @@ def check_sitemap(out):
         lastmod = u.findtext(ns + "lastmod")
         check(lastmod and re.match(r"^\d{4}-\d{2}-\d{2}$", lastmod),
               "sitemap lastmod %r is not YYYY-MM-DD" % lastmod)
-    check(set(locs) == set(page_url(p) for p in ALL_PAGES),
+    check(set(locs) == set(page_url(p) for p in names),
           "sitemap URLs %r do not match the generated pages" % sorted(locs))
 
 
@@ -297,7 +321,7 @@ def check_robots(out):
           "robots.txt has no absolute 'Sitemap:' line")
 
 
-def check_llms(out):
+def check_llms(out, names):
     for name in ("llms.txt", "llms-full.txt"):
         path = out / name
         if not check(path.is_file(), "missing " + name):
@@ -305,7 +329,7 @@ def check_llms(out):
         body = path.read_text(encoding="utf-8")
         check(body.startswith("# "), name + " does not open with an H1")
         check(not DASH_RE.search(body), name + " contains an em or en dash")
-        for p in ALL_PAGES:
+        for p in names:
             check(page_url(p) in body, "%s does not list %s" % (name, page_url(p)))
 
 
@@ -437,10 +461,33 @@ def main():
         return 2
 
     parsed = {}
-    for name in ALL_PAGES:
+    articles = sorted("news/" + f.name for f in (out / "news").glob("*.html"))
+    check(articles, "no news articles generated")
+    names = ALL_PAGES + articles
+    try:
+        check(not DASH_RE.search((out / "news.xml").read_text(encoding="utf-8")), "news.xml: invalid dash")
+        items = ET.parse(out / "news.xml").findall("./channel/item")
+        links = [item.findtext("link") for item in items]
+        check(len(links) == len(articles) and set(links) == {page_url(p) for p in articles},
+              "RSS items must match published news pages")
+    except (ET.ParseError, OSError) as exc:
+        FAILS.append("news.xml: " + str(exc))
+    for name in names:
         pp = check_page(out, name)
         if pp is not None:
             parsed[name] = pp
+
+    for name, pp in parsed.items():
+        for href in pp.links:
+            # News pages set <base href="../">, including for fragment links.
+            base = SITE_BASE if name.startswith("news/") else page_url(name)
+            url, fragment = urldefrag(urljoin(base, href))
+            if not fragment or not url.startswith(SITE_BASE):
+                continue
+            target = unquote(url[len(SITE_BASE):].split("?", 1)[0]) or "index.html"
+            if target in parsed:
+                check(unquote(fragment) in parsed[target].ids,
+                      "%s: missing anchor %s" % (name, href))
 
     titles = dict((n, p.title.strip()) for n, p in parsed.items())
     descs = dict((n, p.meta.get("description")) for n, p in parsed.items())
@@ -450,12 +497,12 @@ def main():
           "duplicate meta descriptions across pages")
     for name, title in titles.items():
         if name != "index.html":
-            check(title.endswith("Virtual Jaguar libretro"),
+            check(title.endswith(" | " + SITE_NAME),
                   "%s: title %r should end with the site name" % (name, title))
 
-    check_sitemap(out)
+    check_sitemap(out, names)
     check_robots(out)
-    check_llms(out)
+    check_llms(out, names)
     check_404(out)
     for problem in check_cheats(out):
         check(False, problem)

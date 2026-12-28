@@ -57,6 +57,8 @@ size_t UARTWireSpeedupStateSave(uint8_t *buf);
 size_t UARTWireSpeedupStateLoad(const uint8_t *buf);
 
 uint16_t UARTReadWord(uint32_t offset);
+/* Side-effect-free read of the same registers, for the debugger. */
+uint16_t UARTPeekWord(uint32_t offset);
 void UARTWriteWord(uint32_t offset, uint16_t data);
 
 /* Event-system callbacks (registered in src/core/event.c). */

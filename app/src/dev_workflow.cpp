@@ -1,5 +1,5 @@
 // The developer loop around the debugger (docs/app-debug-tools.md, "Homebrew workflow"): Break at start, breakpoints
-// that survive a rebuild, reload when the file changes, and the command line's --break / --watch / --symbols.
+// that survive a rebuild, reload when the file changes, and the command line's --break / --watch / --symbols / --listing.
 //
 // A load has three debugger steps, because the core lives on the emulation thread and the breakpoint list on the UI's:
 //   planDebugBoot       UI thread, before the load call: what to arm (the list of the program being reloaded, moved to
@@ -49,6 +49,9 @@ App::DebugBoot App::planDebugBoot(const std::string& path) {
     b.sameProgram = !path.empty() && host.isLoaded() && path == host.loadedPath();
     sym.setContent(path);
     sym.invalidate();   // read again on first use: the same path can be a new build
+    // The listing moves to `path` in finishDebugBoot, once the game has loaded: a load cancelled or failed before the
+    // old game is replaced keeps the old game's listing.  --listing is read there too: it is for a loaded game.
+    b.reportListing = devListingPending_ && !path.empty() && toolsAllowedNextGame();
     if (!toolsAllowedNextGame()) return b;   // hardcore: no tools, so nothing to arm (and no halt)
     if (b.sameProgram) {
         b.carry = debug.carry();
@@ -125,7 +128,17 @@ void App::finishDebugBoot(const DebugBoot& b, bool ok, const std::string& path) 
     }
     if (!ok) {
         debug.setKeepToolsOnNextCore(false);
+        if (!host.isLoaded()) debug.listing().setContent("");   // the old game went too: no listing beside it
         return;
+    }
+    debug.listing().setContent(path);
+    debug.listing().invalidate();   // read again on first use, as the symbols: a rebuild writes a new listing
+    if (b.reportListing && devListingPending_) {   // --listing: say once what it holds, or why not
+        devListingPending_ = false;
+        ListingStore& lst = debug.listing();
+        lst.ensure();
+        std::fprintf(stderr, "[debug] --listing: %s\n", lst.status().c_str());
+        if (lst.statusIsError()) toast("--listing: " + lst.status(), 8.0, 3);
     }
     // The new core, now rather than at the next UI frame: the list below must not be dropped by a later syncCore().
     if (b.active) debug.adopt(b.carry, b.armed);

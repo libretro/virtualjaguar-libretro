@@ -6,7 +6,7 @@ Publisher: Virtual Jaguar contributors
 PublisherUrl: https://github.com/libretro/virtualjaguar-libretro
 PublisherSupportUrl: https://github.com/libretro/virtualjaguar-libretro/issues
 PackageName: Virtual Jaguar
-PackageUrl: https://jaguar.provenance-emu.com/
+PackageUrl: https://virtualjaguar.org/
 License: GPL-3.0-only
 LicenseUrl: https://github.com/libretro/virtualjaguar-libretro/blob/v@VERSION@/LICENSE
 ShortDescription: Atari Jaguar and Jaguar CD emulator

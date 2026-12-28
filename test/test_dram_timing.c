@@ -288,6 +288,14 @@ int main(void)
             check(gpu_dram >= 23 && gpu_dram <= 28,
                   "measured: a GPU load from DRAM costs 23 to 28 sysclks");
         }
+        /* A DSP long load, two word cycles on JERRY's 16-bit bus: the
+         * probe's console ran the same loop at 41 clocks a turn with the
+         * gateway's 4 clocks in it. */
+        {
+            uint32_t dsp_dram = bus_arbiter_dsp_access(0x00080000, 1);
+            check(dsp_dram >= 35 && dsp_dram <= 39,
+                  "measured: a DSP long load from DRAM costs 35 to 39 sysclks");
+        }
 
         /* Re-applying the option (an unrelated option change) keeps the
          * row and the pending RISC traffic; a mode change clears them. */
@@ -323,6 +331,13 @@ int main(void)
             busArbiter.m68k_irq_prio = 0;
             bus_arbiter_measured_state_load(blob);
             check(busArbiter.m68k_irq_prio == 1, "BAM1: load restores the interrupt priority flag");
+            busArbiter.m68k_irq_handler = M68K_HANDLER_RESUMED;
+            bus_arbiter_measured_state_save(blob);
+            bus_arbiter_irq_reset();
+            bus_arbiter_measured_state_load(blob);
+            check(busArbiter.m68k_irq_prio == 1
+                  && busArbiter.m68k_irq_handler == M68K_HANDLER_RESUMED,
+                  "BAM1: load restores a handler that has written INT2");
             blob[12] = 0;
             bus_arbiter_measured_state_load(blob);
             check(busArbiter.m68k_irq_prio == 0, "BAM1: a clear flag loads clear");
@@ -332,6 +347,26 @@ int main(void)
             check(busArbiter.m68k_irq_prio == 0,
                   "BAM1: a state without the chunk loads with no interrupt outstanding");
         }
+
+        /* CPU interrupt priority: a second request that lands inside a
+         * handler, before its INT2 write, still gets its own priority. */
+        bus_arbiter_irq_reset();
+        bus_arbiter_irq_request();
+        bus_arbiter_irq_enter();
+        bus_arbiter_irq_request();
+        bus_arbiter_irq_resume();
+        check(busArbiter.m68k_irq_prio == 1, "irq priority: INT2 in a handler keeps it");
+        bus_arbiter_irq_mask(7);
+        check(busArbiter.m68k_irq_prio == 1, "irq priority: a raised mask keeps it");
+        bus_arbiter_irq_mask(0);
+        check(busArbiter.m68k_irq_prio == 0, "irq priority: the RTE ends it");
+        bus_arbiter_irq_enter();
+        check(busArbiter.m68k_irq_prio == 1,
+              "irq priority: the second request's handler has it");
+        bus_arbiter_irq_resume();
+        bus_arbiter_irq_mask(0);
+        check(busArbiter.m68k_irq_prio == 0, "irq priority: and gives it back");
+        bus_arbiter_irq_reset();
 
         bus_arbiter_set_measured(0);
         busArbiter.m68k_sysclk_carry = 0;

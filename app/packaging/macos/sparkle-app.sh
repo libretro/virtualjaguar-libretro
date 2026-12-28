@@ -30,7 +30,7 @@ ditto "$sdk/LICENSE" "$app/Contents/Resources/Sparkle-LICENSE.txt"
 plist="$app/Contents/Info.plist"
 # Keep the app identity so the direct edition sees the same saves and settings.
 plutil -insert VJSparkleChannel -string "$channel" "$plist"
-plutil -insert SUFeedURL -string "https://jaguar.provenance-emu.com/updates/macos/$channel/appcast.xml" "$plist"
+plutil -insert SUFeedURL -string "https://virtualjaguar.org/updates/macos/$channel/appcast.xml" "$plist"
 plutil -insert SUPublicEDKey -string "$public_key" "$plist"
 plutil -insert SUEnableAutomaticChecks -bool NO "$plist"
 plutil -insert SUAutomaticallyUpdate -bool NO "$plist"

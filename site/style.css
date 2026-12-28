@@ -1100,3 +1100,12 @@ dialog.lightbox::backdrop { background: rgba(0, 0, 0, 0.78); }
 
 /* release log */
 table.release-log td:first-child, table.release-log td:last-child { white-space: nowrap; }
+
+.guide-shot { margin: 1rem auto; max-width: 42rem; }
+.guide-shot img { display: block; width: 100%; height: auto; }
+.guide-shot figcaption { margin-top: .5rem; }
+.news-story { max-width: 48rem; margin: auto; overflow-wrap: anywhere; }
+.news-story pre, .news-story table { display: block; overflow-x: auto; }
+.news-story p { line-height: 1.65; }
+.win > h2 > a { color: inherit; text-decoration: underline; }
+.news-story h1 { font-size: clamp(1.6rem, 4vw, 2.8rem); }

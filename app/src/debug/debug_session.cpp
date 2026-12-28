@@ -538,6 +538,12 @@ void DebugSession::blitLogEnable(bool on) {
     callCore([this, on] { core_.blitLogEnable(on); });
 }
 
+bool DebugSession::busTimelineEnable(bool on, unsigned firstLine, unsigned lastLine) {
+    bool ok = false;
+    callCore([this, on, firstLine, lastLine, &ok] { ok = core_.busTimelineEnable(on, firstLine, lastLine); });
+    return ok;
+}
+
 int DebugSession::texReplaceReload() {
     int rc = -1;
     callCore([this, &rc] { rc = core_.texReplaceReload(); });
@@ -568,7 +574,8 @@ void DebugSession::registerPlaceholderTools() {
     } kTools[] = {
         {"memory", "Memory viewer..."}, {"clut", "Palette (CLUT)..."}, {"scanner", "Cheat scanner..."},
         {"cpu", "CPU debugger..."},     {"symbols", "Symbols..."},     {"objects", "Object list..."},
-        {"blitter", "Blitter log..."},  {"textures", "Textures..."},   {"scope", "Audio scope..."},
+        {"blitter", "Blitter log..."},  {"bustimeline", "Bus timeline..."}, {"textures", "Textures..."},
+        {"scope", "Audio scope..."},
     };
     for (const auto& t : kTools) {
         if (findTool(t.id)) continue;   // a real window got there first

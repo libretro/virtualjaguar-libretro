@@ -1,6 +1,6 @@
 # Atari - Jaguar CD thumbnails
 
-Hosted on the Virtual Jaguar site (https://jaguar.provenance-emu.com/thumbnails/) until
+Hosted on the Virtual Jaguar site (https://virtualjaguar.org/thumbnails/) until
 libretro-thumbnails has an "Atari - Jaguar CD" repository (libretro-thumbnails/libretro-thumbnails#141).
 The Virtual Jaguar desktop app falls back to this mirror for disc titles that libretro-thumbnails
 does not have, so upstream art wins as soon as it exists. URL layout is the same as

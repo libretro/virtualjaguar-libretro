@@ -183,7 +183,7 @@ TARGET_NAME := virtualjaguar
 # Single source-of-truth for the human-readable version string.
 # Bumped by .github/workflows/version-bump.yml (greps this line).
 # Composed into CORE_VERSION in src/core/version.h, generated below.
-CORE_BASE_VERSION := v3.16.0
+CORE_BASE_VERSION := v3.17.0
 
 ifeq ($(DEBUG),1)
    CFLAGS += -DBUILD_TIMESTAMP="\"debug $(shell date -u +%Y-%m-%dT%H:%M:%SZ)\""
@@ -1355,7 +1355,8 @@ $(CORE_DIR)/libretro.o: $(VERSION_H)
 
 clean:
 	rm -f $(TARGET) $(TARGET_NRO) $(OBJECTS) $(BUILD_CONFIG_STAMP) $(LEGACY_LINK_MODE_STAMP) \
-		test/test_cheat test/test_event_queue test/test_blitter_simd test/test_bus_profile \
+		test/test_cheat test/test_event_queue test/test_blitter_simd test/test_bus_profile test/test_bus_trace test/test_perf_advisor test/test_bus_timeline test/test_hotspot test/test_hotspot_stdio \
+		test/test_instr_trace test/test_instr_trace_core \
 		test/test_dsp_mac40 test/test_m68k_ops test/test_m68k_irq_ssp test/test_m68k_prefetch test/test_gpu_ops test/test_gpu_interleave test/test_mmult test/test_tom_readback test/test_jerry_readback \
 		test/test_dsp_ops test/test_dsp_unit test/test_hle_bios \
 		test/test_subsystem_init test/test_subsystem_timeline \
@@ -1365,17 +1366,18 @@ clean:
 		test/test_eeprom_read_race \
 		test/test_tom_visible_window test/test_framebuffer_integrity \
 		test/test_butch_cd test/test_bios_config test/test_boot_config \
-		test/test_cart_format test/test_cart_needs_bios test/test_crash_detect_cd_wedge test/test_crash_detect_inframe \
+		test/test_cart_format test/test_cart_needs_bios test/test_crash_detect_cd_wedge test/test_crash_detect_inframe test/test_bus_hazards \
 		test/test_cd_boot test/test_cd_hle_boot test/test_cd_bios_boot test/test_cd_toc_contract test/test_cd_fifo_stream test/test_cd_ssi_stream test/test_cd_second_transfer test/test_cd_hle_idempotent test/test_cd_lost_wakeup test/test_cd_pregap test/test_cd_chd test/test_chd_unit test/test_cd_synth_read test/test_cd_synth_butch test/test_cd_synth_cdda test/test_cd_synth_subq \
 		test/test_audio_dac test/test_blitter \
-		test/test_state_compat test/test_frontend_pacing test/test_frontend_ext test/test_debug_iface test/test_jgd test/test_jaggd_fs \
+		test/test_state_compat test/test_frontend_pacing test/test_frontend_ext test/test_debug_iface test/test_hw_dump test/test_jgd test/test_jaggd_fs \
 		test/dump_pc test/heap_search \
 		tools/jagcd/jagcd-chd-check \
 		test/tools/test_memory_map test/tools/test_option_visibility test/test_memtrack test/test_nvmbios test/tools/test_dsp_audio_diag \
-		test/tools/test_frame_timing test/tools/test_runahead_determinism test/tools/test_pertitle_db test/tools/test_option_explain \
+		test/tools/test_frame_timing test/tools/test_runahead_determinism test/tools/test_gdbstub_step test/tools/test_pertitle_db test/tools/test_option_explain \
+		test/tools/test_bus_trace_core \
 		test/tools/test_disk_control test/tools/cd_wedge_probe \
 		test/test_biosdb test/test_cart_bios_loader \
-		test/test_titledb test/test_titlehook test/tools/test_hook_gate test/tools/test_upload_illegal_park test/tools/test_flipout_851 test/tools/test_ffyl_856 test/tools/test_ruiner_866 test/tools/test_raw_binary_boot test/tools/test_blitter_hung test/tools/test_club_drive_611 test/tools/test_doom_pace_gate test/tools/test_cf_canary test/tools/bus_census_probe test/tools/vjbench \
+		test/test_titledb test/test_titlehook test/tools/test_hook_gate test/tools/test_upload_illegal_park test/tools/test_flipout_851 test/tools/test_ffyl_856 test/tools/test_ruiner_866 test/tools/test_raw_binary_boot test/tools/test_blitter_hung test/tools/test_club_drive_611 test/tools/test_doom_pace_gate test/tools/test_cf_canary test/tools/bus_census_probe test/tools/vjbench test/tools/vjagent \
 		test/tools/test_wedge_spin test/tools/test_music_demo_dsp_bank test/tools/test_texdump test/tools/test_texreplace test/test_voicechat test/test_voice_netpacket test/tools/test_voicechat_inertness test/tools/voicechat_pair test/tools/i2s_lag_probe test/tools/kart_line_probe \
 		test/tools/dsp_idle_probe_falsify test/tools/dsp_idle_ab \
 		test/tools/gpu_idle_probe_falsify test/tools/gpu_idle_ab test/tools/idle_skip_scale_ab \
@@ -1433,7 +1435,7 @@ test: export VJ_EXPECT_BUILD := $(shell ./scripts/build-id.sh)
 # invocations get different values.
 test: EEPROM_GEN_TOOL := /tmp/vj_gen_eeprom_test_rom_$(shell echo $$PPID)
 test: EEPROM_FIXTURE := /tmp/vj_eeprom_lifecycle_$(shell echo $$PPID).j64
-test: test/test_dram_timing test/test_bus_profile test/test_almanac_timing test/tools/vjbench test/test_cheat test/test_event_queue test/test_jlink test/test_jlink_tcp test/test_jlink_discover test/test_voicechat test/test_jlink_netpacket test/test_voicemodem_netpacket test/test_voice_netpacket test/test_uart_loopback test/test_jlink_negotiate test/test_blitter_simd test/test_dsp_mac40 test/test_titledb test/test_titlehook test/test_biosdb test/tools/test_gdbstub_proto \
+test: test/test_dram_timing test/test_bus_profile test/test_bus_trace test/test_perf_advisor test/test_bus_timeline test/test_hotspot test/test_hotspot_stdio test/test_instr_trace test/test_instr_trace_core test/test_almanac_timing test/tools/vjbench test/tools/vjagent test/test_cheat test/test_event_queue test/test_jlink test/test_jlink_tcp test/test_jlink_discover test/test_voicechat test/test_jlink_netpacket test/test_voicemodem_netpacket test/test_voice_netpacket test/test_uart_loopback test/test_jlink_negotiate test/test_blitter_simd test/test_dsp_mac40 test/test_titledb test/test_titlehook test/test_biosdb test/tools/test_gdbstub_proto \
 		$(TARGET) test/test_m68k_ops test/test_m68k_irq_ssp test/test_m68k_prefetch test/test_gpu_ops test/test_gpu_interleave test/test_mmult test/test_tom_readback test/test_jerry_readback test/test_dsp_ops \
 		test/test_dsp_unit test/test_hle_bios test/test_subsystem_init \
 		test/test_subsystem_timeline test/test_irq_cascade test/test_boot_patterns \
@@ -1441,11 +1443,11 @@ test: test/test_dram_timing test/test_bus_profile test/test_almanac_timing test/
 		test/test_audio_pipeline test/test_audio_clipping test/test_audio_presence test/test_audio_boundary test/test_audio_rate test/test_pit_clock_rate \
 		test/test_blitter_mmio test/test_blitter_cmd test/test_eeprom_lifecycle test/test_eeprom_read_race test/test_tom_visible_window \
 		test/test_framebuffer_integrity test/test_state_compat \
-		test/test_frontend_pacing test/test_frontend_ext test/test_debug_iface test/test_jgd test/test_jaggd_fs \
-		test/tools/test_runahead_determinism test/tools/test_wedge_spin test/tools/test_music_demo_dsp_bank test/tools/test_texdump test/tools/test_texreplace \
+		test/test_frontend_pacing test/test_frontend_ext test/test_debug_iface test/test_hw_dump test/test_jgd test/test_jaggd_fs \
+		test/tools/test_runahead_determinism test/tools/test_bus_trace_core test/tools/test_gdbstub_step test/tools/test_wedge_spin test/tools/test_music_demo_dsp_bank test/tools/test_texdump test/tools/test_texreplace \
 		test/tools/dsp_idle_probe_falsify test/tools/gpu_idle_probe_falsify test/tools/idle_skip_scale_ab \
 		test/test_butch_cd test/test_bios_config test/test_boot_config \
-		test/test_cart_format test/test_cart_needs_bios test/test_cart_bios_loader test/test_crash_detect_cd_wedge test/test_crash_detect_inframe \
+		test/test_cart_format test/test_cart_needs_bios test/test_cart_bios_loader test/test_crash_detect_cd_wedge test/test_crash_detect_inframe test/test_bus_hazards \
 		test/test_cd_boot test/test_cd_hle_boot test/test_cd_bios_boot test/test_cd_toc_contract test/test_cd_fifo_stream test/test_cd_ssi_stream test/test_cd_second_transfer test/test_cd_hle_idempotent test/test_cd_lost_wakeup test/test_cd_pregap test/test_cd_chd test/test_chd_unit test/test_cd_synth_read test/test_cd_synth_butch test/test_cd_synth_cdda test/test_cd_synth_subq \
 		test/test_audio_dac test/test_blitter \
 		test/tools/test_memory_map test/tools/test_op_gpu_object test/tools/test_option_visibility test/test_memtrack test/test_nvmbios test/test_uart_core test/test_netlink_host \
@@ -1478,6 +1480,11 @@ test: test/test_dram_timing test/test_bus_profile test/test_almanac_timing test/
 	@bash test/tools/simd_matrix_check.sh
 	./test/test_dram_timing
 	./test/test_bus_profile
+	./test/test_bus_trace
+	./test/test_perf_advisor
+	./test/test_bus_timeline
+	./test/test_hotspot
+	./test/test_hotspot_stdio
 	./test/test_almanac_timing
 	./test/test_cheat
 	./test/test_event_queue
@@ -1590,6 +1597,10 @@ test: test/test_dram_timing test/test_bus_profile test/test_almanac_timing test/
 	@# profile present, and the emulated numbers byte-identical across two
 	@# runs.  In-tree test/roms/yarc.j64 only.
 	bash test/tools/vjbench_test.sh ./$(TARGET)
+	@# vjagent: the JSON-lines debug session answers every command with one
+	@# JSON line, and a session that stops, steps and inspects leaves the bus
+	@# profile byte-identical to vjbench's (docs/agent-session.md).
+	bash test/tools/vjagent_test.sh ./$(TARGET)
 	@# Boot-matrix shared logic (matrix_common.sh): core-fault verdicts must
 	@# never be blamed on a title, and the row cache must ignore docs-only
 	@# changes. Synthetic logs only -- no ROMs, no core, runs in <1s.
@@ -1612,11 +1623,19 @@ test: test/test_dram_timing test/test_bus_profile test/test_almanac_timing test/
 	./test/test_cart_bios_loader
 	./test/test_titlehook
 	./test/tools/test_gdbstub_proto
+	@# GDB stub stepping end to end (#1326): a real socket against the real
+	@# core -- p/P, s advancing pc, Z0 breakpoint hit, monitor target gpu
+	@# stepping the GPU, ^C halting a running machine.  In-tree yarc.j64.
+	./test/tools/test_gdbstub_step ./$(TARGET) test/roms/yarc.j64 --quiet
 	./test/test_m68k_ops
 	./test/test_m68k_irq_ssp
 	./test/test_m68k_prefetch
 	./test/test_gpu_ops
 	./test/test_gpu_interleave
+	@# Instruction trace (#1323, docs/instruction-trace.md): the module on
+	@# its own, then through the real GPU/DSP exec loops.
+	./test/test_instr_trace
+	./test/test_instr_trace_core
 	./test/test_mmult
 	./test/test_tom_readback
 	./test/test_jerry_readback
@@ -1809,6 +1828,10 @@ test: test/test_dram_timing test/test_bus_profile test/test_almanac_timing test/
 	@# every STATE_SAVE_BUF; yarc.j64 is in-tree so this never skips, and
 	@# a real music-on title is used when the private corpus is present.
 	./test/tools/test_runahead_determinism ./$(TARGET) test/roms/yarc.j64 --quiet
+	@# Bus trace in the core (#1319 review): a trace set up at load starts
+	@# with the first frame, not the reset, and the renderer's shadow
+	@# peeks are not bus accesses.  In-tree yarc.j64 only.
+	./test/tools/test_bus_trace_core ./$(TARGET) test/roms/yarc.j64 --quiet
 	@# DSP idle-loop fast-forward (#569): the admission rule must reject a
 	@# compound period that hides an undecoded store behind a not-taken jr
 	@# plus a jump back to the loop head -- and must still fire on a
@@ -1943,6 +1966,7 @@ test: test/test_dram_timing test/test_bus_profile test/test_almanac_timing test/
 	./test/test_cart_needs_bios ./$(TARGET) --quiet
 	./test/test_crash_detect_cd_wedge ./$(TARGET)
 	./test/test_crash_detect_inframe ./$(TARGET)
+	./test/test_bus_hazards ./$(TARGET)
 	@# Uploaded-executable ILLEGAL park (#800).  The synthetic raw binary
 	@# needs no ROM and always runs; DEMO1B is the measured reproducer
 	@# (it hung retro_run forever under the accurate blitter).  The tool
@@ -2224,6 +2248,7 @@ test: test/test_dram_timing test/test_bus_profile test/test_almanac_timing test/
 	@# through a scripted host; OP snapshot; blit log; and a frame + RAM digest that
 	@# is identical with everything switched on.
 	./test/test_debug_iface ./$(TARGET) test/roms/yarc.j64 --quiet
+	./test/test_hw_dump ./$(TARGET) test/roms/yarc.j64 --quiet
 	@# Clock-scale (issue #314) audio-pacing contract at non-1x.  The one
 	@# invariant the scale options must never break is sample pacing:
 	@# I2S/DAC event scheduling stays on the unscaled sysclock, so the
@@ -2722,14 +2747,34 @@ test/tools/test_cart_probe_video: test/tools/test_cart_probe_video.c test/tools/
 	$(CC) -O2 -Wall -std=c99 $(INCFLAGS) \
 		-o $@ test/tools/test_cart_probe_video.c test/harness/harness.c -ldl -lm
 
-test/test_dram_timing: test/test_dram_timing.c src/core/bus_arbiter.c src/core/bus_arbiter.h src/core/bus_profile.c src/core/bus_profile.h
-	$(CC) -O2 -Wall -std=c99 -o $@ test/test_dram_timing.c src/core/bus_arbiter.c src/core/bus_profile.c
+# BUS_TIMELINE_SRC: bus_arbiter.c and blitter_mmio.c call the bus timeline's
+# hooks (src/core/bus_timeline.h), so every standalone build of them links it.
+BUS_TIMELINE_SRC := src/core/bus_timeline.c
 
-test/test_bus_profile: test/test_bus_profile.c src/core/bus_arbiter.c src/core/bus_arbiter.h src/core/bus_profile.c src/core/bus_profile.h
-	$(CC) -O2 -Wall -std=c99 -o $@ test/test_bus_profile.c src/core/bus_arbiter.c src/core/bus_profile.c
+test/test_dram_timing: test/test_dram_timing.c src/core/bus_arbiter.c src/core/bus_arbiter.h src/core/bus_profile.c src/core/bus_profile.h src/core/bus_trace.c src/core/bus_trace.h $(BUS_TIMELINE_SRC)
+	$(CC) -O2 -Wall -std=c99 $(INCFLAGS) -o $@ test/test_dram_timing.c src/core/bus_arbiter.c src/core/bus_profile.c src/core/bus_trace.c $(BUS_TIMELINE_SRC)
 
-test/test_almanac_timing: test/test_almanac_timing.c test/almanac_timing.h src/core/bus_arbiter.c src/core/bus_arbiter.h src/core/bus_profile.c src/core/bus_profile.h src/core/event.h src/core/jaguar.h
-	$(CC) -O2 -Wall -std=c99 $(INCFLAGS) -o $@ test/test_almanac_timing.c src/core/bus_arbiter.c src/core/bus_profile.c
+test/test_bus_profile: test/test_bus_profile.c src/core/bus_arbiter.c src/core/bus_arbiter.h src/core/bus_profile.c src/core/bus_profile.h src/core/bus_trace.c src/core/bus_trace.h $(BUS_TIMELINE_SRC)
+	$(CC) -O2 -Wall -std=c99 $(INCFLAGS) -o $@ test/test_bus_profile.c src/core/bus_arbiter.c src/core/bus_profile.c src/core/bus_trace.c $(BUS_TIMELINE_SRC)
+
+test/test_bus_trace: test/test_bus_trace.c src/core/bus_arbiter.c src/core/bus_arbiter.h src/core/bus_profile.c src/core/bus_profile.h src/core/bus_trace.c src/core/bus_trace.h $(BUS_TIMELINE_SRC)
+	$(CC) -O2 -Wall -std=c99 $(INCFLAGS) -o $@ test/test_bus_trace.c src/core/bus_arbiter.c src/core/bus_profile.c src/core/bus_trace.c $(BUS_TIMELINE_SRC)
+
+test/test_perf_advisor: test/test_perf_advisor.c src/core/perf_advisor.c src/core/perf_advisor.h src/core/bus_profile.h src/core/risc_pipe_counters.h
+	$(CC) -O2 -Wall -std=c99 -o $@ test/test_perf_advisor.c src/core/perf_advisor.c -lm
+
+test/test_hotspot: test/test_hotspot.c src/core/hotspot.c src/core/hotspot.h
+	$(CC) -O2 -Wall -std=c99 -o $@ test/test_hotspot.c src/core/hotspot.c
+
+# The same test against hotspot.c's plain-stdio file fallback (consoles).
+test/test_hotspot_stdio: test/test_hotspot.c src/core/hotspot.c src/core/hotspot.h
+	$(CC) -O2 -Wall -std=c99 -DHOTSPOT_TEST_STDIO_FILES -o $@ test/test_hotspot.c src/core/hotspot.c
+
+test/test_almanac_timing: test/test_almanac_timing.c test/almanac_timing.h src/core/bus_arbiter.c src/core/bus_arbiter.h src/core/bus_profile.c src/core/bus_profile.h src/core/bus_trace.c src/core/bus_trace.h src/core/event.h src/core/jaguar.h $(BUS_TIMELINE_SRC)
+	$(CC) -O2 -Wall -std=c99 $(INCFLAGS) -o $@ test/test_almanac_timing.c src/core/bus_arbiter.c src/core/bus_profile.c src/core/bus_trace.c $(BUS_TIMELINE_SRC)
+
+test/test_bus_timeline: test/test_bus_timeline.c src/core/bus_arbiter.c src/core/bus_arbiter.h src/core/bus_profile.c src/core/bus_profile.h src/core/bus_trace.c src/core/bus_trace.h src/core/bus_timeline.c src/core/bus_timeline.h
+	$(CC) -O2 -Wall -std=c99 $(INCFLAGS) -o $@ test/test_bus_timeline.c src/core/bus_arbiter.c src/core/bus_profile.c src/core/bus_trace.c src/core/bus_timeline.c
 
 test/tools/netlink_game: test/tools/netlink_game.c test/harness/harness.c test/harness/harness.h
 	$(CC) -O2 -Wall -std=c99 $(INCFLAGS) -Itest \
@@ -2750,11 +2795,14 @@ test/test_pit_clock_rate: test/test_pit_clock_rate.c \
 # `static INLINE`, and every other build of that file gets INLINE from the
 # core's own -DINLINE="inline".  log.h's vj_log_cb is stubbed in the test.
 test/test_blitter_mmio: test/test_blitter_mmio.c src/tom/blitter_mmio.c \
-		src/core/bus_profile.c src/core/bus_profile.h \
+		src/core/bus_profile.c src/core/bus_profile.h $(BUS_TIMELINE_SRC) \
+		src/core/bus_trace.c src/core/bus_trace.h \
+		src/core/perf_advisor.c src/core/perf_advisor.h \
 		src/tom/blitter_internal.h src/tom/blitter.h src/core/vjag_memory.h \
 		src/core/settings.h src/core/log.h
 	$(CC) -O2 -Wall -std=c99 -DINLINE=inline $(INCFLAGS) \
-		-o $@ test/test_blitter_mmio.c src/tom/blitter_mmio.c src/core/bus_profile.c
+		-o $@ test/test_blitter_mmio.c src/tom/blitter_mmio.c src/core/bus_profile.c \
+		src/core/bus_trace.c src/core/perf_advisor.c $(BUS_TIMELINE_SRC)
 
 test/test_tom_visible_window: test/test_tom_visible_window.c src/tom/tom.c \
 		src/tom/tom.h src/core/vjag_memory.h src/core/settings.h
@@ -2800,6 +2848,17 @@ test/test_gpu_ops: test/test_gpu_ops.c
 test/test_gpu_interleave: test/test_gpu_interleave.c
 	$(CC) -O2 -Wall -Wno-unused-function -std=c99 $(INCFLAGS) \
 		-o $@ test/test_gpu_interleave.c -ldl
+
+# Instruction trace (#1323): the module alone (it reads the GPU/DSP stall
+# counters and TOM's VC, which the test defines), and through the core.
+test/test_instr_trace: test/test_instr_trace.c src/core/instr_trace.c src/core/instr_trace.h \
+		src/debug/gdbdisasm.h
+	$(CC) -O2 -Wall -std=c99 $(INCFLAGS) \
+		-o $@ test/test_instr_trace.c src/core/instr_trace.c
+
+test/test_instr_trace_core: test/test_instr_trace_core.c
+	$(CC) -O2 -Wall -Wno-unused-function -std=c99 $(INCFLAGS) \
+		-o $@ test/test_instr_trace_core.c -ldl
 
 test/test_dsp_ops: test/test_dsp_ops.c
 	$(CC) -O2 -Wall -Wno-unused-function -std=c99 $(INCFLAGS) \
@@ -2942,6 +3001,31 @@ test/tools/test_hook_gate: test/tools/test_hook_gate.c \
 		test/harness/harness.c \
 		$(if $(filter Linux,$(shell uname -s)),-ldl) -lm
 
+# Demo-ROM tools: the particle-explosion demo, the 68K-only I2S square
+# wave, and the 68000 ALU conformance probe.  Each boots its committed
+# .j64 from test/microbench/ and asserts what the ROM achieved.
+test/tools/test_demo_particles: test/tools/test_demo_particles.c \
+		test/harness/harness.c test/harness/harness.h \
+		test/harness/trace_probe.c test/harness/trace_probe.h
+	$(CC) -O2 -Wall -std=c99 $(INCFLAGS) \
+		-o $@ test/tools/test_demo_particles.c \
+		test/harness/harness.c test/harness/trace_probe.c \
+		$(if $(filter Linux,$(shell uname -s)),-ldl) -lm
+
+test/tools/test_demo_audio: test/tools/test_demo_audio.c \
+		test/harness/harness.c test/harness/harness.h
+	$(CC) -O2 -Wall -std=c99 $(INCFLAGS) \
+		-o $@ test/tools/test_demo_audio.c \
+		test/harness/harness.c \
+		$(if $(filter Linux,$(shell uname -s)),-ldl) -lm
+
+test/tools/test_demo_alu: test/tools/test_demo_alu.c \
+		test/harness/harness.c test/harness/harness.h
+	$(CC) -O2 -Wall -std=c99 $(INCFLAGS) \
+		-o $@ test/tools/test_demo_alu.c \
+		test/harness/harness.c \
+		$(if $(filter Linux,$(shell uname -s)),-ldl) -lm
+
 # Purpose-built microbenchmark ROM assertions (#536).  Each tool boots its
 # committed .j64 from test/microbench/ and asserts the exercised engine
 # reached its fixed iteration count, reporting the frame it finished on.
@@ -2957,6 +3041,34 @@ test/tools/test_microbench_gpu_arith: test/tools/test_microbench_gpu_arith.c \
 		test/harness/harness.c test/harness/harness.h
 	$(CC) -O2 -Wall -std=c99 $(INCFLAGS) \
 		-o $@ test/tools/test_microbench_gpu_arith.c \
+		test/harness/harness.c \
+		$(if $(filter Linux,$(shell uname -s)),-ldl) -lm
+
+test/tools/test_microbench_gpu_interleave: test/tools/test_microbench_gpu_interleave.c \
+		test/harness/harness.c test/harness/harness.h
+	$(CC) -O2 -Wall -std=c99 $(INCFLAGS) \
+		-o $@ test/tools/test_microbench_gpu_interleave.c \
+		test/harness/harness.c \
+		$(if $(filter Linux,$(shell uname -s)),-ldl) -lm
+
+test/tools/test_microbench_gpu_particle: test/tools/test_microbench_gpu_particle.c \
+		test/harness/harness.c test/harness/harness.h
+	$(CC) -O2 -Wall -std=c99 $(INCFLAGS) \
+		-o $@ test/tools/test_microbench_gpu_particle.c \
+		test/harness/harness.c \
+		$(if $(filter Linux,$(shell uname -s)),-ldl) -lm
+
+test/tools/test_microbench_dsp_interleave: test/tools/test_microbench_dsp_interleave.c \
+		test/harness/harness.c test/harness/harness.h
+	$(CC) -O2 -Wall -std=c99 $(INCFLAGS) \
+		-o $@ test/tools/test_microbench_dsp_interleave.c \
+		test/harness/harness.c \
+		$(if $(filter Linux,$(shell uname -s)),-ldl) -lm
+
+test/tools/test_microbench_dsp_mix: test/tools/test_microbench_dsp_mix.c \
+		test/harness/harness.c test/harness/harness.h
+	$(CC) -O2 -Wall -std=c99 $(INCFLAGS) \
+		-o $@ test/tools/test_microbench_dsp_mix.c \
 		test/harness/harness.c \
 		$(if $(filter Linux,$(shell uname -s)),-ldl) -lm
 
@@ -3179,12 +3291,27 @@ test/test_jgd: test/test_jgd.c \
 		test/harness/harness.c \
 		$(if $(filter Linux,$(shell uname -s)),-ldl -lrt) -lm
 
+test/tools/test_bus_trace_core: test/tools/test_bus_trace_core.c \
+		test/harness/harness.c test/harness/harness.h src/core/vjag_memory.h
+	$(CC) -O2 -Wall -std=c99 $(INCFLAGS) \
+		-o $@ test/tools/test_bus_trace_core.c \
+		test/harness/harness.c \
+		$(if $(filter Linux,$(shell uname -s)),-ldl -lrt) -lm
+
 test/tools/test_runahead_determinism: test/tools/test_runahead_determinism.c \
 		test/harness/harness.c test/harness/harness.h
 	$(CC) -O2 -Wall -std=c99 $(INCFLAGS) \
 		-o $@ test/tools/test_runahead_determinism.c \
 		test/harness/harness.c \
 		$(if $(filter Linux,$(shell uname -s)),-ldl -lrt) -lm
+
+test/tools/test_gdbstub_step: test/tools/test_gdbstub_step.c \
+		src/debug/vj_debug_iface.h src/core/vj_frontend_ext.h \
+		test/harness/harness.c test/harness/harness.h
+	$(CC) -O2 -Wall -std=gnu99 $(INCFLAGS) \
+		-o $@ test/tools/test_gdbstub_step.c \
+		test/harness/harness.c \
+		$(if $(filter Linux,$(shell uname -s)),-ldl -lrt) -lm -lpthread
 
 test/tools/test_texdump: test/tools/test_texdump.c \
 		test/harness/harness.c test/harness/harness.h src/core/crc32.c
@@ -3282,6 +3409,17 @@ test/test_debug_iface: test/test_debug_iface.c \
 		test/harness/harness.c \
 		$(if $(filter Linux,$(shell uname -s)),-ldl -lrt) -lm
 
+# Hardware-state dump (src/debug/hwdump.c, docs/hw-state-dump.md) through the
+# debug interface: contract, decoded values, the OP-list walk's loop/limit
+# handling, and zero effect on the emulation.
+test/test_hw_dump: test/test_hw_dump.c \
+		src/debug/vj_debug_iface.h src/core/vj_frontend_ext.h \
+		test/harness/harness.c test/harness/harness.h
+	$(CC) -O2 -Wall -std=c99 $(INCFLAGS) \
+		-o $@ test/test_hw_dump.c \
+		test/harness/harness.c \
+		$(if $(filter Linux,$(shell uname -s)),-ldl -lrt) -lm
+
 # Drives blitter_blit() through the MMIO path with varied B_CMD words and
 # checks destination bytes, plus a save-state check on the command field
 # decode (the render-inert half of it) -- see the header comment in the
@@ -3317,6 +3455,10 @@ test/test_crash_detect_cd_wedge: test/test_crash_detect_cd_wedge.c
 
 test/test_crash_detect_inframe: test/test_crash_detect_inframe.c
 	$(CC) -O2 -Wall -std=c99 -o $@ test/test_crash_detect_inframe.c -ldl
+
+# Bus-level hardware hazard checks + deadlock progress tracker (#1310).
+test/test_bus_hazards: test/test_bus_hazards.c
+	$(CC) -O2 -Wall -std=c99 -o $@ test/test_bus_hazards.c -ldl
 
 # Uploaded-executable ILLEGAL park (#800): harness tool, needs the wide
 # test ABI for m68k_get_reg.
@@ -3510,11 +3652,30 @@ tools/jagcd/jagcd-chd-check: tools/jagcd/jagcd-chd-check.c $(SOURCES_LIBCHDR)
 # variable, so it lives outside the TEST_EXPORTS=1 branch and runs against
 # a plain `make` core as well as the wide-ABI one `make test` builds.
 test/tools/vjbench: test/tools/vjbench.c src/core/crc32.c src/core/crc32.h \
+		src/core/instr_trace.h src/core/vj_frontend_ext.h src/debug/vj_debug_iface.h \
 		test/harness/harness.c test/harness/harness.h
 	$(CC) -O2 -Wall -std=c99 $(INCFLAGS) \
 		-o $@ test/tools/vjbench.c test/harness/harness.c \
 		src/core/crc32.c \
 		$(if $(filter Linux,$(shell uname -s)),-ldl) -lm
+
+# Headless JSON-lines debug session for agents and scripts
+# (docs/agent-session.md): one command per line on stdin, one JSON object
+# per line on stdout.  Drives the core through its debug interface
+# (src/debug/vj_debug_iface.h), handed over the private frontend channel,
+# so like vjbench it runs against a plain `make` core as well as a
+# TEST_EXPORTS=1 one.  The 68000 listing uses the app's vendored Musashi
+# disassembler (app/third_party/musashi), compiled into the tool only.
+test/tools/vjagent: test/tools/vjagent.c test/harness/harness.c test/harness/harness.h \
+		src/debug/vj_debug_iface.h src/core/vj_frontend_ext.h \
+		app/third_party/musashi/m68kdasm.c app/third_party/musashi/vj_m68kdasm.c \
+		app/third_party/musashi/vj_m68kdasm.h app/third_party/musashi/m68k.h
+	$(CC) -O2 -w -std=c99 -c -o $@-m68kdasm.o app/third_party/musashi/m68kdasm.c
+	$(CC) -O2 -Wall -std=c99 $(INCFLAGS) \
+		-o $@ test/tools/vjagent.c test/harness/harness.c \
+		app/third_party/musashi/vj_m68kdasm.c $@-m68kdasm.o \
+		$(if $(filter Linux,$(shell uname -s)),-ldl) -lm
+	rm -f $@-m68kdasm.o
 
 lint:
 	@scripts/c89-lint.sh
@@ -3625,12 +3786,22 @@ MICROBENCH_TOOLS := test/tools/test_microbench_68k \
                      test/tools/test_microbench_gpu_arith \
                      test/tools/test_microbench_gpu_branch \
                      test/tools/test_microbench_dsp \
-                     test/tools/test_microbench_blit
+                     test/tools/test_microbench_blit \
+                     test/tools/test_microbench_gpu_interleave \
+                     test/tools/test_microbench_dsp_interleave \
+                     test/tools/test_microbench_dsp_mix \
+                     test/tools/test_microbench_gpu_particle \
+                     test/tools/test_microbench_gpu_particle
 MICROBENCH_ROMS  := test/microbench/bench68k.j64 \
                      test/microbench/benchgpu_arith.j64 \
                      test/microbench/benchgpu_branch.j64 \
                      test/microbench/benchdsp.j64 \
-                     test/microbench/benchblit.j64
+                     test/microbench/benchblit.j64 \
+                     test/microbench/benchgpu_interleave.j64 \
+                     test/microbench/benchdsp_interleave.j64 \
+                     test/microbench/benchdsp_mix.j64 \
+                     test/microbench/benchgpu_particle.j64 \
+                     test/microbench/benchgpu_particle_naive.j64
 
 .PHONY: microbench
 microbench: export VJ_EXPECT_BUILD := $(shell ./scripts/build-id.sh)
@@ -3645,6 +3816,29 @@ microbench:
 		echo "==> $$t $$rom"; \
 		./$$t ./$(TARGET) "$$rom"; \
 	done
+
+# `make demos` -- run the demo-ROM tools: the particle explosion
+# (the video path end to end), the 68K-only I2S square wave and the I2S
+# sine (the audio path end to end, the second one measured with a
+# least-squares fit the way the 32X PWM test is), and the 68000 ALU
+# conformance probe (the assembler's register-register forms against the
+# 68000's documented answers).
+.PHONY: demos
+demos: export VJ_EXPECT_BUILD := $(shell ./scripts/build-id.sh)
+demos:
+	$(MAKE) TEST_EXPORTS=1 -j$(shell getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)
+	$(MAKE) TEST_EXPORTS=1 test/tools/test_demo_particles \
+		test/tools/test_demo_audio test/tools/test_demo_alu
+	./test/tools/test_demo_particles ./$(TARGET) \
+		test/microbench/benchdemo_particles.j64
+	./test/tools/test_demo_particles ./$(TARGET) \
+		test/microbench/benchdemo_gpuparticles.j64
+	./test/tools/test_demo_audio ./$(TARGET) \
+		test/microbench/benchdemo_audio.j64
+	./test/tools/test_demo_audio ./$(TARGET) \
+		test/microbench/benchdemo_sine.j64 --sine
+	./test/tools/test_demo_alu ./$(TARGET) \
+		test/microbench/benchdemo_alu.j64
 
 # `make dsp-diag` -- DSP audio diagnostic.  Builds core with TEST_EXPORTS=1,
 # compiles the harness + DSP probe, then runs the diagnostic against a ROM.

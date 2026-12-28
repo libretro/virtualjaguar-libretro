@@ -13,6 +13,7 @@ case below therefore sees exactly one "[debug] halt:" line and then runs to the 
   4. --symbols: names for a program that carries none.
   5. --watch by symbol: the 68000's write to the variable halts with the watched address.
   6. A saved "Break at start" does not park a headless run: only the flag does.
+  7. --symbols takes a plain .sym list too; --listing loads an rmac listing (fixtures/listing) and reports what it read.
 """
 import re
 import subprocess
@@ -93,7 +94,19 @@ def main():
         (data / "config.ini").write_text("debug.break_at_boot=1\n")
         log = run(exe, data, "--allow-blank", "--frames", "20", cof)
         assert not halts(log) and "armed before the first instruction" not in log, log
-    print("PASS: dev workflow (break at boot, --break, --symbols, --watch)")
+        (data / "config.ini").unlink()
+
+        # 7. a .sym list names the stripped program; a listing is read (its code is not this program's: that is fine)
+        sym = data / "names.sym"
+        sym.write_text("; address name\n0000400A main_loop\n")
+        listing = str(Path(fixtures).parent / "listing" / "game.prn")
+        log = run(exe, data, "--allow-blank", "--frames", "20", "--symbols", str(sym), "--listing", listing,
+                  "--break", "main_loop", stripped)
+        assert halts(log) == [("68000", 0x400A, "breakpoint")], log
+        assert "[debug] --listing: 44 source lines, 92 bytes of code from game.prn" in log, log
+        log = run(exe, data, "--allow-blank", "--frames", "5", "--listing", str(data / "missing.lst"), cof)
+        assert "--listing: Could not read missing.lst" in log and not halts(log), log
+    print("PASS: dev workflow (break at boot, --break, --symbols, --watch, --listing)")
 
 
 if __name__ == "__main__":

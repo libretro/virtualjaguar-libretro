@@ -330,6 +330,51 @@ int DebugCore::texReplaceReload() {
     return f->texreplace_reload();
 }
 
+bool DebugCore::busTimelineSupported() const {
+    const vj_debug_iface* f = iface();
+    // bus_timeline_enable / _get were appended after the first release of the struct: check `size` first.
+    return f && f->size >= offsetof(vj_debug_iface, bus_timeline_get) + sizeof f->bus_timeline_get &&
+           f->bus_timeline_enable && f->bus_timeline_get;
+}
+
+bool DebugCore::busTimelineEnable(bool on, unsigned firstLine, unsigned lastLine) {
+    return busTimelineSupported() && iface()->bus_timeline_enable(on ? 1 : 0, firstLine, lastLine) == 1;
+}
+
+int DebugCore::busTimelineGet(vj_debug_bus_tl_frame& info, std::vector<vj_debug_bus_span>& out) const {
+    out.clear();
+    if (!busTimelineSupported()) return -1;
+    const vj_debug_iface* f = iface();
+    // The header first (it says how many spans there are), then exactly that many.
+    if (f->bus_timeline_get(&info, nullptr, 0) < 0) return -1;
+    out.resize(info.nspans);
+    const int n = info.nspans ? f->bus_timeline_get(&info, out.data(), (int)out.size()) : 0;
+    if (n < 0) {
+        out.clear();
+        return -1;
+    }
+    out.resize((size_t)n);
+    return n;
+}
+
+bool DebugCore::hwDumpSupported() const {
+    const vj_debug_iface* f = iface();
+    return f && f->size >= offsetof(vj_debug_iface, hw_dump) + sizeof f->hw_dump && f->hw_dump;
+}
+
+bool DebugCore::hwDump(unsigned flags, std::string& out) const {
+    out.clear();
+    if (!hwDumpSupported()) return false;
+    const vj_debug_iface* f = iface();
+    const int n = f->hw_dump(nullptr, 0, flags);   // the size, then the dump: both on this thread, nothing runs between
+    if (n <= 0) return false;
+    std::string buf(static_cast<size_t>(n) + 1, '\0');
+    if (f->hw_dump(&buf[0], static_cast<unsigned>(buf.size()), flags) != n) return false;
+    buf.resize(static_cast<size_t>(n));
+    out.swap(buf);
+    return true;
+}
+
 unsigned DebugCore::frameNumber() const {
     const vj_debug_iface* f = iface();
     return f && f->frame_number ? f->frame_number() : 0u;

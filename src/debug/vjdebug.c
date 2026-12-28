@@ -9,7 +9,8 @@
  * Memory is read through JaguarReadByte(..., DEBUGGER) -- the byte path the
  * GDB stub uses, which has no side effect on the emulated machine (the 16/
  * 32-bit paths do on a few CD registers; see the note at the top of
- * gdbtarget.c).  Writes go through JaguarWrite{Byte,Word}(..., DEBUGGER)
+ * gdbtarget.c) -- except JERRY's window, which goes through JERRYPeekByte
+ * because a few JERRY registers change state on any read (VJDbgReadByte).  Writes go through JaguarWrite{Byte,Word}(..., DEBUGGER)
  * under the policy documented at VJ_DBG_POKE_* in the header.
  *
  * Strict C89 (the core builds under MSVC 2005): declarations at the top of
@@ -28,10 +29,14 @@
 #include "cpudefs.h"
 #include "gpu.h"
 #include "dsp.h"
+#include "jerry.h"
 #include "op.h"
 #include "blitter.h"
 #include "texreplace.h"
 #include "settings.h"
+#include "bus_profile.h"
+#include "hwdump.h"
+#include "bus_timeline.h"
 
 /* The stock CRY -> XRGB table the renderer uses (tom.c). */
 extern uint32_t CRY16ToRGB32[0x10000];
@@ -118,6 +123,21 @@ static int VJDbgRegion(int idx, struct vj_debug_region *o)
 /* Memory                                                               */
 /* ------------------------------------------------------------------ */
 
+/* One bus byte for the debugger.  JaguarReadByte(..., DEBUGGER) is free of
+ * side effects everywhere except a handful of JERRY registers whose read
+ * handlers change state whoever reads them (UART receive drain and link
+ * pump, input-device clock, EEPROM clock/select, GameDrive SPI latch), so
+ * JERRY's window goes through JERRYPeekByte, which returns the same value
+ * without them.  BUTCH ($DFFF00) is safe on this byte path: only its
+ * 16/32-bit read acks DSCNTRL. */
+static unsigned char VJDbgReadByte(unsigned int addr)
+{
+   addr &= 0xFFFFFFu;
+   if (addr >= 0xF10000u && addr < 0xF20000u)
+      return JERRYPeekByte(addr);
+   return JaguarReadByte(addr, DEBUGGER);
+}
+
 static int VJDbgPeek(unsigned int addr, unsigned char *dst, unsigned int n)
 {
    unsigned int i;
@@ -135,7 +155,7 @@ static int VJDbgPeek(unsigned int addr, unsigned char *dst, unsigned int n)
    }
 
    for (i = 0; i < n; i++)
-      dst[i] = JaguarReadByte(addr + i, DEBUGGER);
+      dst[i] = VJDbgReadByte(addr + i);
    return (int)n;
 }
 
@@ -343,11 +363,21 @@ static int VJDbgSetReg(int target, int reg, unsigned int v)
    return 0;
 }
 
+/* An instruction word for disassembly.  Local RAM is read through the
+ * processor's own word path (a plain array read); anything else goes
+ * byte by byte through VJDbgReadByte, because the 16-bit bus path has
+ * read side effects the byte path avoids -- a word read of BUTCH's
+ * DSCNTRL ($DFFF04) acks the pending DSA response, and JERRY's UART,
+ * EEPROM and input registers change state on any read. */
 static unsigned short VJDbgRiscWord(int target, unsigned int addr)
 {
-   if (target == VJ_DBG_TARGET_GPU)
+   addr &= 0xFFFFFFu;
+   if (target == VJ_DBG_TARGET_GPU && addr >= 0xF03000u && addr < 0xF04000u - 1u)
       return (unsigned short)GPUReadWord(addr, DEBUGGER);
-   return (unsigned short)DSPReadWord(addr, DEBUGGER);
+   if (target == VJ_DBG_TARGET_DSP && addr >= 0xF1B000u && addr < 0xF1D000u - 1u)
+      return (unsigned short)DSPReadWord(addr, DEBUGGER);
+   return (unsigned short)(((unsigned int)VJDbgReadByte(addr) << 8)
+                           | VJDbgReadByte(addr + 1u));
 }
 
 static int VJDbgDisasmRisc(int target, unsigned int addr, char *out, int max,
@@ -549,7 +579,9 @@ static int VJDbgHaltReason(void)
       return VJ_DBG_STOP_NONE;
    if (r == GDB_STOP_STEP)
       return VJ_DBG_STOP_STEP;
-   if (r == GDB_STOP_USER)
+   /* A socket client's ^C is a halt someone asked for, like halt_next(),
+    * not a breakpoint hit. */
+   if (r == GDB_STOP_USER || r == GDB_STOP_INTERRUPT)
       return VJ_DBG_STOP_USER;
    if (r == GDB_STOP_WATCHPOINT)
       return VJ_DBG_STOP_WATCHPOINT;
@@ -606,6 +638,88 @@ static unsigned int VJDbgFrame(void)
    return vjDebugFrame;
 }
 
+static int VJDbgBusLast(struct vj_debug_bus_frame *o)
+{
+   const struct BusProfFrame *f;
+   int i;
+
+   if (!o || !busProfileActive)
+      return 0;
+   f = bus_profile_last();
+   if (!f)
+      return 0;
+   memset(o, 0, sizeof(*o));
+   o->frame      = (unsigned)f->frame;
+   o->frame_clks = (unsigned)f->frame_clks;
+   for (i = 0; i < VJ_DBG_BUS_CATS && i < BUSPROF_CAT_COUNT; i++)
+   {
+      /* A frame is ~0.45 M clocks: its hundredths fit 32 bits many times over. */
+      o->x100[i]  = (unsigned)f->x100[i];
+      o->count[i] = (unsigned)f->count[i];
+   }
+   o->worst_line      = (unsigned)f->worst_line;
+   o->worst_line_clks = (unsigned)f->worst_line_clks;
+   return 1;
+}
+
+/* The interface's master numbers are the timeline's own. */
+typedef char vjdbg_bus_masters_match[(VJ_DBG_BUS_MASTERS == BUSTL_MASTER_COUNT
+                                      && VJ_DBG_BUS_IDLE == BUSTL_IDLE) ? 1 : -1];
+
+static int VJDbgBusEnable(int on, unsigned int first_line, unsigned int last_line)
+{
+   return bus_timeline_debug(on, first_line, last_line);
+}
+
+static int VJDbgBusGet(struct vj_debug_bus_tl_frame *info,
+                       struct vj_debug_bus_span *out, int max)
+{
+   const struct BusTlFrame *f = bus_timeline_last();
+   uint32_t i, n;
+   int m;
+
+   if (!f)
+      return -1;
+   if (info)
+   {
+      memset(info, 0, sizeof(*info));
+      info->frame        = f->frame;
+      info->frame_clks   = f->frame_clks;
+      info->first_line   = f->first_line;
+      info->last_line    = f->last_line;
+      info->window_start = f->window_start;
+      info->window_clks  = f->window_clks;
+      info->nspans       = f->nspans;
+      info->merged       = f->merged;
+      for (m = 0; m < VJ_DBG_BUS_MASTERS && m < BUSTL_MASTER_COUNT; m++)
+         info->busy[m] = f->busy[m] > 0xFFFFFFFFu ? 0xFFFFFFFFu : (unsigned)f->busy[m];
+   }
+   if (!out || max <= 0)
+      return 0;
+   n = f->nspans < (uint32_t)max ? f->nspans : (uint32_t)max;
+   for (i = 0; i < n; i++)
+   {
+      out[i].start  = f->spans[i].start;
+      out[i].len    = f->spans[i].len;
+      out[i].busy   = f->spans[i].busy;
+      out[i].line   = f->spans[i].line;
+      out[i].master = f->spans[i].master;
+   }
+   return (int)n;
+}
+
+static int VJDbgHwDump(char *out, unsigned int max, unsigned int flags)
+{
+   if (!vjdbg_loaded)
+   {
+      if (out && max > 0)
+         out[0] = '\0';
+      return VJ_DBG_ERR_STATE;
+   }
+   return VJHwDump(out, max, (flags & VJ_DBG_HWDUMP_JSON) ? VJ_HWDUMP_JSON : 0u,
+                   vjDebugFrame);
+}
+
 /* ------------------------------------------------------------------ */
 /* The interface and its lifecycle                                      */
 /* ------------------------------------------------------------------ */
@@ -643,6 +757,10 @@ const struct vj_debug_iface *VJDebugIface(void)
       vjdbg_iface.halt_reason       = VJDbgHaltReason;
       vjdbg_iface.watch_set         = VJDbgWatchSet;
       vjdbg_iface.watch_clear       = VJDbgWatchClear;
+      vjdbg_iface.bus_last          = VJDbgBusLast;
+      vjdbg_iface.hw_dump           = VJDbgHwDump;
+      vjdbg_iface.bus_timeline_enable = VJDbgBusEnable;
+      vjdbg_iface.bus_timeline_get    = VJDbgBusGet;
       vjdbg_iface_ready = 1;
    }
    return &vjdbg_iface;

@@ -33,6 +33,7 @@
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <unistd.h>
 
 #include "../libretro-common/include/libretro.h"
 
@@ -722,6 +723,68 @@ int main(void)
             "(netlist: 9), got %llu", (unsigned long long)(tuse - t1));
 
       ba[0] = row_miss_was;
+   }
+
+   /* ---- 9. the bus trace's start/done under pre-access interlocks -- */
+   /* #1319 review: `ready` is where the instruction began, so a load
+    * that first waits on the scoreboard for its address register must
+    * show that wait in its start offset.  load (r1),r1 ; load (r1),r3:
+    * the second load's address is the first one's data, so its transfer
+    * cannot start before the first is done. */
+   printf("\n-- 9. bus trace offsets include pre-access interlocks -------\n");
+   {
+      typedef int (*cfg_fn)(const char *, const char *, void (*)(const char *));
+      typedef uint64_t (*tick_fn)(int);
+      typedef void (*setclk_fn)(tick_fn);
+      cfg_fn configure = (cfg_fn)dlsym(handle, "bus_trace_configure");
+      setclk_fn set_clock = (setclk_fn)dlsym(handle, "bus_trace_set_clock");
+      tick_fn tick = (tick_fn)dlsym(handle, "JaguarBusTraceTick");
+      void (*begin)(void) = (void (*)(void))dlsym(handle, "bus_trace_begin_frame");
+      void (*stop)(void) = (void (*)(void))dlsym(handle, "bus_trace_shutdown");
+      char tpath[64], line[256];
+      unsigned long d1 = 0, s2 = 0;
+      int got1 = 0, got2 = 0, i;
+      FILE *f;
+
+      if (!configure || !set_clock || !tick || !begin || !stop) {
+         fprintf(stderr, "Missing bus trace symbols\n");
+         return 1;
+      }
+      snprintf(tpath, sizeof(tpath), "/tmp/vj_gpu_pipe_trace_%ld.txt",
+               (long)getpid());
+      set_clock(tick);
+      CHECK(configure("100", tpath, NULL), "the trace is configured");
+      begin();
+      prep();
+      emit_movei(1, 0x00100000);
+      emit_movei(2, 0x00100004);
+      emit(OP_STORE(1, 2));        /* (0x100000) <- 0x100004 */
+      for (i = 0; i < 16; i++) emit(OP_NOP);
+      emit(OP_LOAD(1, 1));         /* r1 <- 0x100004 */
+      emit(OP_LOAD(1, 3));         /* address waits for r1 */
+      emit_halt();
+      run();
+      stop();
+      f = fopen(tpath, "r");
+      while (f && fgets(line, sizeof(line), f)) {
+         unsigned long seq, frame, ready, addr, data, size, start, done;
+         char who[8], rw[4], charge[16];
+         if (line[0] == '#')
+            continue;
+         if (sscanf(line, "%lu %lu %lu %7s %3s %lx %lx %lu %15s %lu %lu",
+                    &seq, &frame, &ready, who, rw, &addr, &data, &size,
+                    charge, &start, &done) != 11
+             || strcmp(who, "GPU") || strcmp(rw, "R"))
+            continue;
+         if (addr == 0x100000) { d1 = done; got1 = 1; }
+         if (addr == 0x100004) { s2 = start; got2 = 1; }
+      }
+      if (f) fclose(f);
+      remove(tpath);
+      CHECK(got1 && got2, "both loads are in the trace");
+      CHECK(s2 >= d1,
+            "the dependent load starts after the first is done "
+            "(start %lu, first done %lu)", s2, d1);
    }
    printf("\n=== %d passed, %d failed ===\n", passes, fails);
    p_retro_unload_game();

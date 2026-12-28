@@ -51,7 +51,8 @@
  *      is a wait loop whose body contains a store.  The fire/no-fire
  *      verdict is checked, and every program that fires is also run
  *      with the skip switched off and the two end states (both register
- *      banks, all 4K of GPU local RAM, PC, flags-visible opcode count)
+ *      banks, all 4K of GPU local RAM, PC, flags-visible opcode count,
+ *      the diagnostic delay-slot count GPUGetPipeCounters reports)
  *      compared bit for bit -- the skip is only worth having if it is
  *      invisible.
  *        E. Doom's frame-wait loop verbatim            -> fires, exact
@@ -83,9 +84,13 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
+#include <unistd.h>
 
 #include "../harness/harness.h"
+#include "src/core/bus_arbiter.h"
+#include "src/core/bus_timeline.h"
 #include "src/core/settings.h"       /* struct VJSettings: riscIdleSkip */
+#include "src/core/risc_pipe_counters.h" /* GPUGetPipeCounters */
 
 /* RISC opcode indices (src/tom/gpu.c gpu_dispatch[]) */
 #define OP_ADDQT   3
@@ -128,6 +133,7 @@ static uint64_t *p_wbfix;
 static uint8_t **p_mainram_slot;     /* jaguarMainRAM is a POINTER */
 static uint32_t (*p_readlong)(uint32_t, uint32_t);
 static void    (*p_gpuexec)(int32_t);
+static void    (*p_getpipe)(struct RiscPipeCounters *);
 static void    (*p_setpc)(uint32_t);
 static void    (*p_setflags)(uint32_t);
 static void    (*p_writelong)(uint32_t, uint32_t, uint32_t);
@@ -321,6 +327,7 @@ typedef struct {
     uint32_t bank0[32], bank1[32];
     uint8_t  ram[0x1000];
     uint32_t pc, opcount, fires, rejects;
+    uint32_t delay_slots;   /* GPUGetPipeCounters().delay_slots advanced */
 } gpu_snap;
 
 static uint32_t (*p_getpc)(void);
@@ -340,15 +347,25 @@ static void take_snap(gpu_snap *g, uint32_t fires, uint32_t rejects,
 /* Run program `k` with the skip on and (if it fired) again with it off.
  * Returns the number of fires; *exact is set to 1 when the two end
  * states are bit-identical (or when there was nothing to compare). */
+static uint32_t delay_slots_now(void)
+{
+    struct RiscPipeCounters c;
+    memset(&c, 0, sizeof c);
+    p_getpipe(&c);
+    return c.delay_slots;
+}
+
 static uint32_t run_store_prog(st_kind k, struct VJSettings *vjs_p,
                                int *exact, uint32_t *rej_out, int *fired_mem)
 {
     gpu_snap on, off;
-    uint32_t fires, rej, ops;
+    uint32_t fires, rej, ops, ds0;
 
     build_prog_store(k);
+    ds0 = delay_slots_now();
     fires = run_prog(PROG_S_OFF, 20000, &rej, &ops);
     take_snap(&on, fires, rej, ops);
+    on.delay_slots = delay_slots_now() - ds0;
     *rej_out = rej;
     *exact = 1;
     if (fired_mem)
@@ -360,15 +377,21 @@ static uint32_t run_store_prog(st_kind k, struct VJSettings *vjs_p,
     if (fires > 0) {
         vjs_p->riscIdleSkip = false;
         build_prog_store(k);
+        ds0 = delay_slots_now();
         run_prog(PROG_S_OFF, 20000, NULL, &ops);
         vjs_p->riscIdleSkip = true;
         take_snap(&off, 0, 0, ops);
+        off.delay_slots = delay_slots_now() - ds0;
         /* Opcode counts are compared too: the skip advances
-         * gpu_exec_opcode_count by exactly what the interpreter would. */
+         * gpu_exec_opcode_count by exactly what the interpreter would,
+         * and the diagnostic delay-slot count (perf adviser) by the
+         * delay slots the skipped iterations would have run. */
         *exact = (memcmp(on.bank0, off.bank0, sizeof on.bank0) == 0
                   && memcmp(on.bank1, off.bank1, sizeof on.bank1) == 0
                   && memcmp(on.ram, off.ram, sizeof on.ram) == 0
-                  && on.pc == off.pc && on.opcount == off.opcount);
+                  && on.pc == off.pc && on.opcount == off.opcount
+                  && on.delay_slots == off.delay_slots
+                  && on.delay_slots > 0);
     }
     return fires;
 }
@@ -397,8 +420,14 @@ static uint32_t run_prog(uint32_t off, int32_t cycles,
 int main(int argc, char **argv)
 {
     harness_config cfg = HARNESS_CONFIG_DEFAULT;
-    harness_result res[16];
+    harness_result res[19];
     unsigned nres = 0;
+    char trace_path[256];
+    int trace_ok, tick_ok = 0, timeline_ok = 0;
+    void (*end_slice)(void) = NULL;
+    int (*trace_configure)(const char *, const char *, void (*)(const char *));
+    void (*trace_begin_frame)(void);
+    void (*trace_shutdown)(void);
     uint32_t fires_a, fires_b, rej_a, rej_b, ops_a, ops_b;
     uint32_t fires_c, fires_d, rej_c, rej_d;
     uint64_t wb_c, wb_d, wb0;
@@ -451,12 +480,14 @@ int main(int argc, char **argv)
     p_writelong = (void (*)(uint32_t, uint32_t, uint32_t))
                   harness_dlsym(&cfg, "GPUWriteLong");
     p_getpc     = (uint32_t (*)(void))harness_dlsym(&cfg, "GPUGetPC");
+    p_getpipe   = (void (*)(struct RiscPipeCounters *))
+                  harness_dlsym(&cfg, "GPUGetPipeCounters");
     vjs_p       = (struct VJSettings *)harness_dlsym(&cfg, "vjs");
 
     if (!gpu_ram || !p_bank0 || !p_bank1 || !p_fires || !p_rejects
         || !p_opcount || !p_gpuexec || !p_setpc || !p_setflags
         || !p_writelong || !p_wbfix || !p_mainram_slot || !*p_mainram_slot
-        || !p_readlong || !p_getpc || !vjs_p) {
+        || !p_readlong || !p_getpc || !p_getpipe || !vjs_p) {
         fprintf(stderr, "gpu_idle_probe_falsify: missing test ABI symbols "
                         "(build with TEST_EXPORTS=1)\n");
         return 1;
@@ -563,7 +594,129 @@ int main(int argc, char **argv)
             all_store_ok = 0;
     }
 
+    trace_configure = (int (*)(const char *, const char *, void (*)(const char *)))
+        harness_dlsym(&cfg, "bus_trace_configure");
+    trace_begin_frame = (void (*)(void))harness_dlsym(&cfg, "bus_trace_begin_frame");
+    trace_shutdown = (void (*)(void))harness_dlsym(&cfg, "bus_trace_shutdown");
+    snprintf(trace_path, sizeof trace_path, "/tmp/vj_gpu_idle_trace_%ld.txt", (long)getpid());
+    trace_ok = trace_configure && trace_begin_frame && trace_shutdown
+            && trace_configure("1000000", trace_path, NULL);
+    if (trace_ok)
+    {
+        trace_begin_frame();
+        build_prog_a();
+        trace_ok = run_prog(PROG_A_OFF, 20000, NULL, NULL) == 0;
+        end_slice = (void (*)(void))harness_dlsym(&cfg, "GPUEndSlice");
+        if (end_slice)
+        {
+            FILE *trace_file;
+            char line[256], master[8], rw;
+            long tick, previous = 0;
+            unsigned long addr;
+            unsigned count = 0;
+
+            end_slice();
+            build_prog_c(5);
+            run_prog(PROG_C_OFF, 16, NULL, NULL);
+            run_prog(PROG_C_OFF, 16, NULL, NULL);
+            trace_shutdown();
+            trace_file = fopen(trace_path, "r");
+            if (trace_file)
+            {
+                tick_ok = 1;
+                while (fgets(line, sizeof line, trace_file))
+                {
+                    if (sscanf(line, "%*ld %*lu %ld %7s %c %lx", &tick, master, &rw, &addr) == 4
+                        && strcmp(master, "GPU") == 0 && rw == 'R' && addr == MAINRAM_PTR)
+                    {
+                        if (count && tick <= previous)
+                            tick_ok = 0;
+                        previous = tick;
+                        count++;
+                    }
+                }
+                fclose(trace_file);
+                tick_ok = tick_ok && count >= 4;
+            }
+        }
+        else
+            trace_shutdown();
+        remove(trace_path);
+    }
+    res[nres].status = trace_ok ? "PASS" : "FAIL";
+    res[nres].name = "gpu_idle_skip_disabled_while_bus_tracing";
+    res[nres].detail = "an otherwise admissible loop must execute every iteration during bus tracing";
+    nres++;
+
+    res[nres].status = tick_ok ? "PASS" : "FAIL";
+    res[nres].name = "gpu_inline_bus_trace_ticks_increase";
+    res[nres].detail = "two consecutive inline GPU runs must have strictly increasing external-load timestamps";
+    nres++;
+
+    /* Charge two external loads separated by local computation during an
+     * inline run. A real bus timeline must keep the gap between charges. */
+    {
+        struct BusArbiter *arbiter = harness_dlsym(&cfg, "busArbiter");
+        int (*timeline_debug)(int, uint32_t, uint32_t) =
+            (int (*)(int, uint32_t, uint32_t))harness_dlsym(&cfg, "bus_timeline_debug");
+        void (*timeline_begin)(void) =
+            (void (*)(void))harness_dlsym(&cfg, "bus_timeline_begin_frame");
+        const struct BusTlFrame *(*timeline_last)(void) =
+            (const struct BusTlFrame *(*)(void))harness_dlsym(&cfg, "bus_timeline_last");
+        if (arbiter && timeline_debug && timeline_begin && timeline_last && end_slice
+            && timeline_debug(1, 0, BUSTL_MAX_LINE))
+        {
+            unsigned i;
+            int was_enabled = arbiter->enabled;
+            int was_measured = arbiter->measured;
+            int was_pipeline = vjs_p->gpuPipelineTiming;
+            const struct BusTlFrame *frame;
+            uint32_t first_end = 0;
+            unsigned gpu_spans = 0;
+
+            timeline_begin();
+            end_slice();
+            arbiter->enabled = 1;
+            arbiter->measured = 0;
+            vjs_p->gpuPipelineTiming = 0;
+            setreg(2, MAINRAM_PTR);
+            put16(PROG_C_OFF, enc(OP_LOAD, 2, 3));
+            for (i = 1; i <= 30; i++)
+                put16(PROG_C_OFF + 2 * i, enc(OP_NOP, 0, 0));
+            put16(PROG_C_OFF + 62, enc(OP_LOAD, 2, 4));
+            for (i = 32; i < 64; i++)
+                put16(PROG_C_OFF + 2 * i, enc(OP_NOP, 0, 0));
+            run_prog(PROG_C_OFF, 48, NULL, NULL);
+            p_writelong(G_CTRL, 0, 0);
+            arbiter->enabled = 0;
+            harness_step(&cfg);
+            frame = timeline_last();
+            if (frame)
+            {
+                for (i = 0; i < frame->nspans; i++)
+                {
+                    const struct BusTlSpan *span = &frame->spans[i];
+                    if (span->master != BUSTL_GPU)
+                        continue;
+                    if (gpu_spans == 0)
+                        first_end = span->start + span->len;
+                    else if (gpu_spans == 1)
+                        timeline_ok = span->start > first_end + BUSTL_MERGE_GAP;
+                    gpu_spans++;
+                }
+            }
+            timeline_debug(0, 0, BUSTL_MAX_LINE);
+            arbiter->enabled = was_enabled;
+            arbiter->measured = was_measured;
+            vjs_p->gpuPipelineTiming = was_pipeline;
+        }
+    }
+    res[nres].status = timeline_ok ? "PASS" : "FAIL";
+    res[nres].name = "gpu_inline_bus_timeline_keeps_computation_gap";
+    res[nres].detail = "two inline GPU loads separated by 30 NOPs must remain separate bus spans";
+    nres++;
+
     harness_report(&cfg, res, nres);
     harness_shutdown(&cfg);
-    return (ok_a && ok_b && ok_c && ok_d && all_store_ok) ? 0 : 1;
+    return (trace_ok && tick_ok && timeline_ok && ok_a && ok_b && ok_c && ok_d && all_store_ok) ? 0 : 1;
 }

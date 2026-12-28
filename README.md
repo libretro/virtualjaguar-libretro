@@ -8,7 +8,7 @@
 
 An Atari Jaguar and Jaguar CD emulator packaged as a [libretro](https://www.libretro.com/) core, so it runs in RetroArch and other libretro frontends. It emulates the 68000, GPU, DSP and Object Processor, plus the CD drive controller, link port, Memory Track and GameDrive. It continues the original Virtual Jaguar project (see [Credits](#credits-and-license)).
 
-Website, downloads, compatibility and enhancement write-ups: **[virtualjaguar.org](https://virtualjaguar.org)**.
+**[Virtual Jaguar](https://virtualjaguar.org/)** · [Get started](https://virtualjaguar.org/getting-started.html) · [RetroArch](https://virtualjaguar.org/retroarch.html) · [Jaguar CD](https://virtualjaguar.org/jaguar-cd.html) · [Compatibility](https://virtualjaguar.org/compatibility.html) · [Downloads](https://virtualjaguar.org/download.html)
 
 **Two ways to play:** the RetroArch core (everything below), or the [standalone desktop app](#the-desktop-app) for macOS, Windows and Linux, which runs the same core without RetroArch. New in v3.9.0.
 
@@ -88,7 +88,7 @@ or the [installer script](https://virtualjaguar.org/#get) with `--what app --cha
 
 ## Jaguar homebrew development
 
-[JagStudio](https://reboot-games.com/jagstudio/) is an Atari Jaguar development suite for assembly, BASIC and C. Its [quickstart](https://reboot-games.com/jagstudio/QuickstartGuide.html) uses the original Virtual Jaguar to run example projects. See [Homebrew workflow](docs/app-debug-tools.md#homebrew-workflow) for the current desktop app's symbol loading, breakpoints and reload on rebuild.
+[JagStudio](https://reboot-games.com/jagstudio/) is an Atari Jaguar development suite for assembly, BASIC and C. Its [quickstart](https://reboot-games.com/jagstudio/quickstart.html) walks through a BASIC project. The JagStudio reference lists Virtual Jaguar 3.13.1 for running projects. See [Homebrew workflow](docs/app-debug-tools.md#homebrew-workflow) for the current desktop app's symbol loading, breakpoints and reload on rebuild.
 
 The [Atari Jaguar 240p Test Suite](https://github.com/JoeMatt/atari_jaguar_240p_test_suite) (a fork of [BitJag's Jaguar port](https://github.com/BitJag/atari_jaguar_240p_test_suite) of [Artemio Urbina's 240p Test Suite](https://github.com/ArtemioUrbina/240pTestSuite)) is a cart ROM of calibration patterns, lag tests and hardware probes. Its CI builds this core and boots every pull request's ROM in it for 60 frames.
 

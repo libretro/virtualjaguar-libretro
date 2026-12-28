@@ -850,6 +850,20 @@ uint8_t JGDControlReadByte(uint32_t offset)
 }
 
 
+/* What JGDControlReadByte returns, without draining the rx latch: for
+ * the debugger.  STATUS and BACKDOOR reads change nothing already. */
+uint8_t JGDControlPeekByte(uint32_t offset)
+{
+   uint16_t w;
+
+   if ((offset & 0xFFFFFFFE) == JGD_ASIC_SPI_DATA)
+      w = spiRxLatch;
+   else
+      w = JGDControlReadWord(offset & 0xFFFFFFFE);
+   return (offset & 1) ? (uint8_t)(w & 0xFF) : (uint8_t)(w >> 8);
+}
+
+
 /* Finish the blocked call before releasing the CPU at its next instruction. */
 void JGDResumeCall(void)
 {

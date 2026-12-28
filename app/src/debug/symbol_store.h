@@ -4,7 +4,8 @@
 // symbol_table.*.  UI thread only.
 //
 // Where the symbols come from, in order: a file chosen by hand (the Symbols window's Load..., or --symbols), the loaded
-// content itself, a .cof with the same name beside the content.  Nothing is read until ensure().
+// content itself, a .cof (else a .sym list) with the same name beside the content.  A file is read as a .cof / .abs,
+// and failing that as a plain .sym list (parseSymbolList).  Nothing is read until ensure().
 #pragma once
 
 #include <cstdint>

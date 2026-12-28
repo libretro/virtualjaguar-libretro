@@ -42,6 +42,13 @@ CORE_NAMES = {
 }
 
 
+
+def is_stop_reply(reply: str) -> bool:
+    """`?` answers S05 when the machine is already halted; on a running
+    machine it halts it first and the answer is that halt's T05 stop
+    reply (issue #1326)."""
+    return reply == "S05" or reply.startswith("T05")
+
 def cksum(payload: bytes) -> int:
     return sum(payload) & 0xFF
 
@@ -188,11 +195,11 @@ def main() -> int:
         assert b.cmd("vKill;1") == "OK"
         assert b.closed_by_peer(), "stub did not close the client after vKill"
         c = Client("C")
-        assert c.cmd("?") == "S05"
+        assert is_stop_reply(c.cmd("?"))
         c.send("k")                          # no reply, just a close
         assert c.closed_by_peer(), "stub did not close the client after k"
         d = Client("D")
-        assert d.cmd("?") == "S05"
+        assert is_stop_reply(d.cmd("?"))
         d.sock.close()
 
         assert proc.poll() is None, "the emulator exited -- detach/kill must not stop it"

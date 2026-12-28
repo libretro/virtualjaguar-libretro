@@ -192,11 +192,12 @@ is file-scoped) and append the name to `kPerfCounters[]` in
 vasm (motorola syntax) is the assembler. Three options:
 
 **Option A — local source build (current default).** Build from the
-`prb28` GitHub mirror (the upstream `sun.hasenbraten.de` site is
+`Leffmann/vasm` GitHub mirror (the upstream `sun.hasenbraten.de` site is
 sometimes unreachable):
 
 ```bash
-git clone --depth 1 https://github.com/prb28/vasm.git /tmp/vasm
+git clone https://github.com/Leffmann/vasm.git /tmp/vasm
+git -C /tmp/vasm checkout 685a87e5ed14285350ccdb6581c9771bc8df6c7d
 cd /tmp/vasm && make CPU=m68k SYNTAX=mot
 sudo install vasmm68k_mot /usr/local/bin/
 ```
@@ -503,7 +504,7 @@ Future:
 
 - `vasm` license is "free for non-commercial use" with conditions.
   We use it as a build-time tool only; nothing assembled by vasm
-  ships in the libretro core. See `prb28/vasm` for the source we
+  ships in the libretro core. See `Leffmann/vasm` for the source we
   build from.
 
 - Nothing in here yet runs in CI. Once the test set stabilises and

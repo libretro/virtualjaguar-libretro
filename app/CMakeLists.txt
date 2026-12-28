@@ -451,14 +451,18 @@ set(VJ_APP_SOURCES
     src/debug/blitter_log.cpp
     src/debug/blitter_feed.cpp
     src/debug/blitter_ui.cpp
+    src/debug/bus_timeline_feed.cpp
+    src/debug/bus_timeline_ui.cpp
     src/debug/audio_ring.cpp
     src/debug/scope_ui.cpp
     src/debug/symbol_table.cpp
     src/debug/symbol_store.cpp
+    src/debug/source_listing.cpp
     src/debug/symbols_ui.cpp
     src/debug/file_watch.cpp
     src/debug/dev_boot.cpp
     src/desktop.cpp
+    src/desktop_updates.cpp
     src/tv_script.cpp
     src/platform/commands.cpp
     src/platform/events.cpp
@@ -742,7 +746,7 @@ install(TARGETS virtualjaguar RUNTIME DESTINATION bin)
 # The session's own sources (DebugSession marshals to DebugCore and fills DebugViews): every debug test that links
 # debug_session.cpp links all three.
 set(VJ_DEBUG_SESSION_SRCS src/debug/debug_session.cpp src/debug/debug_core.cpp src/debug/debug_views.cpp
-    src/debug/symbol_store.cpp src/debug/symbol_table.cpp)
+    src/debug/symbol_store.cpp src/debug/symbol_table.cpp src/debug/source_listing.cpp)
 
 # CPU debugger (debug tools WP4): vendored Musashi disassembler + cpu_view / cpu_ui + their tests.
 include(VJDebugCpu)

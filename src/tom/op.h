@@ -40,6 +40,14 @@ uint32_t OPGetStatusRegister(void);
 void OPSetCurrentObject(uint64_t object);
 void OPNotifyOBFWrite(void);
 
+/* Performance adviser (src/core/perf_advisor.c, issue #1308): OP list
+ * passes (one per line the OP walks its list) and the objects it fetched
+ * on them.  Counted only while the adviser runs (one never-taken branch
+ * otherwise); observation only, never read by the emulation, not in
+ * savestates.  Monotonic, wrap; the adviser takes differences. */
+extern uint32_t opAdvLines;
+extern uint32_t opAdvObjects;
+
 /* App debug interface (src/debug/vjdebug.c): a one-shot capture of the
  * whole display list, taken at the top of the first OPProcessList() call
  * after it is armed that finds a list -- before the OP rewrites HEIGHT/DATA/

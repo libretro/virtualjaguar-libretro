@@ -6,9 +6,7 @@
 #ifdef VJ_WINDOWS_DIRECT_UPDATES
 #include "platform/winsparkle_updates.h"
 #endif
-#ifdef _WIN32
-#include "platform/windows_portable_updates.h"
-#endif
+#include "desktop_updates.h"
 #include "build_channel.h"
 #include "devices_ui.h"
 #include "fonts_ui.h"
@@ -306,6 +304,30 @@ void drawInterfaceTab(App& app) {
         }
     }
 #endif
+    if (desktop_updates::available(app)) {
+        ImGui::SeparatorText("Updates");
+#ifdef __APPLE__
+        ui::hint("Checks only notify you. If you installed with Homebrew, use Homebrew to upgrade.");
+#endif
+        int channel = desktop_updates::nightlyChannel(app) ? 1 : 0;
+        int mode = std::clamp(app.cfg.getInt("updates.check_mode", 0), 0, 2);
+        ImGui::BeginDisabled(desktop_updates::busy());
+        if (ImGui::Combo("Update channel", &channel, "Release\0Nightly\0")) {
+            app.cfg.set("updates.channel", channel ? "nightly" : "release");
+            app.saveConfig();
+        }
+        if (ImGui::Combo("Check for updates", &mode, "Manually\0On startup\0On startup and daily\0")) {
+            app.cfg.setInt("updates.check_mode", mode);
+            app.saveConfig();
+        }
+        if (ImGui::Button("Check now")) {
+            if (desktop_updates::start(app, true)) app.toast("Checking for a Virtual Jaguar update…");
+            else app.toast("Could not start the update check.", 4.0, 2);
+        }
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        if (ImGui::Button("View downloads")) SDL_OpenURL(desktop_updates::downloadsUrl(app));
+    }
     ImGui::SeparatorText("Overlays");
     ImGui::Checkbox("Show frame rate", &app.showFps);
     drawControlsOverlaySettings(app);
@@ -737,21 +759,12 @@ void drawMenuBar(App& app) {
         if (windows_updates::available() && ImGui::MenuItem("Check for Updates…"))
             windows_updates::check();
 #endif
-#ifdef _WIN32
-        if (app.paths.portable) {
-            const std::string_view channel = kBuildChannel;
-            if (channel == "release") {
-                if (ImGui::MenuItem("Check for Updates…")) {
-                    if (windows_portable_updates::start()) app.toast("Checking for a Virtual Jaguar update…");
-                    else app.toast("Could not start another update check.");
-                }
-                if (ImGui::MenuItem("View Stable Downloads"))
-                    SDL_OpenURL("https://github.com/libretro/virtualjaguar-libretro/releases/latest");
-            } else if (channel == "nightly" && ImGui::MenuItem("View Nightly Downloads")) {
-                SDL_OpenURL(kNightlyReleaseUrl);
-            }
+        if (desktop_updates::available(app)) {
+            if (ImGui::MenuItem("Check for Updates…", nullptr, false, !desktop_updates::busy()))
+                desktop_updates::start(app, true);
+            if (ImGui::MenuItem("View Downloads"))
+                SDL_OpenURL(desktop_updates::downloadsUrl(app));
         }
-#endif
         if (ImGui::MenuItem("About")) app.showAbout = true;
         ImGui::EndMenu();
     }

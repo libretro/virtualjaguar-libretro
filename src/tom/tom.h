@@ -44,6 +44,7 @@ uint8_t TOMReadByte(uint32_t offset, uint32_t who);
 uint16_t TOMReadWord(uint32_t offset, uint32_t who);
 void TOMWriteByte(uint32_t offset, uint8_t data, uint32_t who);
 void TOMWriteWord(uint32_t offset, uint16_t data, uint32_t who);
+void TOMWriteWordPart(uint32_t offset, uint16_t data, uint32_t who, int long_tail);
 
 void TOMExecHalfline(uint16_t halfline, bool render);
 uint32_t TOMGetVideoModeWidth(void);
@@ -53,6 +54,7 @@ uint8_t TOMGetVideoMode(void);
 uint8_t * TOMGetRamPointer(void);
 uint16_t TOMGetHDB(void);
 uint16_t TOMGetVDB(void);
+int TOMOPLineActive(void);
 uint16_t TOMGetHC(void);
 uint16_t TOMGetVP(void);
 uint16_t TOMGetVI(void);
@@ -66,6 +68,7 @@ int TomLinePackRGB(int idx, uint16_t color, uint32_t *out);
 
 int TOMIRQEnabled(int irq);
 uint16_t TOMIRQControlReg(void);
+int TOMIRQRequestActive(void);
 void TOMSetIRQLatch(int irq, int enabled);
 void TOMExecPIT(uint32_t cycles);
 void TOMSetPendingJERRYInt(void);

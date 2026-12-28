@@ -90,7 +90,8 @@ extern struct BootConfig bootConfig;
 extern struct VJSettings vjs;
 /* virtualjaguar_hw_hazards: HAZARDS_OFF / _WARN / _STRICT.  Code shapes the
  * hardware documents as unreliable that the core otherwise runs cleanly (see
- * src/jerry/dsp.c, dsp_flags_redirect).  Kept out of VJSettings so the
+ * src/jerry/dsp.c, dsp_flags_redirect and dsp_hz_pre; docs/hw-hazard-checks.md).
+ * Kept out of VJSettings so the
  * harnesses that redeclare its leading fields can set it by name. */
 extern uint32_t hwHazards;
 /* virtualjaguar_jgd_sd_timing: the GameDrive's SD calls take the time

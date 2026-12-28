@@ -175,6 +175,17 @@ static void testSymbolStore() {
     st.dropPicked();
     CHECK(st.ensure() && st.sourcePath() == "/g/game.abs");
 
+    // A plain .sym list (#1313): picked by hand, or beside the content when there is no .cof.
+    const std::string sym = "00802000 _start\nmain = $802010\n";
+    disk.files["/g/list.sym"].assign(sym.begin(), sym.end());
+    disk.files["/g/bare.sym"].assign(sym.begin(), sym.end());
+    st.setPicked("/g/list.sym");
+    CHECK(st.ensure() && st.sourcePath() == "/g/list.sym" && st.symbols().size() == 2);
+    CHECK(st.resolve("main+4", v) && v == 0x802014 && st.describe(0x802012) == "main+$2");
+    st.dropPicked();
+    st.setContent("/g/bare.j64");
+    CHECK(st.ensure() && st.sourcePath() == "/g/bare.sym");
+
     CHECK(symbolPathWithExtension("/a/b.j64", ".cof") == "/a/b.cof");
     CHECK(symbolPathWithExtension("/a.b/c", ".cof") == "/a.b/c.cof");
 }

@@ -27,7 +27,17 @@
             <key>LSItemContentTypes</key>
             <array><string>io.github.libretro.virtualjaguar.rom</string></array>
             <key>CFBundleTypeExtensions</key>
-            <array><string>j64</string><string>jag</string><string>rom</string><string>abs</string><string>cof</string></array>
+            <array><string>j64</string><string>jag</string></array>
+        </dict>
+        <dict>
+            <!-- An entry of its own, WITHOUT LSItemContentTypes: macOS ignores CFBundleTypeExtensions in an entry that
+                 has LSItemContentTypes.  Alternate: offered in Open With, never the default for generic extensions. -->
+            <key>CFBundleTypeName</key><string>Atari Jaguar program</string>
+            <key>CFBundleTypeRole</key><string>Viewer</string>
+            <key>LSHandlerRank</key><string>Alternate</string>
+            <key>CFBundleTypeIconFile</key><string>AppIcon</string>
+            <key>CFBundleTypeExtensions</key>
+            <array><string>rom</string><string>abs</string><string>cof</string></array>
         </dict>
         <dict>
             <key>CFBundleTypeName</key><string>Atari Jaguar CD image</string>

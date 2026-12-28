@@ -191,7 +191,7 @@ count, partial flag, link to the pack, credit line, and a link to `unsupported.j
   no build clock. `credit` is pre-rendered per pack (joined with `; ` when several sources
   contribute) so the app shows one string without templating.
 - `packs` sorted by `crc32`; `sources`/`notes` inside a pack in the generation order of §3.
-- URL: the app resolves `file` against `https://jaguar.provenance-emu.com/cheats/`; the manifest
+- URL: the app resolves `file` against `https://virtualjaguar.org/cheats/`; the manifest
   carries no absolute URL so a mirror or local build serves the same bytes.
 
 ### 5. `.cht` content
@@ -316,7 +316,7 @@ but the filter documents intent; the Provenance-fork cron publishes regardless.)
 `packs[].file` exists, its sha256/bytes match, its `vj_rom_crc32` equals `crc32`, no `.cht` in
 `packs/` is unlisted, `unsupported.json` parses, `index.html` exists and every local link in it
 resolves, sizes within §9. Skipped only when `cheats/` is absent (older checkouts).
-**`site/pages/privacy.html`**: one row "Community cheats (jaguar.provenance-emu.com/cheats/)":
+**`site/pages/privacy.html`**: one row "Community cheats (virtualjaguar.org/cheats/)":
 manifest + pack download, no identifiers sent, cached locally.
 
 ### 9. Size and limits
@@ -354,7 +354,7 @@ manifest + pack download, no identifiers sent, cached locally.
 ## App
 
 Scope: the "Community cheats" section of the Cheats window and everything behind it. The data side
-(design-data.md) is fixed: `manifest.json` (§4) at `https://jaguar.provenance-emu.com/cheats/`, packs at
+(design-data.md) is fixed: `manifest.json` (§4) at `https://virtualjaguar.org/cheats/`, packs at
 `cheats/packs/<CRC32>.cht`, pack version == sha256 of the bytes, `vj_rom_crc32` guard inside.
 
 Facts the design leans on (verified in the tree):
@@ -445,7 +445,7 @@ thread) applies them: writes the cache files, updates `PackState`, asks `CheatMa
 - Limits: manifest 256 KiB, pack 64 KiB (`maxBytes`, data §9); http.cpp's own 10 s connect / 20 s stall /
   120 s total; `format != 1` or a pack entry missing `crc32|file|sha256|bytes` is "store manifest not
   understood (format N)", entries with a bad CRC/sha hex are skipped individually. `file` must be a relative
-  path with no `..`; resolved against `kCheatStoreBase` (`https://jaguar.provenance-emu.com/cheats/`, config
+  path with no `..`; resolved against `kCheatStoreBase` (`https://virtualjaguar.org/cheats/`, config
   override `cheats.community.url` for the loopback test server, like `library.art_mirror`).
 - Errors are a status line inside the section (`CheatStore::status()`, same idea as `LibraryService::status()`),
   never a toast: "Could not reach the cheat store: <error>. Installed packs still work." A failed manifest fetch

@@ -100,7 +100,7 @@ a check.
 | `tom_dram_store` | 4.2 | 6 enabled, 27 measured | the emulator charges a store like a load |
 | `tom_cart_load` | 24.4 (5-clock Skunkboard) | 6 enabled, 27 measured | GPU long load from the cartridge; the measured mode is 11% over, one point outside the tolerance |
 | `op_line_320x16bpp` | about 260 a line | not driven | the line total needs the object list walk in `op.c`, which the test does not link |
-| `bus_priority` | refresh > OP > Jerry > 68000 in an interrupt > Tom > blitter > 68000 | not driven | the arbiter has no priority table to query; the order is applied in `jaguar.c` and `blitter_mmio.c` |
+| `bus_priority` | refresh > OP > Jerry > 68000 in an interrupt > Tom > blitter > 68000 | not driven | the arbiter has no priority table to query; the order is applied in `jaguar.c` and `blitter_mmio.c`. The interrupt rank lasts until the handler's RTE, as measured (`test_irq_cascade`, cascade 7) |
 
 The GPU rows were the large ones: the measured mode charged a GPU access to
 DRAM or ROM 55 clocks (`gpu_pct` 1100), more than twice the published figure
@@ -115,6 +115,14 @@ time. With the gateway holding the bus for the whole transaction the same
 loop fits at 26 clocks a load (`gpu_pct` 520), and `tom_dram_load_68k_runs`
 is a check. The idle-bus figure and the store remain gaps: the measured mode
 has one GPU figure for every access.
+
+The DSP had the same fault and has the same fix (`dsp.c`, `DSPPipeMemAccess`).
+The probe's console ran the loop at 41 clocks a turn with one DRAM long load
+from the DSP, so a long costs 37 clocks beside the gateway's 4 (`dsp_pct`
+460; it was 1105, 88 clocks a long). The DSP is not in this test, but the
+source agrees in size: an I2S interrupt handler takes 38 to 42 clocks, and 67
+with a sample load from DRAM in it, on a quiet bus. `test_dsp_unit` runs the
+probe's loop and `test_dram_timing` pins the cost.
 
 ## Not used
 

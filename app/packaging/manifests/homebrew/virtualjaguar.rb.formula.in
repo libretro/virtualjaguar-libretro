@@ -5,7 +5,7 @@
 # offline: add the -D...=OFF switches below (and `resource` blocks) if this ever moves there.
 class Virtualjaguar < Formula
   desc "Atari Jaguar and Jaguar CD emulator"
-  homepage "https://jaguar.provenance-emu.com/"
+  homepage "https://virtualjaguar.org/"
   url "https://github.com/libretro/virtualjaguar-libretro/archive/refs/tags/v@VERSION@.tar.gz"
   sha256 "@SHA_SOURCE@"
   license "GPL-3.0-only"

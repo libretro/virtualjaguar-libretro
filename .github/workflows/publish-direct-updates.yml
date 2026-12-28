@@ -1,4 +1,4 @@
-name: Publish direct update feeds
+name: Verify direct update feeds
 
 on:
   workflow_dispatch:
@@ -27,10 +27,6 @@ on:
         description: Base64 Ed25519 signature of the final Windows ARM64 installer
         type: string
         required: true
-      publish:
-        description: Publish the validated feeds (off stages reviewable artifacts only)
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -101,34 +97,3 @@ jobs:
           name: feed-windows-${{ matrix.arch }}
           path: candidates/windows-${{ matrix.arch }}.xml
           if-no-files-found: error
-
-  publish:
-    if: inputs.publish && github.ref == 'refs/heads/develop'
-    needs: [macos, windows]
-    environment: direct-updates
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
-        with:
-          pattern: feed-*
-          path: candidates
-          merge-multiple: true
-      - uses: actions/checkout@v7
-        with:
-          repository: ${{ vars.VJ_UPDATE_REPOSITORY }}
-          ref: feeds
-          token: ${{ secrets.VJ_UPDATE_FEED_TOKEN }}
-          path: publication
-      - name: Advance feeds in one commit
-        shell: bash
-        run: |
-          set -euo pipefail
-          python3 scripts/release/stage-update-feeds.py "$CHANNEL" "$ASSET_REPO" candidates publication
-          git -C publication add updates
-          if git -C publication diff --cached --quiet; then
-            exit 0
-          fi
-          git -C publication -c user.name=github-actions -c user.email=github-actions@users.noreply.github.com \
-            commit -m "Publish $CHANNEL update feeds for $BUILD"
-          git -C publication push origin HEAD:feeds

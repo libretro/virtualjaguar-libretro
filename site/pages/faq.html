@@ -1,0 +1,36 @@
+<!-- title: Virtual Jaguar FAQ | Virtual Jaguar -->
+<!-- nav: FAQ -->
+<!-- description: Answers about BIOS files, controller mapping, game compatibility and the differences between the app and core. -->
+
+<h1>Virtual Jaguar FAQ</h1>
+<p class="lede">Answers about BIOS files, controller mapping, game compatibility and the differences between the app and core.</p>
+<section class="win">
+  <h2>Do I need a Jaguar BIOS?</h2>
+  <div class="win-body">
+    <p>No. The core includes the boot ROMs and CD BIOSes. Keep the default high-level boot mode
+    for a first test. The <a href="{{REPO}}/blob/develop/docs/bios.md">boot reference</a> covers overrides.</p>
+  </div>
+</section>
+<section class="win">
+  <h2>Why does my disc appear as a cartridge?</h2>
+  <div class="win-body">
+    <p>A BIN may be treated as a cartridge. Select the CUE that describes
+    the tracks. See <a href="jaguar-cd.html">disc troubleshooting</a> for CHD and CDI files.</p>
+  </div>
+</section>
+<section class="win">
+  <h2>Does a successful boot mean the whole game works?</h2>
+  <div class="win-body">
+    <p>No. The boot tests check whether execution reaches game code.
+    Look up specific glitches on the <a href="compatibility.html">compatibility page</a>.
+    For a reproducible issue, include the title, region, version and steps in a
+    <a href="{{REPO}}/issues">bug report</a>. Leave game files out of the report.</p>
+  </div>
+</section>
+<section class="win">
+  <h2>How do I change keypad buttons?</h2>
+  <div class="win-body">
+    <p>In the <a href="app.html#library">desktop app</a>, use Input settings.
+    In <a href="retroarch.html">RetroArch</a>, use the Quick Menu controls while the game runs.</p>
+  </div>
+</section>

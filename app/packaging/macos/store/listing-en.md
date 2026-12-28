@@ -46,11 +46,11 @@ Jaguar,Atari,emulator,retro,gamepad,save states,homebrew
 
 ## Links
 
-Marketing: https://jaguar.provenance-emu.com/
+Marketing: https://virtualjaguar.org/
 
 Support: https://github.com/libretro/virtualjaguar-libretro/issues
 
-Privacy: https://jaguar.provenance-emu.com/privacy.html
+Privacy: https://virtualjaguar.org/privacy.html
 
 Source: https://github.com/libretro/virtualjaguar-libretro
 

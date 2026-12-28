@@ -31,11 +31,26 @@ endif()
 add_test(NAME debug_symbols_unit COMMAND vj_debug_symbols_test)
 set_tests_properties(debug_symbols_unit PROPERTIES TIMEOUT 60 FAIL_REGULAR_EXPRESSION "FAIL ")
 
+#   debug_listing_unit   source lines from rmac listings (app/src/debug/source_listing.*, #1313): the listing's columns,
+#                        includes and page headers, code found by its bytes wherever it was copied, ambiguity, the store.
+add_executable(vj_debug_listing_test tests/debug_listing_test.cpp src/debug/source_listing.cpp)
+target_include_directories(vj_debug_listing_test PRIVATE src/debug)
+target_compile_definitions(vj_debug_listing_test PRIVATE VJ_LISTING_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/listing")
+if(MSVC)
+    target_compile_options(vj_debug_listing_test PRIVATE /W3 /utf-8)
+    target_compile_definitions(vj_debug_listing_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+else()
+    target_compile_options(vj_debug_listing_test PRIVATE -Wall -Wextra -Wno-unused-parameter)
+endif()
+add_test(NAME debug_listing_unit COMMAND vj_debug_listing_test)
+set_tests_properties(debug_listing_unit PROPERTIES TIMEOUT 60 FAIL_REGULAR_EXPRESSION "FAIL ")
+
 #   debug_symbols_ui_smoke   the Symbols window drawn headlessly over the mock: where the symbols come from, the
 #                        search, a row's breakpoint on the right processor, the forced close.
 vj_add_debug_ui_smoke(vj_debug_symbols_ui_smoke debug_symbols_ui_smoke tests/debug_symbols_ui_smoke.cpp
     src/debug/symbols_ui.cpp)
-target_compile_definitions(vj_debug_symbols_ui_smoke PRIVATE VJ_SYMBOL_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/symbols")
+target_compile_definitions(vj_debug_symbols_ui_smoke PRIVATE VJ_SYMBOL_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/symbols"
+    VJ_LISTING_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/listing")
 
 #   debug_session_unit   DebugSession (app/src/debug) against the mock core interface
 #                        (app/tests/debug_mock.h): when the tools are available, attach / halt /
@@ -229,6 +244,22 @@ endif()
 add_test(NAME debug_blitter_feed_unit COMMAND vj_debug_blitter_feed_test)
 set_tests_properties(debug_blitter_feed_unit PROPERTIES TIMEOUT 60 LABELS emu_thread FAIL_REGULAR_EXPRESSION "FAIL ")
 
+#   debug_bus_timeline_unit  the Bus timeline window's data feed (bus_timeline_feed.*): recording switched through
+#                        marshalled calls, the newest frame from a published buffer, the rows and hover lookup, and the
+#                        stale-buffer guards (another range, frozen, another core, a core without the timeline).
+add_executable(vj_debug_bus_timeline_test
+    tests/debug_bus_timeline_test.cpp src/debug/bus_timeline_feed.cpp ${VJ_DEBUG_SESSION_SRCS})
+target_include_directories(vj_debug_bus_timeline_test PRIVATE src/debug tests "${VJ_ROOT}/src/debug")
+target_link_libraries(vj_debug_bus_timeline_test PRIVATE Threads::Threads)
+if(MSVC)
+    target_compile_options(vj_debug_bus_timeline_test PRIVATE /W3 /utf-8)
+    target_compile_definitions(vj_debug_bus_timeline_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+else()
+    target_compile_options(vj_debug_bus_timeline_test PRIVATE -Wall -Wextra -Wno-unused-parameter)
+endif()
+add_test(NAME debug_bus_timeline_unit COMMAND vj_debug_bus_timeline_test)
+set_tests_properties(debug_bus_timeline_unit PROPERTIES TIMEOUT 60 LABELS emu_thread FAIL_REGULAR_EXPRESSION "FAIL ")
+
 #   debug_op_unit        Object list tool (app/src/debug/op_decode, op_render, op_view): the field decoder
 #                        against JTRM-layout fixtures and op_list_dump.c's formulas, the bitmap renderer
 #                        and pixel editor against the mock's 8 bpp object + CLUT and synthetic 1/2/4/8/16/24
@@ -296,6 +327,7 @@ set_tests_properties(debug_core_job_unit PROPERTIES TIMEOUT 60 LABELS emu_thread
 #                        published buffers, idle frames free of core calls, the Break/Step-greyed threaded state.
 vj_add_debug_ui_smoke(vj_debug_cpu_ui_smoke debug_cpu_ui_smoke tests/debug_cpu_ui_smoke.cpp src/debug/cpu_ui.cpp)
 target_link_libraries(vj_debug_cpu_ui_smoke PRIVATE vj_debug_cpu)
+target_compile_definitions(vj_debug_cpu_ui_smoke PRIVATE VJ_LISTING_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/listing")
 
 #   debug_blitter_ui_smoke  the Blitter log window (blitter_ui.cpp) drawn headlessly over the mock: the core's log on
 #                        while it is open, the list and registers from published buffers, idle frames free of core calls.
@@ -311,7 +343,8 @@ target_link_libraries(vj_debug_scope_gate_test PRIVATE vj_core Threads::Threads)
 # #967 3a: the tool windows never touch vj_debug_iface; every window task adds its files to this list.
 # cpu_view.cpp, op_view.cpp, memory_view.cpp, blitter_log.cpp and texture_pack.cpp are not listed: their core work
 # sits inside callCore/postCore lambdas, which the regex cannot tell apart from a direct call on the UI thread.
-set(VJ_NO_IFACE_FILES bitmap_ui.cpp memory_ui.cpp clut_ui.cpp cpu_ui.cpp op_ui.cpp blitter_ui.cpp blitter_feed.cpp texture_ui.cpp
+set(VJ_NO_IFACE_FILES bitmap_ui.cpp memory_ui.cpp clut_ui.cpp cpu_ui.cpp op_ui.cpp blitter_ui.cpp blitter_feed.cpp
+    bus_timeline_ui.cpp bus_timeline_feed.cpp texture_ui.cpp
     scanner_ui.cpp scanner_actions.cpp scope_ui.cpp symbols_ui.cpp)
 add_test(NAME debug_no_direct_iface COMMAND ${CMAKE_COMMAND} -DDIR=${CMAKE_CURRENT_SOURCE_DIR}/src/debug
          "-DFILES=${VJ_NO_IFACE_FILES}" -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckNoDirectIface.cmake)
