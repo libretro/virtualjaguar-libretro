@@ -2404,6 +2404,11 @@ void TOMWriteByte(uint32_t offset, uint8_t data, uint32_t who)
 // TOM word access (write)
 void TOMWriteWord(uint32_t offset, uint16_t data, uint32_t who)
 {
+   TOMWriteWordPart(offset, data, who, 0);
+}
+
+void TOMWriteWordPart(uint32_t offset, uint16_t data, uint32_t who, int long_tail)
+{
    //???Is this needed??? Yes, but we need to be more vigilant than this.
 #ifndef TOM_STRICT_MEMORY_ACCESS
    offset &= 0xFF3FFF;
@@ -2449,7 +2454,9 @@ void TOMWriteWord(uint32_t offset, uint16_t data, uint32_t who)
    }
    else if ((offset >= 0xF02200) && (offset <= 0xF0229F))
    {
-      BlitterWriteWord(offset, data, who);
+      /* If a split long enters the blitter range at its second word,
+       * the first word was not a blitter setup write. */
+      BlitterWriteWordPart(offset, data, who, long_tail && offset >= 0xF02202);
       return;
    }
    else if (offset >= 0xF00400 && offset <= 0xF007FE)	// CLUT (A & B)

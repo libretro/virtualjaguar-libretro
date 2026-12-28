@@ -64,6 +64,7 @@ uint16_t BlitterReadWord(uint32_t, uint32_t who);
 uint32_t BlitterReadLong(uint32_t, uint32_t who);
 void BlitterWriteByte(uint32_t, uint8_t, uint32_t who);
 void BlitterWriteWord(uint32_t, uint16_t, uint32_t who);
+void BlitterWriteWordPart(uint32_t, uint16_t, uint32_t who, int long_tail);
 void BlitterWriteLong(uint32_t, uint32_t, uint32_t who);
 
 uint32_t blitter_reg_read(uint32_t offset);

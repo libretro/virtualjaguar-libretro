@@ -44,6 +44,7 @@ uint8_t TOMReadByte(uint32_t offset, uint32_t who);
 uint16_t TOMReadWord(uint32_t offset, uint32_t who);
 void TOMWriteByte(uint32_t offset, uint8_t data, uint32_t who);
 void TOMWriteWord(uint32_t offset, uint16_t data, uint32_t who);
+void TOMWriteWordPart(uint32_t offset, uint16_t data, uint32_t who, int long_tail);
 
 void TOMExecHalfline(uint16_t halfline, bool render);
 uint32_t TOMGetVideoModeWidth(void);

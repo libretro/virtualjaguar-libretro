@@ -634,16 +634,22 @@ void BlitterDbgLogReset(void)
 }
 
 
-void BlitterWriteWord(uint32_t offset, uint16_t data, uint32_t who/*=UNKNOWN*/)
+void BlitterWriteWord(uint32_t offset, uint16_t data, uint32_t who)
+{
+   BlitterWriteWordPart(offset, data, who, 0);
+}
+
+void BlitterWriteWordPart(uint32_t offset, uint16_t data, uint32_t who, int long_tail)
 {
    blitter_write_byte(offset + 0, data >> 8, who);
    blitter_write_byte(offset + 1, data & 0xFF, who);
 
    /* Performance adviser: blit setup traffic.  A 68000 bus cycle moves
     * 16 bits, so each word it writes is one; a GPU/DSP long arrives here
-    * as two words and counts once (the high word).  Byte-wide writes
-    * count in BlitterWriteByte(). */
-   if (perfAdvisorActive && (who == M68K || !(offset & 2)))
+    * as two words and counts once (the first word). A standalone word
+    * counts at either register half. Byte-wide writes count in
+    * BlitterWriteByte(). */
+   if (perfAdvisorActive && (who == M68K || !long_tail))
       perfadv_blit_setup_write(who);
 
    if ((offset & 0xFF) == 0x3A)
@@ -878,6 +884,6 @@ void BlitterWriteWord(uint32_t offset, uint16_t data, uint32_t who/*=UNKNOWN*/)
 
 void BlitterWriteLong(uint32_t offset, uint32_t data, uint32_t who)
 {
-   BlitterWriteWord(offset + 0, data >> 16, who);
-   BlitterWriteWord(offset + 2, data & 0xFFFF, who);
+   BlitterWriteWordPart(offset + 0, data >> 16, who, 0);
+   BlitterWriteWordPart(offset + 2, data & 0xFFFF, who, 1);
 }

@@ -419,10 +419,14 @@ static void test_adviser_setup_write_widths(void)
       { "68K word",            W_WORD, 0x00, M68K, 8.0 },
       { "68K word, low half",  W_WORD, 0x02, M68K, 8.0 },
       { "GPU word",            W_WORD, 0x00, GPU,  2.0 },
+      { "GPU word, low half",  W_WORD, 0x06, GPU,  2.0 },
       { "DSP word",            W_WORD, 0x00, DSP,  5.0 },
+      { "DSP word, low half",  W_WORD, 0x06, DSP,  5.0 },
       { "68K long (2 cycles)", W_LONG, 0x00, M68K, 16.0 },
       { "GPU long",            W_LONG, 0x00, GPU,  2.0 },
       { "DSP long",            W_LONG, 0x00, DSP,  5.0 },
+      { "GPU long, low half",  W_LONG, 0x02, GPU,  2.0 },
+      { "DSP long, low half",  W_LONG, 0x02, DSP,  5.0 },
       { "blitter's own write", W_BYTE, 0x01, BLITTER, 0.0 }
    };
    unsigned i;

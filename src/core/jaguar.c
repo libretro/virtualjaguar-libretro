@@ -1231,7 +1231,7 @@ static uint32_t jaguar_poll_read(uint32_t offset, uint32_t who, unsigned size)
    } while (0)
 
 static uint16_t jaguar_read_word(uint32_t offset, uint32_t who);
-static void jaguar_write_word(uint32_t offset, uint16_t data, uint32_t who);
+static void jaguar_write_word(uint32_t offset, uint16_t data, uint32_t who, int long_tail);
 
 static uint8_t jaguar_read_byte(uint32_t offset, uint32_t who)
 {
@@ -1420,10 +1420,10 @@ void JaguarWriteByte(uint32_t offset, uint8_t data, uint32_t who)
 void JaguarWriteWord(uint32_t offset, uint16_t data, uint32_t who)
 {
    JAG_BUS_OBS(who, BT_WRITE, offset, data, 2);
-   jaguar_write_word(offset, data, who);
+   jaguar_write_word(offset, data, who, 0);
 }
 
-static void jaguar_write_word(uint32_t offset, uint16_t data, uint32_t who)
+static void jaguar_write_word(uint32_t offset, uint16_t data, uint32_t who, int long_tail)
 {
    /* Mask before the watch check -- see JaguarReadByte. */
    offset &= 0xFFFFFF;
@@ -1457,7 +1457,7 @@ static void jaguar_write_word(uint32_t offset, uint16_t data, uint32_t who)
    }
    else if (offset >= 0xF00000 && offset <= 0xF0FFFE)
    {
-      TOMWriteWord(offset, data, who);
+      TOMWriteWordPart(offset, data, who, long_tail);
       return;
    }
    else if (offset >= 0xF10000 && offset <= 0xF1FFFE)
@@ -1553,8 +1553,8 @@ void JaguarWriteLong(uint32_t offset, uint32_t data, uint32_t who)
    /* Unpopulated $200000-$7FFFFF: discard (see JaguarWriteByte). */
    else if (addr < 0x800000)
       return;
-   jaguar_write_word(offset, data >> 16, who);
-   jaguar_write_word(offset+2, data & 0xFFFF, who);
+   jaguar_write_word(offset, data >> 16, who, 0);
+   jaguar_write_word(offset+2, data & 0xFFFF, who, 1);
 }
 
 
