@@ -89,12 +89,16 @@ jobs:
         id: run
         run: |
           set -euxo pipefail
+          # Use the core built above, like the full suite. The Makefile wrapper
+          # rebuilds with -jN and trips GCC 13's LTO jobserver under Rosetta.
+          export VJ_EXPECT_BUILD
+          VJ_EXPECT_BUILD="$(./scripts/build-id.sh)"
           set +e
-          make jaguar-demos-smoke > test/jaguar-demos/results.log 2>&1
+          bash test/jaguar-demos/run.sh smoke ./virtualjaguar_libretro.so > test/jaguar-demos/results.log 2>&1
           rc=$?
           set -e
           tail -40 test/jaguar-demos/results.log
-          # make jaguar-demos-smoke already gates via check-baseline.py;
+          # run.sh smoke already gates via check-baseline.py;
           # propagate its exit code.
           exit $rc
 

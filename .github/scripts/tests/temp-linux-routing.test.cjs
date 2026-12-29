@@ -77,3 +77,11 @@ for (const workflow of ['app', 'app-package', 'c-cpp', 'regression-test', 'jagua
     }
   });
 }
+
+test('JaguarDemos smoke checks the serial build without a second parallel link', () => {
+  const yaml = fs.readFileSync(path.join(root, '.github/workflows/jaguar-demos.yml'), 'utf8');
+  const smoke = yaml.slice(yaml.indexOf('  smoke:'), yaml.indexOf('  full:'));
+  assert.match(smoke, /export VJ_EXPECT_BUILD\s+VJ_EXPECT_BUILD="\$\(\.\/scripts\/build-id\.sh\)"/);
+  assert.match(smoke, /bash test\/jaguar-demos\/run\.sh smoke \.\/virtualjaguar_libretro\.so/);
+  assert.doesNotMatch(smoke, /make jaguar-demos-smoke/);
+});
