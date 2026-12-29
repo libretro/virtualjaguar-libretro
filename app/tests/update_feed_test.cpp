@@ -44,6 +44,29 @@ int main()
     CHECK(!sameRevision("v3.16.0 unknown-rev", best.commit));
     CHECK(!sameRevision("v3.16.0 bac090", best.commit));
     CHECK(!sameRevision("v3.16.0 12345678", best.commit));
+    using vj::neuro::Json;
+    for (const char* suffix : {"-windows-x64.zip", "-windows-arm64.zip",
+                               "-linux-x86_64.AppImage", "-linux-aarch64.AppImage"}) {
+        for (Channel channel : {Channel::Nightly, Channel::Candidate}) {
+            const bool candidate = channel == Channel::Candidate;
+            const std::string name = std::string(candidate ? "VirtualJaguar-prerelease" : "VirtualJaguar-nightly") + suffix;
+            const std::string digest(64, 'b');
+            auto asset = Json::object();
+            asset.set("name", Json::string(name));
+            asset.set("state", Json::string("uploaded"));
+            asset.set("digest", Json::string("sha256:" + digest));
+            asset.set("updated_at", Json::string("2026-12-29T01:00:00Z"));
+            auto feed = candidate ? rc : nightly;
+            feed.set("assets", Json::array().push(asset));
+            feed.set("body", Json::string("Checksums\n" + digest + "  " + name + "\n"));
+            Preview found;
+            consider(found, feed, channel, mac);
+            CHECK(found.uploaded.empty());
+            consider(found, feed, channel, suffix);
+            CHECK(found.channel == channel && found.uploaded == "2026-12-29T01:00:00Z");
+        }
+    }
+
     Preview retained;
     rc.set("body", vj::neuro::Json::string("No macOS build in this publication"));
     consider(retained, rc, Channel::Candidate, mac);
