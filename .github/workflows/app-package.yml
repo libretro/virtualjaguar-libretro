@@ -833,7 +833,14 @@ jobs:
     name: Windows smoke ${{ matrix.arch }}
     needs: [meta, windows-package]
     if: needs.meta.outputs.run == 'true' && (inputs.platform == 'all' || inputs.platform == 'windows')
-    runs-on: ${{ matrix.os }}
+    # arm64 can run in the Mac Studio's throwaway Windows VM (test-only, no secrets): docs/agent/github.md
+    runs-on: >-
+      ${{ matrix.arch == 'arm64' && vars.VJ_WINARM_RUNNER == 'on' &&
+      github.repository == 'libretro/virtualjaguar-libretro' && (((github.event_name == 'push' ||
+      github.event_name == 'workflow_dispatch') && (github.ref == 'refs/heads/master' || github.ref ==
+      'refs/heads/develop')) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name
+      == github.repository && !startsWith(github.event.pull_request.head.ref, 'release/'))) &&
+      'vj-winarm' || matrix.os }}
     strategy:
       fail-fast: false
       matrix:
@@ -1360,7 +1367,14 @@ jobs:
     name: Windows x64 on ARM smoke
     needs: [meta, windows-package]
     if: needs.meta.outputs.run == 'true' && (inputs.platform == 'all' || inputs.platform == 'windows')
-    runs-on: windows-11-arm
+    # Opt-in Mac Studio Windows VM, as in windows-smoke.
+    runs-on: >-
+      ${{ vars.VJ_WINARM_RUNNER == 'on' &&
+      github.repository == 'libretro/virtualjaguar-libretro' && (((github.event_name == 'push' ||
+      github.event_name == 'workflow_dispatch') && (github.ref == 'refs/heads/master' || github.ref ==
+      'refs/heads/develop')) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name
+      == github.repository && !startsWith(github.event.pull_request.head.ref, 'release/'))) &&
+      'vj-winarm' || 'windows-11-arm' }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
