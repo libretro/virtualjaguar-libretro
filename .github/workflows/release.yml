@@ -1,667 +1,105 @@
-name: Release
-
-# Three publication paths share one build matrix:
-#   push tag v*        -> the `release` job: a real, permanent GitHub release
-#   push to develop    -> the `nightly` job, tag `nightly-build`, after a 10
-#                         minute debounce (see the `guard` job) so a burst of
-#                         merges builds once, for the last one
-#   push to release/** -> the same job, tag `release-candidate` (issue #507)
-# The rolling tags were `nightly` and `prerelease` until 2026-12-07, names
-# GitHub now refuses (see the `nightly` job's env).  The channel is still
-# called nightly and the package files are still named *-nightly-*.
-# The build/vita-build/switch-build jobs below are trigger-agnostic; only the
-# final publishing job differs.  Neither rolling tag is named v-anything, so a
-# CI-pushed tag can never re-enter the release path.
-#
-# The release/** lane exists because a release branch was otherwise invisible
-# until it was tagged: the code most in need of 24-platform coverage got none,
-# and the libretro buildbot only reacted after the tag, when a break becomes a
-# hotfix rather than a fix.
-#
-# workflow_dispatch re-publishes a rolling tag, so it must be run with the
-# branch set to `develop` or a `release/*` branch.  GitHub defaults the branch
-# picker to the repo default (`master` here), and every publishing job is
-# ref-gated, so a dispatch left on the default would build all 24 targets and
-# publish nothing.  The `guard` job below fails that case immediately instead
-# of burning the matrix.  The one exception is the `dry_run` input: it builds,
-# stages, signs, attests and runs the signing gate on ANY branch and publishes
-# nothing, which is how a change to this pipeline is proven before it merges
-# (issues #1151 / #1152).  To merely test-build a branch, use c-cpp.yml.
-#
-# After the builds, one `stage` job flattens every artifact, writes and signs
-# SHA256SUMS.txt and attests build provenance for every file; the
-# `verify-signatures` gate then checks each asset's signing state (strict on
-# tags and release/**, warn-only on develop), and only then does a publishing
-# job upload what was staged.
+name: Recover 3.17.0 signed direct installers
 on:
-  push:
-    tags: ['v*']
-    branches: [develop, 'release/**']
   workflow_dispatch:
-    inputs:
-      verification_run:
-        description: 'Recheck signatures of an existing Release run with the current verifier, without building or publishing'
-        type: string
-        default: ''
-      dry_run:
-        description: "Dry run: build, stage, sign, attest and verify on this branch; publish nothing"
-        type: boolean
-        default: false
 
 permissions:
   contents: read
   actions: read
 
-# Tag pushes always run to completion — a release build must never be
-# cancelled.  Develop pushes cancel superseded runs, because only the newest
-# commit's binaries matter for a rolling prerelease and an in-flight build of
-# an older tip is pure waste.  The `guard` job's debounce sleep makes the cancel
-# land while a burst of merges is still asleep, before any build starts.
-# c-cpp.yml / acid-test.yml no longer run on develop pushes at all (their PR runs
-# already covered the tree), so this is the only per-merge workflow on develop.
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref == 'refs/heads/develop' || startsWith(github.ref, 'refs/heads/release/') }}
+env:
+  REPOSITORY: ${{ vars.VJ_UPDATE_REPOSITORY }}
+  CHANNEL: stable
 
 jobs:
-  # ----------------------------------------------------------------
-  # Fail a pointless dispatch in seconds rather than after 24 builds.
-  # Only reachable via workflow_dispatch: push events always arrive on a
-  # ref one of the two publishing jobs accepts.
-  # ----------------------------------------------------------------
-  guard:
-    if: ${{ !inputs.verification_run }}
-    name: Check dispatch ref
-    permissions:
-      contents: read
-      actions: read
-      id-token: write
-    env:
-      AZURE_SIGNING_READY: ${{ secrets.AZURE_CLIENT_ID != '' && secrets.AZURE_TENANT_ID != '' && secrets.AZURE_SUBSCRIPTION_ID != '' }}
+  metadata:
+    if: github.repository == 'libretro/virtualjaguar-libretro' && github.ref == 'refs/heads/ci/recover-direct-317'
+    runs-on: ubuntu-24.04-arm
     outputs:
-      previous_runs: ${{ steps.previous.outputs.runs }}
-    runs-on: ${{ contains(fromJSON(vars.VJ_TEMP_RUNNERS || '{"refs":[]}').refs, github.ref) && fromJSON(vars.VJ_TEMP_RUNNERS)['ubuntu-latest'] || 'ubuntu-latest' }}
-    steps:
-      # Debounce for the rolling nightly.  A burst of merges to develop would
-      # otherwise start one 24-target build per merge and cancel it when the next
-      # lands.  Every build job needs this job, so the whole matrix waits here;
-      # a newer develop push cancels this run (concurrency below) while it is still
-      # asleep, at the cost of one idle ubuntu runner, and only the last push of a
-      # burst goes on to build.  Only develop pushes wait: tags, release/** and
-      # manual dispatches start immediately.
-      - name: Wait for the develop burst to settle
-        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/develop' }}
-        run: sleep 600
-
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
-        with:
-          node-version: '22'
-      - name: Verify Azure signing identity before building
-        if: ${{ env.AZURE_SIGNING_READY == 'true' && (github.ref_type == 'tag' || startsWith(github.ref, 'refs/heads/release/')) }}
-        uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e  # v3.1.1
-        with:
-          client-id: ${{ secrets.AZURE_CLIENT_ID }}
-          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
-          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
-
-      - name: Locate previous release checkpoint artifacts
-        id: previous
-        uses: actions/github-script@v9
-        with:
-          script: |
-            const branch = context.ref.startsWith('refs/tags/')
-              ? 'release/' + context.ref.slice('refs/tags/'.length) : context.ref.slice('refs/heads/'.length);
-            const {data} = await github.rest.actions.listWorkflowRuns({...context.repo, workflow_id:'release.yml', branch, event:'push', per_page:20});
-            const runs = data.workflow_runs.filter(r => r.id !== context.runId && r.head_repository?.full_name === `${context.repo.owner}/${context.repo.repo}`)
-              .slice(0,10).map(r => r.id);
-            core.setOutput('runs',JSON.stringify(runs));
-
-      - name: Release preflight before the platform matrix
-        run: |
-          node --test .github/scripts/tests/checkpoint.test.cjs .github/scripts/tests/release-cores.test.cjs .github/scripts/tests/release-packages.test.cjs
-          python3 -I app/tests/gl_resume_test.py
-          bash scripts/check-info-version.sh
-          bash test/release/test_release_scripts.sh
-
-      - name: Refuse a dispatch that would publish nothing
-        if: ${{ github.event_name == 'workflow_dispatch' && !inputs.dry_run && github.ref != 'refs/heads/develop' && !startsWith(github.ref, 'refs/heads/release/') }}
-        run: |
-          # Built up in one variable because a ::error:: annotation has to be a
-          # single line to render as one.
-          # TARGETS = 22 build configs + vita-build + switch-build = 24
-          MSG="Run this workflow with the branch set to 'develop' or a 'release/*' branch."
-          MSG="$MSG The publishing jobs are ref-gated (tags v* -> release,"
-          MSG="$MSG develop -> nightly-build, release/* -> release-candidate), so a dispatch"
-          MSG="$MSG from '${GITHUB_REF_NAME}' would build all 24 targets and"
-          MSG="$MSG publish nothing."
-          MSG="$MSG To exercise the staging, signing and attestation pipeline on this branch"
-          MSG="$MSG without publishing, tick 'Dry run'. To merely test-build a branch, use the C/C++ CI workflow."
-          echo "::error::$MSG"
-          exit 1
-
-      - name: Dry run
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
-        run: |
-          echo "::notice::Dry run on ${GITHUB_REF_NAME} -- everything up to and including the signing gate runs; the publishing jobs are skipped."
-
-  # ----------------------------------------------------------------
-  # Native + cross builds (Linux/macOS/Windows/iOS/tvOS/Android/WASM)
-  # Each job builds with RELEASE_DEBUG_INFO=1 so we keep -g on the
-  # optimized binary, then extracts split debug symbols and strips the
-  # shipped binary.
-  # ----------------------------------------------------------------
-  build:
-    needs: [guard]
-    permissions:
-      contents: read
-      id-token: write   # Windows rows: Azure Artifact Signing logs in with OIDC (#1150)
-    strategy:
-      fail-fast: false
-      matrix:
-        config:
-          # Linux
-          - platform: linux-x86_64
-            artifact: virtualjaguar_libretro.so
-            os: ubuntu-latest
-            cc: gcc
-            cxx: g++
-
-          - platform: linux-aarch64
-            artifact: virtualjaguar_libretro.so
-            os: ubuntu-24.04-arm
-            cc: gcc
-            cxx: g++
-
-          - platform: linux-i686
-            artifact: virtualjaguar_libretro.so
-            os: ubuntu-latest
-            cc: 'gcc -m32'
-            cxx: 'g++ -m32'
-            multilib: true
-
-          # Raspberry Pi -- per-SoC tuned (issue #560).
-          #
-          # Cross-compiled on x86_64: -mcpu names a core to generate code FOR,
-          # it does not require running on one, so no Pi hardware is needed to
-          # produce these. The per-SoC flags live in the Makefile's rpi*
-          # platform blocks -- do not duplicate them here.
-          #
-          # rpi0 is deliberately absent: it is the same BCM2835/ARM1176 part
-          # as rpi1 and resolves to identical flags, so the rpi1 artifact
-          # serves both. Every other row is a genuinely distinct target.
-          #
-          # 32- and 64-bit rows for the same chip are BOTH needed: they are
-          # different userlands (Raspberry Pi OS ships both), and the 32-bit
-          # ones additionally carry -mfpu/-mfloat-abi, which aarch64 gcc
-          # rejects outright.
-          - platform: linux-rpi1-armv6
-            artifact: virtualjaguar_libretro.so
-            os: ubuntu-latest
-            cc: arm-linux-gnueabihf-gcc
-            cxx: arm-linux-gnueabihf-g++
-            make_extra: platform=rpi1
-            cross_arm: armhf
-
-          - platform: linux-rpi2-cortex-a7
-            artifact: virtualjaguar_libretro.so
-            os: ubuntu-latest
-            cc: arm-linux-gnueabihf-gcc
-            cxx: arm-linux-gnueabihf-g++
-            make_extra: platform=rpi2
-            cross_arm: armhf
-
-          - platform: linux-rpi3-cortex-a53
-            artifact: virtualjaguar_libretro.so
-            os: ubuntu-latest
-            cc: arm-linux-gnueabihf-gcc
-            cxx: arm-linux-gnueabihf-g++
-            make_extra: platform=rpi3
-            cross_arm: armhf
-
-          - platform: linux-rpi3_64-cortex-a53
-            artifact: virtualjaguar_libretro.so
-            os: ubuntu-latest
-            cc: aarch64-linux-gnu-gcc
-            cxx: aarch64-linux-gnu-g++
-            make_extra: platform=rpi3_64
-            cross_arm: arm64
-
-          - platform: linux-rpi4-cortex-a72
-            artifact: virtualjaguar_libretro.so
-            os: ubuntu-latest
-            cc: arm-linux-gnueabihf-gcc
-            cxx: arm-linux-gnueabihf-g++
-            make_extra: platform=rpi4
-            cross_arm: armhf
-
-          - platform: linux-rpi4_64-cortex-a72
-            artifact: virtualjaguar_libretro.so
-            os: ubuntu-latest
-            cc: aarch64-linux-gnu-gcc
-            cxx: aarch64-linux-gnu-g++
-            make_extra: platform=rpi4_64
-            cross_arm: arm64
-
-          - platform: linux-rpi5-cortex-a76
-            artifact: virtualjaguar_libretro.so
-            os: ubuntu-latest
-            cc: arm-linux-gnueabihf-gcc
-            cxx: arm-linux-gnueabihf-g++
-            make_extra: platform=rpi5
-            cross_arm: armhf
-
-          - platform: linux-rpi5_64-cortex-a76
-            artifact: virtualjaguar_libretro.so
-            os: ubuntu-latest
-            cc: aarch64-linux-gnu-gcc
-            cxx: aarch64-linux-gnu-g++
-            make_extra: platform=rpi5_64
-            cross_arm: arm64
-
-          # macOS
-          - platform: macos-arm64
-            artifact: virtualjaguar_libretro.dylib
-            os: macos-latest
-            cc: clang
-            cxx: clang++
-
-          # Cross-compiled from the macos-latest (arm64) runner via
-          # `clang -arch x86_64`.  Avoids the increasingly scarce
-          # macos-13 (Intel) runner pool that left v2.2.0's release
-          # job queued for an hour.  BLITTER_SIMD=sse2 is required
-          # because the Makefile's auto-detect uses host arch.
-          - platform: macos-x86_64
-            artifact: virtualjaguar_libretro.dylib
-            os: macos-latest
-            cc: clang -arch x86_64
-            cxx: clang++ -arch x86_64
-            make_extra: 'BLITTER_SIMD=sse2'
-
-          # Windows
-          - platform: windows-x86_64
-            artifact: virtualjaguar_libretro.dll
-            os: windows-latest
-            cc: gcc
-            cxx: g++
-            shell: 'msys2 {0}'
-            msystem: 'MINGW64'
-            msys2_packages: 'mingw-w64-x86_64-gcc make'
-
-          # Cross-compile on x64 so the existing Azure signing action can sign it.
-          - platform: windows-arm64
-            artifact: virtualjaguar_libretro.dll
-            os: windows-latest
-            cc: aarch64-w64-mingw32-clang
-            cxx: aarch64-w64-mingw32-clang++
-            shell: 'msys2 {0}'
-            msystem: MINGW64
-            msys2_packages: make
-            llvm_mingw: true
-            # lld/MinGW has no --version-script; libretro.h explicitly dllexports the ABI.
-            make_extra: "platform=win ARCH=aarch64 BLITTER_SIMD=neon SHARED='-shared -Wl,--no-undefined -Wl,--exclude-all-symbols'"
-            objcopy: llvm-objcopy
-
-          - platform: windows-i686
-            artifact: virtualjaguar_libretro.dll
-            os: windows-latest
-            cc: gcc
-            cxx: g++
-            shell: 'msys2 {0}'
-            msystem: 'MINGW32'
-            msys2_packages: 'mingw-w64-i686-gcc make'
-
-          # Emscripten (WebAssembly)
-          - platform: emscripten-wasm
-            artifact: virtualjaguar_libretro_emscripten.bc
-            os: ubuntu-latest
-            emscripten: true
-
-          # Android NDK
-          - platform: android-arm64-v8a
-            artifact: libs/arm64-v8a/libretro.so
-            os: ubuntu-latest
-            android: true
-            android_abi: 'arm64-v8a'
-            android_simd: 'neon'
-
-          - platform: android-armeabi-v7a
-            artifact: libs/armeabi-v7a/libretro.so
-            os: ubuntu-latest
-            android: true
-            android_abi: 'armeabi-v7a'
-            android_simd: 'neon'
-
-          - platform: android-x86_64
-            artifact: libs/x86_64/libretro.so
-            os: ubuntu-latest
-            android: true
-            android_abi: 'x86_64'
-            android_simd: 'sse2'
-
-          - platform: android-x86
-            artifact: libs/x86/libretro.so
-            os: ubuntu-latest
-            android: true
-            android_abi: 'x86'
-            android_simd: 'sse2'
-
-          # iOS / tvOS
-          - platform: ios-arm64
-            artifact: virtualjaguar_libretro_ios.dylib
-            os: macos-latest
-            make_platform: 'ios-arm64'
-
-          - platform: tvos-arm64
-            artifact: virtualjaguar_libretro_tvos.dylib
-            os: macos-latest
-            make_platform: 'tvos-arm64'
-
-    name: build-${{ matrix.config.platform }}
-    # Only the unsigned iOS/tvOS rows of the develop nightly lane run on the Mac Studio self-hosted
-    # runner.  macOS rows sign + notarize (fixed-name keychain, 25-45 min notary waits); tags and
-    # release/** (whose ci-core intermediates C/C++ CI reuses) always build on clean hosted runners.
-    # Dedicated runner switches and legacy fallback: docs/agent/github.md.
-    runs-on: >-
-      ${{ vars.VJ_STUDIO_MAC == 'on' && github.repository == 'libretro/virtualjaguar-libretro' && matrix.config.os ==
-      'macos-latest' && matrix.config.make_platform && github.ref == 'refs/heads/develop' && (github.event_name ==
-      'push' || github.event_name == 'workflow_dispatch') && 'vj-studio-macos-arm64' || matrix.config.os ==
-      'macos-latest' && matrix.config.make_platform && github.ref == 'refs/heads/develop' && vars.VJ_STUDIO_RUNNER !=
-      'off' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
-      fromJSON('["self-hosted","studio","vj"]') || matrix.config.os }}
-
-    defaults:
-      run:
-        shell: ${{ matrix.config.shell || 'bash' }}
-
+      version: ${{ steps.meta.outputs.version }}
+      sequence: ${{ steps.meta.outputs.sequence }}
+      channel: ${{ steps.meta.outputs.channel }}
+      tag: ${{ steps.meta.outputs.tag }}
     steps:
       - uses: actions/checkout@v7
-
-      - name: Install multilib
-        if: matrix.config.multilib
+        with:
+          ref: 96f7edcc74292e37dbda6d57e19dc9057eaf7573
+          persist-credentials: false
+      - id: meta
+        env:
+          MAC_STABLE: ${{ vars.VJ_SPARKLE_STABLE_KEY }}
+          MAC_NIGHTLY: ${{ vars.VJ_SPARKLE_NIGHTLY_KEY }}
+          WIN_STABLE: ${{ vars.VJ_WINSPARKLE_STABLE_KEY }}
+          WIN_NIGHTLY: ${{ vars.VJ_WINSPARKLE_NIGHTLY_KEY }}
         run: |
-          sudo dpkg --add-architecture i386
-          sudo apt-get update
-          sudo apt-get install -y gcc-multilib g++-multilib
-
-      # Cross toolchain for the Raspberry Pi rows. Also provides the matching
-      # objcopy: the host x86_64 objcopy in the packaging step below cannot
-      # read an ARM ELF (Ubuntu's binutils is single-target), so the strip /
-      # split-debug step needs the prefixed one.
-      - name: Install ARM cross toolchain
-        if: matrix.config.cross_arm
-        run: |
-          set -e
-          sudo apt-get update
-          if [ "${{ matrix.config.cross_arm }}" = armhf ]; then
-            sudo apt-get install -y gcc-arm-linux-gnueabihf g++-arm-linux-gnueabihf
+          set -euo pipefail
+          [[ "$REPOSITORY" == "Provenance-Emu/virtualjaguar-updates" ]]
+          for key in "$MAC_STABLE" "$MAC_NIGHTLY" "$WIN_STABLE" "$WIN_NIGHTLY"; do
+            [[ "$key" =~ ^[A-Za-z0-9+/]{43}=$ ]]
+          done
+          [[ "$MAC_STABLE" != "$MAC_NIGHTLY" && "$WIN_STABLE" != "$WIN_NIGHTLY" ]]
+          version=$(awk '/^CORE_BASE_VERSION[[:space:]]*:=/ {sub(/^v/, "", $3); print $3; exit}' Makefile)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          if [[ "$CHANNEL" == stable ]]; then
+            [[ "$version" == 3.17.0 && "$(git rev-parse HEAD)" == 96f7edcc74292e37dbda6d57e19dc9057eaf7573 ]]
+            tag=v$version
+            sequence=$version
           else
-            sudo apt-get install -y gcc-aarch64-linux-gnu g++-aarch64-linux-gnu
+            [[ "$GITHUB_REF" == refs/heads/develop ]]
+            sequence=$GITHUB_RUN_NUMBER
+            tag=macos-nightly-$sequence
           fi
+          {
+            echo "tag=$tag"
+            echo "sequence=$sequence"
+            echo "version=$version"
+            echo "channel=$CHANNEL"
+          } >> "$GITHUB_OUTPUT"
 
-      - name: Set up MSYS2
-        if: runner.os == 'Windows'
-        uses: msys2/setup-msys2@v2
+  mac:
+    needs: metadata
+    runs-on: macos-latest
+    env:
+      VERSION: ${{ needs.metadata.outputs.version }}
+      SEQUENCE: ${{ needs.metadata.outputs.sequence }}
+      TAG: ${{ needs.metadata.outputs.tag }}
+      PUBLIC_KEY: ${{ vars.VJ_SPARKLE_STABLE_KEY }}
+    steps:
+      - uses: actions/checkout@v7
         with:
-          path-type: ${{ matrix.config.llvm_mingw && 'inherit' || 'minimal' }}
-          msystem: ${{ matrix.config.msystem || 'MINGW64' }}
-          update: false
-          install: ${{ matrix.config.msys2_packages || 'mingw-w64-x86_64-gcc make' }}
-
-      - name: Set up Emscripten
-        if: matrix.config.emscripten
-        uses: mymindstorm/setup-emsdk@v16
-
-      - name: Set up Windows ARM64 cross toolchain
-        if: matrix.config.llvm_mingw
-        uses: ./.github/actions/setup-llvm-mingw
-
-      - name: Set up Android NDK
-        if: matrix.config.android
-        uses: nttld/setup-ndk@v1
-        id: setup-ndk
+          ref: 96f7edcc74292e37dbda6d57e19dc9057eaf7573
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
         with:
-          ndk-version: r26d
-
-      # checkpoint plumbing begin
-      - name: Restore successful core compilation
-        id: checkpoint
-        uses: ./.github/actions/reuse-checkpoint
-        with:
-          mode: restore
-          lane: release-core-${{ matrix.config.platform }}
-          workflow-job: .github/workflows/release.yml#build
-          configuration: ${{ toJSON(matrix.config) }}-${{ vars.CI_CHECKPOINT_EPOCH }}
-          profile: ${{ matrix.config.llvm_mingw && 'release-windows-arm64' || 'release-build' }}
-          matrix: ${{ toJSON(matrix) }}
-          paths: |
-            ${{ matrix.config.artifact }}
-            ${{ runner.os == 'macOS' && format('{0}.dSYM', matrix.config.artifact) || '' }}
-      # checkpoint plumbing end
-      - name: Build
-        if: ${{ steps.checkpoint.outputs.hit != 'true' && (!matrix.config.emscripten && !matrix.config.android && !matrix.config.make_platform) }}
-        env:
-          RELEASE_DEBUG_INFO: '1'
-          TEST_EXPORTS: '0'
-        run: make -j4 CC="${{ matrix.config.cc }}" CXX="${{ matrix.config.cxx }}" ${{ matrix.config.make_extra || '' }}
-
-      - name: Build (platform)
-        if: ${{ steps.checkpoint.outputs.hit != 'true' && (matrix.config.make_platform) }}
-        env:
-          RELEASE_DEBUG_INFO: '1'
-          TEST_EXPORTS: '0'
-        run: make -j4 platform=${{ matrix.config.make_platform }}
-
-      - name: Build (Emscripten)
-        if: ${{ steps.checkpoint.outputs.hit != 'true' && (matrix.config.emscripten) }}
-        env:
-          RELEASE_DEBUG_INFO: '1'
-          TEST_EXPORTS: '0'
-        run: emmake make -j4 platform=emscripten
-
-      - name: Build (Android NDK)
-        if: ${{ steps.checkpoint.outputs.hit != 'true' && (matrix.config.android) }}
-        env:
-          RELEASE_DEBUG_INFO: '1'
-          TEST_EXPORTS: '0'
-        run: bash scripts/build-ndk-ci.sh "${{ steps.setup-ndk.outputs.ndk-path }}" "${{ matrix.config.android_abi }}" "${{ matrix.config.android_simd }}"
-
-      - name: Verify compile-only Mach-O production exports
-        if: ${{ matrix.config.platform == 'macos-x86_64' || matrix.config.platform == 'ios-arm64' || matrix.config.platform == 'tvos-arm64' }}
+          pattern: librashader-*-apple-darwin
+          path: librashader
+          github-token: ${{ github.token }}
+          run-id: 52225450091
+      - name: Build both macOS architectures
+        shell: bash
         run: |
-          LEAKS=$(nm -gU "${{ matrix.config.artifact }}" | grep -v ' _retro_' || true)
-          if [ -n "$LEAKS" ]; then
-            echo "::error::Production dylib leaked non-retro_* symbols:"
-            echo "$LEAKS"
-            exit 1
-          fi
-
-      # Mach-O links refer to local object files. Materialize DWARF before saving
-      # the linked binary, so a restored build never needs the original .o files.
-      - name: Preserve Apple debug symbols while objects are present
-        if: ${{ steps.checkpoint.outputs.hit != 'true' && runner.os == 'macOS' }}
-        run: dsymutil "${{ matrix.config.artifact }}" -o "${{ matrix.config.artifact }}.dSYM"
-
-      # checkpoint plumbing begin
-      - name: Save successful core compilation
-        if: ${{ success() && steps.checkpoint.outputs.hit != 'true' }}
-        uses: ./.github/actions/reuse-checkpoint
-        with:
-          mode: save
-          lane: release-core-${{ matrix.config.platform }}
-          workflow-job: .github/workflows/release.yml#build
-          configuration: ${{ toJSON(matrix.config) }}-${{ vars.CI_CHECKPOINT_EPOCH }}
-          profile: ${{ matrix.config.llvm_mingw && 'release-windows-arm64' || 'release-build' }}
-          matrix: ${{ toJSON(matrix) }}
-          paths: |
-            ${{ matrix.config.artifact }}
-            ${{ runner.os == 'macOS' && format('{0}.dSYM', matrix.config.artifact) || '' }}
-      # checkpoint plumbing end
-      - name: Preserve unstripped compile-only core for PR validation
-        if: ${{ matrix.config.emscripten || matrix.config.android || matrix.config.platform == 'macos-x86_64' || matrix.config.make_platform }}
-        env:
-          TEST_EXPORTS: '0'
-          RELEASE_DEBUG_INFO: '1'
-          VJ_REUSED_SOURCE_SHA: ${{ steps.checkpoint.outputs.source-sha }}
-        run: bash scripts/stage-ci-core.sh "${{ matrix.config.platform }}" "${{ matrix.config.artifact }}" ci-core
-
-      - name: Upload production CI intermediate
-        if: ${{ matrix.config.emscripten || matrix.config.android || matrix.config.platform == 'macos-x86_64' || matrix.config.make_platform }}
-        uses: actions/upload-artifact@v7
-        with:
-          name: ci-core-${{ matrix.config.platform }}
-          overwrite: true
-          path: ci-core/
-          if-no-files-found: error
-          retention-days: 14
-
-      # ----------------------------------------------------------------
-      # Package: emit
-      #   dist/<core-name>                   (stripped, shipped binary)
-      #   dist/<core-name>-debug.tar.gz      (split debug symbols)
-      # The shipped binary keeps a debug-link / dSYM reference so a
-      # debugger can find the symbols when the .tar.gz is extracted
-      # alongside it.
-      # ----------------------------------------------------------------
-      - name: Package (Linux native build)
-        if: ${{ runner.os == 'Linux' && !matrix.config.emscripten && !matrix.config.android }}
-        run: |
-          set -e
-          mkdir -p dist
-          SRC="${{ matrix.config.artifact }}"
-          EXT=$(echo "$SRC" | grep -o '\.[^.]*$')
-          OUT="virtualjaguar_libretro-${{ matrix.config.platform }}${EXT}"
-          DBG="${OUT}.debug"
-          cp "$SRC" "dist/${OUT}"
-          # A cross-built ARM core needs the cross objcopy -- Ubuntu's
-          # binutils is single-target, so the host one cannot read an ARM ELF
-          # and the split-debug step would fail (or, worse, be skipped).
-          case "${{ matrix.config.cross_arm }}" in
-            armhf) OBJCOPY=arm-linux-gnueabihf-objcopy ;;
-            arm64) OBJCOPY=aarch64-linux-gnu-objcopy ;;
-            *)     OBJCOPY=objcopy ;;
-          esac
-          "$OBJCOPY" --only-keep-debug "dist/${OUT}" "dist/${DBG}"
-          "$OBJCOPY" --strip-debug --strip-unneeded "dist/${OUT}"
-          ( cd dist && "$OBJCOPY" --add-gnu-debuglink="${DBG}" "${OUT}" )
-          tar -C dist -czf "dist/virtualjaguar_libretro-${{ matrix.config.platform }}-debug.tar.gz" "${DBG}"
-          rm "dist/${DBG}"
-
-      - name: Package (Android)
-        if: matrix.config.android
-        run: |
-          set -e
-          mkdir -p dist
-          SRC="${{ matrix.config.artifact }}"
-          OUT="virtualjaguar_libretro-${{ matrix.config.platform }}.so"
-          DBG="${OUT}.debug"
-          cp "$SRC" "dist/${OUT}"
-          # NDK ships its own objcopy/strip; use the unprefixed system one
-          # (the artifact is already linked).  llvm-objcopy works on all ABIs.
-          OBJCOPY="${{ steps.setup-ndk.outputs.ndk-path }}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-objcopy"
-          if [ ! -x "$OBJCOPY" ]; then OBJCOPY=objcopy; fi
-          "$OBJCOPY" --only-keep-debug "dist/${OUT}" "dist/${DBG}"
-          "$OBJCOPY" --strip-debug --strip-unneeded "dist/${OUT}"
-          ( cd dist && "$OBJCOPY" --add-gnu-debuglink="${DBG}" "${OUT}" )
-          tar -C dist -czf "dist/virtualjaguar_libretro-${{ matrix.config.platform }}-debug.tar.gz" "${DBG}"
-          rm "dist/${DBG}"
-
-      - name: Package (Emscripten)
-        if: matrix.config.emscripten
-        run: |
-          set -e
-          mkdir -p dist
-          SRC="${{ matrix.config.artifact }}"
-          OUT="virtualjaguar_libretro-${{ matrix.config.platform }}.bc"
-          cp "$SRC" "dist/${OUT}"
-          # LLVM bitcode keeps debug info inline; ship the .bc twice with
-          # the second copy gzipped under -debug for symmetry with the
-          # other platforms.
-          gzip -c "dist/${OUT}" > "dist/virtualjaguar_libretro-${{ matrix.config.platform }}-debug.tar.gz"
-
-      - name: Package (macOS / iOS / tvOS)
-        if: ${{ runner.os == 'macOS' }}
-        run: |
-          set -e
-          mkdir -p dist
-          SRC="${{ matrix.config.artifact }}"
-          EXT=$(echo "$SRC" | grep -o '\.[^.]*$')
-          OUT="virtualjaguar_libretro-${{ matrix.config.platform }}${EXT}"
-          cp "$SRC" "dist/${OUT}"
-          # The checkpoint retains complete DWARF, independent of local object files.
-          cp -R "${SRC}.dSYM" "dist/${OUT}.dSYM"
-          # Strip debug info from the shipped binary (-S = local syms,
-          # -x = remove non-globals); keeps externals so dlsym still works
-          strip -S -x "dist/${OUT}"
-          tar -C dist -czf "dist/virtualjaguar_libretro-${{ matrix.config.platform }}-debug.tar.gz" "${OUT}.dSYM"
-          rm -rf "dist/${OUT}.dSYM"
-
-      - name: Package (Windows MSYS2)
-        if: ${{ runner.os == 'Windows' }}
-        run: |
-          set -e
-          mkdir -p dist
-          SRC="${{ matrix.config.artifact }}"
-          OUT="virtualjaguar_libretro-${{ matrix.config.platform }}.dll"
-          DBG="${OUT}.debug"
-          cp "$SRC" "dist/${OUT}"
-          OBJCOPY="${{ matrix.config.objcopy || 'objcopy' }}"
-          "$OBJCOPY" --only-keep-debug "dist/${OUT}" "dist/${DBG}"
-          "$OBJCOPY" --strip-debug --strip-unneeded "dist/${OUT}"
-          ( cd dist && "$OBJCOPY" --add-gnu-debuglink="${DBG}" "${OUT}" )
-          tar -C dist -czf "dist/virtualjaguar_libretro-${{ matrix.config.platform }}-debug.tar.gz" "${DBG}"
-          rm "dist/${DBG}"
-
-      # ----------------------------------------------------------------
-      # cue2cdi -- standalone CUE/BIN -> DiscJuggler CDI converter
-      # (test/tools/cue2cdi.c, `make cue2cdi`).  Shipped for the three
-      # common desktop platforms only; dropping the binary into dist/
-      # rides the existing artifact -> stage -> release/nightly flow, so
-      # it appears in both tagged releases and the rolling nightly and
-      # lands in SHA256SUMS automatically.  macOS ships one universal
-      # (arm64 + x86_64) binary built from the arm64 job; Windows from
-      # the MINGW64 job.
-      # ----------------------------------------------------------------
-      - name: Build cue2cdi (shipped desktop platforms)
-        if: ${{ matrix.config.platform == 'linux-x86_64' || matrix.config.platform == 'macos-arm64' || matrix.config.platform == 'windows-x86_64' }}
-        run: |
-          set -e
-          mkdir -p dist
-          case "${{ matrix.config.platform }}" in
-            linux-x86_64)
-              make cue2cdi CC="${{ matrix.config.cc }}"
-              cp test/tools/cue2cdi dist/cue2cdi-linux-x86_64
-              strip dist/cue2cdi-linux-x86_64
-              ;;
-            macos-arm64)
-              clang -O2 -Wall -std=c99 -arch arm64 -arch x86_64 \
-                -o dist/cue2cdi-macos-universal test/tools/cue2cdi.c
-              strip -S -x dist/cue2cdi-macos-universal
-              ;;
-            windows-x86_64)
-              gcc -O2 -Wall -std=c99 -o dist/cue2cdi-windows-x86_64.exe test/tools/cue2cdi.c
-              strip dist/cue2cdi-windows-x86_64.exe
-              ;;
-          esac
-
-      # ----------------------------------------------------------------
-      # macOS desktop cores and cue2cdi: Developer ID sign + notarize (#989).
-      # Runs after strip (it would invalidate the signature) and before the
-      # upload.  Bare Mach-O files cannot be stapled; they are notarized in
-      # a zip and Gatekeeper checks the ticket online.  iOS/tvOS dylibs are
-      # NOT signed here (Developer ID does not apply to them; Provenance
-      # signs them when it embeds them).  Without the APPLE_* secrets the
-      # action only warns.  Needs a macOS runner: macos-arm64 also carries
-      # the universal cue2cdi built above.
-      # ----------------------------------------------------------------
-      - name: Developer ID sign and notarize (macOS core${{ matrix.config.platform == 'macos-arm64' && ' + cue2cdi' || '' }})
-        id: macsign
-        if: ${{ matrix.config.platform == 'macos-arm64' || matrix.config.platform == 'macos-x86_64' }}
+          packaging=app/packaging/macos
+          sdk="$RUNNER_TEMP/sparkle-sdk"
+          bash "$packaging/fetch-sparkle.sh" "$sdk"
+          build_channel="$CHANNEL"
+          if [ "$CHANNEL" = stable ]; then build_channel=release; fi
+          for arch in arm64 x86_64; do
+            case "$arch" in arm64) triple=aarch64-apple-darwin ;; *) triple=x86_64-apple-darwin ;; esac
+            cmake -S app -B "build-direct-$arch" -DCMAKE_BUILD_TYPE=Release \
+              -DCMAKE_OSX_ARCHITECTURES="$arch" -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0 \
+              -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON -DVJ_MAC_DIRECT_SPARKLE_SDK="$sdk" -DVJ_APP_SIGN_DEV_BUILD=OFF \
+              -DVJ_APP_BUILD_TESTS=OFF -DVJ_APP_FETCH_LIBRASHADER=OFF \
+              -DVJ_LIBRASHADER_LIB="$PWD/librashader/librashader-$triple/librashader.dylib" \
+              -DVJ_PACKAGE_VERSION="$VERSION" -DVJ_BUILD_CHANNEL="$build_channel"
+            cmake --build "build-direct-$arch" --config Release --parallel 4
+            cmake --install "build-direct-$arch" --config Release --prefix "$PWD/direct-$arch"
+          done
+          bash "$packaging/make-universal.sh" direct-arm64 direct-x86_64 direct-universal
+          bash "$packaging/sparkle-app.sh" direct-universal "dist/Virtual Jaguar.app" "$VERSION" "$CHANNEL" "$SEQUENCE" 12.0 "$sdk" "$PUBLIC_KEY"
+      - name: Developer ID sign, notarize and staple the app
+        id: devid
         uses: ./.github/actions/macos-sign
         with:
-          paths: |
-            dist/virtualjaguar_libretro-${{ matrix.config.platform }}.dylib
-            ${{ matrix.config.platform == 'macos-arm64' && 'dist/cue2cdi-macos-universal' || '' }}
+          paths: dist/Virtual Jaguar.app
           notarize: 'true'
           apple-developer-id-p12-base64: ${{ secrets.APPLE_DEVELOPER_ID_P12_BASE64 }}
           apple-developer-id-p12-password: ${{ secrets.APPLE_DEVELOPER_ID_P12_PASSWORD }}
@@ -669,27 +107,123 @@ jobs:
           apple-notary-issuer-id: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
           apple-notary-key-p8-base64: ${{ secrets.APPLE_NOTARY_KEY_P8_BASE64 }}
 
-      # ----------------------------------------------------------------
-      # Windows core DLLs and cue2cdi: Authenticode through Azure Artifact
-      # Signing (#1150), the same composite action app-package.yml uses.
-      # After strip (it would invalidate the signature) and before the
-      # upload; dist/ holds the DLL, the -debug.tar.gz (not a PE file, not
-      # signed) and, on the MINGW64 row, cue2cdi-windows-x86_64.exe.  Both
-      # rows run on windows-latest (x64), which the action requires.
-      # Without the three AZURE_* secrets and three AZURE_SIGNING_*
-      # variables the action prints a notice and the files stay unsigned.
-      # ----------------------------------------------------------------
-      - name: Verify ARM64 architecture and production exports
-        if: matrix.config.llvm_mingw
-        run: python3 scripts/windows-arm64/check-core.py dist/virtualjaguar_libretro-windows-arm64.dll
+      - name: Archive the stapled app
+        run: |
+          test "${{ steps.devid.outputs.notarized }}" = true
+          "dist/Virtual Jaguar.app/Contents/MacOS/virtualjaguar" --headless --frames 30 test/roms/yarc.j64
+          ditto -c -k --keepParent "dist/Virtual Jaguar.app" "VirtualJaguar-$TAG-macos-universal-direct.zip"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: desktop-direct-mac
+          path: VirtualJaguar-*-macos-universal-direct.zip
+          if-no-files-found: error
 
-      - name: Authenticode sign (Windows core${{ matrix.config.platform == 'windows-x86_64' && ' + cue2cdi' || '' }})
-        id: winsign
-        if: ${{ runner.os == 'Windows' }}
+  windows:
+    needs: metadata
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            os: windows-latest
+            msystem: MINGW64
+            triple: x86_64-pc-windows-msvc
+            pkgs: >-
+              zip
+              mingw-w64-x86_64-gcc
+              mingw-w64-x86_64-cmake
+              mingw-w64-x86_64-ninja
+              mingw-w64-x86_64-mesa
+              mingw-w64-x86_64-python
+            cmake_extra: ''
+          - arch: arm64
+            os: windows-11-arm
+            msystem: CLANGARM64
+            triple: aarch64-pc-windows-msvc
+            pkgs: >-
+              zip
+              mingw-w64-clang-aarch64-clang
+              mingw-w64-clang-aarch64-cmake
+              mingw-w64-clang-aarch64-ninja
+              mingw-w64-clang-aarch64-mesa
+              mingw-w64-clang-aarch64-python
+            cmake_extra: '-DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++'
+    defaults:
+      run:
+        shell: 'msys2 {0}'
+    env:
+      VERSION: ${{ needs.metadata.outputs.version }}
+      PUBLIC_KEY: ${{ vars.VJ_WINSPARKLE_STABLE_KEY }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: 96f7edcc74292e37dbda6d57e19dc9057eaf7573
+          persist-credentials: false
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: ${{ matrix.msystem }}
+          install: ${{ matrix.pkgs }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: librashader-${{ matrix.triple }}
+          path: librashader
+          github-token: ${{ github.token }}
+          run-id: 52225450091
+      - name: Build direct Windows install tree
+        run: |
+          set -eu
+          channel=$CHANNEL
+          if [[ "$channel" == stable ]]; then channel=release; fi
+          cmake -S app -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DVJ_APP_WIN32_GUI=ON -DVJ_APP_BUILD_TESTS=OFF -DVJ_PACKAGE_VERSION="$VERSION" \
+            -DVJ_APP_FETCH_LIBRASHADER=OFF -DVJ_LIBRASHADER_LIB="$(cygpath -m "$PWD")/librashader/librashader.dll" \
+            -DVJ_BUILD_CHANNEL="$channel" -DVJ_WINDOWS_DIRECT_UPDATES=ON \
+            -DVJ_WINSPARKLE_FEED_BASE=https://virtualjaguar.org/updates/windows \
+            -DVJ_WINSPARKLE_PUBLIC_KEY="$PUBLIC_KEY" -DVJ_WINSPARKLE_NIGHTLY_BUILD="$GITHUB_RUN_NUMBER" \
+            ${{ matrix.cmake_extra }}
+          cmake --build build -j4
+          cmake --install build --prefix "$PWD/stage"
+          stage/bin/virtualjaguar.exe --headless --frames 30 test/roms/yarc.j64
+          python app/packaging/windows/stage-software-gl.py stage
+      - uses: actions/upload-artifact@v7
+        with:
+          name: direct-stage-${{ matrix.arch }}
+          path: stage/
+          if-no-files-found: error
+
+  installers:
+    needs: [metadata, windows]
+    runs-on: windows-latest
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        shell: msys2 {0}
+    env:
+      LABEL: ${{ needs.metadata.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: 96f7edcc74292e37dbda6d57e19dc9057eaf7573
+          persist-credentials: false
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          install: zip
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: direct-stage-*
+          path: pkg
+      - name: Sign every PE file in both install trees (Azure Artifact Signing)
+        id: sign-tree
         uses: ./.github/actions/windows-sign
         with:
-          files-folder: ${{ github.workspace }}\dist
-          description: Virtual Jaguar libretro core (${{ matrix.config.platform }})
+          files-folder: ${{ github.workspace }}\pkg
+          files-folder-recurse: 'true'
+          description: Virtual Jaguar ${{ needs.metadata.outputs.version }}
+          enabled: 'true'
           azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
           azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           azure-subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
@@ -697,1019 +231,74 @@ jobs:
           signing-account-name: ${{ vars.AZURE_SIGNING_ACCOUNT }}
           certificate-profile-name: ${{ vars.AZURE_SIGNING_PROFILE }}
 
-      # For the verify-signatures gate (#1152): it re-checks the Developer ID signature on the
-      # file, but a bare dylib carries no stapled ticket, so "notarized" comes from here.
-      - name: Record the signing outcome for the release gate
-        if: ${{ matrix.config.platform == 'macos-arm64' || matrix.config.platform == 'macos-x86_64' }}
+      - name: Install Inno Setup (pinned, digest-verified)
+        shell: pwsh
         run: |
-          set -e
-          for f in dist/virtualjaguar_libretro-${{ matrix.config.platform }}.dylib ${{ matrix.config.platform == 'macos-arm64' && 'dist/cue2cdi-macos-universal' || '' }}; do
-            bash scripts/release/signing-status.sh "$(basename "$f")" "${{ steps.macsign.outputs.signed || 'false' }}" "${{ steps.macsign.outputs.notarized || 'false' }}" developer-id signing-status
-          done
-      # The gate re-derives Authenticode from the files; the sidecar records what this job did.
-      - name: Record the signing outcome for the release gate (Windows)
-        if: ${{ runner.os == 'Windows' }}
-        env:
-          SIGNED: ${{ steps.winsign.outputs.signed || 'false' }}
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            $url = "https://github.com/jrsoftware/issrc/releases/download/is-6_7_3/innosetup-6.7.3.exe"
+            $sha = "9c73c3bae7ed48d44112a0f48e66742c00090bdb5bef71d9d3c056c66e97b732"
+            Invoke-WebRequest -Uri $url -OutFile "$env:RUNNER_TEMP\innosetup.exe"
+            if ((Get-FileHash "$env:RUNNER_TEMP\innosetup.exe" -Algorithm SHA256).Hash.ToLower() -ne $sha) { throw "Inno Setup digest mismatch" }
+            Start-Process "$env:RUNNER_TEMP\innosetup.exe" -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-' -Wait
+          }
+          if (-not (Test-Path $iscc)) { throw "ISCC.exe not found" }
+          "Inno Setup: $iscc"
+
+      # The same package.sh and virtualjaguar.iss serve both architectures (--arch, /DArm64); the
+      # arm64 installer only needs ISCC, which is an x86 program wherever it runs.
+      - name: Package direct installers, both architectures
         run: |
           set -eu
-          method=none; [ "$SIGNED" != true ] || method=azure-artifact-signing
-          for f in dist/*.dll dist/*.exe; do
-            [ -f "$f" ] || continue
-            bash scripts/release/signing-status.sh "$(basename "$f")" "$SIGNED" false "$method" signing-status
+          for a in x64 arm64; do
+            bash app/packaging/windows/package.sh "pkg/direct-stage-$a" "$LABEL" out --arch "$a" \
+              --direct-installer --installer "/c/Program Files (x86)/Inno Setup 6/ISCC.exe"
           done
-      - name: Upload signing status
-        if: ${{ matrix.config.platform == 'macos-arm64' || matrix.config.platform == 'macos-x86_64' || runner.os == 'Windows' }}
-        uses: actions/upload-artifact@v7
+          ls -l out/ | sed 's/^/package: /'
+
+      - name: Sign the installers (Azure Artifact Signing)
+        id: sign-setup
+        uses: ./.github/actions/windows-sign
         with:
-          name: signing-status-core-${{ matrix.config.platform }}
-          path: signing-status/
-          retention-days: 14
-
-      - name: Upload artifact
-        uses: actions/upload-artifact@v7
-        with:
-          name: virtualjaguar_libretro-${{ matrix.config.platform }}
-          path: dist/
-          if-no-files-found: error
-
-  # ----------------------------------------------------------------
-  # PS Vita (vitasdk) - cross-compiled .a static archive
-  # ----------------------------------------------------------------
-  vita-build:
-    name: build-vita
-    needs: [guard]
-    runs-on: ubuntu-latest
-    container:
-      image: vitasdk/vitasdk:latest
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Build
-        env:
-          RELEASE_DEBUG_INFO: '1'
-          TEST_EXPORTS: '0'
-        run: make -j4 platform=vita
-
-      - name: Preserve unstripped production core for PR validation
-        env:
-          TEST_EXPORTS: '0'
-          RELEASE_DEBUG_INFO: '1'
-        run: bash scripts/stage-ci-core.sh vita virtualjaguar_libretro_vita.a ci-core
-
-      - name: Upload production CI intermediate
-        uses: actions/upload-artifact@v7
-        with:
-          name: ci-core-vita
-          overwrite: true
-          path: ci-core/
-          if-no-files-found: error
-          retention-days: 14
-
-      - name: Package
+          files-folder: ${{ github.workspace }}\out
+          description: Virtual Jaguar ${{ needs.metadata.outputs.version }} Setup
+          enabled: 'true'
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          azure-subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+          endpoint: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.AZURE_SIGNING_PROFILE }}
+      - name: Require signed install trees and installers
         run: |
-          set -e
-          mkdir -p dist
-          OUT="virtualjaguar_libretro-vita.a"
-          cp virtualjaguar_libretro_vita.a "dist/${OUT}"
-          # Static archive — extract debug info via objcopy on the archive
-          # itself.  arm-vita-eabi-objcopy is in the vitasdk image.
-          OBJCOPY=arm-vita-eabi-objcopy
-          "$OBJCOPY" --only-keep-debug "dist/${OUT}" "dist/${OUT}.debug" || cp "dist/${OUT}" "dist/${OUT}.debug"
-          "$OBJCOPY" --strip-debug "dist/${OUT}" || true
-          tar -C dist -czf "dist/virtualjaguar_libretro-vita-debug.tar.gz" "${OUT}.debug"
-          rm "dist/${OUT}.debug"
-
-      - name: Upload artifact
-        uses: actions/upload-artifact@v7
+          test "${{ steps.sign-tree.outputs.signed }}" = true
+          test "${{ steps.sign-setup.outputs.signed }}" = true
+      - uses: actions/upload-artifact@v7
         with:
-          name: virtualjaguar_libretro-vita
-          path: dist/
+          name: desktop-direct-windows
+          path: out/*-direct-setup.exe
           if-no-files-found: error
 
-  # ----------------------------------------------------------------
-  # Nintendo Switch (devkitPro libnx) - .a static archive
-  # ----------------------------------------------------------------
-  switch-build:
-    name: build-switch
-    needs: [guard]
-    runs-on: ubuntu-latest
-    container:
-      image: devkitpro/devkita64:latest
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Build
-        env:
-          DEVKITPRO: /opt/devkitpro
-          RELEASE_DEBUG_INFO: '1'
-          TEST_EXPORTS: '0'
-        run: make -j4 platform=libnx
-
-      - name: Preserve unstripped production core for PR validation
-        env:
-          TEST_EXPORTS: '0'
-          RELEASE_DEBUG_INFO: '1'
-        run: bash scripts/stage-ci-core.sh switch virtualjaguar_libretro_libnx.a ci-core
-
-      - name: Upload production CI intermediate
-        uses: actions/upload-artifact@v7
-        with:
-          name: ci-core-switch
-          overwrite: true
-          path: ci-core/
-          if-no-files-found: error
-          retention-days: 14
-
-      - name: Package
-        run: |
-          set -e
-          mkdir -p dist
-          OUT="virtualjaguar_libretro-switch.a"
-          cp virtualjaguar_libretro_libnx.a "dist/${OUT}"
-          OBJCOPY=/opt/devkitpro/devkitA64/bin/aarch64-none-elf-objcopy
-          "$OBJCOPY" --only-keep-debug "dist/${OUT}" "dist/${OUT}.debug" || cp "dist/${OUT}" "dist/${OUT}.debug"
-          "$OBJCOPY" --strip-debug "dist/${OUT}" || true
-          tar -C dist -czf "dist/virtualjaguar_libretro-switch-debug.tar.gz" "${OUT}.debug"
-          rm "dist/${OUT}.debug"
-
-      - name: Upload artifact
-        uses: actions/upload-artifact@v7
-        with:
-          name: virtualjaguar_libretro-switch
-          path: dist/
-          if-no-files-found: error
-
-  # ----------------------------------------------------------------
-  # Desktop jagcd tools (pinned chdman + jagcd-to-chd + jagcd-chd-check).
-  # Same three hosts as cue2cdi. Runs in parallel with the core matrix;
-  # the release/nightly jobs wait on it so the zips land in SHA256SUMS
-  # and on the GitHub release next to the cores.
-  # ----------------------------------------------------------------
-  jagcd-tools:
-    name: jagcd tools (chdman)
-    needs: [guard]
-    permissions:
-      contents: read
-      id-token: write   # Windows tools signing logs in to Azure with OIDC (#1150)
-    uses: ./.github/workflows/chdman-tools.yml
-    secrets: inherit
-
-  # ----------------------------------------------------------------
-  # Standalone app packages (#839): macOS zip, Windows zip/setup,
-  # Linux AppImage/deb.  One reusable workflow also used by app.yml for
-  # PRs.  It uploads only final, contract-named files as `app-package-*`
-  # artifacts, so the release/nightly jobs' flatten-and-checksum steps
-  # attach them next to the cores with no further logic.  On a tag whose
-  # version is not the app's (a core-only release) it builds nothing.
-  # ----------------------------------------------------------------
-  app-packages:
-    name: App packages
-    needs: [guard]
-    permissions:
-      contents: read
-      id-token: write   # Windows signing logs in to Azure with OIDC (#1150)
-    uses: ./.github/workflows/app-package.yml
-    with:
-      # The label in the package FILE names, not the tag they are published
-      # under: develop packages are VirtualJaguar-nightly-* on the rolling
-      # `nightly-build` tag, release/** packages VirtualJaguar-prerelease-* on
-      # `release-candidate` (the `nightly` job's ASSET_LABEL must say the
-      # same).  app-package.yml derives the build CHANNEL from this value.
-      release_tag: ${{ github.ref_type == 'tag' && github.ref_name || (github.ref == 'refs/heads/develop' && 'nightly' || 'prerelease') }}
-      sign: true
-    secrets: inherit
-
-  # ----------------------------------------------------------------
-  # GL qualification (#1155): the desktop app boots windowed with a real
-  # OpenGL context on every desktop OS and renders every bundled shader
-  # preset.  Required on tags and release/** (the tagged release and the
-  # release-branch prerelease wait for it); the develop nightly does not
-  # run it here, gl-qualification.yml has its own nightly schedule.  Its
-  # artifacts (gl-qualification-*, librashader-*-glq) are not release
-  # assets: scripts/release/stage.sh leaves them out.
-  # ----------------------------------------------------------------
-  gl-qualification:
-    name: GL qualification
-    needs: [guard]
+  feeds:
+    needs: [metadata, mac, installers]
     permissions:
       contents: read
       actions: read
-    if: ${{ github.ref_type == 'tag' || startsWith(github.ref, 'refs/heads/release/') }}
-    uses: ./.github/workflows/gl-qualification.yml
-    with:
-      preset_set: all
-      source_runs: ${{ needs.guard.outputs.previous_runs }}
-
-  windows-arm-core-smoke:
-    name: Windows ARM64 core native smoke
-    needs: [build]
-    runs-on: windows-11-arm
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
-        with:
-          name: virtualjaguar_libretro-windows-arm64
-          path: arm-core
-      - uses: msys2/setup-msys2@v2
-        with:
-          msystem: CLANGARM64
-          install: mingw-w64-clang-aarch64-clang
-      - name: Load the production DLL and run public YARC for 60 frames
-        shell: msys2 {0}
-        run: |
-          clang -std=gnu89 -Werror=declaration-after-statement -O2 -Ilibretro-common/include scripts/windows-arm64/smoke.c -o arm-smoke.exe
-          ./arm-smoke.exe "$PWD/arm-core/virtualjaguar_libretro-windows-arm64.dll" test/roms/yarc.j64
-
-  # ----------------------------------------------------------------
-  # Stage (#1151): flatten every artifact into release/, write
-  # SHA256SUMS.txt, sign it with the project's minisign key and attest build
-  # provenance for every file.  One job for all lanes, so the checksum list
-  # and the attestations are produced exactly once by one job; the publishing
-  # jobs below upload what this one staged and nothing else.
-  #
-  # Gated like the nightly, not like the release: the 24 cores must have
-  # built; the tools and app packages are picked up when they exist.  The
-  # `release` job still requires them on a tag.
-  # ----------------------------------------------------------------
-  stage:
-    name: Stage, sign and attest
-    needs: [build, vita-build, switch-build, jagcd-tools, app-packages, windows-arm-core-smoke]
-    if: |
-      always()
-      && needs.build.result == 'success'
-      && needs.vita-build.result == 'success'
-      && needs.switch-build.result == 'success'
-      && needs.windows-arm-core-smoke.result == 'success'
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    permissions:
-      contents: read
-      id-token: write       # Sigstore-sign the provenance statement
-      attestations: write   # store it on the repository
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 155
     env:
-      LANE: ${{ github.ref_type == 'tag' && 'release' || (github.ref == 'refs/heads/develop' && 'nightly' || (startsWith(github.ref, 'refs/heads/release/') && 'prerelease' || 'dry-run')) }}
-    outputs:
-      sums_signed: ${{ steps.sign.outputs.signed }}
+      BUILD: ${{ needs.metadata.outputs.sequence }}
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v7
-
-      - name: Download all artifacts
-        uses: actions/download-artifact@v8
         with:
-          path: artifacts/
-
-      # librashader-* and ci-core-* are build intermediates and signing-status-*
-      # are the gate's sidecars; the script keeps them out of release/.
-      - name: Stage release files and write SHA256SUMS.txt
-        run: bash scripts/release/stage.sh artifacts release signing-status
-
-      # Detached minisign signature, SHA256SUMS.txt.minisig.  Without the secret
-      # the step only warns; once docs/release-signing.pub is committed the gate
-      # below turns a missing signature into a failure on tags and release/**.
-      - name: Sign SHA256SUMS.txt (minisign)
-        id: sign
-        env:
-          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
-          MINISIGN_PASSWORD: ${{ secrets.MINISIGN_PASSWORD }}
-        run: bash scripts/release/sign-sums.sh release
-
-      # SLSA build provenance for EVERY shipped file, SHA256SUMS.txt and its
-      # signature included.  Verify any of them with
-      #   gh attestation verify <file> --repo libretro/virtualjaguar-libretro
-      - name: Attest build provenance
-        uses: actions/attest-build-provenance@v4
+          ref: 96f7edcc74292e37dbda6d57e19dc9057eaf7573
+          persist-credentials: false
+      - name: Signal that the three native packages are ready
+        run: git rev-parse HEAD > ready.txt
+      - uses: actions/upload-artifact@v7
         with:
-          subject-path: release/*
-
-      - name: Upload the staged release
-        uses: actions/upload-artifact@v7
-        with:
-          name: release-staged
-          path: release/
+          name: direct-ready
+          overwrite: true
+          path: ready.txt
           if-no-files-found: error
-          retention-days: 14
-
-      - name: Upload the signing sidecars
-        uses: actions/upload-artifact@v7
-        with:
-          name: release-signing-status
-          path: signing-status/
-          retention-days: 14
-
-  # ----------------------------------------------------------------
-  # The release signing gate (#1152): every staged asset's ACTUAL signing
-  # state against the state its class is EXPECTED to have (the table at the
-  # top of scripts/release/verify.sh; every Windows file is expected
-  # `signed` whenever the Azure Artifact Signing secrets and variables
-  # exist, #1150), as a per-artifact table in the job summary and, through the
-  # signing-table artifact, in the release body.  Strict on tags and
-  # release/**: a missing signature or attestation stops the publish.
-  # Warn-only everywhere else, so a signing-service outage can never withhold
-  # the core nightly (the rule notarization already followed).  macOS, because
-  # codesign / spctl / stapler are the only authorities on Apple signatures.
-  # ----------------------------------------------------------------
-  verify-signatures:
-    name: Verify signatures and attestations
-    needs: [stage]
-    runs-on: macos-latest
-    # A hung check (gh, spctl's online lookup) must not hold the develop
-    # nightly, which waits for this job to END (not to succeed).
-    timeout-minutes: 30
-    permissions:
-      contents: read
-    env:
-      GH_TOKEN: ${{ github.token }}
-      MODE: ${{ (github.ref_type == 'tag' || startsWith(github.ref, 'refs/heads/release/')) && 'strict' || 'warn' }}
-      # The same six values the Windows signing steps use (app-package.yml windows-package, the
-      # Windows rows of `build` above, chdman-tools.yml): when they all exist every Windows file
-      # MUST carry Authenticode (strict on tags and release/**).  Two flags because verify.sh keeps
-      # the app packages and the cores/tools as separate classes.
-      WINDOWS_APP_EXPECT: ${{ (secrets.AZURE_CLIENT_ID != '' && secrets.AZURE_TENANT_ID != '' && secrets.AZURE_SUBSCRIPTION_ID != '' && vars.AZURE_SIGNING_ENDPOINT != '' && vars.AZURE_SIGNING_ACCOUNT != '' && vars.AZURE_SIGNING_PROFILE != '') && 'signed' || 'unsigned' }}
-      WINDOWS_EXPECT: ${{ (secrets.AZURE_CLIENT_ID != '' && secrets.AZURE_TENANT_ID != '' && secrets.AZURE_SUBSCRIPTION_ID != '' && vars.AZURE_SIGNING_ENDPOINT != '' && vars.AZURE_SIGNING_ACCOUNT != '' && vars.AZURE_SIGNING_PROFILE != '') && 'signed' || 'unsigned' }}
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Download the staged release
-        uses: actions/download-artifact@v8
-        with:
-          name: release-staged
-          path: release/
-
-      - name: Download the signing sidecars
-        uses: actions/download-artifact@v8
-        with:
-          name: release-signing-status
-          path: signing-status/
-
-      # minisign checks the checksum signature, osslsigncode reads Authenticode.
-      # Best effort: a missing tool reads "unknown" in the table and strict mode
-      # then fails that row, so an install failure cannot pass a tag silently.
-      - name: Verification tools (minisign, osslsigncode)
-        run: brew install minisign osslsigncode || echo "::warning::brew install failed; some columns will read unknown"
-
-      - name: Verify every asset
-        run: bash scripts/release/verify.sh release signing-status "$MODE" "$RUNNER_TEMP/signing-table.md"
-
-      - name: Upload the signing table
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: signing-table
-          path: ${{ runner.temp }}/signing-table.md
-          if-no-files-found: ignore
-          retention-days: 14
-
-  # Stable Windows app installers are qualified from the exact staged release
-  # artifact, after checksum generation and before publication (#1206).
-  windows-installer-qualification:
-    name: Windows installer ${{ matrix.leg }}
-    needs: [stage, app-packages]
-    if: startsWith(github.ref, 'refs/tags/v') && needs.app-packages.result == 'success'
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - leg: native x64
-            os: windows-latest
-            arch: x64
-          - leg: native ARM64 and emulated x64
-            os: windows-11-arm
-            arch: arm64
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v6
-        with:
-          python-version: '3.12'
-      - name: Download the exact staged release
-        id: staged_installers
-        uses: actions/download-artifact@v8
-        with:
-          name: release-staged
-          path: release/
-      - name: Verify checksum, install, boot YARC in a real window, and uninstall
-        shell: pwsh
-        run: >-
-          ./scripts/release/qualify-windows-installer.ps1
-          -ReleaseDirectory release
-          -Tag '${{ github.ref_name }}'
-          -Architecture '${{ matrix.arch }}'
-          -Content 'test/roms/yarc.j64'
-          -OutputDirectory "$env:RUNNER_TEMP/windows-installer-qualification"
-      # Keep both results even if the native qualification failed. The script uses separate install paths.
-      - name: Qualify emulated x64 on Windows ARM
-        if: ${{ !cancelled() && matrix.arch == 'arm64' && steps.staged_installers.outcome == 'success' }}
-        shell: pwsh
-        run: >-
-          ./scripts/release/qualify-windows-installer.ps1
-          -ReleaseDirectory release
-          -Tag '${{ github.ref_name }}'
-          -Architecture x64
-          -Content 'test/roms/yarc.j64'
-          -OutputDirectory "$env:RUNNER_TEMP/windows-installer-qualification/emulated-x64"
-      - name: Qualification summary
-        if: always()
-        shell: pwsh
-        run: |
-          "Leg: ${{ matrix.leg }} (installer architecture: ${{ matrix.arch }})" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
-          Get-ChildItem "$env:RUNNER_TEMP/windows-installer-qualification" -Recurse -Filter RESULT.txt -ErrorAction SilentlyContinue |
-            ForEach-Object { Get-Content $_.FullName | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append }
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: windows-installer-qualification-${{ matrix.arch }}-${{ strategy.job-index }}
-          path: ${{ runner.temp }}/windows-installer-qualification/
-          if-no-files-found: ignore
-          retention-days: 14
-
-  # ----------------------------------------------------------------
-  # Release: take the staged files, build the release body from
-  # docs/RELEASE_NOTES_v<TAG>.md (quick downloads, signing table and SHA-256
-  # checksums always appended), then create the tagged release.  See
-  # SECURITY.md for binary verification docs.
-  # ----------------------------------------------------------------
-  release:
-    needs: [build, vita-build, switch-build, jagcd-tools, app-packages, stage, verify-signatures, windows-arm-core-smoke, gl-qualification, windows-installer-qualification]
-    # Tag pushes only.  Everything below assumes GITHUB_REF_NAME is a vX.Y.Z
-    # tag (release-notes lookup, release title, `gh release create <TAG>`), so
-    # this guard is what keeps a develop push from creating a release literally
-    # named "develop".  The nightly job handles that case instead.
-    #
-    # The status checks spell out what the implicit success() gate meant before
-    # app-packages existed (every need succeeded), with one addition: the app
-    # job may be `skipped`, which is what a tag without an app to package
-    # produces.  A FAILED app job still blocks the release, like a failed
-    # tools build: re-run the failed jobs and the release follows.
-    if: |
-      startsWith(github.ref, 'refs/tags/v')
-      && !cancelled()
-      && !inputs.dry_run
-      && needs.build.result == 'success'
-      && needs.vita-build.result == 'success'
-      && needs.switch-build.result == 'success'
-      && needs.windows-arm-core-smoke.result == 'success'
-      && needs.jagcd-tools.result == 'success'
-      && (needs.app-packages.result == 'success' || needs.app-packages.result == 'skipped')
-      && needs.stage.result == 'success'
-      && needs.verify-signatures.result == 'success'
-      && needs.gl-qualification.result == 'success'
-      && (needs.windows-installer-qualification.result == 'success' || (needs.app-packages.result == 'skipped' && needs.windows-installer-qualification.result == 'skipped'))
-    permissions:
-      contents: write
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-
-      # Exactly the files the stage job checksummed, signed and attested.
-      - name: Download the staged release
-        uses: actions/download-artifact@v8
-        with:
-          name: release-staged
-          path: release/
-
-      - name: Download the signing table
-        uses: actions/download-artifact@v8
-        with:
-          name: signing-table
-          path: ${{ runner.temp }}/signing-table
-
-      - name: Prepare release body
-        id: prep_body
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -e
-          TAG="${GITHUB_REF_NAME}"
-          NOTES_FILE="docs/RELEASE_NOTES_${TAG}.md"
-          BODY_FILE="$RUNNER_TEMP/release_body.md"
-          DOWNLOAD_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/${TAG}"
-          if [ -f "$NOTES_FILE" ]; then
-            echo "==> Using curated release notes: $NOTES_FILE"
-          else
-            echo "==> No curated $NOTES_FILE found; generating notes from commits"
-            NOTES_FILE="$RUNNER_TEMP/generated_notes.md"
-            gh api "repos/${GITHUB_REPOSITORY}/releases/generate-notes" \
-              -f tag_name="${TAG}" --jq '.body' > "$NOTES_FILE" 2>/dev/null || true
-          fi
-          {
-            # Keep a curated title at the top, followed by the download table.
-            START_LINE=1
-            if [[ $(head -n 1 "$NOTES_FILE") == '# '* ]]; then
-              head -n 1 "$NOTES_FILE"
-              echo
-              START_LINE=2
-            fi
-            bash scripts/release/body-downloads.sh release "$DOWNLOAD_URL" "$TAG"
-            tail -n "+$START_LINE" "$NOTES_FILE"
-            printf '\n\n---\n\n'
-            bash scripts/release/body-signing.sh release "$RUNNER_TEMP/signing-table/signing-table.md" \
-              "${GITHUB_REPOSITORY}" "${{ github.event.repository.default_branch }}" "$DOWNLOAD_URL"
-          } > "$BODY_FILE"
-          echo "body_file=$BODY_FILE" >> "$GITHUB_OUTPUT"
-
-      - name: Create release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          TAG="${GITHUB_REF_NAME}"
-          gh release create "${TAG}" \
-            --title "${TAG}" \
-            --notes-file "${{ steps.prep_body.outputs.body_file }}" \
-            release/*
-
-  # ----------------------------------------------------------------
-  # Nightly: same artifacts, published to a single rolling `nightly-build`
-  # prerelease that is moved onto each new develop tip, plus a pinned
-  # tracking issue that always shows the current build.
-  #
-  # Gating: `needs` covers the build jobs only, so this publishes a
-  # commit that COMPILES on all 24 targets.  It does NOT wait on
-  # c-cpp.yml / acid-test.yml / regression-test.yml, which run
-  # independently on the same push — a commit that builds but fails a
-  # test can still ship a nightly.  The release body says so; do not
-  # upgrade that wording to "passes all CI" without also switching this
-  # to a `workflow_run` trigger (see artifacts.yml for that idiom).
-  # ----------------------------------------------------------------
-  nightly:
-    name: Update rolling prerelease
-    needs: [build, vita-build, switch-build, jagcd-tools, app-packages, stage, verify-signatures, windows-arm-core-smoke, gl-qualification]
-    # The app packages (app-packages) are waited for and not required either:
-    # a macOS notarization outage must not withhold the core nightly.
-    # Wait for the tools build, but do not REQUIRE it.  chdman is an
-    # auxiliary desktop helper; the nightly's product is the 24 core
-    # binaries.  Gating the publish on it meant a missing pkg-config
-    # package on a runner image silently withheld three days of good core
-    # builds (2026-08-18).  Tagged releases still require it below, because
-    # there the tools zips are part of the deliverable.
-    #
-    # The signing gate follows the same rule: it is warn-only on develop and
-    # the nightly ignores its verdict, so a broken gate or a signing-service
-    # outage cannot withhold the cores either.  On release/** it is strict and
-    # the prerelease waits for it (#1152).  The gate is still in `needs`, so
-    # the nightly starts after it ends; its timeout-minutes bounds a hang, and
-    # its runner pool (macos-latest) is one the macOS core rows already need.
-    # A dry-run dispatch never publishes, whatever the branch.
-    if: |
-      always()
-      && (github.ref == 'refs/heads/develop'
-          || startsWith(github.ref, 'refs/heads/release/'))
-      && needs.build.result == 'success'
-      && needs.vita-build.result == 'success'
-      && needs.switch-build.result == 'success'
-      && needs.windows-arm-core-smoke.result == 'success'
-      && needs.stage.result == 'success'
-      && (github.ref == 'refs/heads/develop' || needs.verify-signatures.result == 'success')
-      && (needs.gl-qualification.result == 'success' || needs.gl-qualification.result == 'skipped')
-      && !inputs.dry_run
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write   # move the tag, create/update the release
-      issues: write     # update + pin the tracking issue
-    env:
-      GH_TOKEN: ${{ github.token }}
-      REPO: ${{ github.repository }}
-      # One rolling tag per lane.  Deliberately NOT a per-branch or per-PR
-      # tag that gets cleaned up on release: one rolling tag has a lifecycle
-      # the project already understands, needs no teardown step anyone can
-      # forget, and cannot orphan tags when a release branch is renamed or
-      # abandoned (issue #507).  Neither name matches the v* filter, so a
-      # CI-pushed tag can never re-enter the release path.
-      #
-      # The tags were `nightly` (develop) and `prerelease` (release/**) until
-      # 2026-12-07.  GitHub's "immutable releases" repository setting froze
-      # both releases, they were deleted, and GitHub then refuses both names
-      # for good: no release ("tag_name was used by an immutable release") and
-      # no git tag either.  Do not go back to them, and never delete a frozen
-      # rolling release to "fix" it: that burns its tag name the same way.
-      # The 'Refuse a frozen rolling release' step stops the job with the
-      # cause instead.
-      #
-      # Only the published tag moved.  The develop lane is still the `nightly`
-      # channel everywhere else: package file names, app-package.yml's
-      # release_tag and CHANNEL, the installers' --channel nightly, the
-      # per-build update tags (macos-nightly-<n>).  tools/install.sh,
-      # tools/install.ps1, scripts/build_site.py, nightly-staleness.yml and
-      # app/src/build_channel.h each name this tag once; change them together
-      # (docs/release-process.md, "The nightly's tag is `nightly-build`").
-      TAG: ${{ github.ref == 'refs/heads/develop' && 'nightly-build' || 'release-candidate' }}
-      # What app-package.yml put in the package file names (its release_tag
-      # input, see the app-packages job).  Not the tag on either lane.
-      ASSET_LABEL: ${{ github.ref == 'refs/heads/develop' && 'nightly' || 'prerelease' }}
-      LANE: ${{ github.ref == 'refs/heads/develop' && 'Nightly' || 'Release candidate' }}
-      # Must match issue #236's title exactly (including the emoji / [Release]
-      # prefix added by hand). Label lookup is preferred; this is the
-      # fallback if the nightly-tracker label is ever removed.
-      ISSUE_TITLE: '🐈‍⬛  [Release] Nightly builds — download, install, and what they are'
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          # Full history: the release body diffs against the commit the
-          # rolling tag pointed at on the previous run.
-          fetch-depth: 0
-
-      # Before anything is moved or edited (the checkout above only reads).
-      # An immutable release still accepts a new title, body and target and
-      # lets its tag move, and only then rejects the asset upload, which
-      # leaves a release that names this commit and carries an older build's
-      # files.  The script refuses up front and changes nothing; a lookup
-      # that fails for any reason but 404 stops the job too
-      # (test/release/test_release_scripts.sh covers the cases).
-      - name: Refuse a frozen rolling release
-        run: bash scripts/release/check-rolling-release.sh "$TAG"
-
-      # Exactly the files the stage job checksummed, signed and attested (the
-      # nightly .info is already relabelled with the build's identity there).
-      - name: Download the staged release
-        uses: actions/download-artifact@v8
-        with:
-          name: release-staged
-          path: release/
-
-      # Absent when the gate crashed (develop does not wait for it); the body
-      # then says so instead of carrying a table.
-      - name: Download the signing table
-        uses: actions/download-artifact@v8
-        continue-on-error: true
-        with:
-          name: signing-table
-          path: ${{ runner.temp }}/signing-table
-
-      - name: Prepare rolling release body
-        id: prep_body
-        run: |
-          set -e
-          SHA="${GITHUB_SHA}"
-          SHORT_SHA="${SHA:0:7}"
-          BODY_FILE="$RUNNER_TEMP/rolling_body.md"
-          RUN_URL="${GITHUB_SERVER_URL}/${REPO}/actions/runs/${GITHUB_RUN_ID}"
-          DOWNLOAD_URL="${GITHUB_SERVER_URL}/${REPO}/releases/download/${TAG}"
-          BASE_VERSION=$(sed -n 's/^CORE_BASE_VERSION[[:space:]]*:*=[[:space:]]*\(.*\)/\1/p' Makefile | head -1)
-
-          # Where the rolling tag pointed BEFORE this run — captured here
-          # because the next step moves it.
-          PREV_SHA=$(gh api "repos/${REPO}/git/refs/tags/${TAG}" --jq '.object.sha' 2>/dev/null || echo "")
-
-          CHANGES=""
-          if [ -n "$PREV_SHA" ] && [ "$PREV_SHA" != "$SHA" ] \
-            && git cat-file -e "${PREV_SHA}^{commit}" 2>/dev/null; then
-            CHANGES=$(git log --oneline --no-merges "${PREV_SHA}..${SHA}" | head -40)
-          fi
-          [ -n "$CHANGES" ] || CHANGES=$(git log --oneline --no-merges -10)
-
-          {
-            echo "### ${LANE} \`${SHORT_SHA}\` — \`${BASE_VERSION}\` (\`${GITHUB_REF_NAME}\`)"
-            echo
-            echo "| | |"
-            echo "|---|---|"
-            echo "| **Commit** | [\`${SHORT_SHA}\`](${GITHUB_SERVER_URL}/${REPO}/commit/${SHA}) |"
-            echo "| **Built** | $(date -u '+%Y-%m-%d %H:%M UTC') |"
-            echo "| **CI run** | [build log](${RUN_URL}) |"
-            echo "| **Branch** | \`${GITHUB_REF_NAME}\` |"
-            echo
-            P="> Automatic build of the \`${GITHUB_REF_NAME}\` tip, replaced on every push."
-            P="$P It compiled on all 24 targets; it has **not** been through the"
-            P="$P test suite or any manual QA. For a stable build use the"
-            P="$P [latest release](${GITHUB_SERVER_URL}/${REPO}/releases/latest)."
-            if [ "${TAG}" = "release-candidate" ]; then
-              P="$P This is a RELEASE CANDIDATE from a release branch, not a release:"
-              P="$P it exists so the 24-platform matrix runs on the code about to"
-              P="$P ship, instead of first meeting it at the tag."
-            fi
-            echo "$P"
-            echo
-            bash scripts/release/body-downloads.sh release "$DOWNLOAD_URL" "$TAG" "$ASSET_LABEL" | sed 's/^## /### /'
-            echo "The core logs its identity as \`${BASE_VERSION} ${SHORT_SHA}\` at startup — quote that line when reporting a bug against this build."
-            echo
-            echo "### Changes since the previous ${LANE,,}"
-            echo
-            echo '```'
-            echo "${CHANGES}"
-            echo '```'
-            echo
-            echo "Each platform ships alongside a \`-debug.tar.gz\` of its split debug symbols; extract it next to the binary to get symbolised backtraces."
-            echo
-            bash scripts/release/body-signing.sh release "$RUNNER_TEMP/signing-table/signing-table.md" \
-              "${REPO}" "${{ github.event.repository.default_branch }}" "$DOWNLOAD_URL" | sed 's/^## /### /'
-          } > "$BODY_FILE"
-          echo "body_file=$BODY_FILE" >> "$GITHUB_OUTPUT"
-          echo "short_sha=$SHORT_SHA" >> "$GITHUB_OUTPUT"
-
-      # --clobber leaves older packages attached when a platform fails.
-      # Keep a copy of each installed package's original signed list beside
-      # it so install.sh can still verify it after a core-only refresh.
-      - name: Keep signed nightly checksums with desktop packages
-        if: github.ref == 'refs/heads/develop'
-        run: |
-          cd release
-          if [[ -s SHA256SUMS.txt.minisig ]]; then
-            for asset in VirtualJaguar-nightly-macos-universal.zip VirtualJaguar-nightly-linux-*.AppImage virtualjaguar_nightly_*.deb; do
-              [[ -f "$asset" ]] || continue
-              command cp -f SHA256SUMS.txt "$asset.sums"
-              command cp -f SHA256SUMS.txt.minisig "$asset.sums.minisig"
-            done
-          fi
-
-      - name: Move the rolling tag
-        # Moves the tag when it exists, creates it on a lane's first run, and
-        # reports each failure for what it was (the script has the cases;
-        # test/release/test_release_scripts.sh covers them).
-        run: bash scripts/release/move-rolling-tag.sh "$TAG" "$GITHUB_SHA"
-
-      - name: Publish rolling prerelease
-        run: |
-          set -e
-          TITLE="${LANE} ${{ steps.prep_body.outputs.short_sha }}"
-          # Update in place rather than delete-and-recreate: asset names are
-          # deterministic per platform, so --clobber replaces them without ever
-          # leaving the release page 404ing mid-run, and the release keeps
-          # its id (so anyone watching it stays subscribed).
-          if gh release view "${TAG}" --repo "${REPO}" >/dev/null 2>&1; then
-            gh release edit "${TAG}" --repo "${REPO}" \
-              --title "${TITLE}" \
-              --notes-file "${{ steps.prep_body.outputs.body_file }}" \
-              --target "${GITHUB_SHA}" \
-              --prerelease --draft=false
-            gh release upload "${TAG}" --repo "${REPO}" release/* --clobber
-            # `gh release edit` leaves published_at at the original create
-            # date, so the Releases list kept showing "Published Aug 1" while
-            # assets/body moved every develop push — looking abandoned under
-            # newer stable tags. Draft→publish is the only API that rewrites
-            # that timestamp; assets stay attached and the id is unchanged.
-            # Window is one round-trip.
-            REL_ID=$(gh api "repos/${REPO}/releases/tags/${TAG}" --jq .id)
-            gh api -X PATCH "repos/${REPO}/releases/${REL_ID}" -F draft=true >/dev/null
-            gh api -X PATCH "repos/${REPO}/releases/${REL_ID}" \
-              -F draft=false -F prerelease=true >/dev/null
-          else
-            # First publish on this tag.  Rename advice only for GitHub's
-            # explicit "used by an immutable release" (the script has the
-            # cases; test/release/test_release_scripts.sh covers them).
-            bash scripts/release/create-rolling-release.sh "${TAG}" "${TITLE}" \
-              "${{ steps.prep_body.outputs.body_file }}" "${GITHUB_SHA}" release/*
-          fi
-
-      - name: Update pinned tracking issue
-        # develop only: issue #236 documents the NIGHTLY, and its title, label
-        # and prose are all nightly-specific.  A release-candidate publish has
-        # no tracking issue and must not rewrite that one (issue #507).
-        if: github.ref == 'refs/heads/develop'
-        # Never fail the publish over the issue: the binaries are already out.
-        continue-on-error: true
-        env:
-          # The app section is listed only when this nightly actually carries
-          # app packages (the job skips commits without app/, and a failed
-          # package build does not block the core nightly).
-          APP_BUILT: ${{ needs.app-packages.result == 'success' }}
-        run: |
-          set -e
-          SHORT_SHA="${{ steps.prep_body.outputs.short_sha }}"
-          BODY_FILE="$RUNNER_TEMP/issue_body.md"
-          {
-            echo "## Latest nightly"
-            echo
-            echo "| | |"
-            echo "|---|---|"
-            echo "| **Build** | [\`${SHORT_SHA}\`](${GITHUB_SERVER_URL}/${REPO}/commit/${GITHUB_SHA}) |"
-            echo "| **Built** | $(date -u '+%Y-%m-%d %H:%M UTC') |"
-            echo "| **Download** | [nightly release](${GITHUB_SERVER_URL}/${REPO}/releases/tag/${TAG}) |"
-            echo "| **CI run** | [build log](${GITHUB_SERVER_URL}/${REPO}/actions/runs/${GITHUB_RUN_ID}) |"
-            if [ "$APP_BUILT" = "true" ]; then
-              echo "| **App** | [Virtual Jaguar desktop app](#the-virtual-jaguar-app-nightly) (macOS, Windows, Linux) |"
-            fi
-            echo
-            if [ "$APP_BUILT" = "true" ]; then
-              DL="${GITHUB_SERVER_URL}/${REPO}/releases/download/${TAG}"
-              RAW="https://raw.githubusercontent.com/${REPO}/master/tools"
-              echo "### The Virtual Jaguar app (nightly)"
-              echo
-              echo "The standalone desktop app, built from this same commit. These links always point at the newest nightly."
-              echo
-              echo "| System | Download |"
-              echo "|---|---|"
-              echo "| macOS (Apple Silicon + Intel) | [VirtualJaguar-nightly-macos-universal.zip](${DL}/VirtualJaguar-nightly-macos-universal.zip) |"
-              echo "| Windows x64 | [portable .zip](${DL}/VirtualJaguar-nightly-windows-x64.zip) · [installer .exe](${DL}/VirtualJaguar-nightly-windows-x64-setup.exe) |"
-              echo "| Windows ARM64 | [portable .zip](${DL}/VirtualJaguar-nightly-windows-arm64.zip) · [installer .exe](${DL}/VirtualJaguar-nightly-windows-arm64-setup.exe) |"
-              echo "| Linux x86_64 | [AppImage](${DL}/VirtualJaguar-nightly-linux-x86_64.AppImage) · [.deb](${DL}/virtualjaguar_nightly_amd64.deb) |"
-              echo "| Linux aarch64 | [AppImage](${DL}/VirtualJaguar-nightly-linux-aarch64.AppImage) · [.deb](${DL}/virtualjaguar_nightly_arm64.deb) |"
-              echo "| Linux x86_64 (Flatpak) | [.flatpak](${DL}/VirtualJaguar-nightly-linux-x86_64.flatpak) |"
-              echo "| Linux aarch64 (Flatpak) | [.flatpak](${DL}/VirtualJaguar-nightly-linux-aarch64.flatpak) |"
-              echo
-              echo "Or install / update it with one line (pass \`--what both\` for the app and the RetroArch core):"
-              echo
-              echo '```sh'
-              echo "curl -fsSL ${RAW}/install.sh | sh -s -- --what app --channel nightly"
-              echo '```'
-              echo
-              echo '```powershell'
-              echo "\$env:VJ_WHAT='app'; \$env:VJ_CHANNEL='nightly'; irm ${RAW}/install.ps1 | iex"
-              echo '```'
-              echo
-              P="Nightly macOS builds (the app, the cores and the command-line tools) are Developer ID"
-              P="$P signed and notarized by Apple when the release signing secrets are configured;"
-              P="$P without them macOS needs right-click > Open the first time."
-              P="$P Windows builds use Azure Artifact Signing when configured."
-              P="$P Check the nightly release signing table for the Authenticode verification result."
-              P="$P Every nightly asset carries a GitHub build-provenance attestation, and the release"
-              P="$P body lists each file's signing state (see Verifying a download below)."
-              echo "$P"
-              echo
-              echo "---"
-              echo
-            fi
-            echo "---"
-            echo
-            echo "### What these are"
-            echo
-            P="Every push to \`develop\` rebuilds the core for all 24 supported platforms"
-            P="$P and replaces the single"
-            P="$P [nightly](${GITHUB_SERVER_URL}/${REPO}/releases/tag/${TAG}) prerelease."
-            P="$P There is only ever one nightly — the current tip."
-            echo "$P"
-            echo
-            echo "| | Stable | Nightly |"
-            echo "|---|---|---|"
-            echo "| Source | tagged \`vX.Y.Z\` on \`master\` | every push to \`develop\` |"
-            echo "| Gate | full CI + release checklist | compiles on all 24 targets |"
-            echo "| Frequency | periodic | continuous |"
-            echo "| Use it for | playing | testing a fix before it ships |"
-            echo
-            P="Nightlies are **not** gated on the test suite, the acid suite, or the"
-            P="$P screenshot regression run — those workflows report separately on the"
-            P="$P same commit. A nightly can build cleanly and still be broken."
-            echo "$P"
-            echo
-            echo "### Installing"
-            echo
-            echo "1. Download \`virtualjaguar_libretro-<platform>.<ext>\` for your system from the [nightly release](${GITHUB_SERVER_URL}/${REPO}/releases/tag/${TAG})."
-            P="2. **Rename it**, dropping the \`-<platform>\` part —"
-            P="$P \`virtualjaguar_libretro-linux-x86_64.so\` becomes"
-            P="$P \`virtualjaguar_libretro.so\`. RetroArch pairs a core with its metadata"
-            P="$P by exact basename, so a core left under the download name loads with"
-            P="$P no name, no version and no core options."
-            echo "$P"
-            echo "3. Drop it into RetroArch's \`cores/\` directory, replacing the existing \`virtualjaguar_libretro.<ext>\`."
-            echo "4. Copy \`virtualjaguar_libretro.info\` into RetroArch's \`info/\` directory to see the nightly version string in the core list."
-            echo
-            echo "RetroArch's own Core Updater always serves the **stable** buildbot core. Installing a nightly by hand means the updater may overwrite it later."
-            echo
-            echo "### Reporting a bug in a nightly"
-            echo
-            echo "The core logs its exact identity at startup:"
-            echo
-            echo '```'
-            echo "Virtual Jaguar vX.Y.Z <gitrev>"
-            echo '```'
-            echo
-            P="Include that line — it is the only way to tell which nightly you ran."
-            P="$P A RetroArch log is worth more than a description: the core has a"
-            P="$P watchdog that names the failing subsystem (\`gpu_pc_escape\`,"
-            P="$P \`cd_seek_wedge\`, \`video_stall\`, …) at the moment it breaks."
-            echo "$P"
-            echo
-            echo "### Verifying a download"
-            echo
-            P="Each release lists SHA-256 checksums and a per-file signing table, and every platform has a matching"
-            P="$P \`-debug.tar.gz\` of split debug symbols. Every asset is attested:"
-            P="$P \`gh attestation verify <file> --repo ${REPO}\` proves which commit and workflow run built it,"
-            P="$P and \`SHA256SUMS.txt.minisig\` is the checksum list's signature by the project release key. See"
-            P="$P [SECURITY.md](${GITHUB_SERVER_URL}/${REPO}/blob/${{ github.event.repository.default_branch }}/SECURITY.md)"
-            P="$P for verification steps and antivirus false-positive guidance."
-            echo "$P"
-            echo
-            echo "---"
-            echo
-            echo "> Auto-updated by CI on every nightly build. Edits here are overwritten."
-          } > "$BODY_FILE"
-
-          # Find the existing tracker without the search API, which is
-          # eventually-consistent — a miss opens a DUPLICATE issue, and then
-          # another on every run after that, so the lookup has to be exact.
-          #
-          # Label first: filtering is server-side and stays exact no matter how
-          # many issues the repo accumulates.  Exact-title match is the fallback
-          # for the very first run (before the label exists) and for the case
-          # where the label was removed by hand.  Both must miss to duplicate.
-          LABEL=nightly-tracker
-          gh label create "$LABEL" --repo "${REPO}" --color 0E8A16 \
-            --description "Auto-updated nightly build tracker" >/dev/null 2>&1 || true
-
-          NUM=$(gh issue list --repo "${REPO}" --state all --label "$LABEL" \
-                  --limit 1 --json number --jq '.[0].number // empty' 2>/dev/null || echo "")
-          if [ -z "$NUM" ]; then
-            NUM=$(gh issue list --repo "${REPO}" --state all --limit 500 \
-                    --json number,title \
-                    --jq "map(select(.title == \"${ISSUE_TITLE}\")) | .[0].number // empty")
-          fi
-
-          if [ -n "$NUM" ]; then
-            gh issue edit "$NUM" --repo "${REPO}" --body-file "$BODY_FILE" \
-              --add-label "$LABEL" >/dev/null
-          else
-            NUM=$(gh issue create --repo "${REPO}" \
-                    --title "${ISSUE_TITLE}" \
-                    --body-file "$BODY_FILE" \
-                    | grep -oE '[0-9]+$')
-            gh issue edit "$NUM" --repo "${REPO}" --add-label "$LABEL" >/dev/null 2>&1 || \
-              echo "::warning::could not label tracking issue #${NUM}; title match is now the only lookup"
-            echo "==> Created tracking issue #${NUM}"
-          fi
-
-          # Pinning has no REST endpoint; pinIssue is GraphQL-only and caps at
-          # 3 pinned issues per repo.  Re-pinning an already-pinned issue errors
-          # harmlessly, but so does hitting the cap or lacking permission — and
-          # a pinned issue is the whole point, so warn rather than swallow it.
-          ID=$(gh api "repos/${REPO}/issues/${NUM}" --jq '.node_id')
-          # shellcheck disable=SC2016  # $id is a GraphQL variable; it must NOT
-          # be expanded by the shell — gh binds it from the -f id= argument.
-          gh api graphql -f query='mutation($id:ID!){pinIssue(input:{issueId:$id}){issue{number}}}' \
-            -f id="$ID" >/dev/null 2>&1 || \
-            echo "::warning::could not pin issue #${NUM} (already pinned, 3-pin cap, or permission)"
-
-          echo "==> Tracking issue: ${GITHUB_SERVER_URL}/${REPO}/issues/${NUM}"
-
-      # Last, so the tracking issue above is already current.  A release
-      # published while the repository's immutability setting is on comes back
-      # frozen, and the NEXT run is the one that fails.  Go red now, while the
-      # cause is one setting and one release old.
-      - name: Check the rolling release was not frozen
-        run: |
-          set -e
-          # The build is published: a failed lookup must not turn that red.
-          if ! IMMUTABLE=$(gh api "repos/${REPO}/releases/tags/${TAG}" --jq '.immutable // false' 2>/dev/null); then
-            IMMUTABLE="unknown (lookup failed)"
-          fi
-          if [ "$IMMUTABLE" = "true" ]; then
-            MSG="The '${TAG}' release was just published IMMUTABLE: the repository setting 'Enable release immutability' (Settings > General > Releases) is on."
-            MSG="$MSG This build is out, but the next run cannot replace it."
-            MSG="$MSG Turn the setting off, then see docs/release-process.md, 'Immutable releases'. Do NOT delete the release."
-            echo "::error title=Rolling release '${TAG}' is now immutable::$MSG"
-            exit 1
-          fi
-          echo "Rolling release '${TAG}': immutable=${IMMUTABLE}"
-
-  recover-signatures:
-    name: Recheck an existing staged release
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.verification_run != '' }}
-    runs-on: macos-latest
-    timeout-minutes: 20
-    permissions:
-      contents: read
-      actions: read
-      attestations: read
-    steps:
-      - uses: actions/checkout@v7
-      - name: Validate the source run
-        env:
-          GH_TOKEN: ${{ github.token }}
-          SOURCE_RUN: ${{ inputs.verification_run }}
-        run: |
-          set -euo pipefail
-          [[ "$SOURCE_RUN" =~ ^[0-9]+$ ]] || exit 1
-          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN")
-          [ "$(jq -r .path <<< "$run")" = .github/workflows/release.yml ]
-          [ "$(jq -r .event <<< "$run")" = push ]
-          [ "$(jq -r .head_repository.full_name <<< "$run")" = "$GITHUB_REPOSITORY" ]
-          echo "Verifying existing artifacts from run $SOURCE_RUN, commit $(jq -r .head_sha <<< "$run")" >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/download-artifact@v8
-        with:
-          github-token: ${{ github.token }}
-          run-id: ${{ inputs.verification_run }}
-          name: release-staged
-          path: release
-      - uses: actions/download-artifact@v8
-        with:
-          github-token: ${{ github.token }}
-          run-id: ${{ inputs.verification_run }}
-          name: release-signing-status
-          path: signing-status
-      - name: Verification tools
-        run: brew install minisign osslsigncode
-      - name: Verify signatures and original attestations
-        env:
-          GH_TOKEN: ${{ github.token }}
-          WINDOWS_APP_EXPECT: signed
-          WINDOWS_EXPECT: signed
-        run: bash scripts/release/verify.sh release signing-status strict signing-table.md
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: recovery-signing-table
-          path: signing-table.md
-
-  direct-updates:
-    needs: [release, nightly]
-    if: >-
-      !cancelled() && github.event_name == 'push' &&
-      github.repository == 'libretro/virtualjaguar-libretro' &&
-      vars.VJ_DIRECT_UPDATES_ENABLED == 'true' &&
-      ((github.ref == 'refs/heads/develop' && needs.nightly.result == 'success') ||
-        (startsWith(github.ref, 'refs/tags/v') && needs.release.result == 'success'))
-    permissions:
-      contents: write
-      id-token: write
-      actions: write  # pass through to the Pages dispatch after feed publication
-    uses: ./.github/workflows/direct-updates.yml
-    secrets: inherit
