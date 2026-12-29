@@ -7,6 +7,10 @@
 #include "platform/winsparkle_updates.h"
 #endif
 #include "desktop_updates.h"
+#include "http.h"
+#ifdef VJ_MAC_DIRECT_SPARKLE
+#include "platform/sparkle_macos.h"
+#endif
 #include "build_channel.h"
 #include "devices_ui.h"
 #include "fonts_ui.h"
@@ -294,7 +298,24 @@ void drawTvModeSettings(App& app) {
 // The config keys are the ones these controls always had (ui.*, saves.resume, library.*): nothing is renamed.
 void drawInterfaceTab(App& app) {
     drawAppGroupReset(app, AppGroup::Interface);
-#ifdef VJ_WINDOWS_DIRECT_UPDATES
+    ImGui::SeparatorText("Updates");
+    if (desktop_updates::storeManaged()) {
+#ifdef VJ_MAC_APP_STORE
+        ui::hint("Enable Automatic Updates in Mac App Store settings.");
+#elif defined(__linux__)
+        ui::hint("Manage automatic updates in your Flatpak software center or run flatpak update.");
+#else
+        ui::hint("Manage automatic updates in Microsoft Store settings.");
+#endif
+    }
+#ifdef VJ_MAC_DIRECT_SPARKLE
+    if (sparkle::available()) {
+        bool background = sparkle::backgroundChecks();
+        if (ImGui::Checkbox("Check for updates automatically", &background))
+            sparkle::setBackgroundChecks(background);
+        if (ImGui::Button("Check now")) sparkle::check();
+    }
+#elif defined(VJ_WINDOWS_DIRECT_UPDATES)
     if (windows_updates::available()) {
         bool background = app.cfg.getBool(windows_updates::kBackgroundPreference, false);
         if (ImGui::Checkbox("Check for updates automatically", &background)) {
@@ -302,20 +323,26 @@ void drawInterfaceTab(App& app) {
             app.cfg.save();
             windows_updates::setBackgroundChecks(background);
         }
+        if (ImGui::Button("Check now")) windows_updates::check();
+    } else if (windows_updates::installed() && !desktop_updates::storeManaged()) {
+        ui::hint(app.paths.instance != 1 ? "Check for updates in the first running instance."
+                                         : "The signed update service could not start.");
     }
 #endif
     if (desktop_updates::available(app)) {
-        ImGui::SeparatorText("Updates");
-#ifdef __APPLE__
-        ui::hint("Checks only notify you. If you installed with Homebrew, use Homebrew to upgrade.");
-#endif
-        int channel = desktop_updates::nightlyChannel(app) ? 1 : 0;
+        ui::hint("Automatic checks notify you. Install downloads manually or update through your package manager.");
+        using desktop_updates::Channel;
+        int channel = static_cast<int>(desktop_updates::channel(app));
         int mode = std::clamp(app.cfg.getInt("updates.check_mode", 0), 0, 2);
         ImGui::BeginDisabled(desktop_updates::busy());
-        if (ImGui::Combo("Update channel", &channel, "Release\0Nightly\0")) {
-            app.cfg.set("updates.channel", channel ? "nightly" : "release");
+        if (ImGui::Combo("Update channel", &channel, "Release\0Release Candidate\0Nightly\0")) {
+            app.cfg.set("updates.channel", desktop_updates::key(static_cast<Channel>(channel)));
             app.saveConfig();
         }
+        if (channel == static_cast<int>(Channel::Nightly))
+            ui::hint("Nightly includes release candidates. Checks select the most recently uploaded package.");
+        if (!http::available()) ui::hint("This build has no HTTP support. Use View downloads.");
+        ImGui::BeginDisabled(!http::available());
         if (ImGui::Combo("Check for updates", &mode, "Manually\0On startup\0On startup and daily\0")) {
             app.cfg.setInt("updates.check_mode", mode);
             app.saveConfig();
@@ -327,6 +354,7 @@ void drawInterfaceTab(App& app) {
         ImGui::EndDisabled();
         ImGui::SameLine();
         if (ImGui::Button("View downloads")) SDL_OpenURL(desktop_updates::downloadsUrl(app));
+        ImGui::EndDisabled();
     }
     ImGui::SeparatorText("Overlays");
     ImGui::Checkbox("Show frame rate", &app.showFps);
@@ -760,9 +788,9 @@ void drawMenuBar(App& app) {
             windows_updates::check();
 #endif
         if (desktop_updates::available(app)) {
-            if (ImGui::MenuItem("Check for Updates…", nullptr, false, !desktop_updates::busy()))
+            if (ImGui::MenuItem("Check for Updates…", nullptr, false, http::available() && !desktop_updates::busy()))
                 desktop_updates::start(app, true);
-            if (ImGui::MenuItem("View Downloads"))
+            if (ImGui::MenuItem("View Downloads", nullptr, false, !desktop_updates::busy()))
                 SDL_OpenURL(desktop_updates::downloadsUrl(app));
         }
         if (ImGui::MenuItem("About")) app.showAbout = true;

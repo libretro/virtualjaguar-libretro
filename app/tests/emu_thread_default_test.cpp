@@ -23,7 +23,7 @@ int g_fail = 0;
 
 int main() {
     // "pref 0 is Off and pref 1 is On in every channel; only pref -1 follows the channel"  (Review Focus 4)
-    for (const char* ch : {"release", "nightly", "dev"}) {
+    for (const char* ch : {"release", "candidate", "nightly", "dev"}) {
         const bool def = emuThreadDefaultFor(ch);
         CHECK(emuThreadEffective(0, def) == false);
         CHECK(emuThreadEffective(1, def) == true);
@@ -35,8 +35,8 @@ int main() {
     CHECK(emuThreadEffective(-5, true) && !emuThreadEffective(-5, false));   // any negative is "never chosen"
     CHECK(!emuThreadEffective(2, true));                                      // only 1 is On
     const std::string_view c = kBuildChannel;                                 // what THIS build was configured with
-    CHECK(c == "release" || c == "nightly" || c == "dev");
-    CHECK(kEmuThreadDefault);   // the configured channel is one of the three above, and all three default On
+    CHECK(c == "release" || c == "candidate" || c == "nightly" || c == "dev");
+    CHECK(kEmuThreadDefault);   // the configured channel is one of the channels above, which all default On
     std::printf("emu_thread_default: channel %s, default %s\n", kBuildChannel, kEmuThreadDefault ? "on" : "off");
     if (g_fail) {
         std::printf("emu_thread_default: %d failure(s)\n", g_fail);

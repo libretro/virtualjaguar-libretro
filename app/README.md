@@ -1060,12 +1060,19 @@ add compiles a no-op, so adding a platform feature never touches the others.
 With the tray icon enabled, **Settings > Interface > Desktop** can hide the main window to the tray or
 macOS menu bar on close. Use **Show Virtual Jaguar** to reopen it and **Quit** to exit.
 
-GitHub macOS ZIP and Windows portable installs can choose **Release** or **Nightly** under
-**Settings > Interface > Updates**. Checks can run manually, at startup, or at startup and daily
-while the app is open. Use **View downloads** to get the selected build. On macOS, the shell
-installer's `--auto-update daily` or `--auto-update weekly` can apply updates through a launch
-agent while the app is closed. Homebrew uses the same ZIP and can display these notices.
-Use Homebrew to upgrade a cask installation.
+**Settings > Interface > Updates** shows the update method for this installation.
+Source builds, GitHub packages and self-signed builds can check manually (the default),
+on startup, or on startup and daily. Only the first instance runs background checks.
+Choose **Release** for stable versions, **Release Candidate** for the rolling candidate,
+or **Nightly** for the most recent compatible nightly or candidate. A saved choice
+overrides the build default. **Check now** resolves the package for **View downloads**.
+Offline builds without HTTP still offer the download link.
+
+These checks notify you and leave installation to you or your package manager.
+The macOS shell installer's `--auto-update daily` or `--auto-update weekly` can apply
+updates through a launch agent while the app is closed. Use Homebrew for a cask.
+Direct builds with active Sparkle or WinSparkle use their signed feed and its automatic
+check preference. Mac App Store, Microsoft Store and Flatpak builds use their respective software managers.
 
 **One model, many surfaces.** `src/platform/commands.cpp` builds the menus (File, Emulation, View,
 Achievements, Netplay, Window, Help, the tray and the Dock menu) from a snapshot of the app state, and

@@ -14,6 +14,9 @@ namespace platform {
 namespace os {
 
 void initNetworking();                     // Windows: WSAStartup, once, before any core load
+#ifdef _WIN32
+bool packaged();
+#endif
 void beforeWindow();
 void windowCreated(SDL_Window* w);
 void setDarkChrome(bool dark);             // Windows: the title bar follows the app theme

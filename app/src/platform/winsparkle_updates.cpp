@@ -83,11 +83,17 @@ void __cdecl requestShutdown()
 }
 } // namespace
 
+bool installed()
+{
+    static const bool direct = readInstallLocation();
+    return direct;
+}
+
 bool start(bool backgroundChecks)
 {
     if (active)
         return true;
-    if (!readInstallLocation() || !win_sparkle_set_eddsa_public_key(VJ_WINSPARKLE_PUBLIC_KEY))
+    if (!installed() || !win_sparkle_set_eddsa_public_key(VJ_WINSPARKLE_PUBLIC_KEY))
         return false;
     win_sparkle_set_app_details(L"Virtual Jaguar", L"Virtual Jaguar", VJ_WINSPARKLE_DISPLAY_VERSION);
     win_sparkle_set_registry_path(VJ_WINSPARKLE_REGISTRY);

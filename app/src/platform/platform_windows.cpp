@@ -46,14 +46,18 @@ void initNetworking() {
     if (rc != 0) std::fprintf(stderr, "[app] WSAStartup failed (%d): the core's sockets (GDB stub, netplay) will not open\n", rc);
 }
 
-void beforeWindow() {
+bool packaged() {
     // MSIX already supplies the package-family!application shell identity. An explicit
     // unpackaged ID here would detach the running window from its Store Start-menu pin.
     typedef LONG(WINAPI * GetPackageNameFn)(UINT32*, PWSTR);
     HMODULE kernel = GetModuleHandleW(L"kernel32.dll");
     GetPackageNameFn packageName = kernel ? (GetPackageNameFn)(void*)GetProcAddress(kernel, "GetCurrentPackageFullName") : nullptr;
     UINT32 length = 0;
-    if (packageName && packageName(&length, nullptr) == ERROR_INSUFFICIENT_BUFFER) return;
+    return packageName && packageName(&length, nullptr) == ERROR_INSUFFICIENT_BUFFER;
+}
+
+void beforeWindow() {
+    if (packaged()) return;
 
     typedef HRESULT(WINAPI * SetAumidFn)(PCWSTR);
     HMODULE shell = LoadLibraryW(L"shell32.dll");

@@ -546,11 +546,25 @@ runtime-opengl` (the app only uses the OpenGL chain; the Flatpak module does the
 
 ## Build channel
 
-`-DVJ_BUILD_CHANNEL=` (`release` | `nightly` | `dev`, default `dev`) decides what Settings > Interface > Emulation thread
-starts as for a user who never chose (a stored choice always wins): `nightly` on, `release` and `dev` off. `dev` is everything
-else: pull-request artifacts, `prerelease`, local builds. `app-package.yml` derives `CHANNEL` from `release_tag` (`nightly` ->
-nightly, `v*` -> release, anything else -> dev) in its top-level `env:` beside `TV_DEFAULT`, and passes it to the macOS, Windows
-and Linux configures. The Flatpak manifest commits `-DVJ_BUILD_CHANNEL=release` (so the Flathub render is a release build);
+The app logs `VJ_BUILD_CHANNEL` and displays it in About. All four channels default
+to threaded emulation. A saved preference takes precedence.
+
+| Package input | Build channel | Default update choice | GitHub tag | Asset label |
+|---|---|---|---|---|
+| `vX.Y.Z` | `release` | Release | latest stable | `X.Y.Z` |
+| `prerelease` | `candidate` | Release Candidate | `release-candidate` | `prerelease` |
+| `nightly` | `nightly` | Nightly including candidates | `nightly-build` | `nightly` |
+| Local or PR | `dev` | Release | latest stable | `X.Y.Z` |
+
+Through 3.15 the rolling tags were named `nightly` and `prerelease`. The 3.16
+workflow uses the new tags. The shared desktop channel picker first shipped in the
+3.17 source tree, where the original packaging workflow classified candidates as
+`dev` and hid the picker. Older binaries need a manual upgrade to get the new picker.
+Keep the rolling release checksum lines in the release body. The checker matches
+the platform asset digest against them because a rolling release can retain a
+previous build's files. This does not replace installation signature checks.
+
+The Flatpak manifest commits `-DVJ_BUILD_CHANNEL=release` (so the Flathub render is a release build);
 the flatpak job rewrites that line to `$CHANNEL` and fails if the rewrite matched nothing. About shows the channel and the start-up
 log prints `[emu] channel=...`.
 

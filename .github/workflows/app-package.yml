@@ -97,10 +97,8 @@ env:
   # TV mode (#991): the setting a fresh config starts from.  Releases (vX.Y.Z, prerelease) start on Manual; nightly, prNNN and dev
   # builds on Auto.  Each configure below passes it as VJ_TV_DEFAULT, the Flatpak through its manifest.
   TV_DEFAULT: ${{ (startsWith(inputs.release_tag, 'v') || inputs.release_tag == 'prerelease') && 'manual' || 'auto' }}
-  # The build channel (#967 3d, design section 8): nightly builds default Settings > Interface > Emulation thread to On for users
-  # who never chose; releases (vX.Y.Z) and everything else (prerelease, prNNN, dev) default Off.  Each configure below passes it as
-  # VJ_BUILD_CHANNEL, the Flatpak through its manifest.
-  CHANNEL: ${{ inputs.release_tag == 'nightly' && 'nightly' || (startsWith(inputs.release_tag, 'v') && 'release' || 'dev') }}
+  # Preserve the rolling candidate identity separately from its legacy prerelease asset label.
+  CHANNEL: ${{ inputs.release_tag == 'prerelease' && 'candidate' || inputs.release_tag == 'nightly' && 'nightly' || (startsWith(inputs.release_tag, 'v') && 'release' || 'dev') }}
 
 jobs:
   # ------------------------------------------------------------------------------------------

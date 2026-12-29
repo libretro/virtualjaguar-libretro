@@ -83,15 +83,15 @@ set(VJ_SHADER_DEFAULT "off" CACHE STRING "Shader preset for a fresh config: a fi
 if(NOT VJ_SHADER_DEFAULT STREQUAL "off" AND NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${VJ_SHADER_DEFAULT}")
     message(FATAL_ERROR "VJ_SHADER_DEFAULT must be off or a preset file in app/shaders/ (got '${VJ_SHADER_DEFAULT}')")
 endif()
-# The build channel (#967 phase 3d, design section 8): release | nightly | dev.  Since the 4.0 flip (#1039 phase 5c) every
+# The build channel (#967 phase 3d, design section 8): release | candidate | nightly | dev.  Since the 4.0 flip (#1039 phase 5c) every
 # channel defaults Settings > Interface > Emulation thread to On for users who never chose; a stored choice always wins.
 # The channel still names the build in About and the log.  app-package.yml passes it per lane like VJ_TV_DEFAULT above;
 # a plain configure is dev.  VJ_EMU_THREAD_DEFAULT_VALUE stays a variable so a channel can be defaulted Off again in one
 # place (build_channel.h's static_assert checks it against emuThreadDefaultFor).
-set(VJ_BUILD_CHANNEL "dev" CACHE STRING "release | nightly | dev: the build channel shown in About and the log (#967)")
-set_property(CACHE VJ_BUILD_CHANNEL PROPERTY STRINGS release nightly dev)
-if(NOT VJ_BUILD_CHANNEL MATCHES "^(release|nightly|dev)$")
-    message(FATAL_ERROR "VJ_BUILD_CHANNEL must be release, nightly or dev (got '${VJ_BUILD_CHANNEL}')")
+set(VJ_BUILD_CHANNEL "dev" CACHE STRING "release | candidate | nightly | dev: the build channel shown in About and the log (#967)")
+set_property(CACHE VJ_BUILD_CHANNEL PROPERTY STRINGS release candidate nightly dev)
+if(NOT VJ_BUILD_CHANNEL MATCHES "^(release|candidate|nightly|dev)$")
+    message(FATAL_ERROR "VJ_BUILD_CHANNEL must be release, candidate, nightly or dev (got '${VJ_BUILD_CHANNEL}')")
 endif()
 set(VJ_EMU_THREAD_DEFAULT_VALUE 1)
 add_library(vj_build_channel INTERFACE)
@@ -759,6 +759,9 @@ include(VJCheatData)
 # ---------------------------------------------------------------------------
 if(VJ_APP_BUILD_TESTS)
     enable_testing()
+    add_executable(vj_update_feed_test tests/update_feed_test.cpp src/neuro/neuro_json.cpp)
+    target_include_directories(vj_update_feed_test PRIVATE src)
+    add_test(NAME update_feed_unit COMMAND vj_update_feed_test)
     find_package(Python3 COMPONENTS Interpreter)   # gdb_threaded_halt (VJEmuThreadTests.cmake) drives a gdb client from Python
     include(VJSmokeTests)
     include(VJIpsTests)

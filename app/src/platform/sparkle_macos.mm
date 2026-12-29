@@ -72,6 +72,8 @@ void check() {
     if (controller.updater.canCheckForUpdates) [controller checkForUpdates:nil];
 }
 
+bool available() { return controller != nil; }
+
 bool backgroundChecks() { return controller.updater.automaticallyChecksForUpdates; }
 
 void setBackgroundChecks(bool enabled) {
