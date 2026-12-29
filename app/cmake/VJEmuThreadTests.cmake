@@ -470,6 +470,19 @@ set_tests_properties(emu_thread_default_smoke_flag PROPERTIES TIMEOUT 120 LABELS
     PASS_REGULAR_EXPRESSION "this run on.*\\[emu\\] ui\\.emu_thread off -> wanted off.*${_vj_threaded_ok}"
     FAIL_REGULAR_EXPRESSION "headless: FAIL|owner violation|ThreadSanitizer")
 
+if(APPLE)
+    # An omitted priority must keep the worker out of the Mach deadline class.
+    set_property(TEST emu_thread_default_smoke_flag APPEND PROPERTY FAIL_REGULAR_EXPRESSION
+        "scheduling real-time|time-constraint refused")
+endif()
+
+add_test(NAME emu_thread_normal_priority
+    COMMAND virtualjaguar --headless --emu-thread on --emu-priority normal --frames 5
+            --state-roundtrip "${VJ_ROMS}/yarc.j64")
+set_tests_properties(emu_thread_normal_priority PROPERTIES TIMEOUT 120 LABELS emu_thread
+    PASS_REGULAR_EXPRESSION "scheduling normal .not requested.*STATE roundtrip.*${_vj_threaded_ok}"
+    FAIL_REGULAR_EXPRESSION "headless: FAIL|owner violation|ThreadSanitizer")
+
 add_executable(vj_latch_waker_test tests/latch_waker_test.cpp)
 target_include_directories(vj_latch_waker_test PRIVATE src)
 target_link_libraries(vj_latch_waker_test PRIVATE ${VJ_SDL3_TARGET} Threads::Threads)
