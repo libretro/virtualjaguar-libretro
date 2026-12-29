@@ -23,7 +23,7 @@ jobs:
     permissions:
       contents: read
       pages: read
-    if: github.repository == 'libretro/virtualjaguar-libretro' && github.ref == 'refs/heads/ci/pages-317-studio' && vars.VJ_STUDIO_MAC == 'on'
+    if: github.repository == 'libretro/virtualjaguar-libretro' && github.ref == 'refs/heads/ci/pages-317-mac-first' && vars.VJ_STUDIO_MAC == 'on'
     runs-on: vj-studio-macos-arm64
     steps:
       # Full history: the generator derives each page's sitemap <lastmod>
@@ -63,6 +63,15 @@ jobs:
       # build, keep the stable downloads and not be linked anywhere.
       - name: Check the site without a nightly
         run: python3 scripts/test_build_site_nightly.py
+      - name: Include verified Mac 3.17.0 feed until the full stable set arrives
+        shell: bash
+        run: |
+          feed=_site/updates/macos/stable/appcast.xml
+          if [[ ! -e "$feed" ]]; then
+            mkdir -p "$(dirname "$feed")"
+            echo 'PD94bWwgdmVyc2lvbj0nMS4wJyBlbmNvZGluZz0ndXRmLTgnPz4KPHJzcyB4bWxuczpzcGFya2xlPSJodHRwOi8vd3d3LmFuZHltYXR1c2NoYWsub3JnL3htbC1uYW1lc3BhY2VzL3NwYXJrbGUiIHZlcnNpb249IjIuMCI+CiAgPGNoYW5uZWw+CiAgICA8dGl0bGU+VmlydHVhbCBKYWd1YXI8L3RpdGxlPgogICAgPGl0ZW0+CiAgICAgIDx0aXRsZT5WaXJ0dWFsIEphZ3VhciAzLjE3LjA8L3RpdGxlPgogICAgICA8c3BhcmtsZTp2ZXJzaW9uPjMuMTcuMDwvc3BhcmtsZTp2ZXJzaW9uPgogICAgICA8c3BhcmtsZTpzaG9ydFZlcnNpb25TdHJpbmc+My4xNy4wPC9zcGFya2xlOnNob3J0VmVyc2lvblN0cmluZz4KICAgICAgPHNwYXJrbGU6bWluaW11bVN5c3RlbVZlcnNpb24+MTIuMDwvc3BhcmtsZTptaW5pbXVtU3lzdGVtVmVyc2lvbj4KICAgICAgPGVuY2xvc3VyZSB1cmw9Imh0dHBzOi8vZ2l0aHViLmNvbS9Qcm92ZW5hbmNlLUVtdS92aXJ0dWFsamFndWFyLXVwZGF0ZXMvcmVsZWFzZXMvZG93bmxvYWQvdjMuMTcuMC9WaXJ0dWFsSmFndWFyLXYzLjE3LjAtbWFjb3MtdW5pdmVyc2FsLWRpcmVjdC56aXAiIGxlbmd0aD0iMzcyMDEzMjIiIHR5cGU9ImFwcGxpY2F0aW9uL29jdGV0LXN0cmVhbSIgc3BhcmtsZTplZFNpZ25hdHVyZT0iM0F6QnZTb05GVUsxVkw2SE4reW5vWnRFMncvUUJVY1l6cW5ZdFpDVVl3OGpNYjRiODAwb2JFVmdMSi9DSzY5dVhVWTF2L2t3OEtxLzlFMXlYa3liQ0E9PSIgLz4KICAgIDwvaXRlbT4KICA8L2NoYW5uZWw+CjwvcnNzPg==' | /usr/bin/base64 -D > "$feed"
+            echo 'e8a3ce9b70d3af8efc8a1646a3f09276d932e1abac8318ba2728e74cfa891408  _site/updates/macos/stable/appcast.xml' | shasum -a 256 -c -
+          fi
       - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5
         with:
@@ -74,7 +83,7 @@ jobs:
       contents: read
       pages: write
       id-token: write
-    if: github.repository == 'libretro/virtualjaguar-libretro' && github.ref == 'refs/heads/ci/pages-317-studio' && vars.VJ_STUDIO_MAC == 'on'
+    if: github.repository == 'libretro/virtualjaguar-libretro' && github.ref == 'refs/heads/ci/pages-317-mac-first' && vars.VJ_STUDIO_MAC == 'on'
     runs-on: vj-studio-macos-arm64
     environment:
       name: github-pages
