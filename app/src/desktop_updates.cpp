@@ -1,6 +1,15 @@
-#include "desktop_updates.h"
+#include "update_feed.h"
+#ifdef VJ_WINDOWS_DIRECT_UPDATES
+#include "platform/winsparkle_updates.h"
+#endif
+#ifdef VJ_MAC_DIRECT_SPARKLE
+#include "platform/sparkle_macos.h"
+#endif
 
 #include "app.h"
+#ifdef _WIN32
+#include "platform/platform_os.h"
+#endif
 #include "build_channel.h"
 #include "http.h"
 #include "neuro/neuro_json.h"
@@ -24,6 +33,8 @@ bool attempted = false;
 constexpr char kCheckError[] = "Could not check for a Virtual Jaguar update.";
 std::atomic<bool> cancelled{false};
 std::future<std::string> pending;
+// Read on the UI thread only after the worker has completed.
+Channel resolved = Channel::Nightly;
 
 bool parseVersion(std::string_view version, std::array<unsigned, 3>& parts)
 {
@@ -54,93 +65,111 @@ bool getJson(const char* endpoint, neuro::Json& result)
     return neuro::Json::parse(std::string(response.body.begin(), response.body.end()), result, error);
 }
 
-std::string check(bool nightly, const std::string& coreVersion, bool manual)
+std::string check(Channel selected, const std::string& coreVersion, bool manual)
 {
-    neuro::Json release;
-    if (!getJson(nightly ? "releases/tags/nightly-build" : "releases/latest", release))
-        return manual ? kCheckError : "";
-    const std::string& tag = release["tag_name"].asString();
-    std::string label;
-    if (nightly) {
-        if (tag != "nightly-build") return manual ? kCheckError : "";
-        label = "nightly";
-    } else {
-        std::array<unsigned, 3> remote{}, local{};
-        if (tag.size() < 2 || tag.front() != 'v' || !parseVersion(std::string_view(tag).substr(1), remote)
-            || !parseVersion(VJ_APP_VERSION, local))
-            return manual ? kCheckError : "";
-        if (remote < local || (remote == local && std::string_view(kBuildChannel) == "release"))
-            return manual ? "You already have the latest release or a newer build." : "";
-        label = tag.substr(1);
-    }
-
 #if defined(__APPLE__)
-    constexpr char kZipSuffix[] = "-macos-universal.zip";
-#elif defined(_M_ARM64) || defined(__aarch64__)
-    constexpr char kZipSuffix[] = "-windows-arm64.zip";
+    constexpr char suffix[] = "-macos-universal.zip";
+#elif defined(_WIN32)
+#if defined(_M_ARM64) || defined(__aarch64__)
+    constexpr char suffix[] = "-windows-arm64.zip";
 #else
-    constexpr char kZipSuffix[] = "-windows-x64.zip";
+    constexpr char suffix[] = "-windows-x64.zip";
 #endif
-    const std::string zipName = "VirtualJaguar-" + label + kZipSuffix;
-    bool hasZip = false;
-    for (const auto& asset : release["assets"].items()) {
-        if (asset["name"].asString() == zipName) {
-            hasZip = true;
-            break;
-        }
+#elif defined(__aarch64__)
+    constexpr char suffix[] = "-linux-aarch64.AppImage";
+#elif defined(__x86_64__)
+    constexpr char suffix[] = "-linux-x86_64.AppImage";
+#else
+    return manual ? "No desktop package for this architecture." : "";
+    constexpr char suffix[] = "";
+#endif
+    neuro::Json release;
+    if (selected != Channel::Release) {
+        Preview best;
+        if (selected == Channel::Nightly && getJson("releases/tags/nightly-build", release))
+            consider(best, release, Channel::Nightly, suffix);
+        if (!cancelled.load() && getJson("releases/tags/release-candidate", release))
+            consider(best, release, Channel::Candidate, suffix);
+        if (best.uploaded.empty()) return manual ? kCheckError : "";
+        if (selected == Channel::Nightly) resolved = best.channel;
+        if (sameRevision(coreVersion, best.commit))
+            return manual ? "Your build matches the selected preview commit." : "";
+        return best.channel == Channel::Candidate
+            ? "A release candidate is available. See Settings > Interface > Updates."
+            : "A nightly is available. See Settings > Interface > Updates.";
     }
-    if (!hasZip) return manual ? "The selected channel has no desktop ZIP for this platform." : "";
 
-    if (nightly) {
-        neuro::Json ref;
-        if (!getJson("git/ref/tags/nightly-build", ref)) return manual ? kCheckError : "";
-        const std::string& sha = ref["object"]["sha"].asString();
-        const auto separator = coreVersion.find(' ');
-        if (sha.size() != 40 || separator == std::string::npos)
-            return manual ? kCheckError : "";
-        auto commit = std::string_view(coreVersion).substr(separator + 1);
-        commit = commit.substr(0, commit.find(' '));  // optional build timestamp
-        if (commit.size() < 7 || commit.find_first_not_of("0123456789abcdef") != std::string_view::npos)
-            return manual ? kCheckError : "";
-        if (std::string_view(sha).substr(0, commit.size()) == commit)
-            return manual ? "Your build matches the current nightly commit." : "";
+    if (!getJson("releases/latest", release)) return manual ? kCheckError : "";
+    const auto& tag = release["tag_name"].asString();
+    std::array<unsigned, 3> remote{}, local{};
+    if (tag.size() < 2 || tag.front() != 'v' || !parseVersion(std::string_view(tag).substr(1), remote)
+        || !parseVersion(VJ_APP_VERSION, local))
+        return manual ? kCheckError : "";
+    if (remote < local || (remote == local && std::string_view(kBuildChannel) != "candidate"
+                           && std::string_view(kBuildChannel) != "nightly"))
+        return manual ? "You already have the latest release or a newer build." : "";
+    const std::string name = "VirtualJaguar-" + tag.substr(1) + suffix;
+    for (const auto& asset : release["assets"].items()) {
+        if (asset["name"].asString() == name && asset["state"].asString() == "uploaded")
+            return "Virtual Jaguar " + tag.substr(1) + " is available. See Settings > Interface > Updates.";
     }
-    return nightly ? "A Virtual Jaguar nightly is available. See Settings > Interface > Updates."
-                   : "Virtual Jaguar " + label + " is available. See Settings > Interface > Updates.";
+    return manual ? "The release has no package for this platform." : "";
 }
 
 }  // namespace
 
-bool available(const App& app)
+bool storeManaged()
 {
-    if (std::string_view(kBuildChannel) == "dev" || app.paths.instance != 1) return false;
-#if defined(__APPLE__) && !defined(VJ_MAC_APP_STORE) && !defined(VJ_MAC_DIRECT_SPARKLE)
+#if defined(VJ_MAC_APP_STORE)
     return true;
 #elif defined(_WIN32)
-    return app.paths.portable;
+    static const bool managed = platform::os::packaged();
+    return managed;
 #else
     return false;
 #endif
 }
 
+bool available(const App&)
+{
+    if (storeManaged()) return false;
+#if defined(VJ_MAC_DIRECT_SPARKLE)
+    return !sparkle::available();
+#elif defined(VJ_WINDOWS_DIRECT_UPDATES)
+    return !windows_updates::available();
+#else
+    return true;
+#endif
+}
+
 bool busy() { return pending.valid(); }
 
-bool nightlyChannel(const App& app)
+Channel channel(const App& app)
 {
-    return app.cfg.get("updates.channel", kBuildChannel) == "nightly";
+    return parseChannel(app.cfg.get("updates.channel", kBuildChannel));
+}
+
+const char* key(Channel value)
+{
+    if (value == Channel::Nightly) return "nightly";
+    return value == Channel::Candidate ? "candidate" : "release";
 }
 
 const char* downloadsUrl(const App& app)
 {
-    return nightlyChannel(app) ? kNightlyReleaseUrl : kStableDownloads;
+    const auto selected = channel(app);
+    if (selected == Channel::Release) return kStableDownloads;
+    if (selected == Channel::Candidate || (!busy() && resolved == Channel::Candidate))
+        return "https://github.com/libretro/virtualjaguar-libretro/releases/tag/release-candidate";
+    return kNightlyReleaseUrl;
 }
 
 bool start(const App& app, bool manual)
 {
-    if (!available(app) || busy()) return false;
+    if (!available(app) || busy() || !http::available()) return false;
     cancelled.store(false);
     try {
-        pending = std::async(std::launch::async, check, nightlyChannel(app),
+        pending = std::async(std::launch::async, check, channel(app),
                              std::string(app.host.coreVersion()), manual);
         // A manual check can satisfy a due check without delaying a future one.
         if (!manual || SDL_GetTicks() >= nextCheck) {
@@ -172,6 +201,7 @@ void frame(App& app)
     const auto message = poll();
     if (!message.empty()) app.toast(message, 8.0);
     const int mode = app.cfg.getInt("updates.check_mode", 0);
+    if (app.paths.instance != 1 || !http::available()) return;
     if (((mode == 1 && !attempted) || mode == 2) && SDL_GetTicks() >= nextCheck) {
         start(app, false);
     }

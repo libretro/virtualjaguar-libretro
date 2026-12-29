@@ -41,7 +41,7 @@
   core | app | both.  Default: ask; with no terminal, the core, plus the app if
   this script installed it before.
 .PARAMETER Channel
-  latest (default) | nightly | a tag such as v4.0.0.
+  latest (default) | nightly | prerelease | a tag such as v4.0.0.
 .PARAMETER CoreDir
   Install the core here instead of discovering RetroArch.
 .PARAMETER AppDest
@@ -159,6 +159,7 @@ function Get-ReleaseUrl([string]$Chan, [string]$File) {
   $b = Get-BaseUrl
   switch ($Chan) {
     'latest'  { return "$b/latest/download/$File" }
+    'prerelease' { return "$b/download/release-candidate/$File" }
     'nightly' { return "$b/download/$($script:NightlyTag)/$File" }
     default   { return "$b/download/$Chan/$File" }
   }

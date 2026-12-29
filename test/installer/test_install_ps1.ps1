@@ -66,6 +66,7 @@ $Old = Join-Path $T 'old'; $New = Join-Path $T 'new'
 New-Release "$Old/latest/download" '' 'old-core'
 New-Release "$New/latest/download" '4.0.0' 'new-latest'
 New-Release "$New/download/v4.0.0" '4.0.0' 'new-latest'
+New-Release "$New/download/release-candidate" 'prerelease' 'candidate-one'
 New-Release "$New/download/nightly-build" 'nightly' 'nightly-one'
 
 # Fake verification tools (#1151), first on PATH for every run so the suite never calls the
@@ -156,6 +157,8 @@ Check 'default run does not mention the app' ($r.Out -notlike '*Virtual Jaguar a
 Check 'dry-run changed nothing' ($s0 -eq (Snapshot @($LAD, $AD, $CD))) ''
 
 # --- app plans ----------------------------------------------------------------
+$r = Invoke-Vj $New @('-What', 'app', '-Channel', 'prerelease', '-DryRun', '-AppDest', $AD)
+Check 'prerelease resolves release-candidate tag and legacy filename' ($r.Rc -eq 0 -and $r.Out -like '*VirtualJaguar-prerelease-windows-x64.zip*') $r.Out
 $r = Invoke-Vj $New @('-What', 'app', '-Channel', 'nightly', '-DryRun', '-AppDest', $AD)
 Check 'nightly app dry-run exit 0' ($r.Rc -eq 0) $r.Out
 Check 'plan names the nightly zip' ($r.Out -like '*VirtualJaguar-nightly-windows-x64.zip*') $r.Out
