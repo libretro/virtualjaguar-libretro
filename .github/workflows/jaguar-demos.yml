@@ -61,7 +61,15 @@ jobs:
       github.event_name == 'pull_request' ||
       (github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/')) ||
       (github.event_name == 'workflow_dispatch' && inputs.suite == 'smoke')
-    runs-on: ${{ github.event_name != 'pull_request_target' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && contains(fromJSON(vars.VJ_TEMP_RUNNERS || '{"refs":[]}').refs, github.ref) && fromJSON(vars.VJ_TEMP_RUNNERS)['ubuntu-latest'] || 'ubuntu-latest' }}
+    runs-on: >-
+      ${{ github.repository == 'libretro/virtualjaguar-libretro' && (((github.event_name == 'push' ||
+      github.event_name == 'workflow_dispatch') && (github.ref == 'refs/heads/master' || github.ref ==
+      'refs/heads/develop')) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name
+      == github.repository && !startsWith(github.event.pull_request.head.ref, 'release/'))) && (vars.VJ_STUDIO_LINUX
+      == 'on' && 'vj-studio-ubuntu24-x64') || github.event_name != 'pull_request_target' && (github.event_name !=
+      'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
+      contains(fromJSON(vars.VJ_TEMP_RUNNERS || '{"refs":[]}').refs, github.ref) &&
+      fromJSON(vars.VJ_TEMP_RUNNERS)['ubuntu-latest'] || 'ubuntu-latest' }}
     timeout-minutes: 15
     steps:
       - name: Checkout
@@ -72,19 +80,25 @@ jobs:
       - name: Build core (TEST_EXPORTS=1)
         run: |
           set -euo pipefail
-          make -j"$(getconf _NPROCESSORS_ONLN)" TEST_EXPORTS=1
+          jobs=$(getconf _NPROCESSORS_ONLN)
+          if [ "${{ runner.environment }}" = self-hosted ]; then jobs=1; fi
+          make -j"$jobs" TEST_EXPORTS=1
           ls -la virtualjaguar_libretro.so
 
       - name: Run JaguarDemos smoke suite
         id: run
         run: |
           set -euxo pipefail
+          # Use the core built above, like the full suite. The Makefile wrapper
+          # rebuilds with -jN and trips GCC 13's LTO jobserver under Rosetta.
+          export VJ_EXPECT_BUILD
+          VJ_EXPECT_BUILD="$(./scripts/build-id.sh)"
           set +e
-          make jaguar-demos-smoke > test/jaguar-demos/results.log 2>&1
+          bash test/jaguar-demos/run.sh smoke ./virtualjaguar_libretro.so > test/jaguar-demos/results.log 2>&1
           rc=$?
           set -e
           tail -40 test/jaguar-demos/results.log
-          # make jaguar-demos-smoke already gates via check-baseline.py;
+          # run.sh smoke already gates via check-baseline.py;
           # propagate its exit code.
           exit $rc
 
@@ -117,7 +131,15 @@ jobs:
       github.event_name == 'workflow_dispatch' && inputs.suite == 'full' ||
       (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
       (github.event_name == 'pull_request' && startsWith(github.head_ref, 'release/'))
-    runs-on: ${{ github.event_name != 'pull_request_target' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && contains(fromJSON(vars.VJ_TEMP_RUNNERS || '{"refs":[]}').refs, github.ref) && fromJSON(vars.VJ_TEMP_RUNNERS)['ubuntu-latest'] || 'ubuntu-latest' }}
+    runs-on: >-
+      ${{ github.repository == 'libretro/virtualjaguar-libretro' && (((github.event_name == 'push' ||
+      github.event_name == 'workflow_dispatch') && (github.ref == 'refs/heads/master' || github.ref ==
+      'refs/heads/develop')) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name
+      == github.repository && !startsWith(github.event.pull_request.head.ref, 'release/'))) && (vars.VJ_STUDIO_LINUX
+      == 'on' && 'vj-studio-ubuntu24-x64') || github.event_name != 'pull_request_target' && (github.event_name !=
+      'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
+      contains(fromJSON(vars.VJ_TEMP_RUNNERS || '{"refs":[]}').refs, github.ref) &&
+      fromJSON(vars.VJ_TEMP_RUNNERS)['ubuntu-latest'] || 'ubuntu-latest' }}
     timeout-minutes: 45
     steps:
       - name: Checkout
@@ -128,7 +150,9 @@ jobs:
       - name: Build core (TEST_EXPORTS=1)
         run: |
           set -euo pipefail
-          make -j"$(getconf _NPROCESSORS_ONLN)" TEST_EXPORTS=1
+          jobs=$(getconf _NPROCESSORS_ONLN)
+          if [ "${{ runner.environment }}" = self-hosted ]; then jobs=1; fi
+          make -j"$jobs" TEST_EXPORTS=1
           ls -la virtualjaguar_libretro.so
 
       - name: Run JaguarDemos full suite

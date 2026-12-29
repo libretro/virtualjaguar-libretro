@@ -56,8 +56,22 @@ jobs:
       pull-requests: write
     # Mac Studio self-hosted runner for macOS rows on trusted events only (push,
     # schedule, dispatch, same-repo PR); fork PRs always get the hosted runner.
-    # Kill switch: repository variable VJ_STUDIO_RUNNER=off.  See docs/agent/github.md.
-    runs-on: ${{ matrix.config.os == 'ubuntu-latest' && github.event_name != 'pull_request_target' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && contains(fromJSON(vars.VJ_TEMP_RUNNERS || '{"refs":[]}').refs, github.ref) && fromJSON(vars.VJ_TEMP_RUNNERS)['ubuntu-latest'] || matrix.config.os == 'macos-latest' && vars.VJ_STUDIO_RUNNER != 'off' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","studio","vj"]') || matrix.config.os }}
+    # Dedicated runner switches and legacy fallback: docs/agent/github.md.
+    runs-on: >-
+      ${{ (vars.VJ_STUDIO_LINUX == 'on' || vars.VJ_STUDIO_MAC == 'on') && github.repository ==
+      'libretro/virtualjaguar-libretro' && (((github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+      && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/develop')) || (github.event_name ==
+      'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
+      !startsWith(github.event.pull_request.head.ref, 'release/'))) && (vars.VJ_STUDIO_LINUX == 'on' &&
+      matrix.config.os == 'ubuntu-latest' && 'vj-studio-ubuntu24-x64' || vars.VJ_STUDIO_MAC == 'on' &&
+      matrix.config.os == 'macos-latest' && 'vj-studio-macos-arm64') || matrix.config.os == 'ubuntu-latest' &&
+      github.event_name != 'pull_request_target' && (github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository) && contains(fromJSON(vars.VJ_TEMP_RUNNERS ||
+      '{"refs":[]}').refs, github.ref) && fromJSON(vars.VJ_TEMP_RUNNERS)['ubuntu-latest'] || matrix.config.os ==
+      'macos-latest' && vars.VJ_STUDIO_RUNNER != 'off' && (github.event_name == 'push' || github.event_name ==
+      'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository)) &&
+      fromJSON('["self-hosted","studio","vj"]') || matrix.config.os }}
 
     steps:
     - uses: actions/checkout@v7
@@ -68,7 +82,7 @@ jobs:
           # The Mac Studio runner is a non-admin user with imagemagick preinstalled;
           # brew would auto-update into a prefix it may not own.
           command -v magick >/dev/null || command -v convert >/dev/null || brew install imagemagick
-        else
+        elif ! command -v convert >/dev/null && ! command -v magick >/dev/null; then
           sudo apt-get update -qq && sudo apt-get install -y -qq imagemagick
         fi
 
@@ -97,7 +111,10 @@ jobs:
           $LDFLAGS
 
     - name: Build core
-      run: make -j4 CC=${{ matrix.config.cc }} CXX=${{ matrix.config.cxx }}
+      # GCC 13's LTO jobserver crashes under Rosetta. Keep LTO, serialize this build only.
+      env:
+        JOBS: ${{ runner.environment == 'self-hosted' && runner.os == 'Linux' && runner.arch == 'X64' && matrix.config.cc == 'gcc' && '1' || '4' }}
+      run: make -j"$JOBS" CC=${{ matrix.config.cc }} CXX=${{ matrix.config.cxx }}
 
     - name: Run regression tests
       run: |

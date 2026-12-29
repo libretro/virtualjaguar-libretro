@@ -107,8 +107,16 @@ jobs:
   # Names, versions and the "is there an app to package at this commit" guard.
   # ------------------------------------------------------------------------------------------
   meta:
-    name: Package metadata
-    runs-on: ${{ contains(fromJSON(vars.VJ_TEMP_RUNNERS || '{"refs":[]}').refs, github.ref) && fromJSON(vars.VJ_TEMP_RUNNERS)['ubuntu-latest'] || 'ubuntu-latest' }}
+    name: Package metadata and templates
+    runs-on: >-
+      ${{ github.repository == 'libretro/virtualjaguar-libretro' && (((github.event_name == 'push' ||
+      github.event_name == 'workflow_dispatch') && (github.ref == 'refs/heads/master' || github.ref ==
+      'refs/heads/develop')) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name
+      == github.repository && !startsWith(github.event.pull_request.head.ref, 'release/'))) && (vars.VJ_STUDIO_LINUX
+      == 'on' && 'vj-studio-ubuntu24-x64') || github.event_name != 'pull_request_target' && (github.event_name !=
+      'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
+      contains(fromJSON(vars.VJ_TEMP_RUNNERS || '{"refs":[]}').refs, github.ref) &&
+      fromJSON(vars.VJ_TEMP_RUNNERS)['ubuntu-latest'] || 'ubuntu-latest' }}
     outputs:
       run: ${{ steps.m.outputs.run }}
       label: ${{ steps.m.outputs.label }}
@@ -155,43 +163,15 @@ jobs:
           { echo "run=$run"; echo "label=$label"; echo "short_version=$short"; echo "deb_version=$deb"; } >> "$GITHUB_OUTPUT"
           echo "label=$label short=$short deb=$deb app_version=$proj run=$run"
 
-  # ------------------------------------------------------------------------------------------
-  # The librashader shader runtime, built FROM SOURCE (pinned, cached) for every package: Intel and
-  # Apple silicon macOS, Linux x86_64 + aarch64, Windows x64 + arm64.  Upstream's x86_64-macos zip
-  # holds an arm64 dylib, it publishes no Linux binary (#950), and its Windows DLLs import
-  # D3DX9_43.dll + the VC++ redistributable, so they never loaded on a stock Windows (#1153).
-  # Artifacts `librashader-<triple>` are intermediates; see .github/workflows/librashader.yml.
-  # ------------------------------------------------------------------------------------------
-  librashader:
-    name: librashader runtime
-    needs: [meta]
-    if: needs.meta.outputs.run == 'true' && inputs.platform != 'flatpak'
-    uses: ./.github/workflows/librashader.yml
-    with:
-      targets: >-
-        ${{ inputs.platform == 'windows' && '["x86_64-pc-windows-msvc","aarch64-pc-windows-msvc"]'
-            || inputs.platform == 'macos' && '["x86_64-apple-darwin","aarch64-apple-darwin"]'
-            || inputs.platform == 'linux' && '["x86_64-unknown-linux-gnu","aarch64-unknown-linux-gnu"]'
-            || '["x86_64-apple-darwin","aarch64-apple-darwin","x86_64-unknown-linux-gnu","aarch64-unknown-linux-gnu","x86_64-pc-windows-msvc","aarch64-pc-windows-msvc"]' }}
-
-  # ------------------------------------------------------------------------------------------
-  # Package-manager templates must always render and parse (they are filled for real, with the
-  # release's checksums, by a maintainer after the release; see app/packaging/README.md).
-  # ------------------------------------------------------------------------------------------
-  manifests:
-    name: Package-manager templates
-    needs: [meta]
-    if: needs.meta.outputs.run == 'true'
-    runs-on: ${{ contains(fromJSON(vars.VJ_TEMP_RUNNERS || '{"refs":[]}').refs, github.ref) && fromJSON(vars.VJ_TEMP_RUNNERS)['ubuntu-latest'] || 'ubuntu-latest' }}
-    steps:
-      - uses: actions/checkout@v7
       - name: Ensure the Ruby manifest validator is available
+        if: steps.m.outputs.run == 'true'
         run: |
           if ! command -v ruby >/dev/null 2>&1; then
             sudo apt-get update
             sudo apt-get install -y --no-install-recommends ruby
           fi
       - name: Render with placeholder checksums and parse every output
+        if: steps.m.outputs.run == 'true'
         run: |
           set -eu
           v=1.2.3
@@ -224,6 +204,25 @@ jobs:
               assert auto_url.replace("$version", version) == asset["url"]
           PY
           for y in winget/*.yaml flatpak/*.yml; do ruby -ryaml -rdate -e 'YAML.safe_load_file(ARGV[0], permitted_classes: [Date])' "$y"; echo "ok $y"; done
+
+  # ------------------------------------------------------------------------------------------
+  # The librashader shader runtime, built FROM SOURCE (pinned, cached) for every package: Intel and
+  # Apple silicon macOS, Linux x86_64 + aarch64, Windows x64 + arm64.  Upstream's x86_64-macos zip
+  # holds an arm64 dylib, it publishes no Linux binary (#950), and its Windows DLLs import
+  # D3DX9_43.dll + the VC++ redistributable, so they never loaded on a stock Windows (#1153).
+  # Artifacts `librashader-<triple>` are intermediates; see .github/workflows/librashader.yml.
+  # ------------------------------------------------------------------------------------------
+  librashader:
+    name: librashader runtime
+    needs: [meta]
+    if: needs.meta.outputs.run == 'true' && inputs.platform != 'flatpak'
+    uses: ./.github/workflows/librashader.yml
+    with:
+      targets: >-
+        ${{ inputs.platform == 'windows' && '["x86_64-pc-windows-msvc","aarch64-pc-windows-msvc"]'
+            || inputs.platform == 'macos' && '["x86_64-apple-darwin","aarch64-apple-darwin"]'
+            || inputs.platform == 'linux' && '["x86_64-unknown-linux-gnu","aarch64-unknown-linux-gnu"]'
+            || '["x86_64-apple-darwin","aarch64-apple-darwin","x86_64-unknown-linux-gnu","aarch64-unknown-linux-gnu","x86_64-pc-windows-msvc","aarch64-pc-windows-msvc"]' }}
 
   # ------------------------------------------------------------------------------------------
   # macOS: universal .app (arm64 + x86_64), signed + notarized + stapled when the secrets exist

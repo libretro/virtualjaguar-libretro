@@ -361,8 +361,14 @@ jobs:
     # Only the unsigned iOS/tvOS rows of the develop nightly lane run on the Mac Studio self-hosted
     # runner.  macOS rows sign + notarize (fixed-name keychain, 25-45 min notary waits); tags and
     # release/** (whose ci-core intermediates C/C++ CI reuses) always build on clean hosted runners.
-    # Kill switch: repository variable VJ_STUDIO_RUNNER=off.
-    runs-on: ${{ matrix.config.os == 'macos-latest' && matrix.config.make_platform && github.ref == 'refs/heads/develop' && vars.VJ_STUDIO_RUNNER != 'off' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && fromJSON('["self-hosted","studio","vj"]') || matrix.config.os }}
+    # Dedicated runner switches and legacy fallback: docs/agent/github.md.
+    runs-on: >-
+      ${{ vars.VJ_STUDIO_MAC == 'on' && github.repository == 'libretro/virtualjaguar-libretro' && matrix.config.os ==
+      'macos-latest' && matrix.config.make_platform && github.ref == 'refs/heads/develop' && (github.event_name ==
+      'push' || github.event_name == 'workflow_dispatch') && 'vj-studio-macos-arm64' || matrix.config.os ==
+      'macos-latest' && matrix.config.make_platform && github.ref == 'refs/heads/develop' && vars.VJ_STUDIO_RUNNER !=
+      'off' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      fromJSON('["self-hosted","studio","vj"]') || matrix.config.os }}
 
     defaults:
       run:
@@ -1062,7 +1068,7 @@ jobs:
     needs: [stage, app-packages]
     if: startsWith(github.ref, 'refs/tags/v') && needs.app-packages.result == 'success'
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -1070,18 +1076,16 @@ jobs:
           - leg: native x64
             os: windows-latest
             arch: x64
-          - leg: native ARM64
+          - leg: native ARM64 and emulated x64
             os: windows-11-arm
             arch: arm64
-          - leg: x64 emulation on Windows ARM
-            os: windows-11-arm
-            arch: x64
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
       - name: Download the exact staged release
+        id: staged_installers
         uses: actions/download-artifact@v8
         with:
           name: release-staged
@@ -1095,14 +1099,24 @@ jobs:
           -Architecture '${{ matrix.arch }}'
           -Content 'test/roms/yarc.j64'
           -OutputDirectory "$env:RUNNER_TEMP/windows-installer-qualification"
+      # Keep both results even if the native qualification failed. The script uses separate install paths.
+      - name: Qualify emulated x64 on Windows ARM
+        if: ${{ !cancelled() && matrix.arch == 'arm64' && steps.staged_installers.outcome == 'success' }}
+        shell: pwsh
+        run: >-
+          ./scripts/release/qualify-windows-installer.ps1
+          -ReleaseDirectory release
+          -Tag '${{ github.ref_name }}'
+          -Architecture x64
+          -Content 'test/roms/yarc.j64'
+          -OutputDirectory "$env:RUNNER_TEMP/windows-installer-qualification/emulated-x64"
       - name: Qualification summary
         if: always()
         shell: pwsh
         run: |
           "Leg: ${{ matrix.leg }} (installer architecture: ${{ matrix.arch }})" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
-          if (Test-Path "$env:RUNNER_TEMP/windows-installer-qualification/RESULT.txt") {
-            Get-Content "$env:RUNNER_TEMP/windows-installer-qualification/RESULT.txt" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
-          }
+          Get-ChildItem "$env:RUNNER_TEMP/windows-installer-qualification" -Recurse -Filter RESULT.txt -ErrorAction SilentlyContinue |
+            ForEach-Object { Get-Content $_.FullName | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append }
       - uses: actions/upload-artifact@v7
         if: always()
         with:

@@ -131,6 +131,9 @@ test('the stage job excludes raw intermediates and both Release publishers ship 
   );
   assert(windowsQualification.includes('name: release-staged'));
   assert(windowsQualification.includes('path: release/'));
+  assert.equal((windowsQualification.match(/qualify-windows-installer.ps1/g) || []).length, 2);
+  assert(windowsQualification.includes("!cancelled() && matrix.arch == 'arm64' && steps.staged_installers.outcome == 'success'"));
+  assert(windowsQualification.includes('windows-installer-qualification/emulated-x64'));
   assert(release.includes('name: virtualjaguar_libretro-${{ matrix.config.platform }}'));
   assert(release.includes('path: dist/'));
   assert(release.includes('Verify compile-only Mach-O production exports'));
