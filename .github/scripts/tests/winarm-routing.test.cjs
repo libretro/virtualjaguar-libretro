@@ -9,14 +9,14 @@ const repository = 'libretro/virtualjaguar-libretro';
 const workflows = path.join(root, '.github/workflows');
 const source = fs.readFileSync(path.join(workflows, 'app-package.yml'), 'utf8');
 
-function route(job, { variable = 'on', event = 'push', ref = 'refs/heads/develop', repo = repository, head = repository, branch = 'ci/feature', arch = 'arm64' } = {}) {
+function route(job, { variable = 'on', event = 'push', ref = 'refs/heads/develop', repo = repository, head = repository, branch = 'ci/feature', base = 'develop', arch = 'arm64' } = {}) {
   const body = source.split(`\n  ${job}:\n`)[1];
   const expression = body.match(/^    runs-on: >-((?:\n      [^\n]+)+)/m)[1].trim().replace(/\n +/g, ' ').slice(3, -2);
   return vm.runInNewContext(expression, {
     startsWith: (s, prefix) => s.startsWith(prefix),
     vars: { VJ_WINARM_RUNNER: variable },
     matrix: { arch, os: arch === 'arm64' ? 'windows-11-arm' : 'windows-latest' },
-    github: { repository: repo, ref, event_name: event, event: { pull_request: { head: { ref: branch, repo: { full_name: head } } } } },
+    github: { repository: repo, ref, base_ref: event === 'pull_request' ? base : '', event_name: event, event: { pull_request: { head: { ref: branch, repo: { full_name: head } } } } },
   });
 }
 
@@ -29,6 +29,7 @@ for (const job of ['windows-smoke', 'windows-emulated-smoke']) {
     for (const variable of ['', 'off']) assert.equal(route(job, { variable }), hosted);
     assert.equal(route(job, { event: 'pull_request', head: 'fork/repo' }), hosted);
     assert.equal(route(job, { event: 'pull_request', branch: 'release/3.18.0' }), hosted);
+    assert.equal(route(job, { event: 'pull_request', base: 'release/3.18.0' }), hosted);
     assert.equal(route(job, { event: 'pull_request_target' }), hosted);
     assert.equal(route(job, { ref: 'refs/tags/v3.17.0' }), hosted);
     assert.equal(route(job, { ref: 'refs/heads/release/3.17.0' }), hosted);

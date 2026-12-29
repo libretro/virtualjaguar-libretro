@@ -222,7 +222,7 @@ test-only Windows ARM jobs of `app-package.yml`: the arm64 row of `windows-smoke
 `windows-emulated-smoke`. Its only label is `vj-winarm`. Each job gets its own one-job registration
 and a throwaway copy of a clean disk. Jobs go there only while the repository variable
 `VJ_WINARM_RUNNER` is `on`, and only from the refs and events of the dedicated Studio runners above.
-Fork PRs, tags, release branches and every job that builds, signs or publishes stay on GitHub's
+Fork PRs, tags, release branches (PRs from or into them too) and every job that builds, signs or publishes stay on GitHub's
 runners. If the VM is offline while the variable is `on`, the jobs queue: delete the variable to go
 back to `windows-11-arm`.
 
