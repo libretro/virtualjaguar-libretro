@@ -2984,6 +2984,16 @@ int App::run(const CliArgs& a) {
         debug.listing().setPicked(absolutePath(a.listing), true);
         devListingPending_ = true;
     }
+    // Both interactive and headless runs start the worker with these scheduling options.
+    emu.setPreciseWake(a.emuWake != 0);
+#if defined(__APPLE__)
+    // Measured timing and overclocked games can exceed the Mach time constraint for
+    // many consecutive frames. Keep the worker responsive to save and quit requests
+    // with user-interactive QoS. Reserve the deadline policy for explicit comparisons.
+    emu.setRealtime(a.emuPriority == 1);
+#else
+    emu.setRealtime(a.emuPriority != 0);
+#endif
     // The headless TV script steps host.runFrame() itself and never starts the thread, so it always runs inline.
     if (a.headless && !a.tvTestScript.empty() && emuThreadThisRun_) {
         emuThreadThisRun_ = false;
@@ -3073,8 +3083,6 @@ int App::runInteractive(const CliArgs& a) {
     unsigned fontFrames = 0;
     applyAudioSettings();
     audio.open(48043.6);
-    emu.setPreciseWake(a.emuWake != 0);   // (read when the thread starts)
-    emu.setRealtime(a.emuPriority != 0);  // (same)
     if (emuThreadThisRun_) startEmuThread();   // after the window and the audio device (design section 7)
     lateLatchOn_ = a.lateLatch != 0;
     paceSteerOn_ = a.paceSteer != 0;
