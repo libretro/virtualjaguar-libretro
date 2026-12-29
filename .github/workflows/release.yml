@@ -1068,7 +1068,7 @@ jobs:
     needs: [stage, app-packages]
     if: startsWith(github.ref, 'refs/tags/v') && needs.app-packages.result == 'success'
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -1085,6 +1085,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Download the exact staged release
+        id: staged_installers
         uses: actions/download-artifact@v8
         with:
           name: release-staged
@@ -1098,9 +1099,9 @@ jobs:
           -Architecture '${{ matrix.arch }}'
           -Content 'test/roms/yarc.j64'
           -OutputDirectory "$env:RUNNER_TEMP/windows-installer-qualification"
-      # Reuse the same ARM VM and download after the native installer has been uninstalled.
+      # Keep both results even if the native qualification failed. The script uses separate install paths.
       - name: Qualify emulated x64 on Windows ARM
-        if: matrix.arch == 'arm64'
+        if: ${{ !cancelled() && matrix.arch == 'arm64' && steps.staged_installers.outcome == 'success' }}
         shell: pwsh
         run: >-
           ./scripts/release/qualify-windows-installer.ps1
