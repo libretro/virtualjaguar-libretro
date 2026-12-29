@@ -58,8 +58,17 @@ jobs:
     name: App ${{ matrix.config.name }}
     # Mac Studio self-hosted runner for macOS rows on trusted events only (push,
     # schedule, dispatch, same-repo PR); fork PRs always get the hosted runner.
-    # Kill switch: repository variable VJ_STUDIO_RUNNER=off.  See docs/agent/github.md.
-    runs-on: ${{ matrix.config.os == 'macos-latest' && vars.VJ_STUDIO_RUNNER != 'off' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","studio","vj"]') || matrix.config.os }}
+    # Dedicated runner switches and legacy fallback: docs/agent/github.md.
+    runs-on: >-
+      ${{ github.repository == 'libretro/virtualjaguar-libretro' && (((github.event_name == 'push' ||
+      github.event_name == 'workflow_dispatch') && (github.ref == 'refs/heads/master' || github.ref ==
+      'refs/heads/develop')) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name
+      == github.repository && !startsWith(github.event.pull_request.head.ref, 'release/'))) && (vars.VJ_STUDIO_MAC ==
+      'on' && matrix.config.os == 'macos-latest' && 'vj-studio-macos-arm64') || matrix.config.os == 'macos-latest' &&
+      vars.VJ_STUDIO_RUNNER != 'off' && (github.event_name == 'push' || github.event_name == 'schedule' ||
+      github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository)) &&
+      fromJSON('["self-hosted","studio","vj"]') || matrix.config.os }}
     # The MSVC row is the first time the whole core meets cl.exe (the msvc-check
     # job in c-cpp.yml deliberately skips ~31 sources, see scripts/check-msvc-sources.sh
     # and #679).  It reports but does not gate until it has gone green once.
@@ -299,7 +308,15 @@ jobs:
   # ------------------------------------------------------------------------------------------
   package-plan:
     name: Package routing and safety tests
-    runs-on: ${{ contains(fromJSON(vars.VJ_TEMP_RUNNERS || '{"refs":[]}').refs, github.ref) && fromJSON(vars.VJ_TEMP_RUNNERS)['ubuntu-latest'] || 'ubuntu-latest' }}
+    runs-on: >-
+      ${{ github.repository == 'libretro/virtualjaguar-libretro' && (((github.event_name == 'push' ||
+      github.event_name == 'workflow_dispatch') && (github.ref == 'refs/heads/master' || github.ref ==
+      'refs/heads/develop')) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name
+      == github.repository && !startsWith(github.event.pull_request.head.ref, 'release/'))) && (vars.VJ_STUDIO_LINUX
+      == 'on' && 'vj-studio-ubuntu24-x64') || github.event_name != 'pull_request_target' && (github.event_name !=
+      'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
+      contains(fromJSON(vars.VJ_TEMP_RUNNERS || '{"refs":[]}').refs, github.ref) &&
+      fromJSON(vars.VJ_TEMP_RUNNERS)['ubuntu-latest'] || 'ubuntu-latest' }}
     permissions:
       contents: read
     outputs:

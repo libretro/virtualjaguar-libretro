@@ -32,7 +32,15 @@ permissions:
 jobs:
   core-plan:
     name: Production core routing and safety tests
-    runs-on: ${{ github.event_name != 'pull_request_target' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && contains(fromJSON(vars.VJ_TEMP_RUNNERS || '{"refs":[]}').refs, github.ref) && fromJSON(vars.VJ_TEMP_RUNNERS)['ubuntu-latest'] || 'ubuntu-latest' }}
+    runs-on: >-
+      ${{ github.repository == 'libretro/virtualjaguar-libretro' && (((github.event_name == 'push' ||
+      github.event_name == 'workflow_dispatch') && (github.ref == 'refs/heads/master' || github.ref ==
+      'refs/heads/develop')) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name
+      == github.repository && !startsWith(github.event.pull_request.head.ref, 'release/'))) && (vars.VJ_STUDIO_LINUX
+      == 'on' && 'vj-studio-ubuntu24-x64') || github.event_name != 'pull_request_target' && (github.event_name !=
+      'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
+      contains(fromJSON(vars.VJ_TEMP_RUNNERS || '{"refs":[]}').refs, github.ref) &&
+      fromJSON(vars.VJ_TEMP_RUNNERS)['ubuntu-latest'] || 'ubuntu-latest' }}
     permissions:
       contents: read
     outputs:
@@ -197,8 +205,23 @@ jobs:
       RELEASE_DEBUG_INFO: ${{ matrix.config.release_platform && '1' || '0' }}
     # Mac Studio self-hosted runner for macOS rows on trusted events only (push,
     # schedule, dispatch, same-repo PR); fork PRs always get the hosted runner.
-    # Kill switch: repository variable VJ_STUDIO_RUNNER=off.  See docs/agent/github.md.
-    runs-on: ${{ matrix.config.os == 'ubuntu-latest' && github.event_name != 'pull_request_target' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && contains(fromJSON(vars.VJ_TEMP_RUNNERS || '{"refs":[]}').refs, github.ref) && fromJSON(vars.VJ_TEMP_RUNNERS)['ubuntu-latest'] || matrix.config.os == 'macos-latest' && vars.VJ_STUDIO_RUNNER != 'off' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","studio","vj"]') || matrix.config.os }}
+    # Dedicated runner switches and legacy fallback: docs/agent/github.md.
+    runs-on: >-
+      ${{ (vars.VJ_STUDIO_LINUX == 'on' || vars.VJ_STUDIO_MAC == 'on') && github.repository ==
+      'libretro/virtualjaguar-libretro' && (((github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+      && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/develop')) || (github.event_name ==
+      'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
+      !startsWith(github.event.pull_request.head.ref, 'release/'))) && (vars.VJ_STUDIO_LINUX == 'on' &&
+      matrix.config.os == 'ubuntu-latest' && !matrix.config.cross && !matrix.config.multilib && (matrix.config.cc ==
+      'gcc' || matrix.config.cc == 'clang') && 'vj-studio-ubuntu24-x64' || vars.VJ_STUDIO_MAC == 'on' &&
+      matrix.config.os == 'macos-latest' && !matrix.config.cross && 'vj-studio-macos-arm64') || matrix.config.os ==
+      'ubuntu-latest' && github.event_name != 'pull_request_target' && (github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository) && contains(fromJSON(vars.VJ_TEMP_RUNNERS ||
+      '{"refs":[]}').refs, github.ref) && fromJSON(vars.VJ_TEMP_RUNNERS)['ubuntu-latest'] || matrix.config.os ==
+      'macos-latest' && vars.VJ_STUDIO_RUNNER != 'off' && (github.event_name == 'push' || github.event_name ==
+      'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository)) &&
+      fromJSON('["self-hosted","studio","vj"]') || matrix.config.os }}
 
     defaults:
       run:
@@ -249,7 +272,8 @@ jobs:
 
     - name: Build
       if: ${{ steps.checkpoint.outputs.hit != 'true' && (!matrix.config.emscripten && !matrix.config.android && !matrix.config.make_platform) }}
-      run: make -j4 CC="${{ matrix.config.cc }}" CXX="${{ matrix.config.cxx }}" ${{ matrix.config.make_extra || '' }}
+      # GCC 13's LTO jobserver crashes under Rosetta. Keep LTO, serialize this build only.
+      run: make -j${{ runner.name == 'vj-studio-ubuntu24-x64' && matrix.config.cc == 'gcc' && '1' || '4' }} CC="${{ matrix.config.cc }}" CXX="${{ matrix.config.cxx }}" ${{ matrix.config.make_extra || '' }}
 
     - name: Build (platform)
       if: ${{ steps.checkpoint.outputs.hit != 'true' && (matrix.config.make_platform) }}
@@ -504,7 +528,8 @@ jobs:
     # library to the dlsym-based steps or to the uploaded artifact.
     - name: Verify TEST_EXPORTS -> production mode switch relinks
       if: ${{ steps.checkpoint.outputs.hit != 'true' && (!matrix.config.emscripten && !matrix.config.android && !matrix.config.cross && runner.os != 'Windows') }}
-      run: make -j4 CC="${{ matrix.config.cc }}" CXX="${{ matrix.config.cxx }}" ${{ matrix.config.make_extra || '' }}
+      # GCC 13's LTO jobserver crashes under Rosetta. Keep LTO, serialize this build only.
+      run: make -j${{ runner.name == 'vj-studio-ubuntu24-x64' && matrix.config.cc == 'gcc' && '1' || '4' }} CC="${{ matrix.config.cc }}" CXX="${{ matrix.config.cxx }}" ${{ matrix.config.make_extra || '' }}
 
     # checkpoint plumbing begin
     - name: Save successful tests
@@ -654,8 +679,16 @@ jobs:
     name: SwiftPM build (macOS arm64)
     # Mac Studio self-hosted runner for macOS rows on trusted events only (push,
     # schedule, dispatch, same-repo PR); fork PRs always get the hosted runner.
-    # Kill switch: repository variable VJ_STUDIO_RUNNER=off.  See docs/agent/github.md.
-    runs-on: ${{ vars.VJ_STUDIO_RUNNER != 'off' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","studio","vj"]') || 'macos-latest' }}
+    # Dedicated runner switches and legacy fallback: docs/agent/github.md.
+    runs-on: >-
+      ${{ github.repository == 'libretro/virtualjaguar-libretro' && (((github.event_name == 'push' ||
+      github.event_name == 'workflow_dispatch') && (github.ref == 'refs/heads/master' || github.ref ==
+      'refs/heads/develop')) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name
+      == github.repository && !startsWith(github.event.pull_request.head.ref, 'release/'))) && (vars.VJ_STUDIO_MAC ==
+      'on' && 'vj-studio-macos-arm64') || vars.VJ_STUDIO_RUNNER != 'off' && (github.event_name == 'push' ||
+      github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name ==
+      'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) &&
+      fromJSON('["self-hosted","studio","vj"]') || 'macos-latest' }}
     steps:
     - uses: actions/checkout@v7
 

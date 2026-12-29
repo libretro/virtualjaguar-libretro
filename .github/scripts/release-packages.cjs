@@ -5,7 +5,7 @@ const ARTIFACTS = [
   'app-package-flatpak', 'app-package-linux-x86_64', 'app-package-linux-aarch64',
 ];
 const PACKAGE_JOBS = [
-  'Package metadata', 'Package-manager templates', 'macOS universal', 'Windows x64', 'Windows arm64',
+  'Package metadata and templates', 'macOS universal', 'Windows x64', 'Windows arm64',
   'Windows sign and package', 'Windows smoke x64', 'Windows smoke arm64', 'Windows x64 on ARM smoke',
   'Flatpak x86_64', 'Linux x86_64', 'Linux aarch64',
   ...['x86_64-apple-darwin', 'aarch64-apple-darwin', 'x86_64-unknown-linux-gnu', 'aarch64-unknown-linux-gnu']

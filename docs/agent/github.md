@@ -180,7 +180,41 @@ to `develop`. Cache note: caches written on a PR ref are not shared with other P
 `develop` and `master`, so after this change the Tier-1 ROM / vasm / miniretro caches are only
 refreshed by master pushes or such a dispatch.
 
-## Mac Studio self-hosted runner
+## Dedicated Studio validation runners
+
+These repository runners have only their custom label. They run under the
+non-admin `gha` account. Each repository variable must equal `on` to opt in.
+
+| Variable | Label | Work |
+|---|---|---|
+| `VJ_STUDIO_MAC` | `vj-studio-macos-arm64` | Native arm64 core, app, SwiftPM, regression and unsigned develop iOS/tvOS builds |
+| `VJ_STUDIO_LINUX` | `vj-studio-ubuntu24-x64` | Core and package planning, package metadata and template validation, GCC and Clang x64 tests, regression and JaguarDemos smoke |
+
+Only upstream master/develop pushes and dispatches and same-repo PRs outside
+`release/` use the new labels. The release workflow only routes its unsigned
+develop Apple cross-builds and eligible package metadata. Keep tags, release
+branches, Intel Mac, 32-bit, Docker SDKs, Ubuntu 22.04 packaging, signing,
+notarization, attestations and publishing hosted. The opt-ins are independent
+of the legacy runner below. Keep the legacy switch off and temporary overrides
+unset for hosted fallback. Disable either opt-in before maintenance. Jobs already
+queued retain their labels, so drain or restore the runner before switching it off.
+
+The native service lives in `~/actions-runner/vj-ci-mac` (check with
+`./svc.sh status`). The Linux listener runs as ubuntu inside the persistent
+`vj-ci-linux` Apple container, Ubuntu 24.04 amd64 under Rosetta, with no host
+folder mounts. A user LaunchAgent starts the container on login. Use
+`container system start`, `container list -a`, `container start vj-ci-linux`
+and `container logs vj-ci-linux` for recovery. Do not delete it for a restart.
+The guest has GCC/G++, Clang, Git, Python, Ruby, ImageMagick and zstd preinstalled.
+GCC 13 under Rosetta can abort in return_token with a parallel Make jobserver.
+Use serial Make on that runner for GCC builds to retain production LTO.
+Verify GitHub reports both runners online before enabling routing.
+
+Package metadata includes the template checks. The release ARM Windows job
+downloads the staged files once and tests both native and emulated installers
+in sequence with separate evidence directories.
+
+## Legacy Mac Studio self-hosted runner
 
 A repo-level runner labelled `self-hosted, studio, vj` (macOS arm64, Xcode, Homebrew, non-admin
 user) takes the heavy macOS jobs: macOS rows of `c-cpp.yml` (incl. SwiftPM build), `app.yml`,
