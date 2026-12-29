@@ -9,34 +9,6 @@
 name: Deploy Pages
 
 on:
-  push:
-    branches: [develop]
-    paths:
-      - 'site/**'
-      # Committed community cheat packs are published verbatim under /cheats/.
-      - 'site/cheats/**'
-      - 'tools/cheat-import/**'
-      - 'scripts/build_site.py'
-      - 'scripts/jaguar_news.py'
-      - 'scripts/indexnow.py'
-      - 'scripts/test_jaguar_news.py'
-      - 'scripts/check_site.py'
-      - 'scripts/check_downloads.py'
-      - 'scripts/testdata/**'
-      - 'docs/cd-boot-matrix.md'
-      - 'docs/cart-boot-matrix.md'
-      # The home page's release log is generated from these.
-      - 'docs/RELEASE_NOTES_v*.md'
-      # CORE_BASE_VERSION feeds the JSON-LD softwareVersion, so a version
-      # bump must redeploy or the structured data goes stale.
-      - 'Makefile'
-      - '.github/workflows/pages.yml'
-  # The Download page links release assets by name, and the app packages
-  # carry the version in theirs, so a new release must redeploy.  Releases
-  # are published on libretro/virtualjaguar-libretro; the schedule catches
-  # them wherever this workflow runs (the Pages fork included).
-  schedule:
-    - cron: '41 */6 * * *'
   workflow_dispatch:
 
 permissions:
@@ -51,7 +23,8 @@ jobs:
     permissions:
       contents: read
       pages: read
-    runs-on: ubuntu-24.04-arm
+    if: github.repository == 'libretro/virtualjaguar-libretro' && github.ref == 'refs/heads/ci/pages-317-studio' && vars.VJ_STUDIO_MAC == 'on'
+    runs-on: vj-studio-macos-arm64
     steps:
       # Full history: the generator derives each page's sitemap <lastmod>
       # from `git log -1 -- <source file>`.  On the default shallow clone
@@ -60,9 +33,8 @@ jobs:
       # date instead of publishing four identical, wrong timestamps.
       - uses: actions/checkout@v7
         with:
-          # Scheduled runs start on master, which can predate the live site.
-          # Keep push builds pinned to their exact commit.
-          ref: ${{ github.ref == 'refs/heads/master' && 'refs/heads/develop' || github.sha }}
+          ref: 061c401a94da608f786cb56134c986c8d3f6be11
+          persist-credentials: false
           fetch-depth: 0
       # Direct download links: the generator reads releases/latest and the
       # nightly from the upstream repo by name (not github.repository, so it
@@ -102,7 +74,8 @@ jobs:
       contents: read
       pages: write
       id-token: write
-    runs-on: ubuntu-24.04-arm
+    if: github.repository == 'libretro/virtualjaguar-libretro' && github.ref == 'refs/heads/ci/pages-317-studio' && vars.VJ_STUDIO_MAC == 'on'
+    runs-on: vj-studio-macos-arm64
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
