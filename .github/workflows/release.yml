@@ -78,7 +78,7 @@ jobs:
         shell: bash
         run: |
           packaging=app/packaging/macos
-          sdk="$(mktemp -d "$RUNNER_TEMP/sdk.XXXXXX")"
+          sdk="$(mktemp -d "$RUNNER_TEMP/sdk.XXXXXX")/sparkle"
           bash "$packaging/fetch-sparkle.sh" "$sdk"
           build_channel="$CHANNEL"
           if [ "$CHANNEL" = stable ]; then build_channel=release; fi
