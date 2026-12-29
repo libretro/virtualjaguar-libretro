@@ -6,6 +6,7 @@ namespace vj::windows_updates {
 // WinSparkle's worker. Pass false while any game is loaded or being opened.
 inline constexpr char kBackgroundPreference[] = "updates.windows.background";
 bool start(bool backgroundChecks);
+bool installed();
 bool available();
 bool shutdownRequested();
 void setBackgroundChecks(bool enabled);

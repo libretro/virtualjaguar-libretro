@@ -7,6 +7,9 @@
 #endif
 
 #include "app.h"
+#ifdef __linux__
+#include "record/install_hint.h"
+#endif
 #ifdef _WIN32
 #include "platform/platform_os.h"
 #endif
@@ -53,16 +56,19 @@ bool parseVersion(std::string_view version, std::array<unsigned, 3>& parts)
     return false;
 }
 
-bool getJson(const char* endpoint, neuro::Json& result)
+Lookup getJson(const char* endpoint, neuro::Json& result)
 {
     http::Options options;
     options.followRedirects = false;
     http::Response response;
     if (!http::get(std::string(kReleaseApi) + endpoint, response, 1024 * 1024, &cancelled, options)
-        || response.status != 200)
-        return false;
+        || cancelled.load())
+        return Lookup::Failed;
+    if (response.status == 404) return Lookup::Missing;
+    if (response.status != 200) return Lookup::Failed;
     std::string error;
-    return neuro::Json::parse(std::string(response.body.begin(), response.body.end()), result, error);
+    return neuro::Json::parse(std::string(response.body.begin(), response.body.end()), result, error)
+        && result["assets"].isArray() ? Lookup::Found : Lookup::Failed;
 }
 
 std::string check(Channel selected, const std::string& coreVersion, bool manual)
@@ -86,11 +92,11 @@ std::string check(Channel selected, const std::string& coreVersion, bool manual)
     neuro::Json release;
     if (selected != Channel::Release) {
         Preview best;
-        if (selected == Channel::Nightly && getJson("releases/tags/nightly-build", release))
-            consider(best, release, Channel::Nightly, suffix);
-        if (!cancelled.load() && getJson("releases/tags/release-candidate", release))
-            consider(best, release, Channel::Candidate, suffix);
-        if (best.uploaded.empty()) return manual ? kCheckError : "";
+        if (selected == Channel::Nightly) resolved = Channel::Nightly;
+        const auto status = lookupPreview(selected, suffix, best, getJson);
+        if (status == Lookup::Failed) return manual ? kCheckError : "";
+        if (status == Lookup::Missing)
+            return manual ? "The selected preview has no current package for this platform." : "";
         if (selected == Channel::Nightly) resolved = best.channel;
         if (sameRevision(coreVersion, best.commit))
             return manual ? "Your build matches the selected preview commit." : "";
@@ -99,7 +105,7 @@ std::string check(Channel selected, const std::string& coreVersion, bool manual)
             : "A nightly is available. See Settings > Interface > Updates.";
     }
 
-    if (!getJson("releases/latest", release)) return manual ? kCheckError : "";
+    if (getJson("releases/latest", release) != Lookup::Found) return manual ? kCheckError : "";
     const auto& tag = release["tag_name"].asString();
     std::array<unsigned, 3> remote{}, local{};
     if (tag.size() < 2 || tag.front() != 'v' || !parseVersion(std::string_view(tag).substr(1), remote)
@@ -125,6 +131,9 @@ bool storeManaged()
 #elif defined(_WIN32)
     static const bool managed = platform::os::packaged();
     return managed;
+#elif defined(__linux__)
+    static const bool managed = rec::runningInFlatpak();
+    return managed;
 #else
     return false;
 #endif
@@ -136,7 +145,7 @@ bool available(const App&)
 #if defined(VJ_MAC_DIRECT_SPARKLE)
     return !sparkle::available();
 #elif defined(VJ_WINDOWS_DIRECT_UPDATES)
-    return !windows_updates::available();
+    return !windows_updates::installed();
 #else
     return true;
 #endif

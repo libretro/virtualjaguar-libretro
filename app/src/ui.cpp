@@ -302,6 +302,8 @@ void drawInterfaceTab(App& app) {
     if (desktop_updates::storeManaged()) {
 #ifdef VJ_MAC_APP_STORE
         ui::hint("Enable Automatic Updates in Mac App Store settings.");
+#elif defined(__linux__)
+        ui::hint("Manage automatic updates in your Flatpak software center or run flatpak update.");
 #else
         ui::hint("Manage automatic updates in Microsoft Store settings.");
 #endif
@@ -322,6 +324,9 @@ void drawInterfaceTab(App& app) {
             windows_updates::setBackgroundChecks(background);
         }
         if (ImGui::Button("Check now")) windows_updates::check();
+    } else if (windows_updates::installed() && !desktop_updates::storeManaged()) {
+        ui::hint(app.paths.instance != 1 ? "Check for updates in the first running instance."
+                                         : "The signed update service could not start.");
     }
 #endif
     if (desktop_updates::available(app)) {

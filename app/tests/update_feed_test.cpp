@@ -67,6 +67,24 @@ int main()
         }
     }
 
+    auto simulate = [&](Lookup nightStatus, Lookup candidateStatus, Preview& result) {
+        return lookupPreview(Channel::Nightly, mac, result, [&](std::string_view endpoint, Json& feed) {
+            const bool night = endpoint == "releases/tags/nightly-build";
+            feed = night ? nightly : rc;
+            return night ? nightStatus : candidateStatus;
+        });
+    };
+    Preview result;
+    CHECK(simulate(Lookup::Failed, Lookup::Found, result) == Lookup::Failed);
+    CHECK(simulate(Lookup::Found, Lookup::Failed, result) == Lookup::Failed);
+    CHECK(simulate(Lookup::Missing, Lookup::Missing, result) == Lookup::Missing);
+    CHECK(simulate(Lookup::Missing, Lookup::Found, result) == Lookup::Found);
+    CHECK(result.channel == Channel::Candidate);
+    CHECK(simulate(Lookup::Found, Lookup::Missing, result) == Lookup::Found);
+    CHECK(result.channel == Channel::Nightly);
+    CHECK(simulate(Lookup::Found, Lookup::Found, result) == Lookup::Found);
+    CHECK(result.channel == Channel::Candidate);
+
     Preview retained;
     rc.set("body", vj::neuro::Json::string("No macOS build in this publication"));
     consider(retained, rc, Channel::Candidate, mac);

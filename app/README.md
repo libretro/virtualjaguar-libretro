@@ -1072,7 +1072,7 @@ These checks notify you and leave installation to you or your package manager.
 The macOS shell installer's `--auto-update daily` or `--auto-update weekly` can apply
 updates through a launch agent while the app is closed. Use Homebrew for a cask.
 Direct builds with active Sparkle or WinSparkle use their signed feed and its automatic
-check preference. Mac App Store and Microsoft Store builds use store settings.
+check preference. Mac App Store, Microsoft Store and Flatpak builds use their respective software managers.
 
 **One model, many surfaces.** `src/platform/commands.cpp` builds the menus (File, Emulation, View,
 Achievements, Netplay, Window, Help, the tray and the Dock menu) from a snapshot of the app state, and

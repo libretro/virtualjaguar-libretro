@@ -46,6 +46,28 @@ inline void consider(Preview& best, const neuro::Json& release, Channel expected
     }
 }
 
+enum class Lookup { Found, Missing, Failed };
+
+// A missing rolling tag is normal between releases. A failed request leaves
+// the comparison incomplete, so never redirect to a potentially older feed.
+template <typename Fetch>
+Lookup lookupPreview(Channel selected, const char* suffix, Preview& result, Fetch fetch)
+{
+    Preview best;
+    for (Channel lane : {Channel::Nightly, Channel::Candidate}) {
+        if (lane == Channel::Nightly && selected != Channel::Nightly) continue;
+        const auto tag = lane == Channel::Nightly ? "nightly-build" : "release-candidate";
+        neuro::Json release;
+        const auto status = fetch((std::string("releases/tags/") + tag).c_str(), release);
+        if (status == Lookup::Missing) continue;
+        if (status == Lookup::Failed || release["tag_name"].asString() != tag) return Lookup::Failed;
+        consider(best, release, lane, suffix);
+    }
+    if (best.uploaded.empty()) return Lookup::Missing;
+    result = best;
+    return Lookup::Found;
+}
+
 inline bool sameRevision(std::string_view version, std::string_view sha)
 {
     const auto space = version.find(' ');
