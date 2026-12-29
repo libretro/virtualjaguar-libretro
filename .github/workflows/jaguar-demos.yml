@@ -81,7 +81,7 @@ jobs:
         run: |
           set -euo pipefail
           jobs=$(getconf _NPROCESSORS_ONLN)
-          if [ "$RUNNER_NAME" = vj-studio-ubuntu24-x64 ]; then jobs=1; fi
+          if [ "${{ runner.environment }}" = self-hosted ]; then jobs=1; fi
           make -j"$jobs" TEST_EXPORTS=1
           ls -la virtualjaguar_libretro.so
 
@@ -151,7 +151,7 @@ jobs:
         run: |
           set -euo pipefail
           jobs=$(getconf _NPROCESSORS_ONLN)
-          if [ "$RUNNER_NAME" = vj-studio-ubuntu24-x64 ]; then jobs=1; fi
+          if [ "${{ runner.environment }}" = self-hosted ]; then jobs=1; fi
           make -j"$jobs" TEST_EXPORTS=1
           ls -la virtualjaguar_libretro.so
 

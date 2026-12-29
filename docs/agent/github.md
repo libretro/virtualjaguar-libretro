@@ -205,9 +205,10 @@ The native service lives in `~/actions-runner/vj-ci-mac` (check with
 folder mounts. A user LaunchAgent starts the container on login. Use
 `container system start`, `container list -a`, `container start vj-ci-linux`
 and `container logs vj-ci-linux` for recovery. Do not delete it for a restart.
-The guest has GCC/G++, Clang, Git, Python, Ruby, ImageMagick and zstd preinstalled.
+The guest has GCC/G++, Clang, Git, GitHub CLI, Python, Ruby, ImageMagick and zstd preinstalled.
 GCC 13 under Rosetta can abort in return_token with a parallel Make jobserver.
-Use serial Make on that runner for GCC builds to retain production LTO.
+Use serial Make for self-hosted Linux x64 GCC validation to retain production LTO,
+including when a replacement runner uses a different name with the same label.
 Verify GitHub reports both runners online before enabling routing.
 
 Package metadata includes the template checks. The release ARM Windows job

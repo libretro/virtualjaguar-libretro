@@ -273,7 +273,9 @@ jobs:
     - name: Build
       if: ${{ steps.checkpoint.outputs.hit != 'true' && (!matrix.config.emscripten && !matrix.config.android && !matrix.config.make_platform) }}
       # GCC 13's LTO jobserver crashes under Rosetta. Keep LTO, serialize this build only.
-      run: make -j${{ runner.name == 'vj-studio-ubuntu24-x64' && matrix.config.cc == 'gcc' && '1' || '4' }} CC="${{ matrix.config.cc }}" CXX="${{ matrix.config.cxx }}" ${{ matrix.config.make_extra || '' }}
+      env:
+        JOBS: ${{ runner.environment == 'self-hosted' && runner.os == 'Linux' && runner.arch == 'X64' && matrix.config.cc == 'gcc' && '1' || '4' }}
+      run: make -j"$JOBS" CC="${{ matrix.config.cc }}" CXX="${{ matrix.config.cxx }}" ${{ matrix.config.make_extra || '' }}
 
     - name: Build (platform)
       if: ${{ steps.checkpoint.outputs.hit != 'true' && (matrix.config.make_platform) }}
@@ -529,7 +531,9 @@ jobs:
     - name: Verify TEST_EXPORTS -> production mode switch relinks
       if: ${{ steps.checkpoint.outputs.hit != 'true' && (!matrix.config.emscripten && !matrix.config.android && !matrix.config.cross && runner.os != 'Windows') }}
       # GCC 13's LTO jobserver crashes under Rosetta. Keep LTO, serialize this build only.
-      run: make -j${{ runner.name == 'vj-studio-ubuntu24-x64' && matrix.config.cc == 'gcc' && '1' || '4' }} CC="${{ matrix.config.cc }}" CXX="${{ matrix.config.cxx }}" ${{ matrix.config.make_extra || '' }}
+      env:
+        JOBS: ${{ runner.environment == 'self-hosted' && runner.os == 'Linux' && runner.arch == 'X64' && matrix.config.cc == 'gcc' && '1' || '4' }}
+      run: make -j"$JOBS" CC="${{ matrix.config.cc }}" CXX="${{ matrix.config.cxx }}" ${{ matrix.config.make_extra || '' }}
 
     # checkpoint plumbing begin
     - name: Save successful tests
