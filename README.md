@@ -72,6 +72,10 @@ A standalone front end for the same core, in `app/`: SDL3 for window, audio and 
 
 The macOS app, core and command-line tools are signed with a Developer ID and notarized by Apple. Official Windows builds use Azure Artifact Signing when configured. Check the signing table on the release or nightly you downloaded for its Authenticode verification result. Builds you make yourself are unsigned until you sign them. To build it, see [`app/README.md`](app/README.md); packaging is in [`app/packaging/README.md`](app/packaging/README.md).
 
+### Install from the Mac App Store
+
+Get [VJ Emulator on the Mac App Store](https://apps.apple.com/app/vj-emulator/id6827855160) for Apple Silicon or Intel. The App Store manages updates. If you switch from the standalone download, add your game folder again. The Store edition keeps its settings and saves in a separate sandbox.
+
 ### Install on macOS with Homebrew
 
 The [project tap](https://github.com/Provenance-Emu/homebrew-virtualjaguar)
