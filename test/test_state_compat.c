@@ -189,6 +189,7 @@ const char *__lsan_default_suppressions(void) {
 #define STATE_TAIL_PAD_CHECK 65536
 
 typedef size_t (*dac_state_save_fn)(uint8_t *buf);
+typedef uint32_t (*jaguar_rand_fn)(void);
 typedef size_t (*serialize_size_fn)(void);
 typedef bool   (*serialize_fn)(void *data, size_t size);
 typedef bool   (*unserialize_fn)(const void *data, size_t size);
@@ -341,6 +342,7 @@ int main(int argc, char **argv)
     dac_state_save_fn dac_save;
     dac_state_save_fn cdrom_save, joy_save, mt_save, nvm_save;
     dac_state_save_fn bios_chunk_save, cdext_chunk_save;
+    jaguar_rand_fn jag_rand;
     serialize_size_fn ser_size_fn;
     serialize_fn ser;
     unserialize_fn unser;
@@ -401,6 +403,7 @@ int main(int argc, char **argv)
     nvm_save    = (dac_state_save_fn)harness_dlsym(&cfg, "NVMBiosStateSave");
     bios_chunk_save  = (dac_state_save_fn)harness_dlsym(&cfg, "JaguarCDBiosStateSave");
     cdext_chunk_save = (dac_state_save_fn)harness_dlsym(&cfg, "CDROMStateExtSave");
+    jag_rand    = (jaguar_rand_fn)harness_dlsym(&cfg, "JaguarRand");
     ser_size_fn = (serialize_size_fn)harness_dlsym(&cfg, "retro_serialize_size");
     ser         = (serialize_fn)harness_dlsym(&cfg, "retro_serialize");
     unser       = (unserialize_fn)harness_dlsym(&cfg, "retro_unserialize");
@@ -791,7 +794,19 @@ int main(int argc, char **argv)
         }
     }
 
-    /* ---- 9. Rejections -------------------------------------------- */
+    /* ---- 9. JaguarRand's state (v17 "RND1") ------------------------- */
+    if (!jag_rand || !ser(scratch, state_size)) {
+        check(0, "prng_restored", "JaguarRand missing or serialize failed");
+    } else {
+        uint32_t want = jag_rand(), got;
+        (void)unser(scratch, state_size);
+        got = jag_rand();
+        check(got == want, "prng_restored",
+              "JaguarRand() after a load: 0x%08X (expect 0x%08X)",
+              (unsigned)got, (unsigned)want);
+    }
+
+    /* ---- 10. Rejections -------------------------------------------- */
     check(try_load_patched(unser, state_v3, state_size, STATE_OFF_VERSION,
                            0u, scratch) == false,
           "v0_state_rejected",

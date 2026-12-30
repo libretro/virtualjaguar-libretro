@@ -87,6 +87,34 @@ uint32_t JaguarRand(void)
    return jaguar_prng_state;
 }
 
+/* Savestate chunk ("RND1"): a reset fills the RISC local RAMs from
+ * JaguarRand, so a reset after a load has to draw the same values. */
+#define JAGUAR_RAND_MAGIC 0x31444E52u   /* "RND1" */
+
+size_t JaguarRandStateSize(void)
+{
+   return 8;
+}
+
+size_t JaguarRandStateSave(uint8_t *buf)
+{
+   uint32_t magic = JAGUAR_RAND_MAGIC;
+   memcpy(buf, &magic, 4);
+   memcpy(buf + 4, &jaguar_prng_state, 4);
+   return 8;
+}
+
+size_t JaguarRandStateLoad(const uint8_t *buf)
+{
+   uint32_t magic, seed;
+   memcpy(&magic, buf, 4);
+   if (magic != JAGUAR_RAND_MAGIC)
+      return 4;
+   memcpy(&seed, buf + 4, 4);
+   JaguarSeedPRNG(seed);
+   return 8;
+}
+
 #define ALPINE_FUNCTIONS
 
 // Private function prototypes

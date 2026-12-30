@@ -5991,6 +5991,12 @@ bool retro_serialize(void *data, size_t size)
       return false;
    buf += bus_arbiter_measured_state_save(buf);
 
+   /* v17, extended in place: JaguarRand's state ("RND1").  STRICTLY after
+    * BAM1. */
+   if ((size_t)(buf - start) + JaguarRandStateSize() > STATE_SIZE)
+      return false;
+   buf += JaguarRandStateSave(buf);
+
    written = (size_t)(buf - start);
    if (written > STATE_SIZE)
       return false;
@@ -6064,6 +6070,15 @@ bool retro_unserialize(const void *data, size_t size)
 
    if (version >= STATE_VERSION_DAC_I2S_RING && size < STATE_SIZE)
       return false;
+
+   /* Before the first retro_run the save RAM is not unpacked yet.  Do it
+    * now: the state overrides it, except for what older states lack. */
+   if (save_data_needs_unpack)
+   {
+      save_data_needs_unpack = false;
+      if (jaguarMainROMCRC32 != 0xFDF37F47)
+         eeprom_unpack_save_buf();
+   }
 
    /* Large memory blocks */
    STATE_LOAD_BUF(buf, jaguarMainRAM, 0x200000);
@@ -6259,6 +6274,8 @@ bool retro_unserialize(const void *data, size_t size)
       /* "BAM1": a v17 blob written before it existed ends in the
        * zero-filled tail here -- wrong magic -> idle. */
       buf += bus_arbiter_measured_state_load(buf);
+      /* "RND1": left alone when missing. */
+      buf += JaguarRandStateLoad(buf);
    }
    else
    {
@@ -6294,6 +6311,10 @@ bool retro_unserialize(const void *data, size_t size)
     * But it must actually be dropped here, or a pending pre-load word
     * could commit against a partner write issued after the load. */
    M68KResetRiscWordLatch();
+
+   /* The frontend's save RAM now holds the state's EEPROM. */
+   if (jaguarMainROMCRC32 != 0xFDF37F47)
+      eeprom_pack_save_buf();
 
    /* The bus timeline's frame in progress, waiting charges and cursors
     * are on the clock before the load: record again from the next whole
