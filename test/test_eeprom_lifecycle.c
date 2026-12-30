@@ -11,6 +11,7 @@
  *   2. Unload + reload: core re-initializes cleanly (video/audio fire)
  *   3. SRAM persistence: pre-loaded SRAM data survives unload/reload
  *   4. Multiple cycles: three consecutive load/unload cycles succeed
+ *   5. A state loaded before the first frame keeps its own EEPROM
  *
  * Build:  cc -O2 -Wall -std=c99 -I. -Isrc -Isrc/core -Ilibretro-common/include \
  *           -o test/test_eeprom_lifecycle test/test_eeprom_lifecycle.c \
@@ -43,6 +44,9 @@ const char *__lsan_default_suppressions(void) {
 /* libretro memory API — resolved via dlsym */
 typedef void  *(*retro_get_memory_data_t)(unsigned);
 typedef size_t (*retro_get_memory_size_t)(unsigned);
+typedef size_t (*retro_serialize_size_t)(void);
+typedef bool   (*retro_serialize_t)(void *, size_t);
+typedef bool   (*retro_unserialize_t)(const void *, size_t);
 
 #define RETRO_MEMORY_SAVE_RAM 0
 
@@ -264,6 +268,59 @@ int main(int argc, char **argv)
         check(all_ok, "multi_cycle",
               all_ok ? "3 consecutive load/run/unload cycles passed" :
                        "cycle failure (stale state leak)",
+              results, &num_results);
+    }
+
+    /* ================================================================
+     * Test 5: A state loaded before the first frame keeps its own EEPROM
+     * ================================================================ */
+
+    {
+        uint8_t saved[128];
+        uint8_t *state = NULL;
+        size_t state_size = 0;
+        int ok = 0;
+
+        if (harness_load_core(&cfg) && harness_load_rom(&cfg)) {
+            retro_serialize_size_t ser_size = (retro_serialize_size_t)
+                harness_dlsym(&cfg, "retro_serialize_size");
+            retro_serialize_t ser = (retro_serialize_t)
+                harness_dlsym(&cfg, "retro_serialize");
+            get_mem_data = (retro_get_memory_data_t)harness_dlsym(&cfg, "retro_get_memory_data");
+
+            cfg.current_frame = 0;
+            harness_run(&cfg);
+            sram = (uint8_t *)get_mem_data(RETRO_MEMORY_SAVE_RAM);
+            state_size = ser_size();
+            state = (uint8_t *)malloc(state_size);
+            if (sram && state && ser(state, state_size)) {
+                memcpy(saved, sram, sizeof(saved));
+                ok = 1;
+            }
+        }
+        harness_shutdown(&cfg);
+
+        if (ok && harness_load_core(&cfg) && harness_load_rom(&cfg)) {
+            retro_unserialize_t unser = (retro_unserialize_t)
+                harness_dlsym(&cfg, "retro_unserialize");
+            get_mem_data = (retro_get_memory_data_t)harness_dlsym(&cfg, "retro_get_memory_data");
+
+            /* Save RAM from another session, as the frontend fills it */
+            sram = (uint8_t *)get_mem_data(RETRO_MEMORY_SAVE_RAM);
+            memset(sram, 0x55, sizeof(saved));
+            ok = unser(state, state_size)
+                 && !memcmp(sram, saved, sizeof(saved));
+            harness_step(&cfg);
+            ok = ok && !memcmp(sram, saved, sizeof(saved));
+        } else {
+            ok = 0;
+        }
+        harness_shutdown(&cfg);
+        free(state);
+
+        check(ok, "state_before_first_frame",
+              ok ? "EEPROM comes from the state" :
+                   "EEPROM overwritten by the save RAM",
               results, &num_results);
     }
 

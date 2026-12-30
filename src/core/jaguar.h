@@ -1,6 +1,7 @@
 #ifndef __JAGUAR_H__
 #define __JAGUAR_H__
 
+#include <stddef.h>
 #include <stdint.h>
 
 #include <boolean.h>
@@ -19,6 +20,9 @@ void JaguarApplyHLEBIOSState(void);
 void JaguarDone(void);
 void JaguarSeedPRNG(uint32_t seed);
 uint32_t JaguarRand(void);
+size_t JaguarRandStateSize(void);
+size_t JaguarRandStateSave(uint8_t *buf);
+size_t JaguarRandStateLoad(const uint8_t *buf);
 
 uint8_t JaguarReadByte(uint32_t offset, uint32_t who);
 uint16_t JaguarReadWord(uint32_t offset, uint32_t who);
