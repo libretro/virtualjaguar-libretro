@@ -215,6 +215,17 @@ Package metadata includes the template checks. The release ARM Windows job
 downloads the staged files once and tests both native and emulated installers
 in sequence with separate evidence directories.
 
+## Mac Studio Windows ARM runner
+
+A headless Windows 11 ARM64 VM (QEMU + HVF, `gha` account, `~gha/vj-winarm`) can take the two
+test-only Windows ARM jobs of `app-package.yml`: the arm64 row of `windows-smoke` and
+`windows-emulated-smoke`. Its only label is `vj-winarm`. Each job gets its own one-job registration
+and a throwaway copy of a clean disk. Jobs go there only while the repository variable
+`VJ_WINARM_RUNNER` is `on`, and only from the refs and events of the dedicated Studio runners above.
+Fork PRs, tags, release branches (PRs from or into them too) and every job that builds, signs or publishes stay on GitHub's
+runners. If the VM is offline while the variable is `on`, the jobs queue: delete the variable to go
+back to `windows-11-arm`.
+
 ## Legacy Mac Studio self-hosted runner
 
 A repo-level runner labelled `self-hosted, studio, vj` (macOS arm64, Xcode, Homebrew, non-admin

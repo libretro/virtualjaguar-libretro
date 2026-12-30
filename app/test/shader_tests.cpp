@@ -73,6 +73,13 @@ static void write(const fs::path& p, const std::string& text) {
 
 static std::string str(const fs::path& p) { return p.generic_string(); }
 
+// app/shaders of this checkout.  VJ_SHADER_DIR is the BUILD machine's path; a job that runs the
+// uploaded test binary from another workspace path passes its own in VJ_TEST_SHADER_DIR.
+static std::string shaderDir() {
+    const char* dir = std::getenv("VJ_TEST_SHADER_DIR");
+    return dir && *dir ? dir : VJ_SHADER_DIR;
+}
+
 // ---------------------------------------------------------------------------------------
 // unit
 // ---------------------------------------------------------------------------------------
@@ -531,7 +538,7 @@ static int runLibrary() {
 
     for (const char* name : {"vj-sharp-bilinear.slangp", "vj-scanlines.slangp"}) {
         std::string err;
-        CHECK(sc.usePreset(std::string(VJ_SHADER_DIR) + "/" + name, err), "%s: %s", name, err.c_str());
+        CHECK(sc.usePreset(shaderDir() + "/" + name, err), "%s: %s", name, err.c_str());
     }
     // The scanlines preset declares three parameters.
     CHECK(sc.params().size() == 3, "scanlines parameters: %zu", sc.params().size());
@@ -720,7 +727,7 @@ static int runGl(bool presentOnly = false) {
     // ---- sharp bilinear: an integer 4x scale must reproduce the picture crisply ----
     sc.enabled = true;
     std::string err;
-    CHECK(sc.usePreset(std::string(VJ_SHADER_DIR) + "/vj-sharp-bilinear.slangp", err), "preset: %s", err.c_str());
+    CHECK(sc.usePreset(shaderDir() + "/vj-sharp-bilinear.slangp", err), "preset: %s", err.c_str());
     f.frameCount = 1;
     unsigned out = sc.render(f);
     CHECK(out != 0, "render returned no texture: %s", sc.lastError().c_str());
@@ -758,7 +765,7 @@ static int runGl(bool presentOnly = false) {
     std::vector<unsigned char> white((size_t)SW * SH * 4, 255);
     unsigned whiteTex = makeTexture(SW, SH, white);
     f.srcTex = whiteTex;
-    CHECK(sc.usePreset(std::string(VJ_SHADER_DIR) + "/vj-scanlines.slangp", err), "preset: %s", err.c_str());
+    CHECK(sc.usePreset(shaderDir() + "/vj-scanlines.slangp", err), "preset: %s", err.c_str());
     out = sc.render(f);
     CHECK(out != 0, "scanlines render: %s", sc.lastError().c_str());
     if (out) {

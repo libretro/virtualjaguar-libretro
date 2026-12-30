@@ -40,4 +40,5 @@ trap 'command rm -f "$t"' EXIT
 echo "--- probe (the app's own lookup, VJ_LIBRASHADER unset)"
 env -u VJ_LIBRASHADER "$t" probe "$(cygpath -m "$dir")"
 echo "--- library (parse the bundled presets through the packaged DLL)"
-VJ_REQUIRE_LIBRASHADER=1 VJ_LIBRASHADER="$(cygpath -m "$lib")" "$t" library
+# The presets come from this checkout: the path compiled into the binary is the build runner's.
+VJ_TEST_SHADER_DIR="$(cygpath -m "$here/../../shaders")" VJ_REQUIRE_LIBRASHADER=1 VJ_LIBRASHADER="$(cygpath -m "$lib")" "$t" library

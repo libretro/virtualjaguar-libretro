@@ -59,7 +59,7 @@ jobs:
           fi
       - name: Verify compiler, SDK and production ABI contracts
         run: ruby .github/scripts/tests/core-workflow-contract.rb
-      - run: node --test .github/scripts/tests/release-packages.test.cjs .github/scripts/tests/release-cores.test.cjs .github/scripts/tests/temp-linux-routing.test.cjs
+      - run: node --test .github/scripts/tests/release-packages.test.cjs .github/scripts/tests/release-cores.test.cjs .github/scripts/tests/temp-linux-routing.test.cjs .github/scripts/tests/winarm-routing.test.cjs
       - id: plan
         uses: actions/github-script@v9
         with:
